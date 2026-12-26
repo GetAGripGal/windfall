@@ -1,6 +1,7 @@
 # Windfall on a stock Mac
 
-For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, not the desktop. **Runs on an M4
+For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
+display on the card. **Runs on an M4
 Mac mini** (macOS 27.2.1, RX 9070 XT in an ADT-UT3G dock): `start` and all 135 checks of `test` passed on 2026-12-26.
 The other cards, long loads and sleep are untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
@@ -26,6 +27,18 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
 
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
 `csrutil status` should say `enabled`.
+
+## A display on the card
+
+An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
+frames, 57 a second for full-screen movement at 1280x720. In Terminal on the Mac's desktop, not over SSH:
+
+```sh
+WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
+WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
+```
+
+macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 
 ## Good to know
 
