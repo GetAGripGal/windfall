@@ -1492,16 +1492,6 @@ bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     return false;
 }
 
-#if !DCN41
-bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
-    const Gpu g(bus);
-    windfall::Mode m{};
-    m.hdisplay = uint16_t(s.modeWidth), m.vdisplay = uint16_t(s.modeHeight);
-    if (s.pipe || !set_frame(g, m, w, h)) return false; // it knows pipe 0 only
-    s.width = w, s.height = h, s.pitch = (w + 63) & ~63u;
-    return true;
-}
-
 void screen_flip(const Bus &bus, const Gfx10Screen &s, uint64_t mc) {
     const Gpu g(bus);
     g.wr(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, s.pipe), uint32_t(mc >> 32)); // the low half latches both
@@ -1513,6 +1503,16 @@ bool screen_flip_pending(const Bus &bus, const Gfx10Screen &s) { // hubp2_is_fli
     return (g.rd(DCN_REG(HUBPREQ, DCSURF_FLIP_CONTROL, s.pipe)) >> 8 & 1) || // SURFACE_FLIP_PENDING
            g.rd(DCN_REG(HUBPREQ, DCSURF_SURFACE_EARLIEST_INUSE, s.pipe)) !=
                g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, s.pipe));
+}
+
+#if !DCN41
+bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
+    const Gpu g(bus);
+    windfall::Mode m{};
+    m.hdisplay = uint16_t(s.modeWidth), m.vdisplay = uint16_t(s.modeHeight);
+    if (s.pipe || !set_frame(g, m, w, h)) return false; // it knows pipe 0 only
+    s.width = w, s.height = h, s.pitch = (w + 63) & ~63u;
+    return true;
 }
 
 // The values of kernel/windfall_accel.cpp's hw_cursor, after dcn20_hubp.c and dcn20_dpp.c.
