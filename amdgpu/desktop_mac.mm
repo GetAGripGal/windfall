@@ -78,7 +78,7 @@ void clear_screen() {
     if (t.home) t.home(t.cookie);
 }
 
-// macOS keeps the virtual display of a process that ends while it still holds it: let go of it first.
+// Ends the capture and lets go of the virtual display before the process ends.
 bool g_leaving = false;
 [[noreturn]] void leave(int status) {
     g_leaving = true;
@@ -206,13 +206,11 @@ int run(const Target &target, double fps, bool left) {
             CGVirtualDisplaySettings *settings = [[settingsClass alloc] init];
             settings.hiDPI = 0;
             settings.modes = @[ [[modeClass alloc] initWithWidth:target.width height:target.height refreshRate:60] ];
-            // A display left by a run that crashed keeps its serial number until the next one exists: take another then
-            CGVirtualDisplay *display = nil;
-            for (unsigned int serial = 0x0460; !display && serial < 0x0464; ++serial) {
-                desc.serialNum = serial;
-                display = [[displayClass alloc] initWithDescriptor:desc];
-                if (display && ![display applySettings:settings]) display = nil;
-            }
+            // macOS 27 keeps the display after this process is gone, until the next one exists, and refuses a second with
+            // the same serial number: a new one each time
+            desc.serialNum = uint32_t(time(nullptr));
+            CGVirtualDisplay *display = [[displayClass alloc] initWithDescriptor:desc];
+            if (display && ![display applySettings:settings]) display = nil;
             if (!display) {
                 fprintf(stderr, "WindowServer refused a virtual display of %ux%u\n", target.width, target.height);
                 return 1;
