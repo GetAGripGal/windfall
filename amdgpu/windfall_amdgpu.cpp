@@ -3500,8 +3500,12 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 #endif
     if (cmd == "display-status") return windfall::amdgpu::gfx12_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx12_display_edid(bus, vbios);
+    if (cmd == "describe") { // what gfx-init --card writes, for a card that runs already; nothing may draw meanwhile
+        if (!card) die("describe needs --card FILE");
+        return windfall::amdgpu::gfx12_write_card(bus, fwDir, vbios, card) ? 0 : 1;
+    }
     if (cmd == "gfx-reset") return windfall::amdgpu::gfx12_reset(bus);
-    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init and gfx-reset)", cmd.c_str());
+    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init, describe and gfx-reset)", cmd.c_str());
     return post_navi(dev, ctx, scratch7);
 }
 
@@ -3589,7 +3593,7 @@ int main(int argc, char **argv) {
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns")
+        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
