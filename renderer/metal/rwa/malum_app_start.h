@@ -97,7 +97,7 @@ static void start_renderer(const char *self, uint32_t id, int pid) {
     const char *card = getenv("MALUM_APP_CARD");
     char **env = card && *card ? card_env(self) : NULL;
     if (!fork()) {
-        if (setgid((gid_t)-2) || setuid((uid_t)-2)) _exit(1);
+        if (!geteuid() && (setgid((gid_t)-2) || setuid((uid_t)-2))) _exit(1); /* a user's own daemon stays that user */
         if (fd >= 0) fcntl(fd, F_SETFD, 0); /* for this renderer only; if it fails, the renderer runs without */
         if (env) execve(card, args, env);
         execv(self, args); /* also when the card's build is missing */

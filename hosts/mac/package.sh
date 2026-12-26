@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Builds the package for a stock Mac on an Apple silicon Mac: build/windfall-mac.tar.gz. Needs Xcode, and Homebrew's
-# llvm, lld, meson, ninja and python mako, pyyaml, packaging.
+# llvm, lld, meson, ninja and python mako, pyyaml, packaging. --3d: also the renderer (radeonsi) and the device that draws.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -19,6 +19,14 @@ xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fob
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
 cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/README.md" "$PROJECT/LICENSE" \
     "$PROJECT/LICENSE-MIT" "$OUT/"
+if [ "${1:-}" = --3d ]; then
+    MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
+    "$PROJECT/renderer/build.sh" mac
+    cp "$PROJECT/build/renderer/malum_gpud" "$OUT/"
+    cp -R "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
+    xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation \
+        -framework Metal "$HERE/test_3d.m" -o "$OUT/windfall-3d-test"
+fi
 sort -u -k2 "$HERE/firmware.sha256" <(grep -v polaris "$PROJECT/package/firmware.sha256") >"$OUT/firmware.sha256"
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-mac.tar.gz" windfall-mac
 echo "built build/windfall-mac.tar.gz"

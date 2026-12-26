@@ -2670,6 +2670,9 @@ APP_LATER3(- (void)newRenderPipelineStateWithMeshDescriptor:(id)d options:(NSUIn
 #define APP_UNLISTED 1
 #endif
 static int app_listed(const char *prog) {
+#ifdef WINDFALL_ADDON
+    if (getenv("WINDFALL_3D")) return 1; /* a stock Mac: windfall-mac draw */
+#endif
     int fd = open(APP_LIST, 0);
     if (fd < 0) return APP_UNLISTED;
     char b[4096], line[128];
