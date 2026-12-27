@@ -39,6 +39,8 @@ WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
 
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
+`desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
+the monitor stayed black. `desktop` says so when that happens; log out and in again, or restart the Mac.
 
 ## Good to know
 
@@ -60,8 +62,8 @@ macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still
 ## 3D (unfinished)
 
 `package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested with our own programs and
-vkQuake (Vulkan, through MoltenVK), which draws the right picture but is slower than on the M4: it mostly waits for macOS to
-give back an image to draw into.
+vkQuake (Vulkan, through MoltenVK). With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
+card's own monitor. Without vsync it's slower than on the M4: it mostly waits for macOS to give back an image to draw into.
 
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-window` draws in a window. macOS puts the screen together on
