@@ -694,6 +694,36 @@ distrust_shared_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* air.windfall_matmul16 (air2nir.c). GFX11's matrix instruction reads each 16 x 16 input, 16 values a lane, from lanes 0 to 15
+ * for one half of the wave's results and from a copy in lanes 16 to 31 for the other. pick says which 16 lanes hold them:
+ * bits 0-1 for a, 2-3 for b. nir_opt_cse keeps one copy for all products that need it. */
+static bool
+lower_wave_matmul(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_cmat_muladd_amd)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   const unsigned pick = nir_intrinsic_neg_hi_amd(in);
+   for (unsigned i = 0; i < 2; i++) {
+      const unsigned from = pick >> (2 * i) & 3;
+      nir_def *half[16];
+      for (unsigned j = 0; j < 8; j++) {
+         nir_def *v = nir_pack_32_2x16(b, nir_channels(b, in->src[i].ssa, 3u << (2 * j)));
+         if (from & 2)
+            v = nir_rotate(b, v, nir_imm_int(b, 32), .cluster_size = 64);
+         nir_def *x = nir_masked_swizzle_amd(b, v, .swizzle_mask = 0x1f | 16 << 10, .fetch_inactive = true);
+         nir_def *low = nir_inverse_ballot_imm(b, 0xffff0000ffffull, 64);
+         v = from & 1 ? nir_bcsel(b, low, x, v) : nir_bcsel(b, low, v, x);
+         half[2 * j] = nir_unpack_32_2x16_split_x(b, v);
+         half[2 * j + 1] = nir_unpack_32_2x16_split_y(b, v);
+      }
+      nir_src_rewrite(&in->src[i], nir_vec(b, half, 16));
+   }
+   nir_intrinsic_set_neg_hi_amd(in, 0);
+   *(bool *)data = true;
+   return true;
+}
+
 static bool
 lower_simd32(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -1227,6 +1257,14 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
    struct simd32_state ss = {.wg = wg};
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd32, nir_metadata_control_flow, &ss);
+   bool matmul = false;
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
+   if (matmul && (g_info.gfx_level != GFX11 || wg % 64)) {
+      snprintf(err, errlen, g_info.gfx_level != GFX11 ? "%s uses matrix instructions that only GFX11 cards have here"
+                                                      : "%s uses matrix instructions, which need whole waves of 64 threads", kernel);
+      ralloc_free(s);
+      return false;
+   }
    NIR_PASS(_, s, nir_lower_subgroups,
             &(nir_lower_subgroups_options){
                .subgroup_size = 64,
