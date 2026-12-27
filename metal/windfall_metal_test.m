@@ -505,25 +505,26 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    for (int r = 0; r < 200; ++r) { const uint at = (i + uint(r) * 7u) % N; a[at] += a[(at + 13u) % N] ^ uint(r); }\n"
         "    uint s = 0; for (int k = 0; k < N; ++k) s = s * 33u + a[k]; return s; }\n"
         "kernel void small(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<96>(i); }\n"
-        "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n";
+        "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n"
+        "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n";
     printf("Private arrays:\n");
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
-    id<MTLComputePipelineState> p[2] = {nil, nil};
-    static NSString *const names[] = {@"small", @"medium"};
-    static const uint32_t words[] = {96, 256}; /* in registers, and spilled to threadgroup memory */
+    id<MTLComputePipelineState> p[3] = {nil, nil, nil};
+    static NSString *const names[] = {@"small", @"medium", @"large"};
+    static const uint32_t words[] = {96, 256, 700}; /* in registers, spilled to threadgroup memory, and to scratch too */
     int count = 0;
-    while (count < 2 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
-    if (count == 1 && [err.description containsString:@"scratch"]) {
-        printf("  256 words: skipped, this card would need scratch memory (GFX8)\n");
-    } else if (count < 2) {
+    while (count < 3 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
+    if (count && [err.description containsString:@"scratch memory is supported on"]) {
+        printf("  %u words: skipped, no scratch memory on this card yet\n", words[count]);
+    } else if (count < 3) {
         check(NO, [NSString stringWithFormat:@"kernels with private arrays: %s", err.description.UTF8String]);
         return;
     }
     static const uint32_t sizes[] = {64, 300000}; /* one wave, then more than fit on the card at once */
     for (int t = 0; t < 2; ++t) {
         const uint32_t n = sizes[t];
-        id<MTLBuffer> b[2];
+        id<MTLBuffer> b[3];
         for (int k = 0; k < count; ++k) b[k] = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
         const id<MTLComputePipelineState> *const kernels = p;
         const id<MTLBuffer> *const out = b;
@@ -536,7 +537,7 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         });
         for (int k = 0; k < count; ++k) {
             const uint32_t N = words[k], *v = b[k].contents;
-            uint32_t wrong = 0, a[256];
+            uint32_t wrong = 0, a[700];
             for (uint32_t i = 0; i < n; i += t ? 97 : 1) {
                 for (uint32_t j = 0; j < N; ++j) a[j] = i * 31u + j;
                 for (uint32_t r = 0; r < 200; ++r) { const uint32_t at = (i + r * 7u) % N; a[at] += a[(at + 13u) % N] ^ r; }

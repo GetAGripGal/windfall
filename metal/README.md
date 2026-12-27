@@ -35,8 +35,8 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory (kernels that spill more registers than fit in threadgroup
-memory, or any on GFX8),
+scratch memory except on RDNA4 (kernels that spill more registers than fit in
+threadgroup memory, or any on GFX8),
 indirect dispatch, and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 

@@ -145,6 +145,8 @@ enum {
     PM4_SET_SH_REG = 0x76,
     PM4_SET_SH_REG_START = 0x2c00,
     mmCOMPUTE_START_X = 0x2e04,
+    mmCOMPUTE_DISPATCH_SCRATCH_BASE_LO = 0x2e10, /* GFX11 on */
+    mmCOMPUTE_TMPRING_SIZE = 0x2e18,
     mmCOMPUTE_PGM_LO = 0x2e0c,
     mmCOMPUTE_PGM_RSRC1 = 0x2e12,
     mmCOMPUTE_RESOURCE_LIMITS = 0x2e15,
@@ -1051,6 +1053,36 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     }
     return table;
 }
+/* Scratch memory (register spills, private arrays) on GFX12: this process's own, for the largest need so far. The
+ * hardware gives each running wave a part of it, waves per shader engine at a time. */
+static struct {
+    uint64_t offset, bytes;
+    uint32_t waveBytes, waves;
+} gScratch;
+/* Room for kernels that need waveBytes per wave. Not under gpuLock. */
+static int scratch_reserve(uint32_t waveBytes) {
+    enum { kEngines = 4, kMinWaves = 32, kMaxWaves = 512 }; /* Navi 48 has 4 shader engines with 512 waves each */
+    static const uint64_t kBudget = 256u << 20;
+    if (waveBytes <= gScratch.waveBytes) return 1;
+    waveBytes = ((waveBytes + 255u) & ~255u) | 256u; /* an odd number of the hardware's 256-byte units, as Mesa has it */
+    uint64_t waves = kBudget / kEngines / waveBytes;
+    waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves;
+    const uint64_t bytes = waves * kEngines * waveBytes, old = gScratch.offset, oldBytes = gScratch.bytes;
+    uint64_t offset;
+    int high;
+    if (!heap_alloc_any(bytes, 1, &offset, &high)) return 0;
+    os_unfair_lock_lock(&gPol.gpuLock);
+    gScratch.offset = offset;
+    gScratch.bytes = bytes;
+    gScratch.waveBytes = waveBytes;
+    gScratch.waves = (uint32_t)waves;
+    os_unfair_lock_unlock(&gPol.gpuLock);
+    if (oldBytes) {
+        gpu_wait_idle(); /* kernels that still run use it */
+        heap_free(old, oldBytes);
+    }
+    return 1;
+}
 static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h, const WfBinding table[PACO_TABLE_SLOTS],
                                const WfImages *images, const uint32_t groups[3], const uint32_t partial[3]) {
     /* only the slots the kernel declares (up to the highest): every byte goes through the BAR */
@@ -1074,7 +1106,11 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     const int first = !gBatch.dispatches;
     if (first) ts_batch_start();
     const int fullSync = full_sync();
-    const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode(); /* GPU timestamps need one at a time */
+    static uint64_t scratchSet; /* the scratch memory this batch's registers name */
+    if (first) scratchSet = 0;
+    const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
+    const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode() && /* GPU timestamps need one at a time */
+                        !newScratch; /* and nothing may use the old scratch memory when the registers change */
     /* debug: WINDFALL_CONCURRENT_SKIP bits for an overlapping dispatch:
      * 1 no wait for the previous one, 2 no cache invalidate (default 3) */
     static int skip = -1;
@@ -1114,6 +1150,13 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
     if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
+    if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
+        const uint64_t base = vram_mc(gScratch.offset);
+        const uint32_t at[2] = {(uint32_t)(base >> 8), (uint32_t)(base >> 40)};
+        ib_sh_regs(mmCOMPUTE_DISPATCH_SCRATCH_BASE_LO, at, 2);
+        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){gScratch.waves | gScratch.waveBytes >> 8 << 12}, 1);
+        scratchSet = gScratch.offset + 1;
+    }
     const uint32_t partsY = group_parts(groups[1]), partsZ = group_parts(groups[2]);
     for (uint32_t part = 0; part < partsY * partsZ; ++part) {
         const uint32_t at[3] = {0, part % partsY, part / partsY}, parts[3] = {1, partsY, partsZ};
@@ -2876,20 +2919,67 @@ static pthread_mutex_t gCompileLock = PTHREAD_MUTEX_INITIALIZER; /* paco_compile
 }
 @end
 
+/* Kernels share blocks of VRAM: the kernel extension has 4096 blocks of at least 64 KiB for every process together, and
+ * a program can have thousands of kernels (tinygrad's BEAM). A block goes back when its last kernel does. */
+enum { kCodeBlock = 1 << 20 };
+static struct WfCodeBlock {
+    uint64_t offset, size, used;
+    uint32_t kernels;
+    int high; /* above the CPU's aperture */
+    struct WfCodeBlock *next;
+} *gCode;
+static pthread_mutex_t gCodeLock = PTHREAD_MUTEX_INITIALIZER;
+static int code_place(uint64_t bytes, int high, uint64_t *offset) {
+    pthread_mutex_lock(&gCodeLock);
+    struct WfCodeBlock *b = gCode;
+    while (b && (b->high != high || b->used + bytes > b->size)) b = b->next;
+    if (!b && (b = calloc(1, sizeof *b))) {
+        b->size = bytes > kCodeBlock ? bytes : kCodeBlock;
+        b->high = high;
+        if (high ? heap_alloc_in(b->size, WF_ALLOC_HIGH, &b->offset) : heap_alloc(b->size, &b->offset)) {
+            b->next = gCode;
+            gCode = b;
+        } else {
+            free(b);
+            b = NULL;
+        }
+    }
+    if (b) {
+        *offset = b->offset + b->used;
+        b->used += bytes;
+        ++b->kernels;
+    }
+    pthread_mutex_unlock(&gCodeLock);
+    return b != NULL;
+}
+/* The GPU must be done with the kernel. */
+static void code_free(uint64_t offset) {
+    pthread_mutex_lock(&gCodeLock);
+    struct WfCodeBlock **at = &gCode;
+    while (*at && (offset < (*at)->offset || offset >= (*at)->offset + (*at)->size)) at = &(*at)->next;
+    struct WfCodeBlock *b = *at;
+    if (b && !--b->kernels) {
+        *at = b->next;
+        heap_free(b->offset, b->size);
+        free(b);
+    }
+    pthread_mutex_unlock(&gCodeLock);
+}
+
 /* VRAM for a variant's code, filled: in the CPU's aperture, or (when buffers filled it: Geekbench) above it
  * through staging. */
 static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
-    if (heap_alloc(v->codeBytes, &v->codeOffset)) {
+    if (code_place(v->codeBytes, 0, &v->codeOffset)) {
         for (uint32_t i = 0; i < k->h.code_dw; ++i) *vram32(v->codeOffset + 4u * i) = k->code[i];
         vram_barrier();
         return 1;
     }
-    if (!gPol.highBytes || !heap_alloc_in(v->codeBytes, WF_ALLOC_HIGH, &v->codeOffset)) return 0;
+    if (!gPol.highBytes || !code_place(v->codeBytes, 1, &v->codeOffset)) return 0;
     os_unfair_lock_lock(&gPol.gpuLock);
     host_ensure();
     const int ok = stage_upload(v->codeOffset, k->code, (uint64_t)k->h.code_dw * 4u);
     os_unfair_lock_unlock(&gPol.gpuLock);
-    if (!ok) heap_free(v->codeOffset, v->codeBytes);
+    if (!ok) code_free(v->codeOffset);
     return ok;
 }
 
@@ -2901,9 +2991,11 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
     WfVariant v = {.h = k->h, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
     p->_tgMask = k->tg_mask;
-    if (k->h.scratch_bytes_per_wave) {
+    if (k->h.scratch_bytes_per_wave && !gPol.gfx12) {
         snprintf(err, errlen, "%s needs %u bytes of scratch per wave (register spills or a private array); "
-                 "scratch memory is not supported yet", p->_name, k->h.scratch_bytes_per_wave);
+                 "scratch memory is supported on RDNA4 only", p->_name, k->h.scratch_bytes_per_wave);
+    } else if (k->h.scratch_bytes_per_wave && !scratch_reserve(k->h.scratch_bytes_per_wave)) {
+        snprintf(err, errlen, "%s: out of VRAM for %u bytes of scratch per wave", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.lds_bytes > kMaxLds) {
         snprintf(err, errlen, "%s uses %u bytes of threadgroup memory, more than %d", p->_name, k->h.lds_bytes,
                  kMaxLds);
@@ -2992,7 +3084,7 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 @implementation WindfallComputePipeline
 - (void)dealloc {
     gpu_wait_idle();
-    for (uint32_t i = 0; i < _variantCount; ++i) heap_free(_variants[i].codeOffset, _variants[i].codeBytes);
+    for (uint32_t i = 0; i < _variantCount; ++i) code_free(_variants[i].codeOffset);
     for (uint32_t i = 0; i < _linkedCount; ++i) {
         free((void *)_linked[i].name);
         free((void *)_linked[i].bitcode);
