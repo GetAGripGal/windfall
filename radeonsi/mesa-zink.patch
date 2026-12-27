@@ -74,7 +74,17 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     }
     return var;
  }
-@@ -5902,13 +5903,20 @@
+@@ -5725,6 +5726,9 @@
+       NIR_PASS(_, nir, alias_scratch_memory);
+       NIR_PASS(_, nir, nir_lower_alu_width, lower_vec816_alu, NULL);
+       NIR_PASS(_, nir, nir_lower_alu_vec8_16_srcs);
++   } else if (nir->scratch_size) {
++      /* each size of access has an array of its own in SPIR-V: a store in one isn't seen in another */
++      NIR_PASS(_, nir, alias_scratch_memory);
+    }
+ 
+    optimize_nir(nir, NULL, true);
+@@ -5902,13 +5906,20 @@
                 var->data.driver_location = var->data.binding;
                 var->data.descriptor_set = screen->desc_set_id[ztype];
                 var->data.binding = zink_binding(nir->info.stage, vktype, var->data.driver_location, screen->compact_descriptors);
