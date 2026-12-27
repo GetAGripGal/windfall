@@ -36,6 +36,7 @@ struct Port {
     uint8_t encoder;  // object ID
     bool displayPort; // the connector
     bool dp;          // what to send; look_at_port finds out
+    uint8_t connector = 0; // object ID
     bool adapter() const { return displayPort && !dp; }
 };
 bool monitor_there(const Gpu &g, const Port &port) { return g.rd(DCN_REG(HPD, DC_HPD_INT_STATUS, port.hpd)) >> 1 & 1; }
@@ -65,7 +66,7 @@ std::vector<Port> list_ports(const Gfx10Vbios &vbios) {
             }
         }
         if (block > 2 || hpd >= kPins || ddc >= kPins) continue;
-        out.push_back({block * 2 + second, hpd, ddc, uint8_t(id), displayPort, false});
+        out.push_back({block * 2 + second, hpd, ddc, uint8_t(id), displayPort, false, path[0]});
     }
     return out;
 }
@@ -179,10 +180,11 @@ bool ddc_transfer(const Gpu &g, const Port &port, uint8_t device, const uint8_t 
     if (DCN32 || port.displayPort) pads_to_i2c(g, port);
     else g.wr(mask, g.rd(mask) | 0x1010);                // CLK_PD_EN, DATA_PD_EN: the pins belong to the I2C block
     const uint32_t setup = DDC(DC_I2C_DDC1_SETUP, DC_I2C_DDC2_SETUP), clock = DCN41 ? 1u << 3 : 0; // DC_I2C_DDC1_CLK_EN
+    g.wr(control, g.rd(control) & ~3u); // ends a SOFT_RESET, also one an earlier run left: in it the block takes nothing
     if (clock) g.wr(setup, g.rd(setup) | clock); // the I2C block answers nothing without it
     g.wr(arb, (g.rd(arb) & ~(1u << 21)) | 1u << 20);     // SW_USE_I2C_REG_REQ
     if (!wait_reg(g, arb, 3u << 2, 1u << 2, 100)) return printf("The I2C block is busy (0x%x)\n", g.rd(arb)), false;
-    g.wr(control, select);                               // ends a SOFT_RESET
+    g.wr(control, select);
     g.wr(DDC(DC_I2C_DDC1_SPEED, DC_I2C_DDC2_SPEED), 500u << 16 | 2u << 8 | 2); // 100 kHz
     g.wr(control, select | 1u << 3);                     // SW_STATUS_RESET
     g.wr(setup, 3u << 24 | 1u << 6 | clock);             // TIME_LIMIT, ENABLE
@@ -404,7 +406,7 @@ bool start_dmub(Gpu &g, const char *fwDir, const Gfx10Vbios &vbios) {
                g.rd(REG(DMU, DMCUB_OUTBOX0_WPTR)), g.rd(REG(DMU, DMCUB_UNDEFINED_ADDRESS_FAULT_ADDR)));
     }
 #endif
-    return ok && (DCN41 || !cold || init_display(g, true)); // not tried on Navi 48
+    return ok && (!cold || init_display(g, true));
 }
 
 constexpr uint32_t kDmubVbios = 128; // DMUB_CMD__VBIOS; its sub types are dmub_cmd_vbios_type
@@ -448,6 +450,10 @@ bool dp_transmitter(const Gpu &g, const Port &port, uint8_t action, uint8_t driv
     const uint32_t clk = rate * 2700u; // the symbol clock, in 10 kHz
     memcpy(p + 4, &clk, 4);
     p[8] = uint8_t(port.hpd + 1), p[9] = !DCN32;
+    if (DCN41) { // transmitter_control_v1_7: 0 would name the first of the encoders for DisplayPort 2's faster links
+        p[10] = action == 1 ? 0 : port.connector;
+        p[11] = 0xf4; // what Linux sends for none of them: 0 - ENGINE_ID_HPO_DP_0
+    }
     return dmub_command(g, action == 11 ? "link drive" : action ? "link on" : "link off", kDmubVbios, 1, p, sizeof p);
 }
 
@@ -640,7 +646,7 @@ bool reset_pipe0(const Gpu &g) {
 }
 
 // What UEFI's display driver does once and nobody has done on a host without UEFI (dcn30_init_hw, dcn32_init_hw,
-// hubbub3_init_dchub_sys_ctx): the firmware's own first setup, where VRAM is, and the hub's timer.
+// dcn401_init_hw, hubbub3_init_dchub_sys_ctx): the firmware's own first setup, where VRAM is, and the hub's timer.
 bool init_display(const Gpu &g, bool never) {
     const uint32_t base = REG(DMU, DCN_VM_FB_LOCATION_BASE), top = REG(DMU, DCN_VM_FB_LOCATION_TOP);
     const uint32_t offset = REG(DMU, DCN_VM_FB_OFFSET), timer = REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL);
@@ -648,11 +654,18 @@ bool init_display(const Gpu &g, bool never) {
     if (!never && g.rd(base) == first && g.rd(timer) >> 12 & 1) return true; // UEFI may end VRAM higher than memBytes does
     printf("The display engine was never set up: VRAM 0x%x to 0x%x + 0x%x, timer 0x%x\n", g.rd(base), g.rd(top),
            g.rd(offset), g.rd(timer));
+#if DCN41 // dccg401_init, hubbub401_init_crb. Linux leaves the firmware's own setup out here
+    const uint32_t streams = REG(DMU, SYMCLK32_SE_CNTL); // from the reference clock: a link that is off would hang them
+    g.wr(streams, g.rd(streams) & ~0xffffu);
+    g.wr(REG(DMU, HPO_TOP_HW_CONTROL), g.rd(REG(DMU, HPO_TOP_HW_CONTROL)) | 1u); // HPO_IO_EN
+    g.wr(REG(DMU, COMPBUF_RESERVED_SPACE), 256);
+#else
     // enable_disp_power_gating_v2_1: ATOM_INIT for all, then ATOM_DISABLE for each pipe
     for (int pipe = -1; pipe < (DCN32 ? 4 : 5); ++pipe) {
         const uint8_t p[20] = {uint8_t(std::max(pipe, 0)), uint8_t(pipe < 0 ? 7 : 0)};
         if (!dmub_command(g, pipe < 0 ? "display engine" : "pipe", kDmubVbios, 3, p, sizeof p)) return false;
     }
+#endif
     g.wr(base, first);
     g.wr(top, std::max(g.rd(top), last)); // ASIC_Init may count the reserved end too
     g.wr(offset, uint32_t(g.fbPa >> 24));
@@ -789,6 +802,7 @@ constexpr uint32_t kDpReference = DCN41 ? 720000 : DCN32 ? 4300000 / 6 : 3650000
 void set_dp_clock(const Gpu &g, uint32_t khz) {
 #if DCN41 // dccg401_set_dp_dto: the whole multiples of the reference have a field of their own
     update(g, REG(DMU, DCCG_GATE_DISABLE_CNTL5), 0, 1);                          // DTBCLK_P0_GATE_DISABLE
+    update(g, REG(DMU, DCCG_GATE_DISABLE_CNTL3), 0, 0x300300);                   // SYMCLK32_SE0, _LE0 and their roots
     update(g, REG(DMU, DTBCLK_P_CNTL), 3, 1u << 2);                              // DTBCLK_P0_SRC_SEL: the reference; EN
     update(g, REG(DMU, OTG_PIXEL_RATE_DIV), 0xfu << 1, khz / kDpReference << 1); // DPDTO0_INT
     khz %= kDpReference;
@@ -860,7 +874,7 @@ bool train_dp(const Gpu &g, const Port &port, uint32_t khz, windfall::DpLink &li
         connect_dp(g, port); // the display firmware has just disconnected it
         return ok;
     };
-    phy.off = [&] { dp_transmitter(g, port, 0, 0, now.rate, now.lanes); };
+    phy.off = [&] { dp_transmitter(g, port, 0, 0, DCN41 ? 0 : now.rate, DCN41 ? 0 : now.lanes); };
     phy.send = [&](uint8_t pattern) { send_pattern(g, port, pattern); };
     phy.drive = [&](uint8_t set) {
         const bool ok = dp_transmitter(g, port, 11, set, now.rate, now.lanes);
@@ -885,6 +899,10 @@ void show_dp(const Gpu &g, const Port &port, uint32_t khz, const windfall::DpLin
     update(g, steer, 0, kSteerReset);
     sleep_us(10);
     update(g, steer, kSteerReset, DCN41); // DP_STEER_FIFO_ENABLE
+#if DCN41 // enc401_stream_encoder_dp_unblank enables it before the front end's buffer restarts, and once more after
+    update(g, stream, 3u << 8, 2u << 8 | 1); // DP_VID_STREAM_DIS_DEFER
+    sleep_us(200);
+#endif
 #if DCN32
     restart_fifo(g, port);
 #else
@@ -927,14 +945,16 @@ bool port_is_fed(const Gpu &g, const Port &port) {
     bool answered;
     return !port.dp || windfall::dp_link_ok(aux_channel(g, port), answered);
 }
-bool switch_link_off(const Gpu &g, const Port &port) {
+bool switch_link_off(const Gpu &g, const Gfx10Vbios &vbios, const Port &port) {
     Port old{};
-    const bool any = link_in_use(g, old), dp = any && old.dp;
+    const bool any = link_in_use(g, old), dp = any ? old.dp : DCN41 && port.dp; // none: after a failed training, say
     if (!any || old.phy == port.phy) old = port, old.dp = dp;
+    for (const Port &p : list_ports(vbios))
+        if (p.phy == old.phy) old.connector = p.connector;
     if (!old.dp) {
         if (!transmitter(g, old, false, 0)) return false;
     } else {
-        if (!dp_transmitter(g, old, 0, 0, 0, uint8_t((g.rd(DCN_REG(DP, DP_CONFIG, old.phy)) & 3) + 1))) return false;
+        if (!dp_transmitter(g, old, 0, 0, 0, DCN41 ? 0 : uint8_t((g.rd(DCN_REG(DP, DP_CONFIG, old.phy)) & 3) + 1))) return false;
         g.wr(DCN_REG(DP, DP_DPHY_TRAINING_PATTERN_SEL, old.phy), 0);
         update(g, DCN_REG(DP, DP_LINK_CNTL, old.phy), 1u << 4, 0);
     }
@@ -984,14 +1004,14 @@ bool set_mode(Gpu &g, const char *fwDir, const Gfx10Vbios &vbios, const Port &po
         sleep_us(40000);
         stop_sound(g);
         blank_dp(g);
-        if (!DCN41 && !switch_link_off(g, port)) return false;
+        if (!DCN41 && !switch_link_off(g, vbios, port)) return false;
         g.wr(otg, g.rd(otg) & ~1u);
         // It ends its frame only while the link's clock runs. Stopped halfway, Navi 48's next mode was black in 38 of 165 changes
         if (!DCN41) sleep_us(40000);
         else if (!wait_reg(g, otg, 1u << 16, 0, 100)) printf("The timing generator does not stop\n"); // OTG_CURRENT_MASTER_EN_STATE
-        if (DCN41 && !switch_link_off(g, port)) return false;
+        if (DCN41 && !switch_link_off(g, vbios, port)) return false;
     }
-    if (!DCN41 && !init_display(g, false)) return false;
+    if (!init_display(g, false)) return false;
     if (!reset_pipe0(g) || !set_display_clocks(g, m.clock)) return false;
     const bool fast = !port.dp && m.clock > kUnscrambledMax;
     if (!port.dp && monitor && monitor->scdc && !set_monitor_scrambling(g, port, fast) && fast) return false;
@@ -1014,12 +1034,14 @@ bool set_mode(Gpu &g, const char *fwDir, const Gfx10Vbios &vbios, const Port &po
     g.wr(clock, 1 + 2 * DCN32);                                // OTG_CLOCK_EN, the same
     if (!wait_reg(g, clock, 1u << 8, 1u << 8, 10)) return printf("The timing generator's clock does not start\n"), false;
     write_pipe0(g, m);
-    g.wr(otg, DCN32 ? 0x201 : 0x301); // OTG_MASTER_EN
+    g.wr(otg, (DCN32 ? 0x201 : 0x301) | uint32_t(DCN41 && port.dp) << 12); // OTG_MASTER_EN; OTG_START_POINT_CNTL, as Linux has it for DisplayPort
     if (port.dp) {
         windfall::DpLink link;
         connect_dp(g, port);
         set_up_dp(g, port, m);
         if (!train_dp(g, port, m.clock, link)) return false;
+        // The front end has the link's clock only now. Linux tells it everything once more here, and HDMI needs that too
+        if (DCN41) connect_dp(g, port), set_up_dp(g, port, m);
         show_dp(g, port, m.clock, link);
     } else {
         if (!set_up_encoder(g, port, m.clock)) return false;
@@ -1306,6 +1328,7 @@ int display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
     bool there = false;
     uint32_t served = 0;
     unsigned poll = 0, lost = 0; // rounds since the last look at a DisplayPort link; attempts to bring it back
+    unsigned earlier = 0;        // rounds since a connector before this one got a monitor
     for (unsigned round = 0; !rounds || round < rounds; ++round, sleep_us(100000)) {
         if (!there && !monitor_there(g, port)) find_port(g, vbios, port); // it may come back on another port
         bool connected = monitor_there(g, port);
@@ -1324,6 +1347,19 @@ int display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
             if (windfall::dp_read(aux, 0x200, &count, 1) && !(count & 0x3f)) connected = false;
         }
         if (!connected && there) stop_sound(g), printf("The monitor was unplugged\n"), fflush(stdout), there = false;
+        // The first connector with a monitor has the desktop, as after a start: one that was only off gets it back
+        Port first{};
+        if (!there || !find_port(g, vbios, first) || first.phy == port.phy || !monitor_there(g, first)) earlier = 0;
+        else if (++earlier % 10 == 0 && earlier <= 30) { // it may need a moment before it answers
+            windfall::Monitor m;
+            std::vector<uint8_t> edid;
+            look_at_port(g, first);
+            if (read_monitor(g, first, m, edid)) {
+                printf("A monitor is on an earlier connector: the desktop moves there\n"), fflush(stdout);
+                stop_sound(g);
+                port = first, there = false, earlier = 0;
+            }
+        }
         if (connected && !there) {
             sleep_us(500000); // the plug may still bounce, and the monitor's memory wake up
             std::vector<uint8_t> edid;
@@ -1435,6 +1471,7 @@ int display_port(const Bus &bus, const Gfx10Vbios &vbios) {
     else if (there && !port_is_fed(g, port)) printf("    HDMI link not sent\n"); // the card still sends to the last monitor
     return 0;
 }
+#endif
 
 bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     Gpu g(bus);
@@ -1455,15 +1492,6 @@ bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     return false;
 }
 
-bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
-    const Gpu g(bus);
-    windfall::Mode m{};
-    m.hdisplay = uint16_t(s.modeWidth), m.vdisplay = uint16_t(s.modeHeight);
-    if (s.pipe || !set_frame(g, m, w, h)) return false; // it knows pipe 0 only
-    s.width = w, s.height = h, s.pitch = (w + 63) & ~63u;
-    return true;
-}
-
 void screen_flip(const Bus &bus, const Gfx10Screen &s, uint64_t mc) {
     const Gpu g(bus);
     g.wr(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, s.pipe), uint32_t(mc >> 32)); // the low half latches both
@@ -1475,6 +1503,16 @@ bool screen_flip_pending(const Bus &bus, const Gfx10Screen &s) { // hubp2_is_fli
     return (g.rd(DCN_REG(HUBPREQ, DCSURF_FLIP_CONTROL, s.pipe)) >> 8 & 1) || // SURFACE_FLIP_PENDING
            g.rd(DCN_REG(HUBPREQ, DCSURF_SURFACE_EARLIEST_INUSE, s.pipe)) !=
                g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, s.pipe));
+}
+
+#if !DCN41
+bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
+    const Gpu g(bus);
+    windfall::Mode m{};
+    m.hdisplay = uint16_t(s.modeWidth), m.vdisplay = uint16_t(s.modeHeight);
+    if (s.pipe || !set_frame(g, m, w, h)) return false; // it knows pipe 0 only
+    s.width = w, s.height = h, s.pitch = (w + 63) & ~63u;
+    return true;
 }
 
 // The values of kernel/windfall_accel.cpp's hw_cursor, after dcn20_hubp.c and dcn20_dpp.c.

@@ -58,7 +58,7 @@ Other cards may work but are not yet verified.
 |---|:---:|:---:|:---:|:---:|:---:|
 | **Displays** | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ |
-| DisplayPort | Untested | Untested | ✅ | ✅ | Untested |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | – | – | – |
 | Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ |
@@ -85,6 +85,35 @@ Other cards may work but are not yet verified.
 tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on
 the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra.
+
+### Apple silicon Macs
+
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's
+[driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT.
+
+| | |
+|---|:---:|
+| Metal compute in Windfall's own tests | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ |
+| Connecting the dock while macOS runs | ✅ |
+| A second Mac display on the card's HDMI port, drawn by the Mac's GPU | ✅ |
+| Geekbench 7, started with `windfall-mac run` | ✅ |
+| 3D in one program, on its own monitor | Our own tests only |
+| RX 6700 XT and PRO W7700 | Untested |
+| Sleep | Untested |
+| Desktop and apps drawn by the card | ❌ |
+| The card in every app's list of GPUs | ❌ |
+| System Integrity Protection on | ❌ |
+
+| Benchmark on the M4 Mac mini | RX 9070 XT | M4's own GPU (10 cores) |
+|---|---:|---:|
+| Geekbench 7 Metal GPU | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 2557.8 | 549.8 |
+| Llama 3.2 3B token generation (tokens/s) | 190.9 | 46.6 |
+
+## Nvidia GPU Support
+
+In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute without textures. The desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
 
 ## Install
 

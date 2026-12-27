@@ -17,6 +17,12 @@ struct Target {
     int (*copy_rects)(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4],
                       unsigned count) = nullptr;
     void (*gpu_stats)(void *cookie, double *gpuMs, uint64_t *submits) = nullptr;
+    void (*home)(void *cookie) = nullptr; // shows fb again, if copy_rects shows frames elsewhere
+    // Optional: one program's own frames, shown from VRAM in the desktop's place. Called often, on the frames' queue;
+    // true while they are on the monitor, and *shown counts them.
+    bool (*direct)(void *cookie, uint64_t *shown) = nullptr;
+    const char *name = "Radeon RX 460 (PCIe1)"; // of the virtual display, and its product
+    uint32_t product = 0x67ef;
     double seconds = 0; // stop after this long (0: until Ctrl-C)
     bool capture_main = false; // diagnostic: show the main display's frames instead of the virtual display's
 };

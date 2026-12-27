@@ -19,6 +19,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include "windfall_service.h"
 
 #pragma clang diagnostic ignored "-Wmissing-field-initializers" /* the test tables below */
 
@@ -1168,13 +1169,14 @@ int main(int argc, char **argv) {
             }
             printf("Plug-in: %s\n", bundle.bundlePath.UTF8String);
             Class cls = NSClassFromString(@"WindfallDevice");
-            io_service_t svc =
-                IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("WindfallAccelerator"));
+            io_service_t svc = wf_find_accelerator();
             if (!cls || !svc) {
                 fprintf(stderr, "no %s\n", cls ? "WindfallAccelerator" : "WindfallDevice class in the bundle");
                 return 1;
             }
-            dev = ((id (*)(id, SEL, io_service_t))objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), svc);
+            /* init takes over what alloc returned, and frees it if the device doesn't start */
+            typedef id (*Init)(__attribute__((ns_consumed)) id, SEL, io_service_t) __attribute__((ns_returns_retained));
+            dev = ((Init)objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), svc);
             if (!dev) {
                 fprintf(stderr, "the device did not start (is the GPU running? sudo windfall-amdgpu gfx-init)\n");
                 return 1;

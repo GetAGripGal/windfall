@@ -2375,6 +2375,21 @@ static int stitch(const struct ma_stitch *m, const uint8_t *end) {
     return rc;
 }
 
+#ifdef WINDFALL_MIRROR
+#include "malum_direct.h"
+#endif
+static int show(const struct ma_show *m) {
+    uint32_t kept = 0;
+#ifdef WINDFALL_MIRROR
+    struct obj *t = get(m->tex, K_TEXTURE);
+    int back = 0;
+    if (t && t->tex && t->texels && !tex_in(t) && direct_show(t, &back) && t->dirty && !back) t->dirty = 0, kept = 1;
+#else
+    (void)m;
+#endif
+    return answer(&kept, sizeof kept);
+}
+
 static int arena_open(const struct ma_arena *m, struct shm *mem);
 static int run(const struct ma_cmd *c, const uint8_t *end) {
     static const size_t least[] = {
@@ -2395,13 +2410,14 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_EXECUTE] = sizeof(struct ma_execute), [MA_MESH_PIPE] = sizeof(struct ma_mesh_pipe),
         [MA_MESHES] = sizeof(struct ma_meshes), [MA_VIEWPORTS] = sizeof(struct ma_viewports),
         [MA_RATES] = sizeof(struct ma_rates),
-        [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture)};
+        [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show)};
     snprintf(named, sizeof named, "command %u", c->type);
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
     const void *v = c;
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
+    case MA_SHOW:
         if (part()) return -1;
     }
     switch (c->type) {
@@ -2482,6 +2498,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         int rc = count_end();
         return tex_out_all() ? -1 : rc;
     }
+    case MA_SHOW: return show(v);
     case MA_ARGS: return args_of(v, end);
     case MA_REFLECT: return reflect(v, end);
     case MA_ENCODE: return encode(v);

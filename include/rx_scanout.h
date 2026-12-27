@@ -28,6 +28,11 @@
 
 #define RV_RXS_PATH "/private/tmp/windfall_rx_scanout"
 #define RV_RXS_ACK_PATH "/private/tmp/windfall_rx_scanout_ack"
+/* The same between an app's renderer (renderer/metal/rwa/malum_direct.h) and `desktop` on a stock Mac: one app that fills
+ * the card's monitor, shown from VRAM. The buffers must have the size in the ack's reserved[0] (width, height << 32); 'pi',
+ * 'fence', 'promised', 'other', rect[] and surface[] stay 0. */
+#define RV_RXD_PATH "/private/tmp/windfall_direct"
+#define RV_RXD_ACK_PATH "/private/tmp/windfall_direct_ack"
 #define RV_RXS_MAGIC 0x53585250u     /* "PRXS" */
 #define RV_RXS_ACK_MAGIC 0x4b585250u /* "PRXK" */
 #define RV_RXS_VERSION 2u

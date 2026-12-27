@@ -1,0 +1,18 @@
+/* paco_nak: the part of paco_compile.c for Nvidia cards (paco_nak.c). SPDX-License-Identifier: MIT */
+#ifndef WINDFALL_PACO_NAK_H
+#define WINDFALL_PACO_NAK_H
+
+#include "nir_builder.h"
+#include "paco_compile.h"
+
+/* NAK's options for NIR; starts it on the first call. NULL if it fails. */
+const struct nir_shader_compiler_options *paco_nak_options(void);
+/* Reads constant buffer 0, which holds the kernel's arguments (struct paco_nv_args, then the binding table). */
+nir_def *paco_nak_argument(nir_builder *b, unsigned components, unsigned bits, nir_def *offset);
+/* Metal's SIMD-groups are Nvidia's warps, 32 threads both: only their numbering and a few operations need work. */
+void paco_nak_lower_simd(nir_shader *s);
+/* Fills in out->h, which has all that doesn't depend on the card, and out->code. Frees s. */
+bool paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
+                      size_t errlen);
+
+#endif

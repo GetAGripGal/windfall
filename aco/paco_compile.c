@@ -3,7 +3,8 @@
  * windfall-aco and the WindfallMetal plug-in.
  *
  * AIR bitcode -> NIR with Pectin's air2nir (pectin's graphics/compiler), then Mesa's
- * ACO compiler, the same back end RADV uses.
+ * ACO compiler, the same back end RADV uses. For an Nvidia card (GA10x), Mesa's NAK
+ * instead, NVK's back end (paco_nak.c); there the table is in constant buffer 0.
  *
  * Buffers: air2nir names a Metal [[buffer(n)]] argument by its slot n
  * (load_ubo / load_ssbo / store_ssbo / ssbo_atomic with index n). Here those
@@ -27,6 +28,7 @@
 #include "paco_compile.h"
 
 #include "air2nir.h"
+#include "paco_nak.h"
 #include "paco_texture.h"
 
 #include "ac_gpu_info.h"
@@ -41,13 +43,20 @@
 
 static nir_shader_compiler_options g_nir_options;
 static struct radeon_info g_info;
+static uint32_t g_gfx = PACO_GFX8;
 
-/* air2nir asks the driver for its NIR options; this "driver" is ACO. */
+static bool
+is_nvidia(void)
+{
+   return g_gfx == PACO_SM86;
+}
+
+/* air2nir asks the driver for its NIR options; this "driver" is ACO or NAK. */
 const struct nir_shader_compiler_options *
 mf_nir_options(struct mf_device *dev)
 {
    (void)dev;
-   return &g_nir_options;
+   return is_nvidia() ? paco_nak_options() : &g_nir_options;
 }
 
 struct lower_state {
@@ -86,6 +95,11 @@ note_write(struct lower_state *st, nir_def *index)
 static nir_def *
 slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned component)
 {
+   if (is_nvidia()) {
+      nir_def *at = nir_iadd_imm(b, nir_imul_imm(b, index, PACO_TABLE_ENTRY_BYTES),
+                                 sizeof(struct paco_nv_args) + (component ? 8 : 0));
+      return paco_nak_argument(b, 1, component ? 32 : 64, at);
+   }
    nir_def *table = nir_pack_64_2x32(b, ac_nir_load_arg(b, st->args, st->table));
    nir_def *entry = nir_iadd(b, table, nir_u2u64(b, nir_imul_imm(b, index, PACO_TABLE_ENTRY_BYTES)));
    if (component == 0)
@@ -182,6 +196,15 @@ lower_buffers(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* the grid's size in threads */
+static nir_def *
+load_grid(nir_builder *b, struct lower_state *st)
+{
+   if (is_nvidia())
+      return paco_nak_argument(b, 3, 32, nir_imm_int(b, offsetof(struct paco_nv_args, grid)));
+   return ac_nir_load_arg(b, st->args, st->grid);
+}
+
 static bool
 lower_grid_size(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -189,7 +212,7 @@ lower_grid_size(nir_builder *b, nir_intrinsic_instr *in, void *data)
    if (in->intrinsic != nir_intrinsic_load_global_size)
       return false;
    b->cursor = nir_before_instr(&in->instr);
-   nir_def_replace(&in->def, nir_u2uN(b, ac_nir_load_arg(b, st->args, st->grid), in->def.bit_size));
+   nir_def_replace(&in->def, nir_u2uN(b, load_grid(b, st), in->def.bit_size));
    return true;
 }
 
@@ -204,7 +227,7 @@ lower_partial_groups(nir_builder *b, nir_intrinsic_instr *in, void *data)
       return false;
    b->cursor = nir_before_instr(&in->instr);
    const uint16_t *full = b->shader->info.workgroup_size;
-   nir_def *id = nir_load_workgroup_id(b), *grid = ac_nir_load_arg(b, st->args, st->grid), *size[3], *res;
+   nir_def *id = nir_load_workgroup_id(b), *grid = load_grid(b, st), *size[3], *res;
    for (unsigned i = 0; i < 3; i++) {
       nir_def *left = nir_isub(b, nir_channel(b, grid, i), nir_imul_imm(b, nir_channel(b, id, i), full[i]));
       size[i] = full[i] == 1 ? nir_imm_int(b, 1) : nir_umin(b, left, nir_imm_int(b, full[i]));
@@ -753,8 +776,6 @@ optimize(nir_shader *s)
    } while (progress);
 }
 
-static uint32_t g_gfx = PACO_GFX8;
-
 void
 paco_set_gfx(uint32_t gfx)
 {
@@ -842,11 +863,17 @@ paco_init(char *err, size_t errlen)
    if (ready)
       return true;
    glsl_type_singleton_init_or_ref();
-   if (!paco_gpu_info(&g_info)) {
+   if (is_nvidia()) {
+      if (!paco_nak_options()) {
+         snprintf(err, errlen, "Mesa's compiler for Nvidia cards does not start");
+         return false;
+      }
+   } else if (!paco_gpu_info(&g_info)) {
       snprintf(err, errlen, "Mesa has no description of this GPU");
       return false;
+   } else {
+      ac_nir_set_options(&g_info.compiler_info, false, &g_nir_options);
    }
-   ac_nir_set_options(&g_info.compiler_info, false, &g_nir_options);
    mf_air_keep_subgroup_ops(true); /* lower_simd32 */
    mf_air_keep_int64(true);         /* nir_lower_int64 / ACO */
    mf_air_image_loads(true);        /* lower_textures */
@@ -889,7 +916,34 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
    return compile_nir(s, kernel, local, tg_len, &air, print_nir, disasm, out, err, errlen);
 }
 
-/* The back end: a compute shader in NIR to gfx803 code. Frees s. */
+/* The rest for an Nvidia card: compile_nir's lowering of buffers and grids, then paco_nak.c. Frees s. */
+static bool
+compile_nvidia(nir_shader *s, const char *kernel, const unsigned local[3], const struct mf_air_info *air, bool print_nir,
+               bool disasm, struct paco_kernel *out, char *err, size_t errlen)
+{
+   struct lower_state st = {.air = air};
+   if (air->texture_mask) {
+      snprintf(err, errlen, "%s uses textures, not supported on Nvidia cards yet", kernel);
+      ralloc_free(s);
+      return false;
+   }
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
+   paco_nak_lower_simd(s);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_partial_groups, nir_metadata_control_flow, &st);
+   out->h = (struct paco_header){
+      .magic = PACO_MAGIC,
+      .version = PACO_VERSION,
+      .gfx = g_gfx,
+      .local = {local[0], local[1], local[2]},
+      .buffer_mask = air->buffer_mask,
+      .write_mask = st.written,
+      .lds_bytes = s->info.shared_size,
+   };
+   return paco_nak_compile(s, kernel, print_nir, disasm, out, err, errlen);
+}
+
+/* The back end: a compute shader in NIR to machine code. Frees s. */
 static bool
 compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const uint32_t *tg_len,
             const struct mf_air_info *airp, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
@@ -956,12 +1010,14 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       }
    }
    if (s->info.shared_size > 65536) {
-      snprintf(err, errlen, "%s needs %u bytes of threadgroup memory; the RX 460 has 64 KiB", kernel,
+      snprintf(err, errlen, "%s needs %u bytes of threadgroup memory; the GPU has 64 KiB", kernel,
                s->info.shared_size);
       ralloc_free(s);
       return false;
    }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_shared_align, nir_metadata_all, NULL);
+   if (is_nvidia())
+      return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
    struct simd32_state ss = {.wg = wg};
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd32, nir_metadata_control_flow, &ss);
    NIR_PASS(_, s, nir_lower_subgroups,

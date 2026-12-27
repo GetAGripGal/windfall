@@ -40,6 +40,7 @@
 typedef unsigned io_object_t, io_connect_t;
 extern unsigned mach_task_self_;
 void *IOServiceMatching(const char *name);
+void *IOServiceNameMatching(const char *name);
 io_object_t IOServiceGetMatchingService(unsigned main_port, void *matching);
 int IOServiceOpen(io_object_t service, unsigned task, uint32_t type, io_connect_t *connect);
 int IOServiceClose(io_connect_t connect);
@@ -51,6 +52,13 @@ io_object_t IOIteratorNext(io_object_t iterator);
 int IOObjectRelease(io_object_t object);
 
 void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
+
+/* As wf_find_accelerator (windfall_service.h): a driver extension's service (hosts/mac) has this as its name only. */
+static io_object_t find_accelerator(void)
+{
+   const io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   return s ? s : IOServiceGetMatchingService(0, IOServiceNameMatching("WindfallAccelerator"));
+}
 
 enum { SEL_INFO = 0, SEL_SUBMIT = 1, SEL_WAIT = 2, SEL_ALLOC = 4, SEL_FREE = 5, SEL_HOST = 8, SEL_HOSTALLOC = 9,
        SEL_HOSTFREE = 10, SEL_VGA = 13 };
@@ -840,7 +848,7 @@ static void program_tiling(struct ac_drm_device *d)
 __attribute__((constructor)) static void avoid_broken_surfaces(void)
 {
    /* Polaris only: Navi's tiling (swizzle modes) needs no tables, and it starts with everything on */
-   io_object_t svc = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   io_object_t svc = find_accelerator();
    io_connect_t conn = 0;
    if (svc && !IOServiceOpen(svc, mach_task_self_, 0, &conn)) {
       uint64_t info[9] = {0};
@@ -870,7 +878,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    struct ac_drm_device *d = calloc(1, sizeof(*d));
    pthread_mutex_init(&d->lock, NULL);
    d->fd = fd;
-   io_object_t svc = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   io_object_t svc = find_accelerator();
    if (!svc || IOServiceOpen(svc, mach_task_self_, 0, &d->conn)) {
       LOG("no WindfallAccelerator\n");
       return -ENODEV;
@@ -912,6 +920,8 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    const char *gtt_step = d->caps & CAP_COHERENT ? getenv("AC_WINDFALL_GTT_STEP_MB") : NULL;
    d->step[HEAP_VRAM] = step ? strtoull(step, NULL, 0) << 20 : 0;
    d->step[HEAP_GTT] = gtt_step ? strtoull(gtt_step, NULL, 0) << 20 : 0;
+   if (!getenv("AC_WINDFALL_HEAP_MB") && info[5] < d->heap_size * 2)
+      d->heap_size = 16ull << 20; /* a stock Mac's dock: 32 MiB of the window for every process; what is mapped can be GTT */
    if (d->step[HEAP_VRAM] > d->heap_size)
       d->step[HEAP_VRAM] = 0;
    const uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
