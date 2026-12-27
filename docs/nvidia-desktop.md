@@ -1,0 +1,53 @@
+<!-- SPDX-License-Identifier: MIT -->
+# The macOS desktop on an Nvidia card: design
+
+Nothing here is written yet. It comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
+
+## The path
+
+```text
+WindowServer → Metal plug-in → malum_gpud → AIR to NIR → Zink → NVK → WindfallAccelerator → card
+```
+
+The renderer (`malum_gpud`) draws through Mesa's Gallium interface, and only the driver below it is AMD's. For GA10x cards Mesa offers Zink, which turns Gallium into Vulkan, on NVK, its Vulkan driver. NVK uses NAK and NIL, which Windfall's Metal compute already builds for macOS.
+
+## The other candidate: nvc0
+
+Mesa's older Gallium driver for Nvidia, nvc0, also lists these cards: their 3D class (0xc797) in `nvc0_screen.c`, and their instructions in its own shader compiler. It would skip Vulkan altogether, and what it needs from Linux is one library of about 1,800 lines (`winsys/nouveau/drm`) that Windfall could replace, as `ac_windfall_drm.c` does for AMD.
+
+| | Zink on NVK | nvc0 |
+|---|---|---|
+| Between the renderer and the card | two drivers | one |
+| Shader compiler | NAK, already used by Windfall's Metal compute | its own, new to Windfall |
+| Constant buffers per shader (Metal has 31) | 32 | 15 |
+| Images per shader without handles | 32 | 8 |
+| Mesa's own choice for these cards | yes, since Turing (`loader.c`) | no, only on request |
+
+Zink on NVK is the plan, for the limits and because Mesa's developers use it on these cards. nvc0 is the way out if Zink fails, so step 1 runs both.
+
+## What each part needs
+
+1. **NVK on our kernel module.** NVK keeps all that depends on the kernel driver behind one interface, `nvkmd` (about 1,500 lines for Linux's nouveau). A second backend, `nvkmd/windfall`, answers it with `ALLOC`, `SUBMIT` and `WAIT`:
+   - Memory: VRAM from `ALLOC`, host memory from the host window, both at the fixed addresses they have now.
+   - Images: NVK wants to choose the kind of each page. Our page tables are made once, by `serve`. So an image gets its memory's address in the second mapping (`WF_NV_TILED`), which is right for color and for 32-bit float depth. 16-bit depth, 24-bit depth and stencil have kinds of their own: more fixed mappings, or `serve` changes pages on request. No compression at first, which costs speed.
+   - Sparse resources: left out.
+   - Fences: the kernel's sequence numbers, as `radeonsi/ac_windfall_drm.c` does for AMD's.
+2. **A channel for each client.** Today all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault would also stop only one client. **Open:** several channels on this firmware, each with its own graphics context.
+3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
+4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink needs a third: how textures, samplers and constant buffers are numbered, and images by handle for Metal's 128 textures. This is the least known part.
+5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
+6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
+
+## Order of work
+
+Each step has its own check, and the riskiest parts that need no macOS come first.
+
+| Step | Checked by |
+|---|---|
+| 1. The renderer on Zink and on nvc0, on the machine's Linux with nouveau | `si_probe`-like draws, then a recording replayed and compared with radeonsi's textures (`cmptex.py`) |
+| 2. Several channels in `windfall-nvidia` | the simulator, then `compute` on two channels at once, in Linux |
+| 3. `nvkmd/windfall` | a triangle and a texture through NVK, first against the self-test's stand-in for the kernel in Linux, then in macOS |
+| 4. The kernel gives each client a channel | `windfall-metal-test` beside step 3's test |
+| 5. The renderer for macOS | a recording replayed beside WindowServer, then the desktop itself |
+
+Step 1 needs neither the kernel module nor our own bring-up, and it answers the largest question: whether the renderer's shaders and state survive Zink. If they don't, nvc0's result from the same step says whether it can take over.
