@@ -97,7 +97,7 @@ kernel void kernel_mul_mm_id_wmma(
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]]) {
     const uint tile = tgpig.x;
-    if (tile >= htpe[0]) {
+    if (tile >= htpe[0] || tiitg >= 64) { // ggml dispatches this operation with 128 threads
         return;
     }
     const int t = tiitg, r0 = tgpig.y*64;

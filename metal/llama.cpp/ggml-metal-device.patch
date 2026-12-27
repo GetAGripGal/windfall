@@ -21,7 +21,7 @@ index e5d2a85..dc1b963 100644
  
 +    // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal, for the matrix instruction of AMD's RDNA3 cards
 +    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_wmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
@@ -58,7 +58,7 @@ index e5d2a85..dc1b963 100644
      const ggml_type tsrc1 = op->src[1]->type;
  
 +    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_id_wmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
