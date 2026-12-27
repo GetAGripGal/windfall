@@ -516,8 +516,9 @@ static struct rwa_texture_shape nothing_shape(const struct rwa_texture_decl *d) 
 }
 static struct rwa_texture *nothing(const struct rwa_texture_decl *d) {
     static struct rwa_texture *have[16][3];
+    static uint8_t asked[16][3]; /* some shapes are refused: an empty slot reads as zeros, too */
     unsigned e = d->element == RWA_ELEMENT_INT ? 1 : d->element == RWA_ELEMENT_UINT ? 2 : 0, ty = d->type & 15;
-    if (have[ty][e]) return have[ty][e];
+    if (asked[ty][e]++) return asked[ty][e] = 1, have[ty][e];
     struct rwa_texture_shape s = nothing_shape(d);
     return have[ty][e] = rwa_texture_create(dev, &s, why, sizeof why);
 }
