@@ -845,7 +845,15 @@ diff --git a/air_metal.c b/air_metal.c
  
     /* the compiled state, made once: a render pipeline has a fixed shape, so unlike a
      * compute state there is no threadgroup size to recompile for
-@@ -10691,6 +11062,12 @@
+@@ -10502,6 +10873,7 @@
+    unsigned samples_dropped, alpha_test; /* rwa_render_shape's */
+    struct pipe_depth_stencil_alpha_state alpha_key; /* the last draw's depth and stencil state with the alpha test */
+    void *alpha_dsa;
++   int alpha_slot;                /* or, 0 and up, the constant buffer from which the shader does the test */
+    struct rwa_rast_entry {
+       struct pipe_rasterizer_state key;
+       void *cso;
+@@ -10691,6 +11063,12 @@
     }
     if (device->software && sw_pair)
        software_pair_samplers(clone, sw_pair);
@@ -858,7 +866,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (device->software)
        software_widen_outputs(clone);
  
-@@ -10710,7 +11087,7 @@
+@@ -10710,7 +11088,7 @@
     blake3_hash key;
     bool cached = true;
     uint8_t pair[RWA_MAX_TEXTURES] = { 0 };
@@ -867,7 +875,7 @@ diff --git a/air_metal.c b/air_metal.c
        memcpy(pair, sw_pair, sizeof(pair));
     if (cached) {
        struct blob b;
-@@ -10725,7 +11102,7 @@
+@@ -10725,7 +11103,7 @@
           if (e->stage == nir->info.stage && memcmp(e->key, key, sizeof(blake3_hash)) == 0) {
              e->refs++;
              void *cso = e->cso;
@@ -876,16 +884,75 @@ diff --git a/air_metal.c b/air_metal.c
                 memcpy(sw_pair, e->sw_pair, sizeof(e->sw_pair));
              simple_mtx_unlock(&stage_cache_lock);
              ralloc_free(clone);
-@@ -12534,7 +12911,18 @@
+@@ -11695,6 +12073,33 @@
+    return true;
+ }
+ 
++#ifdef WINDFALL_ZINK
++/* Vulkan has no alpha test: the shader drops the pixel itself, with the draw's reference value from a constant buffer */
++struct alpha_test {
++   enum compare_func func;
++   unsigned slot;
++};
++static bool
++test_alpha(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   const struct alpha_test *t = data;
++   if (in->intrinsic != nir_intrinsic_store_deref)
++      return false;
++   nir_variable *v = nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
++   if (!v || v->data.mode != nir_var_shader_out || v->data.index ||
++       (v->data.location != FRAG_RESULT_DATA0 && v->data.location != FRAG_RESULT_COLOR) ||
++       in->src[1].ssa->num_components != 4 || !(nir_intrinsic_write_mask(in) & 8))
++      return false;
++   b->cursor = nir_after_instr(&in->instr);
++   nir_def *reference = nir_load_ubo(b, 1, 32, nir_imm_int(b, t->slot), nir_imm_int(b, 0), .align_mul = 16, .range = 4);
++   nir_def *a = nir_f2f32(b, nir_channel(b, in->src[1].ssa, 3));
++   nir_demote_if(b, nir_inot(b, nir_compare_func(b, t->func, a, reference)));
++   b->shader->info.fs.uses_discard = true;
++   b->shader->info.num_ubos = MAX2(b->shader->info.num_ubos, t->slot + 1);
++   return true;
++}
++#endif
++
+ static bool
+ clamp_compared(nir_builder *b, nir_tex_instr *tex, void *data)
+ {
+@@ -12302,6 +12707,7 @@
+    }
+    render->device = device;
+    render->mem_ctx = ralloc_context(NULL);
++   render->alpha_slot = -1;
+    render->shape = *shape;
+ 
+    struct rwa_render_info out = { 0 };
+@@ -12512,6 +12918,20 @@
+       goto fail;
+    if (!no_fragment)
+       legacy_fragment(fs, &render->finfo, shape, samples);
++#ifdef WINDFALL_ZINK
++   if (!no_fragment && shape->alpha_test && is_zink(device->screen)) {
++      struct alpha_test t = { .func = shape->alpha_test - 1, .slot = render->finfo.handles };
++      for (unsigned i = 0; i < render->finfo.num_resources; i++)
++         if (render->finfo.resources[i].kind == AIR_RESOURCE_CONSTANT_BUFFER)
++            t.slot = MAX2(t.slot, render->finfo.resources[i].index + 1);
++      if (t.slot + device->ubo_base >= device->screen->shader_caps[MESA_SHADER_FRAGMENT].max_const_buffers) {
++         say(why, why_size, "no constant buffer is left for the alpha test");
++         goto fail;
++      }
++      render->alpha_slot = t.slot;
++      NIR_PASS(_, fs, nir_shader_intrinsics_pass, test_alpha, nir_metadata_control_flow, &t);
++   }
++#endif
+    const bool rest = !no_fragment && cut_blends(fs, shape);
+    if (!no_fragment && shape->stand_ins >> 16)
+       NIR_PASS(_, fs, nir_shader_intrinsics_pass, fetch_halves, nir_metadata_control_flow, (void *)shape);
+@@ -12534,7 +12954,14 @@
     double t_cso = cost_now_ms();
     if (device->software)
        render->sw_fbfetch = fbfetch_mask(fs);
 -   render->si_fbfetch = strstr(device->screen->get_name(device->screen), "radeonsi") && fbfetch_mask(fs);
 +   const bool zink = strstr(device->screen->get_name(device->screen), "zink") != NULL;
-+   if (zink && shape->alpha_test) {
-+      say(why, why_size, "no alpha test on this GPU's driver yet");
-+      goto fail;
-+   }
 +   render->si_fbfetch = (strstr(device->screen->get_name(device->screen), "radeonsi") ||
 +                         (zink && !device->screen->caps.fbfetch_coherent)) && fbfetch_mask(fs);
 +   if (zink && util_bitcount(fbfetch_mask(fs)) > 1) {
@@ -896,7 +963,16 @@ diff --git a/air_metal.c b/air_metal.c
     render->fs_cso = make_stage_cso(device, fs, render->frag_sw_pair, why, why_size);
     render->times_ms[3] = cost_now_ms() - t_cso;
     if (!render->fs_cso)
-@@ -12956,7 +13344,7 @@
+@@ -12582,7 +13009,7 @@
+                                &out.color_write_masks, why, why_size))
+       goto fail;
+    render->samples_dropped = no_fragment ? 0 : shape->samples_dropped;
+-   render->alpha_test = no_fragment ? 0 : shape->alpha_test;
++   render->alpha_test = no_fragment || render->alpha_slot >= 0 ? 0 : shape->alpha_test;
+    if (shape->logic_operation && shape->logic_operation <= 16) {
+       static const uint8_t ops[16] = {
+          PIPE_LOGICOP_CLEAR, PIPE_LOGICOP_SET, PIPE_LOGICOP_COPY, PIPE_LOGICOP_COPY_INVERTED,
+@@ -12956,7 +13383,7 @@
        pipe->delete_vertex_elements_state(pipe, render->velem);
     }
     if (render->vbuf)
@@ -905,7 +981,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     for (unsigned i = 0; i < RWA_MAX_SAMPLERS; i++) {
        if (render->frag_own_sampler[i])
-@@ -13518,7 +13906,7 @@
+@@ -13518,7 +13945,7 @@
     pipe->bind_vertex_elements_state(pipe, velem);
     pipe->set_vertex_buffers(pipe, nvb, vbs);
     for (unsigned k = 0; k < nvb; k++)
@@ -914,7 +990,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
     struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */
-@@ -13550,7 +13938,7 @@
+@@ -13550,7 +13977,7 @@
        u_sampler_view_default_template(&vt, copy, copy->format);
        fetch_views[i] = pipe->create_sampler_view(pipe, copy, &vt);
        fetch_boxes[i] = box;
@@ -923,7 +999,19 @@ diff --git a/air_metal.c b/air_metal.c
        if (!fetch_views[i]) {
           say(why, why_size, "no view of colour attachment %u's copy for its framebuffer fetch", i);
           goto unbind;
-@@ -13693,8 +14081,12 @@
+@@ -13565,6 +13992,11 @@
+    memset(device->sw_fetch, 0, sizeof(device->sw_fetch));
+    if (bound_fragment != 0)
+       goto unbind;
++   if (render->alpha_slot >= 0) {
++      const float reference[4] = { draw->alpha_reference > 0 ? MIN2(draw->alpha_reference, 1.0f) : 0 };
++      bind_constants(device, MESA_SHADER_FRAGMENT, render->alpha_slot + device->ubo_base,
++                     &(struct pipe_constant_buffer){ .user_buffer = reference, .buffer_size = sizeof(reference) });
++   }
+    if (!render->generated_vertex &&
+        bind_stage(device, MESA_SHADER_VERTEX, &render->vinfo, render->vert_own_sampler,
+                   render->vert_compare_sampler, render->vert_sw_pair,
+@@ -13693,8 +14125,12 @@
                 pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
              }
           }

@@ -7,12 +7,12 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
-| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 44 of 46 since the merge with master, with its new kinds | `slots`, `legacies` |
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 47 of 48 since the alpha test works | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
 
 - `slots`, shaders with more than 32 textures, is refused so far.
-- `legacies`, the alpha test of Apple's OpenGL layer, is refused so far.
+- `legacies`, the alpha test of Apple's OpenGL layer: Vulkan has none, so the shader drops the pixel itself, with the draw's reference value from a constant buffer.
 - `chain`, shaders that follow buffer addresses in memory, works on Zink since the merge, not run on a card.
 - `orders` and `imageblock`, Metal's raster order groups and imageblocks in fragment functions, need fragment shader interlock, which NVK doesn't have.
 - `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
