@@ -246,5 +246,9 @@ jobs:
         with:
           path: build/windfall-aco/inputs/libdrm-*.tar.gz
           key: libdrm-cb4669af
+      - uses: actions/cache@v4
+        with:
+          path: build/windfall-aco/inputs/air-*
+          key: air-14c2b489
       - name: malum_gpud
         run: ZIG="$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')" renderer/build.sh zig

@@ -274,7 +274,7 @@ static int replay(const char *fn, uint64_t a, uint64_t b, uint64_t c, void *out,
 
 /* -------------------------------------------------------------------------------------------------- the card */
 
-#define HOST_BLOCKS 4
+#define HOST_BLOCKS 8
 struct ac_drm_device {
    io_connect_t conn;
    int fd;
@@ -403,15 +403,16 @@ static void heap_free(struct ac_drm_device *d, uint64_t offset, uint64_t size)
 }
 
 /* What is left in a heap, in pieces of any size */
-static uint64_t free_mib(struct ac_drm_device *d, struct range **list)
+static uint64_t free_bytes(struct ac_drm_device *d, struct range **list)
 {
    uint64_t bytes = 0;
    pthread_mutex_lock(&d->lock);
    for (const struct range *r = *list; r; r = r->next)
       bytes += r->size;
    pthread_mutex_unlock(&d->lock);
-   return bytes >> 20;
+   return bytes;
 }
+static uint64_t free_mib(struct ac_drm_device *d, struct range **list) { return free_bytes(d, list) >> 20; }
 
 /* Whether to log that memory ran out: 10 times, then once in 10 s. An app that goes on without it asks thousands of
  * times a second, and Maps wrote 313,000 lines in two minutes. */
@@ -962,7 +963,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
       }
    } else if (gtt && (d->caps & CAP_HOSTALLOC)) {
       /* no host window (Pi 5): HOSTALLOC regions of contiguous RAM, at most 32 MiB together. Once the desktop has run
-       * a while a big one may not be free, so several smaller ones, down to 2 MiB. Few: the kernel has 16 for everyone. */
+       * a while a big one may not be free, so several smaller ones, down to 2 MiB. The kernel has 16 for everyone. */
       if (gtt > (32ull << 20))
          gtt = 32ull << 20;
       for (uint64_t block = gtt; block >= (2ull << 20) && d->nhosts < HOST_BLOCKS && d->gtt_size < gtt;) {
@@ -979,15 +980,17 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
             IOConnectCallScalarMethod(d->conn, SEL_HOSTFREE, &out[1], 1, NULL, &n);
             break;
          }
+         /* the kernel hands out regions that others gave back, also larger ones: all of it is ours then */
+         const uint64_t got = size > gtt - d->gtt_size ? gtt - d->gtt_size : size;
          const unsigned i = d->nhosts++;
          d->host[i].cpu = (uint8_t *)(uintptr_t)addr;
          d->host[i].mc = out[0];
-         d->host[i].size = block;
-         d->gtt_size += block;
-         if (block > d->gtt_block)
-            d->gtt_block = block;
-         heap_free(d, HOST_OFFSET + i * HOST_SPAN, block);
-         LOG("GTT: %llu MiB of host RAM (HOSTALLOC) at bus 0x%llx\n", (unsigned long long)(block >> 20),
+         d->host[i].size = got;
+         d->gtt_size += got;
+         if (got > d->gtt_block)
+            d->gtt_block = got;
+         heap_free(d, HOST_OFFSET + i * HOST_SPAN, got);
+         LOG("GTT: %llu MiB of host RAM (HOSTALLOC) at bus 0x%llx\n", (unsigned long long)(got >> 20),
              (unsigned long long)out[0]);
       }
       if (!d->nhosts)
@@ -1492,6 +1495,18 @@ void ac_drm_query_has_vm_always_valid(ac_drm_device *dev, struct radeon_info *in
 
 /* --- buffers ------------------------------------------------------------------------------------------------- */
 
+/* The Pi 5 has little GTT, and command buffers in VRAM cost the most: stores there that aren't aligned fault and are
+ * done again one by one. So the last of it is theirs. mesa-ib.patch says which buffers they are. */
+#define COMMANDS_KEEP (2ull << 20)
+static __thread int for_commands; /* 1: in GTT or not at all, as a smaller one may still fit; 2: anywhere */
+void ac_windfall_for_commands(int how);
+void ac_windfall_for_commands(int how) { for_commands = how; }
+static bool gtt_left(struct ac_drm_device *d, uint64_t size)
+{
+   return for_commands || (d->caps & CAP_COHERENT) || d->gtt_size < 4 * COMMANDS_KEEP ||
+          free_bytes(d, &gtt_free_list) >= size + COMMANDS_KEEP;
+}
+
 static struct amdgpu_bo *new_bo(ac_drm_device *dev, uint64_t offset, uint64_t size, uint64_t align, bool imported);
 int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_drm_bo *bo)
 {
@@ -1502,21 +1517,32 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    const bool high = high_free_list && !(req->preferred_heap & AMDGPU_GEM_DOMAIN_GTT) &&
                      ((req->flags & AMDGPU_GEM_CREATE_NO_CPU_ACCESS) ||
                       (!(req->flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) && req->alloc_size >= (4u << 20)));
-   const bool in_gtt = gtt && vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset);
+   const bool in_gtt = gtt && gtt_left(dev, req->alloc_size) && vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset);
    bool in_vram = !gtt && ((high && vram_alloc(dev, HEAP_HIGH, req->alloc_size, req->phys_alignment, &offset)) ||
                            vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset));
+   static uint64_t emptied[2], asked[2];
+   if ((in_gtt || in_vram) && asked[gtt] == req->alloc_size)
+      emptied[gtt] = 0; /* it helped */
    if (!in_gtt && !in_vram && req->alloc_size <= (gtt ? dev->gtt_block : dev->heap_size)) {
       /* Mesa's cache may hold the rest of the heap in idle buffers: it empties the cache after -EAGAIN and asks again.
-       * Once in 100 ms is enough, also when the heap is too small for what is in use (a race only empties it once
-       * more). */
-      static uint64_t emptied;
+       * Where that didn't help, once in 100 ms is enough: the heap is too small for what is in use (a race only empties
+       * it once more). */
       struct timespec t;
       clock_gettime(CLOCK_MONOTONIC, &t);
       const uint64_t now_ms = (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-      if (now_ms - emptied > 100) {
-         emptied = now_ms;
+      if (now_ms - emptied[gtt] > 100) {
+         emptied[gtt] = now_ms;
+         asked[gtt] = req->alloc_size;
          return -EAGAIN;
       }
+      asked[gtt] = 0;
+   }
+   if (gtt && !in_gtt && for_commands == 1 && !(dev->caps & CAP_COHERENT))
+      return -ENOMEM;
+   static bool commands_spilled;
+   if (gtt && !in_gtt && for_commands && !commands_spilled) {
+      commands_spilled = true;
+      LOG("GTT has no %llu KiB for command buffers: slow in VRAM (told once)\n", (unsigned long long)(req->alloc_size >> 10));
    }
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);
