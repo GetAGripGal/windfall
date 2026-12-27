@@ -3,6 +3,7 @@
 // takes time, with the thread that hands out turns, on a clock of its own. Shows who waits for whom, and checks what WAIT
 // tells each client. It can't tell how long a real card's work takes. Usage: ci/kernel/turns_test.sh
 #include "windfall_accel.hpp"
+#include "windfall_nvidia.h"
 
 #include <ucontext.h>
 
@@ -24,8 +25,10 @@ unsigned problems;
     do { if (!(cond)) ++problems, printf("  WRONG (line %d): ", __LINE__), printf(__VA_ARGS__), printf("\n"); } while (0)
 
 uint64_t clock_us;
-std::vector<uint32_t> vram(kVram / 4), regs(1 << 16);
-bool gfx8;
+std::vector<uint32_t> vram(kVram / 4), regs(4 << 20);
+bool gfx8, nvidia;
+constexpr uint64_t kNvVram = 1ull << 37, kHostPa = 0x90000000, kHostTaken = 6u << 20; // the Nvidia card's
+constexpr uint32_t kUserdAt = 0x190000, kDoorbell = 5u << 16 | 2;
 
 // ---- the card: runs what the ring says, in order; an indirect buffer takes the time its address was given
 struct Step { uint64_t at; uint64_t ib; uint64_t fence; uint32_t value, rptr; };
@@ -56,6 +59,26 @@ void ring_written(uint32_t wptr) {
         parsed += n;
         if (gfx8) parsed &= ringDwords - 1;
         if (!steps.empty()) steps.back().rptr = parsed;
+    }
+}
+// The Nvidia card reads its ring up to where the channel's memory says, when the doorbell rings.
+void doorbell(uint32_t v) {
+    CHECK(v == kDoorbell, "the doorbell got 0x%x", v);
+    const uint32_t put = vram[(kUserdAt + WF_NV_GP_PUT) / 4];
+    CHECK(put < WF_NV_RING_ENTRIES && !(put & 1), "the ring goes on to %u", put);
+    while (parsed != put) {
+        const auto entry = [&](uint32_t i) { return uint64_t(vram[ringAt / 4 + i * 2 + 1]) << 32 | vram[ringAt / 4 + i * 2]; };
+        const uint64_t work = entry(parsed), after = entry(parsed + 1), ib = work & 0xffffffffff;
+        const uint64_t at = (after & 0xffffffffff) - kNvVram;
+        CHECK(work >> 42 == 64 && cost.count(ib), "commands nobody submitted: 0x%llx", (unsigned long long)work);
+        CHECK(after >> 42 == WF_NV_FENCE_DWORDS && at >= ringAt + WF_NV_PUSH && at < ringAt + WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT,
+              "the fence's commands are 0x%llx", (unsigned long long)after);
+        const uint32_t *p = &vram[at / 4];
+        CHECK(p[0] == 0x20050017 && p[4] == 0 && p[5] == 0x100001, "not a fence");
+        busyUntil = std::max(clock_us, busyUntil) + cost[ib];
+        busy += cost[ib];
+        parsed = (parsed + 2) % WF_NV_RING_ENTRIES;
+        steps.push_back({busyUntil, ib, uint64_t(p[2]) << 32 | p[1], p[3], parsed});
     }
 }
 // ---- its compute queues: each runs its own buffers in order, beside the ring (what they cost the others is not simulated)
@@ -97,10 +120,10 @@ void card_until(uint64_t t) {
         const Step s = steps.front();
         steps.pop_front();
         ran.push_back(s.ib);
-        const uint64_t at = s.fence - (gfx8 ? kFbMc & 0xffffffffffff : kFbMc);
+        const uint64_t at = s.fence - (nvidia ? kNvVram : gfx8 ? kFbMc & 0xffffffffffff : kFbMc);
         CHECK(at < kVram, "a fence outside VRAM: 0x%llx", (unsigned long long)s.fence);
         if (at < kVram) vram[at / 4] = s.value;
-        regs[gfx8 ? 0x21c0 : kRptr] = s.rptr;
+        if (!nvidia) regs[gfx8 ? 0x21c0 : kRptr] = s.rptr;
     }
 }
 
@@ -156,6 +179,10 @@ uint32_t MmioRegion::rd32(uint64_t off) const noexcept { return word(this, off);
 void MmioRegion::wr32(uint64_t off, uint32_t v) const noexcept {
     word(this, off) = v;
     if (regions.at(this).phys != kRegsCpu) return;
+    if (nvidia) {
+        CHECK(off == WF_NV_DOORBELL, "a write to an Nvidia card's register 0x%llx", (unsigned long long)off);
+        return doorbell(v);
+    }
     if (off == (gfx8 ? 0x3045 : kWptr + 1) * 4) ring_written(v); // the high half comes last
     if (gfx8 || !kick) return;
     if (kick == WF_KICK_POLL && off == kPoll * 4) {
@@ -310,7 +337,11 @@ void hand_off(Client &root, uint32_t dwords, uint32_t seq, unsigned computeQueue
     ringAt = 1u << 20, ringDwords = dwords;
     std::fill(regs.begin(), regs.end(), 0);
     std::vector<uint64_t> in{ringAt, dwords, 0, 0x180000 + 128, seq, kFbMc, 32u << 20, 16u << 20};
-    if (!gfx8) in.insert(in.end(), {12, kRptr, kWptr, kFlush, 0, kVram >> 20});
+    if (nvidia) {
+        std::fill(vram.begin() + kUserdAt / 4, vram.begin() + kUserdAt / 4 + 128, 0);
+        in = {ringAt, 2 * WF_NV_RING_ENTRIES, 0, 0x180000 + 128, seq, kNvVram, 32u << 20, 16u << 20, WF_NV_CARD,
+              kUserdAt, kDoorbell, kHostTaken, 0, kVram >> 20};
+    } else if (!gfx8) in.insert(in.end(), {12, kRptr, kWptr, kFlush, 0, kVram >> 20});
     if (computeQueues)
         in.insert(in.end(), {kQueuesAt, how == WF_KICK_POLL ? WF_QUEUES(computeQueues, how, kPoll, 0)
                                                             : WF_QUEUES(computeQueues, how, kQueueWptr, kSelect)});
@@ -615,11 +646,31 @@ void random_mix(Client &root) {
         advance(100000);
     }
 }
+
+// What is only so on an Nvidia card
+void nvidia_only(Client &root) {
+    uint64_t info[9] = {}, at = 0, none = 0;
+    root.call(WF_SEL_INFO, {}, info, 9);
+    CHECK((info[8] & (WF_CAP_NVIDIA | WF_CAP_GFX10 | WF_CAP_GFX12 | WF_CAP_QUEUES)) == WF_CAP_NVIDIA && info[3] == kNvVram && info[2] == kVram >> 20, "INFO");
+    Client a;
+    CHECK(!a.call(WF_SEL_ALLOC, {1, WF_ALLOC_HOST}, &at, 1) && at == WF_HOST_OFFSET + kHostTaken, "windfall-nvidia's memory was given away: 0x%llx", (unsigned long long)at);
+    CHECK(root.call(WF_SEL_MIRROR, {0, 640, 480, 2560}, &none, 0) == kIOReturnBadArgument, "a mirror on a card without display");
+    windfall::flip(threadArg, 1); // the host still says these: no register may be written
+    windfall::hw_cursor(threadArg, nullptr, 0, 0, 0, 0, 0);
+    // windfall-nvidia stops while work is on the card
+    const uint32_t t = a.submit(1000000);
+    const std::vector<uint64_t> off{0, 0, 0, 0, 0, 0, 0, 0, WF_NV_CARD, 0, 0, 0, 0, 0};
+    CHECK(!root.call(WF_SEL_HANDOFF, off, &none, 0), "the end was refused");
+    CHECK(a.call(WF_SEL_WAIT, {t, 5000000}, &none, 1) == kIOReturnNotReady, "a client waits for a card that has stopped");
+    CHECK(!a.submit(1), "work for a card that has stopped");
+    a.close();
+}
 } // namespace
 
 int main() {
     windfall::Card card{};
-    card.vramCpu = kVramCpu, card.vramBytes = kVram, card.regsCpu = kRegsCpu, card.regsBytes = 256u << 10;
+    card.vramCpu = kVramCpu, card.vramBytes = kVram, card.regsCpu = kRegsCpu, card.regsBytes = 16u << 20;
+    card.hostPa = kHostPa, card.hostBytes = 16u << 20;
     card.device = 0x7550;
     windfall::publish(card);
     if (!svcTable) return puts("the service was not published"), 1;
@@ -647,6 +698,31 @@ int main() {
             random_mix(root);
             compute_queues(root);
         }
+    nvidia = true;
+    for (const uint32_t seq : {7u, 0xfffffff0u}) {
+        printf("Nvidia, tickets from %u:\n", seq);
+        hand_off(root, 0, seq);
+        limits(root);
+        closing(root);
+        random_clients(root);
+        if (seq == 7) {
+            alone();
+            fair_shares();
+            who_waits(root);
+        }
+        nvidia_only(root);
+    }
+    { // more on the card than the ring holds: without turns, nothing is held back
+        hand_off(root, 0, 7);
+        turns(root, WF_TURNS_OFF);
+        std::vector<Client> c(6);
+        for (int i = 0; i < 600; ++i) CHECK(c[size_t(i) % 6].submit(20), "refused");
+        for (Client &u : c) CHECK(u.done(u.sent.back().first, 1000000), "a full ring stops the card");
+        for (Client &u : c) u.close();
+        turns(root, WF_TURNS_ON);
+    }
+    nvidia = false;
+    steps.clear();
     hand_off(root, 16384, 7); // without them, the flag means nothing
     Client plain;
     CHECK(plain.done(plain.submit(1000, WF_SUBMIT_COMPUTE), 100000), "a compute buffer on the ring never ends");
