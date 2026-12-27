@@ -269,13 +269,12 @@ diff --git a/air_metal.c b/air_metal.c
     }
 -   struct pipe_resource *res = NULL;
 -   if (names != direct && device->names_res && device->names_bytes == bytes && !memcmp(device->names, names, bytes)) {
--      free(names);
--      pipe_resource_reference(&res, device->names_res);
--      return res;
 +   char why[256];
 +   if (device->num_names_old == ARRAY_SIZE(device->names_old) &&
 +       finish_or_say_why(device, true, "draws", why, sizeof(why))) {
-+      free(names);
+       free(names);
+-      pipe_resource_reference(&res, device->names_res);
+-      return res;
 +      return NULL;
     }
 -   res = pipe_buffer_create(device->screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_STREAM, bytes);
@@ -406,7 +405,74 @@ diff --git a/air_metal.c b/air_metal.c
                    compute->compare_sampler, device->paired ? compute->pair : NULL,
                    bindings, table, table_count, name, &bound, why, why_size) != 0)
        return -1;
-@@ -13945,7 +14033,7 @@
+@@ -9605,6 +9693,37 @@
+ texture_decls(const struct air_shader_info *info, const struct rwa_slot *slots, struct rwa_texture_decl *out,
+               unsigned max, unsigned *count, char *why, size_t why_size);
+ 
++/* rwa_module_textures' answers, kept on disk between processes: each is a whole translation. False: not to be kept */
++static struct disk_cache *
++textures_key(struct rwa_device *device, const void *bitcode, size_t size, const char *entry,
++             const struct air_to_nir_options *o, cache_key name)
++{
++   struct disk_cache *cache = !device->software && device->screen->get_disk_shader_cache
++                                 ? device->screen->get_disk_shader_cache(device->screen) : NULL;
++   if (!cache || o->num_linked || o->tile)
++      return NULL;
++   struct mesa_blake3 h;
++   blake3_hash hash;
++   _mesa_blake3_init(&h);
++   _mesa_blake3_update(&h, &size, sizeof(size));
++   _mesa_blake3_update(&h, bitcode, size);
++   _mesa_blake3_update(&h, entry ? entry : "", entry ? strlen(entry) + 1 : 1);
++   for (unsigned i = 0; i < o->num_constants; i++) { /* a field at a time: there is padding between them */
++      const struct air_constant_value *c = &o->constants[i];
++      _mesa_blake3_update(&h, &c->index, sizeof(c->index));
++      _mesa_blake3_update(&h, &c->bits, sizeof(c->bits));
++      _mesa_blake3_update(&h, c->more, sizeof(c->more));
++      _mesa_blake3_update(&h, &c->undefined, sizeof(c->undefined));
++   }
++   const unsigned slots[3] = { o->texture_slots, o->image_slots, o->handles };
++   _mesa_blake3_update(&h, slots, sizeof(slots));
++   _mesa_blake3_final(&h, hash);
++   uint8_t tagged[sizeof(hash) + 4] = "TEX";
++   memcpy(tagged + 4, hash, sizeof(hash));
++   disk_cache_compute_key(cache, tagged, sizeof(tagged), name);
++   return cache;
++}
++
+ /*
+  * What textures a module declares (air_metal.h). Here rather than beside the texture
+  * calls because it is count_resources and slot_shapes that answer it, and those are the
+@@ -9668,6 +9787,19 @@
+       .num_linked = num_linked,
+       RWA_SLOTS,
+    };
++   cache_key name;
++   struct disk_cache *cache = count ? textures_key(device, bitcode, size, entry, &options, name) : NULL;
++   size_t bytes = 0;
++   struct rwa_texture_decl *kept = cache ? disk_cache_get(cache, name, &bytes) : NULL;
++   /* (an empty list is kept as one byte) */
++   if (kept && bytes / sizeof(*kept) <= max && (bytes == 1 || bytes % sizeof(*kept) == 0)) {
++      *count = bytes / sizeof(*kept);
++      memcpy(out, kept, *count * sizeof(*kept));
++      free(kept);
++      ralloc_free(mem_ctx);
++      return 0;
++   }
++   free(kept);
+    struct air_shader_info info = { 0 };
+    const char *error;
+    nir_shader *nir = air_to_nir(mem_ctx, bitcode, size, entry, &options,
+@@ -9683,6 +9815,8 @@
+    slot_shapes(nir, &info, slots, NULL);
+ 
+    int result = texture_decls(&info, slots, out, max, count, why, why_size);
++   if (cache && !result)
++      disk_cache_put(cache, name, *count ? (const void *)out : "", *count ? *count * sizeof(*out) : 1, NULL);
+    ralloc_free(mem_ctx);
+    return result;
+ }
+@@ -13945,7 +14079,7 @@
     }
  
     memcpy(device->sw_fetch, fetch_views, sizeof(fetch_views));
@@ -415,7 +481,7 @@ diff --git a/air_metal.c b/air_metal.c
                                     render->frag_compare_sampler, render->frag_sw_pair,
                                     &draw->fragment, draw->fragment_buffer_table,
                                     draw->fragment_buffer_table_count, fname, &fbound, why, why_size);
-@@ -13953,7 +14041,7 @@
+@@ -13953,7 +14087,7 @@
     if (bound_fragment != 0)
        goto unbind;
     if (!render->generated_vertex &&

@@ -120,6 +120,8 @@ struct obj {
     uint64_t from;           /* a copied buffer: from this offset on it was read in */
     uint32_t *blocks_in, in; /* ... and so were its blocks whose number here is `in` (buf_in_range) */
     int whole;               /* ... once, all of it was */
+    uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
+                              * for one that it has committed, but for one that waits for an event */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
     uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
@@ -162,6 +164,7 @@ static struct rwa_device *dev;
 static struct ma_ctl *ctl;
 static uint8_t *data;
 static unsigned cb_no = 1;
+static uint32_t cb_commit, waits; /* struct ma_begin; and how many waited for an event */
 static int pending; /* draws the renderer has not finished */
 static struct ma_viewports further; /* viewports and scissors */
 static struct ma_rates rates; /* of the pass, and its runs across and down */
@@ -254,11 +257,19 @@ static void drop(uint32_t id) {
 
 /* ---- buffers whose bytes live in the app's memory, with a copy on the card ---- */
 static const char *reading = "a copy", *writing = "a copy"; /* for tally() */
-static uint64_t in_from(const struct obj *o) { return o->seen == cb_no || (o->seen && o->hidden) ? o->from : o->size; }
+static int in_already(const struct obj *o) {
+    return o->seen && (o->seen == cb_no || o->hidden || (cb_commit && o->covers && o->waits == waits && (int32_t)(o->covers - cb_commit) >= 0));
+}
+static uint64_t in_from(const struct obj *o) { return in_already(o) ? o->from : o->size; }
+/* before the first of its bytes are compared */
+static void covering(struct obj *o) {
+    if (!in_already(o)) o->covers = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
+}
 static int buf_in(struct obj *o, uint64_t offset) {
     if (!copies) return 0;
     uint64_t to = in_from(o);
     if (offset >= to) return 0;
+    covering(o);
     o->looked += to - offset, o->looked_as = reading;
     if (rwa_buffer_in(o->buf, offset, to, why, sizeof why)) return -1;
     if (to == o->size) o->in++;
@@ -277,7 +288,8 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
     if (offset >= end) return 0;
     if (o->size < 4 * BLOCK || (!o->blocks_in && !(o->blocks_in = calloc(o->size / BLOCK + 1, sizeof *o->blocks_in)))) return buf_in(o, offset);
     if (to == o->size) { /* nothing yet for this command buffer, or no more than blocks */
-        if (o->seen != cb_no && !(o->seen && o->hidden)) o->in++;
+        if (!in_already(o)) o->in++;
+        covering(o);
         o->from = o->size, o->seen = cb_no;
     }
     for (uint64_t i = offset / BLOCK, last = (end - 1) / BLOCK; i <= last; i++) {
@@ -2732,7 +2744,14 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_COMPUTE_PIPE: return compute_pipe(v, end);
     case MA_RENDER_PIPE: return render_pipe(v, end);
     case MA_STITCH: return stitch(v, end);
-    case MA_BEGIN: cb_no++, lent.n = 0; return count_end();
+    case MA_BEGIN: {
+        const struct ma_begin *m = v;
+        const int all = c->len >= sizeof *m;
+        cb_commit = all ? m->commit : 0;
+        if (all && m->waited) waits++;
+        cb_no++, lent.n = 0;
+        return count_end();
+    }
     case MA_TILE_PIPE: return tile_pipe(v, end);
     case MA_DISPATCH: return dispatch(v);
     case MA_TILE: return dispatch_tiles(v);

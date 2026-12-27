@@ -1276,6 +1276,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     int _npresent;
     MalumAppTexture *_shown; /* on the card's monitor from VRAM: its memory keeps an older picture */
     uint32_t _status, _done;
+    uint32_t _commitNo, _waited; /* struct ma_begin */
+    uint32_t _copied;            /* memory of the app's own into a buffer, only now that it runs */
     struct ma_order _order;
     struct ma_order_use *_uses;
     id _error, _dict;
@@ -2200,7 +2202,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
             b = t->_buffer;
         }
         if (!b || !b->_user) continue;
-        if (in) memcpy(b->_mem, b->_user, b->_len);
+        if (in) memcpy(b->_mem, b->_user, b->_len), _copied = 1;
         else {
             if (b->_surface) IOSurfaceLock(b->_surface, 0, NULL); /* tells other programs that it changes */
             for (size_t at = 0; at < b->_len; at += 4096) { /* only what changed: the app may be writing elsewhere */
@@ -2255,18 +2257,21 @@ static void app_hook_present(void) {
     if (_idle) return;
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
     if (from == to && !show) return;
-    const struct ma_cmd begin = {MA_BEGIN, sizeof begin}, end = {MA_END, sizeof end};
+    [self copyIn:1];
+    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited};
+    const struct ma_cmd end = {MA_END, sizeof end};
+    _waited = 0;
     char err[400];
     const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, MA_SHOW_NOW};
     const size_t more = show ? sizeof shows : 0;
-    uint8_t *b = malloc(to - from + more + 16);
-    memcpy(b, &begin, 8);
-    memcpy(b + 8, _b + from, to - from);
-    memcpy(b + 8 + to - from, &shows, more);
-    memcpy(b + 8 + to - from + more, &end, 8);
-    [self copyIn:1];
+    uint8_t *b = malloc(to - from + more + sizeof begin + 8);
+    uint8_t *at = b + sizeof begin;
+    memcpy(b, &begin, sizeof begin);
+    memcpy(at, _b + from, to - from);
+    memcpy(at + (to - from), &shows, more);
+    memcpy(at + (to - from) + more, &end, 8);
     uint32_t shown = 0;
-    int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
+    int rc = app_run(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
     _shown = shown & MA_SHOWN ? show : nil;
     if (show) show->_kept = 0, __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     [self copyIn:0];
@@ -2304,6 +2309,7 @@ static void app_hook_present(void) {
             if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
             if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
+            _waited |= _acts[i].event->_shared;
             if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self schedule];
         }
     }
@@ -2360,6 +2366,7 @@ static void app_hook_present(void) {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
     _status = 2;
+    if (gApp.ctl) _commitNo = __atomic_add_fetch(&gApp.ctl->commits, 1, __ATOMIC_ACQ_REL); /* after all that the app wrote for it */
     if (_queue->_off) _idle = 1;
     [self busy:1];
     _listed = [self surfaces];

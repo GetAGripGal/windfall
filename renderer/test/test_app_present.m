@@ -44,7 +44,7 @@ struct app_handlers { id *b; int n, ran; };
 - (void)present { note(gOrder.first ? "present(others still wait)" : "present"); }
 @end
 /* signaled by an app that first waits for the command buffer to be scheduled */
-@interface Event : Thing
+@interface Event : Thing { @public uint32_t _shared; }
 - (void)raise:(uint64_t)v;
 @end
 @implementation Event
@@ -94,6 +94,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     pthread_t _thread;
     double _start, _end, _ran;
     int _status, _npresent, _done, _freed, _slot, _gone;
+    uint32_t _waited;
     unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;
@@ -118,6 +119,7 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     MalumAppCommands *c = make("MalumAppCommands");
     Event *e = make("Event");
     struct ma_order_use use = {7, wrote};
+    e->_shared = 1;
     c->_uses = &use;
     c->_status = 2, c->_npresent = 1, c->_present[0] = make("Thing"), c->_n = 16;
     Handler *scheduled = make("Handler"), *completed = make("Handler");
@@ -129,7 +131,7 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, surface);
     seen[0] = 0;
     [c execute];
-    int ok = !strcmp(seen, want) && c->_status == 4 && c->_freed == 1 && c->_gone == 1 && !c->_queue->_stalled &&
+    int ok = !strcmp(seen, want) && c->_status == 4 && c->_freed == 1 && c->_gone == 1 && c->_waited == (kind == 0) && !c->_queue->_stalled &&
              scheduled->_released == 1 && completed->_released == 1 && !c->_scheduled.n && !c->_completed.n;
     printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
     failed |= !ok;
