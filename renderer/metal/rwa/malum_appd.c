@@ -1067,17 +1067,27 @@ static int dispatch(const struct ma_dispatch *m) {
     if (!p || !p->cs || p->tiles) return bad("a dispatch without its kernel");
     name_it("dispatch of ", p->name);
     unsigned groups[3] = {m->groups[0], m->groups[1], m->groups[2]};
+    int from = 0;
     if (settle_in_place()) return -1;
     if (m->indirect) {
         struct obj *o = get(m->indirect, K_BUFFER);
-        if (o && buf_out_part(o, m->indirect_offset, 12)) return -1;
         if (!o || o->size < 12 || m->indirect_offset > o->size - 12) return bad("indirect arguments past their buffer");
+        if (copies && o->dirty && !(m->indirect_offset & 3) && !m->region_buffer) { /* the card wrote it: no wait for it here */
+            rwa_stage_in_region(p->cs, m->region);
+            if (buf_in_range(o, m->indirect_offset, m->indirect_offset + 12)) return -1;
+            from = rwa_dispatch_from(p->cs, o->buf, m->indirect_offset);
+        }
+        if (!from && buf_out_part(o, m->indirect_offset, 12)) return -1;
         memcpy(groups, o->p + m->indirect_offset, 12);
+        if (from) groups[0] = groups[1] = groups[2] = 1;
     }
     if (!groups[0] || !groups[1] || !groups[2]) return 0;
     struct bound b;
     struct rwa_bindings r;
-    if (bind(&m->s, p, 0, 0, &b, &r, 0)) return -1;
+    if (bind(&m->s, p, 0, 0, &b, &r, 0)) {
+        rwa_dispatch_from(p->cs, NULL, 0);
+        return -1;
+    }
     for (unsigned i = 0; i < 8; i++)
         if (m->tgmem[i]) rwa_threadgroup_memory_at(p->cs, i, m->tgmem[i]);
     rwa_imageblock_size(p->cs, m->imageblock & 0xffff, m->imageblock >> 16);
