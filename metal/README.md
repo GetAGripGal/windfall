@@ -1,7 +1,8 @@
 # WindfallMetal
 
 A compute-only Metal device for the AMD cards in the [README](../README.md#compatibility), on the
-Raspberry Pi 5 and the Ampere Altra.
+Raspberry Pi 5 and the Ampere Altra. Nvidia's RTX 3060 is in progress, buffers and compute only: see
+[nvidia/README.md](../nvidia/README.md#metal-compute).
 
 | Piece | Where it runs | Privileges |
 | --- | --- | --- |
@@ -34,7 +35,8 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory (kernels that spill registers or index private arrays),
+scratch memory (kernels that spill more registers than fit in threadgroup
+memory, or any on GFX8),
 indirect dispatch, and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 

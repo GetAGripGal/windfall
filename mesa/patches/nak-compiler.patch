@@ -1,0 +1,138 @@
+Build Mesa 26.3.3's compiler for Nvidia cards (NAK) and its image layouts (NIL) without a driver or libdrm.
+
+Adds -Dnak-compiler=true. Without NVK, NAK_NO_DRM leaves out the bindings that only NAK's tests on a card use. For
+Metal compute on GA10x (aco/paco_nak.c). Needs rustc, bindgen and cbindgen.
+
+diff --git a/meson.build b/meson.build
+index f974d26..92c10e8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -316,6 +316,11 @@ with_imagination_vk = _vulkan_drivers.contains('imagination')
+ with_imagination_srv = get_option('imagination-srv')
+ with_microsoft_vk = _vulkan_drivers.contains('microsoft-experimental')
+ with_nouveau_vk = _vulkan_drivers.contains('nouveau')
++with_nak = with_nouveau_vk or get_option('nak-compiler')
++if with_nak and not with_nouveau_vk
++  # Compiler-only build: no libdrm and no winsys.
++  pre_args += '-DNAK_NO_DRM'
++endif
+ with_asahi_vk = _vulkan_drivers.contains('asahi')
+ with_gfxstream_vk = _vulkan_drivers.contains('gfxstream')
+ with_kosmickrisp_vk = _vulkan_drivers.contains('kosmickrisp')
+@@ -402,7 +407,7 @@ with_any_intel = [
+   with_intel_tools,
+   with_intel_vk,
+ ].contains(true)
+-with_any_nouveau = with_gallium_nouveau or with_nouveau_vk
++with_any_nouveau = with_gallium_nouveau or with_nak
+ with_any_panfrost = [
+   with_gallium_panfrost,
+   with_panfrost_vk,
+@@ -949,6 +954,7 @@ endif
+ with_virtgpu_kumquat = get_option('virtgpu_kumquat') and with_gfxstream_vk
+ 
+ with_any_rust = [
++  with_nak,
+   with_gallium_rusticl,
+   with_nouveau_vk,
+   with_panfrost_rust,
+diff --git a/meson.options b/meson.options
+index 53dc6ea..fa91a56 100644
+--- a/meson.options
++++ b/meson.options
+@@ -195,6 +195,13 @@ option(
+   description : 'Build the AMD shader compiler (ACO) and common libraries without a driver',
+ )
+ 
++option(
++  'nak-compiler',
++  type : 'boolean',
++  value : false,
++  description : 'Build the Nvidia shader compiler (NAK) and image layouts (NIL) without a driver',
++)
++
+ option(
+   'vulkan-drivers',
+   type : 'array',
+diff --git a/src/compiler/meson.build b/src/compiler/meson.build
+index 68f0832..437e81b 100644
+--- a/src/compiler/meson.build
++++ b/src/compiler/meson.build
+@@ -73,6 +73,6 @@ if with_gallium
+ endif
+ subdir('isaspec')
+ 
+-if with_nouveau_vk or with_tools.contains('etnaviv') or with_panfrost_rust
++if with_nak or with_tools.contains('etnaviv') or with_panfrost_rust
+   subdir('rust')
+ endif
+diff --git a/src/nouveau/compiler/meson.build b/src/nouveau/compiler/meson.build
+index 98d2e46..a6daf9d 100644
+--- a/src/nouveau/compiler/meson.build
++++ b/src/nouveau/compiler/meson.build
+@@ -66,8 +66,7 @@ _nak_bindings_rs = rust.bindgen(
+     '--with-derive-default',
+   ],
+   dependencies : [
+-    dep_libdrm,
+-    idep_nouveau_ws,
++    with_nouveau_vk ? [dep_libdrm, idep_nouveau_ws] : [],
+     libnak_deps,
+   ],
+ )
+@@ -119,7 +118,7 @@ _libnak_rs = static_library(
+ #
+ # Also, don't build on Android because we do cross-builds and, unlike most
+ # tests, these depend on libdrm and that confuses the build system.
+-if with_tests and get_option('b_sanitize') == 'none' and not with_platform_android
++if with_tests and with_nouveau_vk and get_option('b_sanitize') == 'none' and not with_platform_android
+   rust.test(
+     'nak',
+     _libnak_rs,
+diff --git a/src/nouveau/compiler/nak_bindings.h b/src/nouveau/compiler/nak_bindings.h
+index e766da1..3c495d5 100644
+--- a/src/nouveau/compiler/nak_bindings.h
++++ b/src/nouveau/compiler/nak_bindings.h
+@@ -5,6 +5,7 @@
+ 
+ #include "nak_private.h"
+ 
++#ifndef NAK_NO_DRM
+ #include "nouveau_bo.h"
+ #include "nouveau_context.h"
+ #include "nouveau_device.h"
+@@ -18,3 +19,4 @@
+ enum ENUM_PACKED drm_rs_ioctls {
+    DRM_RS_IOCTL(NOUVEAU_EXEC),
+ };
++#endif
+diff --git a/src/nouveau/headers/meson.build b/src/nouveau/headers/meson.build
+index b3a0273..2c69bed 100644
+--- a/src/nouveau/headers/meson.build
++++ b/src/nouveau/headers/meson.build
+@@ -133,7 +133,7 @@ nouveau_util_py = files('util.py')
+ nouveau_util_py_path = meson.current_source_dir()
+ 
+ # Only generate Rust bindings for NVK
+-if with_nouveau_vk
++if with_nak
+   cl_rs_generated = []
+   foreach cl : nv_classes
+     cl_rs_generated += custom_target(
+diff --git a/src/nouveau/meson.build b/src/nouveau/meson.build
+index de6d458..2edeaee 100644
+--- a/src/nouveau/meson.build
++++ b/src/nouveau/meson.build
+@@ -3,8 +3,10 @@
+ 
+ subdir('headers')
+ subdir('drm')
+-subdir('winsys')
+-if with_nouveau_vk
++if with_nouveau_vk or with_gallium_nouveau
++  subdir('winsys')
++endif
++if with_nak
+   subdir('rust')
+   subdir('nil')
+   subdir('compiler')

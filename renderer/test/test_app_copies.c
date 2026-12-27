@@ -10,7 +10,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -447,6 +447,39 @@ static int kept(struct side *s) {
         const uint8_t card = s->data[0], below = s->data[W * 4 * (H - 1)];
         if (reply != steps[i].reply || app != steps[i].app || card != steps[i].card || below != steps[i].below)
             return printf("kept frames, step %u: reply %u, app %u, card %u and %u\n", i, reply, app, card, below), 1;
+    }
+    return 0;
+}
+
+/* more threadgroups down and deep than the 16 bits that RDNA4 has for each, all full or with a partial last one */
+static int high(struct side *s, const uint8_t *air, uint32_t n) {
+    enum { GROUPS = 70000 };
+    uint32_t *b = (void *)(s->mem + at[BIG]);
+    for (uint32_t k = 0; k < 4; k++) {
+        const uint32_t axis = 1 + k / 2, partial = k & 1, threads = 2 * GROUPS - partial;
+        len = 0;
+        if (!k) {
+            struct ma_compute_pipe *p = add(MA_COMPUTE_PIPE, sizeof *p + n);
+            p->id = HIGH;
+            code(&p->code, "high", n, NULL, 0);
+            memcpy(p + 1, air, n);
+            if (post(s)) return 1;
+            len = 0;
+        }
+        for (uint32_t i = 0; i < 2 * GROUPS + 8; i++) b[i] = i;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = HIGH, d->s.buf[0].id = BUF0 + BIG;
+        for (uint32_t i = 0; i < 3; i++) {
+            d->size[i] = i == axis ? 2 : 1, d->groups[i] = i == axis ? GROUPS : 1;
+            d->threads[i] = !partial ? 0 : i == axis ? threads : 1;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        for (uint32_t i = 0; i < 2 * GROUPS + 8; i++) {
+            const uint32_t want = i + (i < threads ? 1000003 * (i / 2) + 1009 * (GROUPS + 1) + threads + 1 : 0);
+            if (b[i] != want) return printf("%u threadgroups along axis %u, partial %u: word %u is %u, not %u\n", GROUPS, axis, partial, i, b[i], want), 1;
+        }
     }
     return 0;
 }
@@ -1491,10 +1524,10 @@ static int kinds(struct side *s) {
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved"};
-    static uint8_t air[36][65536];
-    uint32_t n[36];
-    for (int i = 0; i < 36; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high"};
+    static uint8_t air[37][65536];
+    uint32_t n[37];
+    for (int i = 0; i < 37; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
@@ -1511,7 +1544,7 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i])))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[36], n[36])))
             printf("textures of some kind, ASTC blocks, depths, blend colors, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
     }
     const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */

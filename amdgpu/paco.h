@@ -13,6 +13,10 @@
  *   s[5:7]  grid size in threads (x, y, z): less than whole threadgroups when the last ones are partial
  *   s8..s10 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
  *   v0..v2  thread position in the threadgroup (TIDIG_COMP_CNT 2)
+ *
+ * On an Nvidia card (PACO_SM86) constant buffer 0 starts with a struct paco_nv_args, and the binding table follows it.
+ * A launch there has whole threadgroups only, so a grid with partial ones takes up to eight launches of the same code,
+ * each with its own threadgroup size and first threadgroup.
  */
 #ifndef WINDFALL_PACO_H
 #define WINDFALL_PACO_H
@@ -25,6 +29,7 @@
 #define PACO_GFX10 10u  /* Navi 22: gfx1031, wave64 */
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
 #define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
+#define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
 #define PACO_USER_SGPRS 8u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u
@@ -35,24 +40,31 @@
 #define PACO_TABLE_MAX_BYTES (PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES + PACO_TEXTURE_SLOTS * PACO_TEXTURE_BYTES + \
                               PACO_SAMPLER_SLOTS * PACO_SAMPLER_BYTES)
 
+struct paco_nv_args {
+   uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
+   uint32_t grid[3], zero1;   /* and in threads */
+   uint32_t first[3], zero2;  /* this launch's first threadgroup */
+   uint32_t zero3[4];
+};
+
 struct paco_header {
    uint32_t magic;
    uint32_t version;
-   uint32_t rsrc1;          /* COMPUTE_PGM_RSRC1 */
+   uint32_t rsrc1;          /* COMPUTE_PGM_RSRC1; Nvidia: control barriers */
    uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2 */
    uint32_t code_dw;
    uint32_t local[3];       /* threadgroup size the kernel was compiled for */
    uint32_t user_sgprs;
    uint32_t buffer_mask;    /* Metal buffer slots the kernel uses */
    uint32_t lds_bytes;
-   uint32_t scratch_bytes_per_wave;
+   uint32_t scratch_bytes_per_wave; /* Nvidia: per warp of 32 threads */
    uint32_t num_sgprs;
-   uint32_t num_vgprs;
+   uint32_t num_vgprs;      /* Nvidia: registers */
    uint32_t write_mask;     /* buffer slots the kernel may store to or atomically update */
    uint32_t texture_mask;   /* Metal texture slots the kernel uses */
    uint32_t texture_write_mask; /* ... of those, the ones it stores to */
    uint32_t sampler_mask;   /* Metal sampler slots the kernel uses (constexpr samplers are in the code) */
-   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX11 or PACO_GFX12 */
+   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX11, PACO_GFX12 or PACO_SM86 */
 };
 
 /* The binding table holds only what the kernel uses, since the CPU writes it over PCIe for every

@@ -83,14 +83,25 @@ jobs:
         with:
           path: build/windfall-aco/inputs/mesa-26.3.3.tar.xz
           key: mesa-26.3.3
-      - name: windfall-aco (AIR front end + Mesa ACO)
-        run: LLVM_CONFIG=llvm-config-21 aco/build.sh
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/*bindgen
+          key: bindgen-0.73.2-cbindgen-0.29.4
+      - name: bindgen and cbindgen, for Mesa's Nvidia compiler
+        run: |
+          [ -x ~/.cargo/bin/bindgen ] || cargo install --locked bindgen-cli@0.73.2
+          [ -x ~/.cargo/bin/cbindgen ] || cargo install --locked cbindgen@0.29.4
+      - name: windfall-aco (AIR front end + Mesa's ACO and NAK)
+        run: | # bindgen loads libclang 21, which must not get the headers of the "clang" in the PATH (18)
+          CLANG_PATH=/usr/lib/llvm-21/bin/clang WINDFALL_NAK=1 LLVM_CONFIG=llvm-config-21 aco/build.sh
       - name: Texture layouts, descriptors and kernels
         run: LLVM_CONFIG=llvm-config-21 aco/test/test.sh
       - name: Linked visible functions
         run: LLVM_CONFIG=llvm-config-21 aco/test/linked.sh
       - name: Compare-exchange
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
+      - name: Spilled registers
+        run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
       - name: Conversions and math functions
         run: LLVM_CONFIG=llvm-config-21 aco/test/values.sh
       - uses: actions/cache@v4
@@ -112,6 +123,8 @@ jobs:
           build/windfall-aco/windfall-aco --builtin copy_bytes --gfx 11 -o build/copy11.paco
           build/windfall-aco/windfall-aco --builtin fill_buffer --gfx 12 -o build/fill12.paco
           build/windfall-aco/windfall-aco --builtin copy_bytes --gfx 12 -o build/copy12.paco
+          build/windfall-aco/windfall-aco --builtin fill_buffer --gfx sm86 -o build/fill86.paco
+          build/windfall-aco/windfall-aco --builtin copy_bytes --gfx sm86 -o build/copy86.paco
           ls -l build/*.paco
 
   malum:

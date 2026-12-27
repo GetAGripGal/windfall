@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+#include "shared_test.hpp"
+#include "../amdgpu/paco_nvidia.h"
+#include "shaders/metal_kernels.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace windfall::nvidia {
+namespace {
+
+constexpr uint32_t kCanary = 0xdeadbeef;
+struct Kernel {
+    paco_header h;
+    uint64_t address;
+};
+struct Binding { uint64_t address, size; };
+
+class Client {
+public:
+    Client(Bus &bus, Compute &compute, const Compute::Handoff &in) : bus_(bus), compute_(compute), in_(in), put_(in[2]), next_(in[6]) {}
+
+    uint64_t alloc(uint64_t size) { // an offset in VRAM
+        const uint64_t at = next_;
+        next_ += (size + 0xffff) & ~0xffffull;
+        if (next_ > in_[6] + in_[7]) fail("the test needs more VRAM than the CPU can see");
+        return at;
+    }
+    uint64_t address(uint64_t vram) const { return in_[5] + vram; }
+    uint64_t last_vram() const { return (in_[13] - 16) << 20; } // the end of what clients get
+    void write(uint64_t vram, const void *data, size_t size) {
+        for (size_t i = 0; i < size; i += 4) {
+            uint32_t v;
+            memcpy(&v, static_cast<const uint8_t *>(data) + i, 4);
+            bus_.bar1_wr32(vram + i, v);
+        }
+    }
+    std::vector<uint32_t> read(uint64_t vram, size_t words) {
+        std::vector<uint32_t> v(words);
+        for (size_t i = 0; i < words; i++) v[i] = bus_.bar1_rd32(vram + i * 4);
+        return v;
+    }
+    template <size_t N> Kernel load(const uint32_t (&file)[N]) {
+        Kernel k;
+        memcpy(&k.h, file, sizeof k.h);
+        if (k.h.magic != PACO_MAGIC || k.h.version != PACO_VERSION || sizeof k.h + k.h.code_dw * 4 > sizeof file || k.h.scratch_bytes_per_wave) fail("a damaged kernel");
+        const uint64_t at = alloc(k.h.code_dw * 4 + 4096);
+        write(at, reinterpret_cast<const uint8_t *>(file) + sizeof k.h, k.h.code_dw * 4);
+        k.address = address(at);
+        return k;
+    }
+
+    // --- a client's commands
+    void dispatch(const Kernel &k, const std::vector<Binding> &buffers, paco_nv_grid g) {
+        std::copy(k.h.local, k.h.local + 3, g.local);
+        std::vector<uint32_t> table;
+        for (const Binding &b : buffers) table.insert(table.end(), {uint32_t(b.address), uint32_t(b.address >> 32), uint32_t(b.size), 0});
+        const uint32_t tableBytes = uint32_t(table.size() * 4), size = paco_nv_block_bytes(tableBytes);
+        uint32_t barrier[WF_NV_BARRIER_DWORDS];
+        commands_.insert(commands_.end(), barrier, barrier + wf_nv_barrier(barrier, commands_.empty()));
+        for (uint64_t i = 0; i < paco_nv_launches(&g); i++) {
+            std::vector<uint32_t> block(size / 4);
+            const uint64_t at = piece(size);
+            paco_nv_block(block.data(), address(at), i, &k.h, k.address, &g, table.data(), tableBytes);
+            write(at, block.data(), size);
+            uint32_t launch[WF_NV_LAUNCH_DWORDS];
+            commands_.insert(commands_.end(), launch, launch + wf_nv_launch(launch, address(at)));
+        }
+    }
+    Binding bytes(const void *data, size_t size) {
+        const uint64_t at = piece(uint32_t(size));
+        write(at, data, size);
+        return {address(at), size};
+    }
+    void submit() {
+        const uint64_t at = piece(uint32_t(commands_.size() * 4));
+        write(at, commands_.data(), commands_.size() * 4);
+        ring(address(at), uint32_t(commands_.size()));
+        commands_.clear();
+    }
+
+    // --- the kernel's part
+    void wait() { wait(value_); }
+    void wait(uint32_t value) {
+        for (const uint64_t end = bus_.now_us() + 5000000; int32_t(bus_.bar1_rd32(in_[3] + kFence) - value) < 0;) {
+            compute_.watch(0);
+            if (bus_.now_us() > end) fail("no fence %u after 5 s (at %u)", value, bus_.bar1_rd32(in_[3] + kFence));
+            bus_.delay_us(10);
+        }
+        bus_.barrier();
+    }
+
+private:
+    static constexpr uint32_t kFence = 64;
+    void ring(uint64_t commands, uint32_t words) {
+        if ((value_ + 1 - bus_.bar1_rd32(in_[3] + kFence)) * 2 >= WF_NV_RING_ENTRIES) wait(value_ - 100);
+        const auto entry = [&](uint64_t v) {
+            write(in_[0] + put_ * 8, &v, 8);
+            put_ = (put_ + 1) % WF_NV_RING_ENTRIES;
+        };
+        entry(wf_nv_entry(commands, words));
+        const uint64_t slot = in_[0] + WF_NV_PUSH + put_ * WF_NV_PUSH_SLOT;
+        uint32_t fence[WF_NV_FENCE_DWORDS];
+        wf_nv_fence(fence, address(in_[3] + kFence), ++value_);
+        write(slot, fence, sizeof fence);
+        entry(wf_nv_entry(address(slot), WF_NV_FENCE_DWORDS));
+        bus_.barrier();
+        bus_.bar1_rd32(slot);
+        bus_.bar1_wr32(in_[9] + WF_NV_GP_PUT, uint32_t(put_));
+        bus_.barrier();
+        bus_.bar1_rd32(in_[9] + WF_NV_GP_PUT);
+        bus_.wr32(WF_NV_DOORBELL, uint32_t(in_[10]));
+    }
+    uint64_t piece(uint32_t size) { // of memory that is used anew once everything before is done
+        size = (size + 255) & ~255u;
+        if (!arena_) arena_ = alloc(kArena);
+        if (used_ + size > kArena) {
+            if (!commands_.empty()) fail("too much in one submission");
+            wait();
+            used_ = 0;
+        }
+        used_ += size;
+        return arena_ + used_ - size;
+    }
+
+    static constexpr uint32_t kArena = 1 << 20;
+    Bus &bus_;
+    Compute &compute_;
+    const Compute::Handoff in_;
+    uint64_t put_, next_, arena_ = 0;
+    uint32_t used_ = 0, value_ = 0;
+    std::vector<uint32_t> commands_;
+};
+
+uint32_t pack(uint32_t x, uint32_t y, uint32_t z) { return x | y << 12 | z << 22; }
+
+// Every thread knows where it is, also in the partial threadgroups at the edges, and they share their threadgroup's memory.
+void positions(Client &c, const Kernel &k, uint32_t nx, uint32_t ny, uint32_t nz) {
+    const uint32_t n[] = {nx, ny, nz}, *l = k.h.local;
+    paco_nv_grid g{};
+    for (int i = 0; i < 3; i++) g.groups[i] = (n[i] + l[i] - 1) / l[i], g.partial[i] = n[i] % l[i];
+    const size_t words = size_t(nx) * ny * nz * 8;
+    const uint64_t out = c.alloc((words + 8) * 4);
+    c.write(out, std::vector<uint32_t>(words + 8, kCanary).data(), (words + 8) * 4);
+    c.dispatch(k, {{c.address(out), words * 4}}, g);
+    c.submit();
+    c.wait();
+    const auto got = c.read(out, words + 8);
+    for (uint32_t z = 0, i = 0; z < nz; z++)
+        for (uint32_t y = 0; y < ny; y++)
+            for (uint32_t x = 0; x < nx; x++, i += 8) {
+                const uint32_t p[] = {x, y, z};
+                uint32_t group[3], size[3], in[3];
+                for (int d = 0; d < 3; d++) group[d] = p[d] / l[d], in[d] = p[d] % l[d], size[d] = std::min(l[d], n[d] - group[d] * l[d]);
+                const uint32_t threads = size[0] * size[1] * size[2], index = (in[2] * size[1] + in[1]) * size[0] + in[0];
+                const uint32_t want[8] = {pack(x, y, z), pack(group[0], group[1], group[2]), pack(group[0] * l[0], group[1] * l[1], group[2] * l[2]),
+                                          pack(g.groups[0], g.groups[1], g.groups[2]), std::min(32u, threads - index / 32 * 32), kCanary, kCanary, kCanary};
+                for (int j = 0; j < 8; j++)
+                    if (got[i + j] != want[j]) fail("a grid of %ux%ux%u: thread %u,%u,%u has 0x%x in word %d, want 0x%x", nx, ny, nz, x, y, z, got[i + j], j, want[j]);
+            }
+    for (size_t j = words; j < words + 8; j++)
+        if (got[j] != kCanary) fail("a grid of %ux%ux%u: something wrote behind its results", nx, ny, nz);
+}
+
+// As metal/device.m's batch_fill and batch_copy_rows
+void fill(Client &c, const Kernel &k, uint64_t to, uint64_t end, uint32_t length, uint8_t value) {
+    const uint32_t params[4] = {uint32_t(to & 3), length, value * 0x01010101u, 0};
+    const uint32_t threads = (uint32_t(to & 3) + length + 3) / 4;
+    const Binding b = c.bytes(params, sizeof params);
+    c.dispatch(k, {{to & ~3ull, end - (to & ~3ull)}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], 1, 1}, {}, {}});
+}
+void copy(Client &c, const Kernel &k, uint64_t to, uint64_t toEnd, uint32_t toPitch, uint64_t from, uint64_t fromEnd, uint32_t fromPitch, uint32_t length, uint32_t rows) {
+    const uint32_t lead = rows > 1 && toPitch & 3 ? 3 : uint32_t(to & 3), threads = (lead + length + 3) / 4;
+    const uint32_t params[8] = {uint32_t(to & 3), uint32_t(from & 3), length, rows, toPitch, fromPitch, threads, 0};
+    const Binding b = c.bytes(params, sizeof params);
+    c.dispatch(k, {{to & ~3ull, toEnd - (to & ~3ull)}, {from & ~3ull, fromEnd - (from & ~3ull)}, b},
+               {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}});
+}
+void compare(const char *what, const void *got, const std::vector<uint8_t> &want) {
+    const auto *g = static_cast<const uint8_t *>(got);
+    for (size_t i = 0; i < want.size(); i++)
+        if (g[i] != want[i]) fail("%s: byte 0x%zx is 0x%02x, want 0x%02x", what, i, g[i], want[i]);
+}
+
+} // namespace
+
+void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &handoff, const Compute::Buffer &host) {
+    Client c(bus, compute, handoff);
+    const Kernel positionsKernel = c.load(metal::kPositions), fillKernel = c.load(metal::kFill), copyKernel = c.load(metal::kCopy);
+    positions(c, positionsKernel, 8, 5, 3);    // one threadgroup
+    positions(c, positionsKernel, 1, 1, 1);    // a part of one
+    positions(c, positionsKernel, 32, 25, 9);  // whole ones
+    positions(c, positionsKernel, 37, 23, 10); // partial ones in every direction: eight launches
+    positions(c, positionsKernel, 4001, 1, 1);
+
+    constexpr uint32_t kSize = 256 << 10;
+    if (host.size < 2 * kSize || host.vram) fail("the test's host memory is too small");
+    const uint64_t vram = c.alloc(kSize), far = c.last_vram() - kSize; // the CPU can't see the second
+    std::vector<uint8_t> want(kSize), data(kSize);
+    for (uint32_t i = 0; i < kSize; i++) data[i] = uint8_t(i * 7 ^ i >> 8);
+    c.write(vram, data.data(), kSize);
+    // Bytes at odd places, one operation after the other in one submission: each must see what the one before wrote.
+    want = data;
+    fill(c, fillKernel, c.address(vram) + 4097, c.address(vram) + kSize, 100003, 0xa7);
+    std::fill_n(want.begin() + 4097, 100003, uint8_t(0xa7));
+    copy(c, copyKernel, c.address(far), c.address(far) + kSize, 0, c.address(vram), c.address(vram) + kSize, 0, kSize, 1);
+    copy(c, copyKernel, c.address(vram) + 150001, c.address(vram) + kSize, 0, c.address(far) + 4090, c.address(far) + kSize, 0, 50000, 1);
+    std::vector<uint8_t> part(want.begin() + 4090, want.begin() + 4090 + 50000);
+    std::copy(part.begin(), part.end(), want.begin() + 150001);
+    // Rows of 101 bytes, from 256 apart to 103 apart, into host memory
+    memset(host.host.cpu, 0x11, 2 * kSize);
+    copy(c, copyKernel, host.address, host.address + kSize, 0, c.address(vram), c.address(vram) + kSize, 0, kSize, 1);
+    copy(c, copyKernel, host.address + kSize + 5, host.address + 2 * kSize, 103, c.address(vram) + 2, c.address(vram) + kSize, 256, 101, 900);
+    c.submit();
+    c.wait();
+    compare("a copy into host memory", host.host.cpu, want);
+    std::vector<uint8_t> rows(kSize, 0x11);
+    for (uint32_t r = 0; r < 900; r++) std::copy_n(want.begin() + 2 + r * 256, 101, rows.begin() + 5 + r * 103);
+    compare("rows copied into host memory", host.host.cpu + kSize, rows);
+    compare("a fill and a copy in VRAM", c.read(vram, kSize / 4).data(), want);
+
+    // More submissions than the ring holds, each adding to the one before: they must run in order.
+    memset(host.host.cpu, 0, 4096);
+    const uint64_t start = c.address(vram);
+    fill(c, fillKernel, start, start + kSize, 4096, 0);
+    fill(c, fillKernel, start, start + kSize, 1, 0x5a);
+    c.submit();
+    for (uint32_t i = 0; i < 700; i++) { // the byte wanders through memory
+        copy(c, copyKernel, start + i + 1, start + kSize, 0, start + i, start + kSize, 0, 1, 1);
+        c.submit();
+    }
+    c.wait();
+    std::vector<uint8_t> trail(4096, 0);
+    std::fill_n(trail.begin(), 701, uint8_t(0x5a));
+    compare("700 submissions", c.read(vram, 1024).data(), trail);
+}
+
+} // namespace windfall::nvidia

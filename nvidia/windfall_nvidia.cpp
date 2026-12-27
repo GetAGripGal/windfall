@@ -8,10 +8,13 @@
 //   start FWDIR [--hold SECONDS] [--logs DIR]
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
-//                         the same, and in between runs a compute shader and checks its results
+//                         the same, and in between runs compute shaders and Metal kernels and checks their results
+//   serve FWDIR [--logs DIR]
+//                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM
 // On macOS WINDFALL_PCI can be left out. On Linux start and compute need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about 90 MiB free (test-linux.sh makes one).
 #include "compute.hpp"
 #include "gsp.hpp"
+#include "shared_test.hpp"
 
 #include <cerrno>
 #include <cinttypes>
@@ -108,6 +111,7 @@ public:
         if (p == MAP_FAILED) fail("%sresource0: %s", dir_.c_str(), strerror(errno));
         close(fd);
         regs_ = static_cast<volatile uint32_t *>(p);
+        vramSize_ = bars[1][1] - bars[1][0] + 1;
     }
     // Lets the card reach host memory. The pages live in files, so if this program is killed they stay allocated,
     // and the card's firmware can't write into memory that belongs to something else by then.
@@ -140,6 +144,7 @@ public:
         }
         for (const auto &path : files_) unlink(path.c_str());
         if (regs_) munmap(const_cast<uint32_t *>(regs_), regsSize_);
+        if (vram_) munmap(const_cast<uint32_t *>(vram_), vramSize_);
         close(config_);
     }
     uint32_t rd32(uint32_t reg) override { return regs_[check(reg) / 4]; }
@@ -175,6 +180,18 @@ public:
         m.size = size;
         return m;
     }
+    uint64_t bar1_size() override {
+        if (vram_) return vramSize_;
+        const int fd = open((dir_ + "resource1").c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
+        void *p = fd < 0 ? MAP_FAILED : mmap(nullptr, vramSize_, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        const int error = errno;
+        if (fd >= 0) close(fd);
+        if (p == MAP_FAILED) fail("%sresource1: %s", dir_.c_str(), strerror(error));
+        vram_ = static_cast<volatile uint32_t *>(p);
+        return vramSize_;
+    }
+    uint32_t bar1_rd32(uint64_t at) override { return vram_[at / 4]; }
+    void bar1_wr32(uint64_t at, uint32_t value) override { vram_[at / 4] = value; }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);
@@ -231,8 +248,8 @@ private:
     std::string dir_, huge_;
     int config_ = -1;
     bool dma_ = false;
-    volatile uint32_t *regs_ = nullptr;
-    uint64_t regsSize_ = 0;
+    volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
+    uint64_t regsSize_ = 0, vramSize_ = 0;
     std::vector<std::string> files_;
     Memory block_;
     size_t used_ = 0;
@@ -277,10 +294,42 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("shader, 65536 numbers in host memory", [&] { test_collatz(c, 1024, false); });
     timed("shader, 65536 numbers in VRAM", [&] { test_collatz(c, 1024, true); });
     timed("1000 fences", [&] { for (int i = 0; i < 1000 && !interrupted; i++) c.fence(); }); // the ring wraps
+    const auto host = c.host_buffer(1 << 20);
+    Compute::Handoff handoff;
+#ifdef __linux__ // it shares no host memory: there would be nobody to use it
+    timed("VRAM shared", [&] { handoff = c.share(0, 0, 0); });
+#else
+    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used()); });
+#endif
+    timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
     timed("channel freed", [&] { c.stop(); });
 }
 
-int start(const std::string &dir, double hold, const char *logs, bool withCompute) {
+#ifdef WINDFALL_MALUM
+// The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
+    Compute c(bus, gsp, info);
+    c.start();
+    c.fence();
+    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
+    bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    printf("the card is the kernel's: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
+    fflush(stdout);
+    std::string error;
+    try {
+        while (!interrupted) c.watch(100000);
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    handoff = {};
+    handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
+    bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    if (!error.empty()) fail("%s", error.c_str());
+    c.stop();
+}
+#endif
+
+int start(const std::string &dir, double hold, const char *logs, const std::string &what) {
     const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
@@ -301,7 +350,10 @@ int start(const std::string &dir, double hold, const char *logs, bool withComput
         for (const Region &r : i.usable) printf("usable VRAM: 0x%" PRIx64 ", %" PRIu64 " MiB\n", r.address, r.size >> 20);
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
-        if (withCompute) compute(bus, gsp, i);
+        if (what == "compute") compute(bus, gsp, i);
+#ifdef WINDFALL_MALUM
+        if (what == "serve") serve(bus, gsp, i);
+#endif
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
     } catch (const Error &e) {
@@ -324,7 +376,7 @@ int start(const std::string &dir, double hold, const char *logs, bool withComput
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute FWDIR [--hold SECONDS] [--logs DIR]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve FWDIR [--hold SECONDS] [--logs DIR]\n");
     return 2;
 }
 
@@ -345,7 +397,12 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    if ((command == "start" || command == "compute") && argc >= 3) {
+    #ifdef WINDFALL_MALUM
+    const bool serves = command == "serve";
+#else
+    const bool serves = false;
+#endif
+    if ((command == "start" || command == "compute" || serves) && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         for (int i = 3; i < argc; i += 2) {
@@ -354,7 +411,7 @@ int main(int argc, char **argv) try {
             else if (!strcmp(argv[i], "--logs")) logs = argv[i + 1];
             else return usage();
         }
-        return start(argv[2], hold, logs, command == "compute");
+        return start(argv[2], hold, logs, command);
     }
 #endif
     return usage();

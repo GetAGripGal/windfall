@@ -535,9 +535,13 @@ void Gsp::start() {
     // All of them before anything runs: a broken file or a card that refuses it should stop here
     Ucode booter = booter_from_file(firmware_.booterLoad, "booter_load");
     pick_signature(booter, false);
-    pick_signature(booter_from_file(firmware_.booterUnload, "booter_unload"), false);
+    const Ucode unload = booter_from_file(firmware_.booterUnload, "booter_unload"), sb = fwsec_from_rom(rom_, Fwsec::Sb, {});
+    pick_signature(unload, false);
     pick_signature(fwsec_from_rom(rom_, Fwsec::Frts, layout_.frts), true);
-    pick_signature(fwsec_from_rom(rom_, Fwsec::Sb, {}), true);
+    pick_signature(sb, true);
+    // stop() must not need more memory: on macOS the kernel may have the rest by then.
+    ucodeMemory_[1] = bus_.alloc(sb.image.size());
+    ucodeMemory_[3] = bus_.alloc(unload.image.size());
 
     // The firmware reads these two as soon as it runs.
     abi::SystemInfo info{};
@@ -788,6 +792,7 @@ StaticInfo Gsp::static_info() {
     i.name = string(s::kName);
     i.shortName = string(s::kShortName);
     i.vram = u64(s::kVram);
+    i.bar1Root = u64(s::kBar1Root);
     i.client = u32(s::kClient);
     i.device = u32(s::kDevice);
     i.subdevice = u32(s::kSubdevice);
