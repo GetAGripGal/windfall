@@ -458,6 +458,85 @@ static void turned_order_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     check(ran && !wrong, [NSString stringWithFormat:@"bytes and bits turned around (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
 }
 
+/* A constant table read at run-time indices: words, single bytes and past the first 4 KB */
+static void constant_table_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { WORDS = 2048 };
+    NSMutableString *src = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nconstant uint table[2048] = {"];
+    for (uint32_t i = 0; i < WORDS; ++i) [src appendFormat:@"%uu,", i * 0x9e3779b9u ^ i >> 3];
+    [src appendString:@"};\nkernel void look(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint at = (i * 2654435761u) >> 21; constant uchar *bytes = (constant uchar *)table;\n"
+        "    b[i * 2] = table[at]; b[i * 2 + 1] = bytes[(i * 7u) & 8191u] | uint(bytes[at * 4u + 3u]) << 8; }\n"];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"look"] error:&err] : nil;
+    const uint32_t n = 65536;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 8ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint32_t *v = b.contents;
+#define TABLE(w) ((w) * 0x9e3779b9u ^ (w) >> 3)
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t at = (i * 2654435761u) >> 21, byte = (i * 7u) & 8191u;
+        wrong += v[i * 2] != TABLE(at) || v[i * 2 + 1] != ((TABLE(byte / 4) >> byte % 4 * 8 & 255u) | (TABLE(at) >> 24) << 8);
+    }
+#undef TABLE
+    check(ran && !wrong, [NSString stringWithFormat:@"constant table of 8 KB (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
+static uint32_t to_bfloat(float f) { /* the nearest one, the even one halfway */
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return (u + 0x7fffu + (u >> 16 & 1u)) >> 16;
+}
+
+/* bfloat: every value widened, floats rounded to it, and sums and products */
+static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void bf(device const bfloat *in [[buffer(0)]], device uint *b [[buffer(1)]], device bfloat4 *four [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const bfloat x = in[i], y = as_type<bfloat>(ushort(0x3f80u + (i * 37u & 1023u))), z = as_type<bfloat>(ushort(0x4000u + (i >> 3 & 511u)));\n"
+        "    b[i * 4] = as_type<uint>(float(x));\n"
+        "    b[i * 4 + 1] = as_type<ushort>(bfloat(as_type<float>(0x3f000000u + i * 997u)));\n"
+        "    b[i * 4 + 2] = as_type<ushort>(bfloat(y + z)) | uint(as_type<ushort>(bfloat(y * z))) << 16;\n"
+        "    b[i * 4 + 3] = uint(y < z) | uint(as_type<ushort>(-y)) << 16;\n"
+        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n";
+    NSError *err = nil;
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion3_1;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:options error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bf"] error:&err] : nil;
+    const uint32_t n = 65536;
+    id<MTLBuffer> in = [dev newBufferWithLength:n * 2ul options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 16ul options:MTLResourceStorageModeShared];
+    id<MTLBuffer> four = [dev newBufferWithLength:n * 8ul options:MTLResourceStorageModeShared];
+    for (uint32_t i = 0; i < n; ++i) ((uint16_t *)in.contents)[i] = (uint16_t)i;
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:in offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:four offset:0 atIndex:2];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t widened = 0, rounded = 0, math = 0, vectors = 0;
+    const uint32_t *v = b.contents;
+    const uint16_t *w = four.contents;
+    for (uint32_t i = 0; i < n; ++i, v += 4, w += 4) {
+        float x, y, z, f;
+        const uint32_t yb = 0x3f80u + (i * 37u & 1023u), zb = 0x4000u + (i >> 3 & 511u), xw = i << 16, yw = yb << 16, zw = zb << 16, fb = 0x3f000000u + i * 997u;
+        memcpy(&x, &xw, 4); memcpy(&y, &yw, 4); memcpy(&z, &zw, 4); memcpy(&f, &fb, 4);
+        const BOOL tiny = !(i & 0x7f80u); /* a GPU may make zeros of the smallest numbers */
+        widened += isnan(x) ? (v[0] & 0x7fffffffu) <= 0x7f800000u : v[0] != xw && !(tiny && !(v[0] & 0x7fffffffu));
+        rounded += v[1] != to_bfloat(f);
+        math += v[2] != (to_bfloat(y + z) | to_bfloat(y * z) << 16) || v[3] != ((uint32_t)(y < z) | (yb | 0x8000u) << 16);
+        vectors += w[0] != to_bfloat(y * 3.0f) || w[1] != to_bfloat(z * 3.0f) || w[2] != to_bfloat(4.5f) || w[3];
+    }
+    check(ran && !(widened | rounded | math | vectors), [NSString stringWithFormat:@"bfloat (of %u: %u widened, %u rounded, %u sums and products, %u vectors wrong)%s",
+                                                         n, widened, rounded, math, vectors, p ? "" : err.description.UTF8String]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -1968,6 +2047,8 @@ int main(int argc, char **argv) {
             texture_checks(dev, q);
             odd_integer_checks(dev, q);
             turned_order_checks(dev, q);
+            constant_table_checks(dev, q);
+            bfloat_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
