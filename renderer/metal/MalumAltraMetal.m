@@ -3425,7 +3425,7 @@ static uint32_t gSameLen[32], gSameEpoch;
 static uint64_t gGpuNextTry, gGpuHelloDeadline;
 #if TARGET_ALTRA
 /* A renderer that is alive may be compiling shaders, up to 6 s each on the CPU, and a frame given up stays wrong on screen.
- * One that has gone closes its FIFO, which ends the wait at once. */
+ * One that has gone ends the wait: its FIFO closes, or the next renderer replaces it. */
 #define MALUM_GPU_PATIENCE 120000000000ull
 #else
 #define MALUM_GPU_PATIENCE 20000000000ull
@@ -3478,6 +3478,24 @@ static void malum_gpu_drop(void) {
     *__error() = saved;
 }
 
+#if TARGET_ALTRA
+/* Darwin's struct stat on arm64 */
+struct mg_stat {
+    int32_t dev;
+    uint16_t mode, nlink;
+    uint64_t ino;
+    uint8_t rest[128];
+};
+extern int fstat(int, struct mg_stat *);
+extern int stat(const char *, struct mg_stat *);
+/* Whether the renderer this side talks to has gone: the next one makes new FIFOs as it starts */
+static int malum_gpu_replaced(void) {
+    struct mg_stat ours, now;
+    if (gGpuFd < 0 || fstat(gGpuFd, &ours) || stat(MG_REP, &now)) return 0;
+    return ours.ino != now.ino || ours.dev != now.dev;
+}
+#endif
+
 static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
     for (;;) {
         uint64_t now = malum_gpu_now();
@@ -3486,9 +3504,20 @@ static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
             return -1;
         }
         int ms = (int)((deadline - now + 999999) / 1000000);
+#if TARGET_ALTRA
+        /* WindowServer has slept through its renderer's end, for the whole wait: look again now and then */
+        if (ms > 250) ms = 250;
+#endif
         struct mg_pollfd p = {fd, events, 0};
         int n = poll(&p, 1, ms);
         if (n < 0 && *__error() == MG_EINTR) continue;
+#if TARGET_ALTRA
+        if (n == 0) {
+            if (!malum_gpu_replaced()) continue;
+            *__error() = MG_EPIPE;
+            return -1;
+        }
+#endif
         if (n > 0 && (p.revents & (events | MG_POLLHUP))) return 0;
         if (n >= 0) *__error() = n ? MG_EPIPE : MG_ETIMEDOUT;
         return -1;
@@ -3521,7 +3550,7 @@ static int malum_gpu_ring_put(const uint8_t *q, size_t n) {
             }
             os_sync_wait_on_address_with_timeout(&r->wr_seq, seq, 4, 1 /* shared */, 32 /* mach absolute */, 100000000);
             struct mg_pollfd gone = {gGpuFd, 0, 0};
-            if (poll(&gone, 1, 0) > 0 && gone.revents & MG_POLLHUP) {
+            if ((poll(&gone, 1, 0) > 0 && gone.revents & MG_POLLHUP) || malum_gpu_replaced()) {
                 *__error() = MG_EPIPE;
                 malum_gpu_drop();
                 return -1;

@@ -86,6 +86,8 @@ exports:
       - _vsnprintf
       - _read
       - _poll
+      - _stat
+      - _fstat
       - _fcntl
       - ___error
       - _clock_gettime_nsec_np
