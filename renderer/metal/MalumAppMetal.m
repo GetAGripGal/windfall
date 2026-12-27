@@ -157,6 +157,7 @@ static struct {
     struct app_arena *arenas;
 } gApp;
 static uint32_t gAppNextId;
+static uint32_t gAppCommits; /* command buffers that the app has committed */
 static uint32_t app_id(void) { return __atomic_add_fetch(&gAppNextId, 1, __ATOMIC_RELAXED); }
 
 static void *app_surface(size_t rows, uint32_t *sid) {
@@ -348,10 +349,13 @@ static void app_unalloc(struct app_arena *a, size_t at) {
     MalumAppDevice *_device;
     uint32_t _id;
     id _label;
+    uint64_t _usedBy; /* the last command buffer that said it uses this */
 }
 - (const char *)protocols;
+- (int)usedOften;
 @end
 @implementation MalumAppObject
+- (int)usedOften { return 0; }
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
     if (_id) {
@@ -473,9 +477,12 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
     struct app_arena *_arena;
     size_t _at, _len;
     uint8_t *_mem, *_user; /* _user: the app's own memory, which the renderer cannot see */
+    uint32_t _unmapped;    /* the app has not asked for its memory yet (MA_MAPPED); then 1 + gAppCommits when it was made */
     id _dealloc;
     void *_surface;
 }
+- (MalumAppBuffer *)unmapped;
+- (void)map;
 @end
 #define APP_ZEROS (1u << 30) /* above any MTLTextureSwizzleChannels */
 @interface MalumAppTexture : MalumAppResource {
@@ -603,7 +610,31 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     [super dealloc]; /* the renderer frees its buffer before this memory is used again */
     if (a) app_unalloc(a, at);
 }
-- (void *)contents { return (_options >> 4 & 15) == 2 ? NULL : _user ? _user : _mem; }
+- (void *)contents {
+    [self map];
+    return (_options >> 4 & 15) == 2 ? NULL : _user ? _user : _mem;
+}
+- (MalumAppBuffer *)unmapped {
+    if ((_options >> 4 & 15) == 2) return self; /* hidden already */
+    const struct ma_mapped m = {{MA_MAPPED, sizeof m}, _id, 0};
+    app_setup(&m, sizeof m);
+    _unmapped = 1 + __atomic_load_n(&gAppCommits, __ATOMIC_ACQUIRE);
+    return self;
+}
+- (void)map {
+    if (!__atomic_load_n(&_unmapped, __ATOMIC_ACQUIRE)) return;
+    static AppLock lock; /* another thread that asks too waits for the bytes */
+    os_unfair_lock_lock(&lock);
+    if (_unmapped) {
+        const struct { struct ma_cmd begin; struct ma_mapped map; struct ma_cmd end; } m = {
+            {MA_BEGIN, sizeof m.begin}, {{MA_MAPPED, sizeof m.map}, _id, 1}, {MA_END, sizeof m.end}};
+        char err[400];
+        if (_unmapped == 1 + __atomic_load_n(&gAppCommits, __ATOMIC_ACQUIRE)) app_setup(&m.map, sizeof m.map); /* nothing can have used it */
+        else if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, NULL, 0)) app_log("app: a buffer not mapped: %s", err);
+        __atomic_store_n(&_unmapped, 0, __ATOMIC_RELEASE);
+    }
+    os_unfair_lock_unlock(&lock);
+}
 - (NSUInteger)length { return _len; }
 - (size_t)taking { return _len; }
 - (uint64_t)gpuAddress { return (uint64_t)_id << 32; } /* and the offset below */
@@ -624,6 +655,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
         const size_t rows = app_u(desc, "height", 1), row = app_u(desc, "width", 1) * app_bpp(format);
         if (rows && off + (rows - 1) * bpr + row > ((_len + 16383) & ~(size_t)16383)) return nil;
     }
+    [self map];
     MalumAppTexture *t = app_texture(_device, desc, self, off, bpr, NULL);
     t->_buffer = self;
     t->_options = _options;
@@ -675,6 +707,11 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 }
 - (uint32_t)swizzle { return _swizzle ? _swizzle & ~APP_ZEROS : MA_PLAIN; }
 - (uint32_t)swizzleKey { return [self swizzle]; }
+/* its memory may change, or the renderer rounds what was drawn (codes_coarse), before each use */
+- (int)usedOften {
+    const NSUInteger pf = _parent ? _parent->_pf : _pf;
+    return _linear || _surface || (_parent && _parent->_linear) || pf == 26 || pf == 66 || pf == 116 || pf > 500;
+}
 /* sw: MTLTextureSwizzleChannels, red in the low byte; 0 is what a descriptor without one gives */
 - (void)swizzleBy:(uint32_t)sw {
     if (!sw || sw == MA_PLAIN) return;
@@ -910,12 +947,12 @@ static MTLAccelerationStructureSizes app_rays_sizes(id desc);
 - (NSUInteger)setPurgeableState:(NSUInteger)s { return app_purge(&_purgeable, s, 0); }
 - (id)newBufferWithLength:(NSUInteger)len options:(NSUInteger)o {
     if (_type != 1 && _used + len > _size) return nil;
-    MalumAppBuffer *b = app_buffer(_device, len, o);
+    MalumAppBuffer *b = [app_buffer(_device, len, o) unmapped];
     [self took:b];
     return b;
 }
 - (id)newBufferWithLength:(NSUInteger)len options:(NSUInteger)o offset:(NSUInteger)at {
-    MalumAppBuffer *b = at + len > _size ? nil : app_buffer(_device, len, o);
+    MalumAppBuffer *b = at + len > _size ? nil : [app_buffer(_device, len, o) unmapped];
     [self took:b at:at];
     return b;
 }
@@ -1227,6 +1264,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     MalumAppObject **_refs;
     uint8_t *_wrote; /* for each of _refs */
     unsigned _nrefs, _refroom;
+    uint64_t _serial; /* for _usedBy */
     struct app_act *_acts;
     unsigned _nacts;
     uint32_t _fars; /* sets of textures past the first MA_TEXS */
@@ -1272,7 +1310,12 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 - (void)barrierAfterQueueStages:(NSUInteger)a beforeStages:(NSUInteger)b { (void)a; (void)b; }
 - (void)useResource:(id)r usage:(NSUInteger)u {
     if (!r) return;
-    struct ma_use m = {{MA_USE, sizeof m}, ((MalumAppObject *)r)->_id, u & 2 ? 1 : 0};
+    MalumAppObject *o = r;
+    static uint64_t buffers;
+    if (!_cb->_serial) _cb->_serial = __atomic_add_fetch(&buffers, 1, __ATOMIC_RELAXED);
+    /* Godot uses heaps of 7000 resources in each of 40 encoders: for what is only read, once does */
+    if (__atomic_exchange_n(&o->_usedBy, _cb->_serial, __ATOMIC_RELAXED) == _cb->_serial && !(u & 2) && ![o usedOften]) return;
+    struct ma_use m = {{MA_USE, sizeof m}, o->_id, u & 2 ? 1 : 0};
     [_cb keep:r wrote:(int)m.write];
     [_cb put:&m size:sizeof m];
 }
@@ -1911,19 +1954,26 @@ APP_EXECUTE
 
 @implementation MalumAppCommands
 - (const char *)protocols { return "MTLCommandBuffer"; }
-- (void)dealloc {
+/* What it used and what it says: once it has completed, whoever still has it or an encoder of it, as Apple's driver does. An app
+ * that never let go of its encoders kept every frame's textures with them */
+- (void)letGo {
     for (unsigned i = 0; i < _nrefs; i++) [_refs[i] release];
+    for (int i = 0; i < _npresent; i++) [_present[i] release];
+    free(_refs);
+    free(_wrote);
+    free(_b);
+    _refs = NULL, _wrote = NULL, _b = NULL, _small = nil, _shown = nil;
+    _nrefs = _refroom = 0, _npresent = 0, _n = _room = 0;
+}
+- (void)dealloc {
+    [self letGo];
     for (unsigned i = 0; i < _nacts; i++) [_acts[i].event release];
     for (int i = 0; i < _scheduled.n; i++) [_scheduled.b[i] release];
     for (int i = 0; i < _completed.n; i++) [_completed.b[i] release];
-    for (int i = 0; i < _npresent; i++) [_present[i] release];
     free(_scheduled.b);
     free(_completed.b);
-    free(_refs);
-    free(_wrote);
     free(_acts);
     free(_uses);
-    free(_b);
     [_error release];
     [_dict release];
     if (_lines) { /* enqueued and never committed: the others don't wait for it any longer */
@@ -2272,6 +2322,7 @@ static void app_hook_present(void) {
         _thread = _queue->_on[1] = pthread_self();
         app_tell(self, &_completed);
         _queue->_on[1] = 0;
+        [self letGo];
         __atomic_store_n(&_done, 1, __ATOMIC_RELEASE);
         os_sync_wake_by_address_all(&_done, 4, 0);
     });
@@ -2306,6 +2357,7 @@ static void app_hook_present(void) {
 }
 - (void)commitAndHold { [self commit]; }
 - (void)commit {
+    __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
     _status = 2;
     if (_queue->_off) _idle = 1;
@@ -2690,6 +2742,7 @@ static id app_encoder(MalumAppDevice *dev, MalumAppStructType *type);
     [b retain];
     [_into release];
     _into = b;
+    if ([b respondsToSelector:@selector(map)]) [b map];
     _at = o;
 }
 - (void)setArgumentBuffer:(id)b startOffset:(NSUInteger)o arrayElement:(NSUInteger)i {
@@ -3032,11 +3085,11 @@ RAVYN_RESOLVE_FALLBACK
     [q setLabel:app_o(d, "label")];
     return q;
 }
-- (id)newBufferWithLength:(NSUInteger)n options:(NSUInteger)o { return app_buffer(self, n, o); }
+- (id)newBufferWithLength:(NSUInteger)n options:(NSUInteger)o { return [app_buffer(self, n, o) unmapped]; }
 - (id)newBufferWithBytes:(const void *)p length:(NSUInteger)n options:(NSUInteger)o {
     MalumAppBuffer *b = app_buffer(self, n, o);
     if (b && p) memcpy(b->_mem, p, n);
-    return b;
+    return [b unmapped];
 }
 - (id)newBufferWithBytesNoCopy:(void *)p length:(NSUInteger)n options:(NSUInteger)o deallocator:(id)d {
     if (!p) return nil;

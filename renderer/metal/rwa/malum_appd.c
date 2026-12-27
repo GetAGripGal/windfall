@@ -2660,14 +2660,15 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_EXECUTE] = sizeof(struct ma_execute), [MA_MESH_PIPE] = sizeof(struct ma_mesh_pipe),
         [MA_MESHES] = sizeof(struct ma_meshes), [MA_VIEWPORTS] = sizeof(struct ma_viewports),
         [MA_RATES] = sizeof(struct ma_rates),
-        [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show)};
+        [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show),
+        [MA_MAPPED] = sizeof(struct ma_mapped)};
     name_no("command ", c->type);
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
     const void *v = c;
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
-    case MA_SHOW:
+    case MA_SHOW: case MA_MAPPED:
         if (part()) return -1;
     }
     switch (c->type) {
@@ -2752,6 +2753,15 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         return rc;
     }
     case MA_SHOW: return show(v);
+    case MA_MAPPED: {
+        const struct ma_mapped *m = v;
+        struct obj *o = get(m->id, K_BUFFER);
+        if (!o) return bad("no such buffer");
+        const int came = o->hidden && m->mapped;
+        o->hidden = !m->mapped && copies;
+        writing = "contents";
+        return came ? buf_out(o) : 0;
+    }
     case MA_ARGS: return args_of(v, end);
     case MA_REFLECT: return reflect(v, end);
     case MA_ENCODE: return encode(v);
