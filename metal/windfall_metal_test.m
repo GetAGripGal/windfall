@@ -746,7 +746,7 @@ static void wave_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     });
     /* the card cuts bits off its sums: a result can be a little off even for whole numbers */
-    uint32_t wrong = 0;
+    uint32_t wrong = 0, group[4] = {0}; /* by 16 threads of the wave */
     float off = 0;
     const float *v = c.contents;
     for (uint32_t i = 0; i < N; ++i)
@@ -758,9 +758,10 @@ static void wave_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
                 for (uint32_t k = 0; k < 16; ++k) want += (float)r[k] * (float)s[k];
                 const float d = fabsf(v[(i * 16 + pick) * 4 + j] - want);
                 if (d < 0.01f) off = fmaxf(off, d);
-                else ++wrong;
+                else ++wrong, ++group[t / 16];
             }
-    check(ran && !wrong, [NSString stringWithFormat:@"16x16 matrix instructions (%u of %u wrong, the others at most %g off)%s", wrong, N * 64, off,
+    check(ran && !wrong, [NSString stringWithFormat:@"16x16 matrix instructions (%u of %u wrong: %u %u %u %u, the others at most %g off)%s", wrong, N * 64,
+                          group[0], group[1], group[2], group[3], off,
                           p ? "" : err.description.UTF8String]);
 }
 
