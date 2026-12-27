@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Host test of windfall_matmul16, after aco/build.sh: one matrix instruction a call, the inputs repeated in each 16 lanes
-# once however many calls use them, and an error on cards without it. No GPU needed.
+# Host test of windfall_matmul16, after aco/build.sh: one matrix instruction a call, the inputs moved to lanes 0 to 15
+# and 32 to 47 once however many calls use them, and an error on cards without it. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/matmul.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

@@ -694,8 +694,8 @@ distrust_shared_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
-/* air.windfall_matmul16 (air2nir.c). GFX11's matrix instruction wants each 16 x 16 input, 16 values a lane, repeated in each
- * 16 lanes of the wave. pick says which 16 lanes hold them: bits 0-1 for a, 2-3 for b. nir_opt_cse keeps one copy for all
+/* air.windfall_matmul16 (air2nir.c). Each half of a wave works on its own in GFX11's matrix instruction and takes both 16 x 16
+ * inputs, 16 values a lane, from its first 16 lanes. pick says which 16 lanes hold them: bits 0-1 for a, 2-3 for b. nir_opt_cse keeps one copy for all
  * products that need it. */
 static bool
 lower_wave_matmul(nir_builder *b, nir_intrinsic_instr *in, void *data)
@@ -712,9 +712,8 @@ lower_wave_matmul(nir_builder *b, nir_intrinsic_instr *in, void *data)
          nir_def *x = nir_rotate(b, v, nir_imm_int(b, 32), .cluster_size = 64);
          nir_def *low = nir_inverse_ballot_imm(b, 0xffffffffull, 64);
          v = from & 2 ? nir_bcsel(b, low, x, v) : nir_bcsel(b, low, v, x);
-         x = nir_masked_swizzle_amd(b, v, .swizzle_mask = 0x1f | 16 << 10, .fetch_inactive = true);
-         low = nir_inverse_ballot_imm(b, 0xffff0000ffffull, 64);
-         v = from & 1 ? nir_bcsel(b, low, x, v) : nir_bcsel(b, low, v, x);
+         if (from & 1)
+            v = nir_masked_swizzle_amd(b, v, .swizzle_mask = 0x1f | 16 << 10, .fetch_inactive = true);
          half[2 * j] = nir_unpack_32_2x16_split_x(b, v);
          half[2 * j + 1] = nir_unpack_32_2x16_split_y(b, v);
       }
