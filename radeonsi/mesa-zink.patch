@@ -328,7 +328,29 @@ diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink
     }
  
     if (bind & PIPE_BIND_RENDER_TARGET) {
-@@ -3539,7 +3543,8 @@
+@@ -2973,7 +2977,9 @@
+       struct pipe_resource templ = *pres;
+       templ.next = NULL;
+       templ.format = format;
+-      templ.usage = usage & PIPE_MAP_READ ? PIPE_USAGE_STAGING : PIPE_USAGE_STREAM;
++      /* Windfall: writes are staged in host memory too. A stream buffer is in VRAM here, which macOS and the Altra map as
++       * Device memory: the CPU writes 0.6 GB/s there, and an unaligned access ends in a signal handler. */
++      templ.usage = PIPE_USAGE_STAGING;
+       templ.target = PIPE_BUFFER;
+       templ.bind = PIPE_BIND_LINEAR;
+       templ.width0 = trans->base.b.layer_stride * box->depth;
+@@ -2983,6 +2989,10 @@
+       templ.flags = 0;
+ 
+       trans->staging_res = zink_resource_create(pctx->screen, &templ);
++      if (!trans->staging_res && !(usage & PIPE_MAP_READ)) {
++         templ.usage = PIPE_USAGE_STREAM;
++         trans->staging_res = zink_resource_create(pctx->screen, &templ);
++      }
+       if (!trans->staging_res)
+          goto fail;
+ 
+@@ -3539,7 +3549,8 @@
  static uint64_t
  zink_resource_get_address_gallium(struct pipe_screen *pscreen, struct pipe_resource *pres)
  {
