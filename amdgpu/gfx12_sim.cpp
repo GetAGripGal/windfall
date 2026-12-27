@@ -5,6 +5,7 @@
 // Usage: gfx12_sim DIR   (DIR receives the firmware files)
 #include "dp_sim.hpp"
 #include "gfx12.hpp"
+#include "modes.hpp"
 #define VCN5 1
 #include "vcn_sim.hpp"
 #include "video_server.hpp"
@@ -57,6 +58,7 @@ const Block kBlocks[kIps] = {
 #define REG(ip, name) (kBlocks[ip].base[reg##name##_BASE_IDX] + reg##name)
 #define DCN41 1
 #define NAVI(name) gfx12_##name
+#define SCREEN_CALLS kGfx12ScreenCalls
 
 enum Fault { NONE, UNPOSTED, PSP_RUNS, NO_DISCOVERY, OTHER_HUB, REFUSE_DRIVER, REFUSE_FIRMWARE, RLC_STUCK, SHADER_WRONG, NO_FAN,
              REFUSE_POWER, NO_SCPM, OTHER_TABLE, HUGE_RESERVE, WIDE_TABLE, NO_POLL, NO_QUEUES, QUEUE_SHADER, kFaults };

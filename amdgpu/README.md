@@ -189,6 +189,8 @@ An RX 9070 XT runs under macOS on an Ampere Altra (2026-12-24, `navi48-mac-1` to
 
 `--fw` needs these linux-firmware files: `psp_14_0_3_sos`, `smu_14_0_3`, `sdma_7_0_1` and `gc_12_0_1_` `pfp`, `me`, `mec`, `uni_mes`, `imu` and `rlc`, and `dcn_4_0_1_dmcub` (each `.bin`).
 
+On a Pi 5, `gfx-init` also runs the card's VBIOS first, `info` lists the connectors, and `desktop --scanout` shows the Pi's desktop. Sound over HDMI or DisplayPort isn't written for this card yet.
+
 ## Metal kernels
 
 `windfall-aco` compiles a Metal kernel for the card: Pectin's own AIR translator ([air2nir.c](../../../compiler/air2nir.c)) turns the kernel's AIR into NIR, and Mesa's ACO compiler, the back end of the RADV Vulkan driver, turns that into GCN 3 machine code. It runs on the Mac, at build time:

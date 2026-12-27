@@ -1452,7 +1452,6 @@ int display_edid(const Bus &bus, const Gfx10Vbios &vbios) {
     return 0;
 }
 
-#if !DCN41
 // What desk-auto.sh reads of `info`, and the picture for a mirror outside the kernel (gfx10.hpp).
 int display_port(const Bus &bus, const Gfx10Vbios &vbios) {
     Gpu g(bus);
@@ -1471,7 +1470,6 @@ int display_port(const Bus &bus, const Gfx10Vbios &vbios) {
     else if (there && !port_is_fed(g, port)) printf("    HDMI link not sent\n"); // the card still sends to the last monitor
     return 0;
 }
-#endif
 
 bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     Gpu g(bus);
@@ -1505,7 +1503,6 @@ bool screen_flip_pending(const Bus &bus, const Gfx10Screen &s) { // hubp2_is_fli
                g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, s.pipe));
 }
 
-#if !DCN41
 bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
     const Gpu g(bus);
     windfall::Mode m{};
@@ -1515,7 +1512,12 @@ bool screen_frame(const Bus &bus, Gfx10Screen &s, uint32_t w, uint32_t h) {
     return true;
 }
 
-// The values of kernel/windfall_accel.cpp's hw_cursor, after dcn20_hubp.c and dcn20_dpp.c.
+// The values of kernel/windfall_accel.cpp's hw_cursor, after dcn20_hubp.c and dcn20_dpp.c, and dcn401_hubp.c.
+#if DCN41
+#define regCNVC_CUR0_CURSOR0_CONTROL regCM_CUR0_CURSOR0_CONTROL // the same register under another name
+#define regCNVC_CUR0_CURSOR0_CONTROL_BASE_IDX regCM_CUR0_CURSOR0_CONTROL_BASE_IDX
+#define regCNVC_CUR1_CURSOR0_CONTROL regCM_CUR1_CURSOR0_CONTROL
+#endif
 void screen_cursor(const Bus &bus, const Gfx10Screen &s, uint64_t mc, int32_t x, int32_t y) {
     const Gpu g(bus);
 #define CURSOR(name) (REG(DMU, CURSOR0_0_##name) + s.pipe * (OFFSET(CURSOR0_1_CURSOR_CONTROL) - OFFSET(CURSOR0_0_CURSOR_CONTROL)))
@@ -1535,12 +1537,20 @@ void screen_cursor(const Bus &bus, const Gfx10Screen &s, uint64_t mc, int32_t x,
     g.wr(CURSOR(CURSOR_SURFACE_ADDRESS), uint32_t(mc));
     g.wr(CURSOR(CURSOR_SIZE), kGfx10CursorSide << 16 | kGfx10CursorSide);
     g.wr(DCN_REG(HUBPREQ, CURSOR_SETTINGS, s.pipe), 3u << 8); // CURSOR0_CHUNK_HDL_ADJUST
+#if DCN41 // it draws the cursor behind the scaler, on the monitor's own pixels
+    const uint32_t start = g.rd(DCN_REG(DSCL, RECOUT_START, s.pipe)), size = g.rd(DCN_REG(DSCL, RECOUT_SIZE, s.pipe));
+    const uint32_t shownW = size & 0xffff, shownH = size >> 16;
+    const uint32_t twice = 2 * shownW >= 3 * s.width ? 1u << 4 : 0; // CURSOR_2X_MAGNIFY
+    g.wr(CURSOR(CURSOR_POSITION), (px * shownW / s.width + (start & 0xffff)) << 15 | (py * shownH / s.height + (start >> 16)));
+#else
+    constexpr uint32_t twice = 0;
     g.wr(CURSOR(CURSOR_POSITION), px << 16 | py);
+#endif
     g.wr(CURSOR(CURSOR_HOT_SPOT), hx << 16 | hy);
     const uint32_t wide = std::min(s.modeWidth, s.width * s.modeHeight / s.height); // the picture on the monitor
     g.wr(CURSOR(CURSOR_DST_OFFSET), uint32_t(uint64_t(px) * wide / s.width * s.hubPerPixel >> 16));
     g.wr(blend, (g.rd(blend) & ~mode) | premultiplied | 1u);
-    g.wr(CURSOR(CURSOR_CONTROL), on);
+    g.wr(CURSOR(CURSOR_CONTROL), on | twice);
 #undef CURSOR
 }
 
@@ -1548,7 +1558,6 @@ bool screen_plugged(const Bus &bus, const Gfx10Screen &s) {
     const Gpu g(bus);
     return g.rd(DCN_REG(HPD, DC_HPD_INT_STATUS, s.hpd)) >> 1 & 1;
 }
-#endif
 
 #if !DCN41
 // Whether the link that shows the picture has a monitor. Read only, and without the sound endpoint's index register:

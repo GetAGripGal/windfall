@@ -64,6 +64,7 @@ const Block kBlocks[kIps] = {
 #define REG(ip, name) (kBlocks[ip].base[reg##name##_BASE_IDX] + reg##name)
 #define DCN41 0
 #define NAVI(name) gfx11_##name
+#define SCREEN_CALLS kGfx11ScreenCalls
 
 enum Fault { NONE, UNPOSTED, PSP_RUNS, NO_DISCOVERY, OTHER_HUB, REFUSE_DRIVER, REFUSE_FIRMWARE, RLC_STUCK, SHADER_WRONG, NO_FAN,
              REFUSE_POWER, NO_SCPM, OTHER_TABLE, kFaults };
