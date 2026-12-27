@@ -1331,7 +1331,7 @@ void run_screen(const char *name, Fault fault, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start(7);
+        compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
         Screen screen(compute, display);
         display.start();
@@ -1452,7 +1452,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start(7);
+        compute.start(WF_NV_MAX_CHANNELS);
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
         for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);

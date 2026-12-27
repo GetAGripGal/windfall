@@ -23,7 +23,7 @@
 #define WF_NV_PUSH 0x4000u
 #define WF_NV_PUSH_SLOT 32u /* bytes, one slot per ring entry */
 #define WF_NV_RING_ENTRIES 512u
-#define WF_NV_MAX_CHANNELS 8u
+#define WF_NV_MAX_CHANNELS 32u /* every app that draws has one. 8 until December 2026 */
 #define WF_NV_CHANNELS(count, stride) ((uint64_t)(stride) << 32 | (count))
 #define WF_NV_GP_GET 0x88u /* in USERD */
 #define WF_NV_GP_PUT 0x8cu

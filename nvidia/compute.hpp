@@ -51,7 +51,7 @@ public:
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
-    void start(uint32_t channels = 1); // 1 to 7, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
+    void start(uint32_t channels = 1); // 1 to 32, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
     int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
     bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
