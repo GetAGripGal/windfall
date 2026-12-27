@@ -125,6 +125,7 @@ struct obj {
     uint32_t memory;         /* linear: the buffer the texels are in */
     uint8_t *last;           /* linear, copied: the texels both sides had when they were last the same */
     int known;               /* ... if they ever were */
+    int keep, ahead;         /* linear: its texels are to stay on the card (MA_SHOW_KEEP); the card has newer ones */
     struct rwa_sampler *smp;
     struct rwa_depth_stencil *ds;
     struct rwa_compute *cs;
@@ -284,6 +285,7 @@ static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (!r || !r->texels || r->seen == cb_no) return 0;
     r->seen = cb_no;
+    if (r->ahead) return 0;
     if (copies) return tex_in_copied(r);
     if (settle()) return -1;
     unsigned size[3] = {r->shape.width, r->shape.height, 1};
@@ -306,6 +308,7 @@ static int tex_out_all(void) {
         if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
         if (!r || r->kind != K_TEXTURE || !r->dirty) continue;
         r->dirty = 0;
+        if ((r->ahead = r->keep)) continue;
         unsigned size[3] = {r->shape.width, r->shape.height, 1};
         if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) rc = -1, r->known = 0;
         else if (copies && (r->last || (r->last = malloc((size_t)r->stride * r->shape.height)))) {
@@ -2066,19 +2069,27 @@ static int stitch(const struct ma_stitch *m, const uint8_t *end) {
     return rc;
 }
 
-#ifdef WINDFALL_MIRROR
-#include "malum_direct.h"
+#if defined WINDFALL_MIRROR && !defined WINDFALL_DIRECT_H
+#define WINDFALL_DIRECT_H "malum_direct.h" /* a test has its own */
+#endif
+#ifdef WINDFALL_DIRECT_H
+#include WINDFALL_DIRECT_H
 #endif
 static int show(const struct ma_show *m) {
-    uint32_t kept = 0;
-#ifdef WINDFALL_MIRROR
+    uint32_t shown = 0;
     struct obj *t = get(m->tex, K_TEXTURE);
-    int back = 0;
-    if (t && t->tex && t->texels && !tex_in(t) && direct_show(t, &back) && t->dirty && !back) t->dirty = 0, kept = 1;
-#else
-    (void)m;
+    if (t && t->tex && t->texels) {
+        int gone = 0;
+#ifdef WINDFALL_DIRECT_H
+        int back = 0;
+        gone = m->how != MA_SHOW_BACK && !tex_in(t) && direct_show(t, &back) && !back;
 #endif
-    return answer(&kept, sizeof kept);
+        if (!gone && t->ahead) t->dirty = 1; /* MA_END reads them back */
+        if (gone && t->dirty) t->dirty = 0, t->ahead = 1;
+        t->keep = gone && m->how == MA_SHOW_KEEP;
+        shown = (gone && t->ahead ? MA_SHOWN : 0) | (t->keep ? MA_SHOWN_KEEPS : 0);
+    }
+    return answer(&shown, sizeof shown);
 }
 
 static int arena_open(const struct ma_arena *m, struct shm *mem);
