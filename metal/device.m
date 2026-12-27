@@ -524,8 +524,54 @@ static uint64_t gHostListsMc;
 static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc);
 static int gpu_wait(uint32_t fence);
 enum { PM4_DMA_DATA = 0x50 };
+/* debug, Nvidia: WINDFALL_NV_CHECK=1 keeps a copy of each slot's launches and tables, and compares it with the card's once
+ * the card is done with them. A difference is a kernel that wrote where it shouldn't: WINDFALL_PROFILE=1 as well has each
+ * operation wait, which tells which one. If the card stopped, it lists the submission's launches. */
+enum { kCheckLaunches = 4096 };
+static struct {
+    uint8_t *copy; /* NULL: nothing to compare */
+    uint64_t bytes;
+    uint32_t launches;
+    struct {
+        char name[48];
+        uint32_t at, groups[3], local[3], registers, first;
+    } launch[kCheckLaunches];
+} gCheck[2];
+static int nv_check_on(void) {
+    static int on = -1;
+    if (on < 0) on = gPol.nvidia && getenv("WINDFALL_NV_CHECK") && atoi(getenv("WINDFALL_NV_CHECK"));
+    return on;
+}
+static void vram_read_any(void *dst, uint64_t offset, uint64_t n);
+static void nv_check(int slot, int stopped) {
+    if (!gCheck[slot].copy || !gCheck[slot].bytes) return;
+    const uint64_t bytes = gCheck[slot].bytes;
+    uint8_t *now = malloc(bytes);
+    vram_read_any(now, gSlotArena[slot], bytes);
+    uint32_t shown = 0;
+    for (uint64_t i = 0; i < bytes && shown < 16; i += 16) {
+        uint32_t want[4], got[4];
+        memcpy(want, gCheck[slot].copy + i, 16);
+        memcpy(got, now + i, 16);
+        if (!memcmp(want, got, 16)) continue;
+        if (!shown++) fprintf(stderr, "[WindfallMetal] CHECK submission %u, arena 0x%llx: changed on the card\n", gSlotFence[slot],
+                              (unsigned long long)vram_mc(gSlotArena[slot]));
+        fprintf(stderr, "[WindfallMetal] CHECK  +0x%llx: %08x %08x %08x %08x, was %08x %08x %08x %08x\n", (unsigned long long)i,
+                got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3]);
+    }
+    free(now);
+    for (uint32_t i = 0; (shown || stopped) && i < gCheck[slot].launches; ++i) {
+        const typeof(gCheck[0].launch[0]) *l = &gCheck[slot].launch[i];
+        fprintf(stderr, "[WindfallMetal] CHECK  launch %u at +0x%x: %s, %ux%ux%u groups of %ux%ux%u, %u registers%s\n", i, l->at, l->name,
+                l->groups[0], l->groups[1], l->groups[2], l->local[0], l->local[1], l->local[2], l->registers,
+                l->first ? "" : ", beside the one before");
+    }
+    gCheck[slot].bytes = gCheck[slot].launches = 0;
+}
 static void slot_ready(void) {
-    if (gSlotFence[gSlot]) gpu_wait(gSlotFence[gSlot]);
+    if (!gSlotFence[gSlot]) return;
+    const int ok = gpu_wait(gSlotFence[gSlot]);
+    if (nv_check_on()) nv_check(gSlot, !ok);
 }
 /* Submits dwords of ib from the current slot; returns the fence, 0 on failure. */
 static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
@@ -689,8 +735,11 @@ static void vram_read_begin(void) {
     IOConnectCallScalarMethod(gPol.conn, WF_SEL_WAIT, w, 2, &last, &n);
 }
 static int gpu_submit_and_wait(const uint32_t *ib, uint32_t dwords) {
+    const int slot = gSlot;
     const uint32_t fence = gpu_submit(ib, dwords);
-    return fence && gpu_wait(fence);
+    const int ok = fence && gpu_wait(fence);
+    if (nv_check_on()) nv_check(slot, !ok);
+    return ok;
 }
 
 /* --- batches: the operations of a command buffer go into one indirect
@@ -990,6 +1039,7 @@ static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
     return batch_flush();
 }
 static int batch_reserve(uint64_t arenaBytes) { return batch_reserve_commands(arenaBytes, 96); }
+static const uint8_t gZeros[256];
 /* Places data in the arena; returns its MC address. */
 static uint64_t arena_put(const void *data, uint32_t length) {
     const uint64_t at = gSlotArena[gSlot] + gBatch.arena;
@@ -997,6 +1047,14 @@ static uint64_t arena_put(const void *data, uint32_t length) {
         memcpy(gHostLists + (uint64_t)gSlot * (kIbBytes + kArenaBytes) + kIbBytes + gBatch.arena, data, length);
     else
         vram_write_any(at, data, length); /* pads to 8 bytes; pieces are 256-byte aligned */
+    if (nv_check_on()) {
+        if (!gCheck[gSlot].copy) gCheck[gSlot].copy = malloc(kArenaBytes);
+        if (!gBatch.arena) gCheck[gSlot].launches = 0;
+        memset(gCheck[gSlot].copy + gBatch.arena, 0, (length + 255u) & ~255u);
+        memcpy(gCheck[gSlot].copy + gBatch.arena, data, length);
+        vram_write_any(at + ((length + 7u) & ~7u), gZeros, ((length + 255u) & ~255u) - ((length + 7u) & ~7u));
+        gCheck[gSlot].bytes = gBatch.arena + ((length + 255u) & ~255u);
+    }
     gBatch.arena += (length + 255u) & ~255u;
     return vram_mc(at);
 }
@@ -1146,6 +1204,7 @@ static int batch_reserve_dispatch(const struct paco_header *h, const WfImages *i
     }
     return batch_reserve_commands(arena, dwords);
 }
+static const char *gCheckName; /* of the kernel being launched, for nv_check */
 /* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
 static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
                              const uint32_t groups[3], const uint32_t partial[3]) {
@@ -1164,7 +1223,18 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
         const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
         paco_nv_block(block, at, i, h, vram_mc(code), &g, entries, tableBytes);
+        if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) {
+            if (!gBatch.arena) gCheck[gSlot].launches = 0;
+            typeof(gCheck[0].launch[0]) *l = &gCheck[gSlot].launch[gCheck[gSlot].launches];
+            snprintf(l->name, sizeof l->name, "%s", gCheckName ? gCheckName : "(copy or fill)");
+            l->at = (uint32_t)gBatch.arena;
+            memcpy(l->groups, groups, sizeof l->groups);
+            memcpy(l->local, h->local, sizeof l->local);
+            l->registers = h->num_vgprs;
+            l->first = first || !gDispatchConcurrent;
+        }
         arena_put(block, bytes);
+        if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) ++gCheck[gSlot].launches;
         gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
         if (!table) table = at + WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args);
     }
@@ -3651,7 +3721,9 @@ static int record_dispatch(const WfOp *op) {
         memcpy(prevSlots, slots, sizeof slots);
     }
     gDispatchConcurrent = overlap;
+    gCheckName = d->pso->_name;
     ((struct WfDispatch *)d)->tableMc = batch_dispatch(d->variant->codeOffset, &d->variant->h, table, d->images, d->groups, partial);
+    gCheckName = NULL;
     gDispatchConcurrent = 0;
     return 1;
 }
