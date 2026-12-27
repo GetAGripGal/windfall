@@ -46,11 +46,14 @@ if [ ! -f "$BUILD/build.ninja" ] || ! grep -qx "$NAK" "$BUILD/.windfall-nak" 2>/
 fi
 LIBS=(src/amd/compiler/libaco.a src/amd/common/libamd_common.a src/amd/addrlib/libaddrlib.a src/compiler/nir/libnir.a
       src/compiler/libcompiler.a src/util/libmesa_util.a src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a)
-[ "$NAK" = 0 ] || LIBS+=(src/nouveau/compiler/{libnak,libnak_rs}.a src/nouveau/headers/libnvidia_headers_c.a
+[ "$NAK" = 0 ] || LIBS+=(src/nouveau/compiler/{libnak,libnak_rs}.a src/nouveau/nil/{libnil,liblibnil_format_table}.a
+                         src/nouveau/headers/libnvidia_headers_c.a
                          src/compiler/rust/libcompiler_{c_helpers,bindings}.a)
 # bindgen reads the headers with libclang, which doesn't know Zig's macOS headers
 export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos15 -nostdlibinc -isystem $W/zig/ziglang/lib/libc/include/any-darwin-any"
-ninja -C "$BUILD" "${LIBS[@]}" > "$OUT/mesa-build.log"
+GENERATED=()
+[ "$NAK" = 0 ] || GENERATED=(src/nouveau/nil/nil.h)
+ninja -C "$BUILD" "${LIBS[@]}" ${GENERATED[@]+"${GENERATED[@]}"} > "$OUT/mesa-build.log"
 echo "built Mesa for macOS in $BUILD"
 
 # libpaco: air2nir and windfall-aco's compile step, for macOS, with Mesa's own -D flags.
@@ -70,7 +73,7 @@ INC=(-I"$WINDFALL/mesa/compat/include" -I"$WINDFALL/compiler" -I"$WINDFALL/amdgp
      -I"$MESA/src/mesa" -I"$MESA/src/amd" -I"$MESA/src/amd/common" -I"$MESA/src/amd/common/nir"
      -I"$MESA/src/amd/compiler" -I"$BUILD/src" -I"$BUILD/src/compiler" -I"$BUILD/src/compiler/nir"
      -I"$BUILD/src/amd/common" -I"$BUILD/src/amd/compiler")
-if [ "$NAK" = 1 ]; then INC+=(-I"$MESA/src/nouveau/compiler" -I"$MESA/src/nouveau/headers"); else DEFS+=(-DPACO_NO_NAK); fi
+if [ "$NAK" = 1 ]; then INC+=(-I"$MESA/src/nouveau/compiler" -I"$MESA/src/nouveau/headers" -I"$BUILD/src/nouveau/nil" -I"$WINDFALL/include"); else DEFS+=(-DPACO_NO_NAK); fi
 LLVM_INC=($("$W/bin/mac-llvm-config" --cppflags))
 CFLAGS=(-O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-field-initializers "${DEFS[@]}" "${INC[@]}")
 OBJ="$OUT/obj"
@@ -82,8 +85,9 @@ mkdir -p "$OBJ"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_compile.c" -o "$OBJ/paco_compile.o"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_nak.c" -o "$OBJ/paco_nak.o"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_texture.c" -o "$OBJ/paco_texture.o"
+"$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_nv_texture.c" -o "$OBJ/paco_nv_texture.o"
 rm -f "$OUT/libpaco.a"
-"$W/bin/mac-ar" rcs "$OUT/libpaco.a" "$OBJ"/{paco_compile,paco_nak,paco_texture,air2nir,air2nir_passes,amdgpu_devices}.o
+"$W/bin/mac-ar" rcs "$OUT/libpaco.a" "$OBJ"/{paco_compile,paco_nak,paco_texture,paco_nv_texture,air2nir,air2nir_passes,amdgpu_devices}.o
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$OUT/mesa.libs"
 echo "built $OUT/libpaco.a"
 
@@ -100,7 +104,8 @@ for name, kernel, gfx in [("kPolarisFillPaco", "fill_buffer", "8"), ("kPolarisCo
                           ("kNaviFillPaco", "fill_buffer", "10"), ("kNaviCopyPaco", "copy_bytes", "10"),
                           ("kNavi3FillPaco", "fill_buffer", "11"), ("kNavi3CopyPaco", "copy_bytes", "11"),
                           ("kNavi4FillPaco", "fill_buffer", "12"), ("kNavi4CopyPaco", "copy_bytes", "12"),
-                          ("kNvidiaFillPaco", "fill_buffer", "sm86"), ("kNvidiaCopyPaco", "copy_bytes", "sm86")]:
+                          ("kNvidiaFillPaco", "fill_buffer", "sm86"), ("kNvidiaCopyPaco", "copy_bytes", "sm86"),
+                          ("kNvidiaPlanePaco", "copy_plane", "sm86")]:
     if gfx == "sm86" and sys.argv[3] == "0":
         lines.append(f"static const uint32_t {name}[] = {{0}};")
         continue

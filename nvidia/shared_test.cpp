@@ -212,7 +212,8 @@ uint32_t plane_offset(const metal::Plane &p, uint32_t x, uint32_t y) {
 // Rows of texels go into a tiled texture, through the card's texture units into a second one, and back.
 void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Kernel &sample, const Compute::Buffer &host) {
     constexpr uint32_t kWidth = metal::kTextureWidth, kHeight = metal::kTextureHeight, kRow = kWidth * 4, kPitch = kRow + 12, kHeaders = std::size(metal::kTextureHeaders);
-    const uint64_t texture[2] = {c.address(c.alloc(metal::kTextureBytes)), c.address(c.alloc(metal::kTextureBytes))};
+    // Metal places textures at any multiple of 4096 bytes, however large their blocks are.
+    const uint64_t texture[2] = {c.address(c.alloc(metal::kTextureBytes + 4096) + 4096), c.address(c.alloc(metal::kTextureBytes))};
     // Place 0 of the headers is the empty one, and that of the samplers the one for unfiltered reads.
     const uint64_t headers = c.alloc(4096), samplers = c.alloc(4096);
     uint32_t h[1 + 2 * kHeaders][8] = {}, first[2] = {1, 1 + kHeaders};
