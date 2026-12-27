@@ -19,6 +19,8 @@
 ;     half w = v[i].w; return {v[i], half4(0.2, 0.4, 0.6, 0.8) * w, half2(0.2, 0.6) * w, w}; }
 ;   fragment half4 narrower(Halves in [[stage_in]]) { return half4(in.color.w, in.pair.y, in.one, in.color.y); }
 ;   fragment half4 fade(Halves in [[stage_in]], half4 under [[color(0)]]) { return under * 0.5h + in.color; }
+;   kernel void unordered(device float *b [[buffer(0)]], constant float4 &c [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+;     b[i + 64] = isordered(c.x, b[i]) + 2 * isunordered(c.x, b[i]) + 4 * isordered(c.y, b[i]) + 8 * isunordered(c.y, b[i]); }
 ;   struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 ;   fragment Two fades(Halves in [[stage_in]], half4 under [[color(1)]]) { return {under, under * 0.5h + in.color}; }
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
@@ -1331,3 +1333,34 @@ define %two @fades(<4 x half> %c, <4 x half> %under) {
 !134 = !{!135, !136}
 !135 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
 !136 = !{i32 1, !"air.render_target", i32 1, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}
+
+;;; unordered
+define void @unordered(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
+  %x = getelementptr inbounds float, ptr addrspace(1) %b, i32 %i
+  %v = load float, ptr addrspace(1) %x, align 4
+  %k = load <4 x float>, ptr addrspace(2) %c, align 16
+  %k0 = extractelement <4 x float> %k, i64 0
+  %k1 = extractelement <4 x float> %k, i64 1
+  %o0 = fcmp ord float %k0, %v
+  %u0 = fcmp uno float %k0, %v
+  %o1 = fcmp ord float %k1, %v
+  %u1 = fcmp uno float %k1, %v
+  %r0 = select i1 %o0, float 1.0, float 0.0
+  %r1 = select i1 %u0, float 2.0, float 0.0
+  %r2 = select i1 %o1, float 4.0, float 0.0
+  %r3 = select i1 %u1, float 8.0, float 0.0
+  %s0 = fadd float %r0, %r1
+  %s1 = fadd float %r2, %r3
+  %s = fadd float %s0, %s1
+  %j = add i32 %i, 64
+  %y = getelementptr inbounds float, ptr addrspace(1) %b, i32 %j
+  store float %s, ptr addrspace(1) %y, align 4
+  ret void
+}
+!air.kernel = !{!140}
+!140 = !{ptr @unordered, !141, !142}
+!141 = !{}
+!142 = !{!143, !144, !145}
+!143 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"b"}
+!144 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"c"}
+!145 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}

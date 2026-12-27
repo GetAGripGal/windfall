@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, UNORDERED };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1282,6 +1282,28 @@ static int products(struct side *s, const uint8_t *air, uint32_t n) {
     if (signbit(b[280 + 3 * 13])) return printf("a sum of zeros is -0\n"), 1;
     return 0;
 }
+/* a constant, a number or a NaN, compared for being ordered with a buffer's numbers and NaNs */
+static int unordered(struct side *s, const uint8_t *air, uint32_t n) {
+    float *b = (void *)(s->mem + at[SMALL]);
+    const float c[4] = {1.f, NAN, 0, 0};
+    memcpy(s->mem + at[POINTS], c, sizeof c);
+    for (int i = 0; i < 64; i++) b[i] = i % 3 ? (float)i : NAN, b[64 + i] = -1;
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = UNORDERED;
+    code(&k->code, "unordered", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = UNORDERED, d->s.buf[0].id = BUF0 + SMALL, d->s.buf[1].id = BUF0 + POINTS;
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    d->size[0] = 64;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (int i = 0; i < 64; i++) /* nothing is ordered with a NaN */
+        if (b[64 + i] != (i % 3 ? 9.f : 10.f)) return printf("number %d gives %g\n", i, b[64 + i]), 1;
+    return 0;
+}
 /* the levels that a shader asks for: 64 texels of a texture with levels 0 to 4 for each pixel are level 6, clamped to 4 */
 static int details(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
@@ -1646,6 +1668,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(spreads, air, n)
     CHECK(halves, air + 37, n + 37)
     CHECK(faded, air + 37, n + 37)
+    CHECK(unordered, air[41], n[41])
     CHECK(moved, air, n)
     CHECK(unseen, i)
     CHECK(kept)
@@ -1656,10 +1679,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high", "narrow", "narrower", "fade", "fades"};
-    static uint8_t air[41][65536];
-    uint32_t n[41];
-    for (int i = 0; i < 41; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high", "narrow", "narrower", "fade", "fades", "unordered"};
+    static uint8_t air[42][65536];
+    uint32_t n[42];
+    for (int i = 0; i < 42; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
