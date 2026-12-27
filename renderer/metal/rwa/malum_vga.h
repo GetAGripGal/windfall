@@ -3,7 +3,7 @@
  * memory after WindowServer has its reply, and the kernel shows the newest one (windfall_abi.h, VGA), so nothing here
  * waits for the copy. Part of malum_gpud.c. */
 #pragma once
-unsigned ac_windfall_vga_alloc(uint64_t bytes); /* ac_windfall_drm.c */
+unsigned ac_windfall_vga_alloc(uint64_t bytes); /* ac_windfall_drm.c, nvkmd_windfall.c */
 int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, unsigned *held);
 
 #define VGA_BUFFERS 3 /* one being read, one just given, one to write */
