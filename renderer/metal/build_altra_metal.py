@@ -207,6 +207,7 @@ exports:
       - _IOConnectMapMemory64
       - _IOConnectUnmapMemory64
       - _IORegistryEntryGetRegistryEntryID
+      - _IORegistryEntryGetProperty
       - _IOObjectRetain
       - _IOObjectRelease
 ...

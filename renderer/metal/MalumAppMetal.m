@@ -2272,7 +2272,7 @@ static void app_hook_functions(void) {
     if (!a) app_log("app: argument encoders are not supported: no such method");
 }
 
-@interface MalumAppDevice : _MTLDevice { @public mach_port_t _port; uint64_t _reg; id _service, _compiler, _work; } @end
+@interface MalumAppDevice : _MTLDevice { @public mach_port_t _port; uint64_t _reg; id _service, _compiler, _work; NSString *_model; } @end
 @implementation MalumAppDevice
 RAVYN_RESOLVE_FALLBACK
 - (id)compiler {
@@ -2293,10 +2293,10 @@ RAVYN_RESOLVE_FALLBACK
 - (void)_purgeDevice { }
 - (void)initFeatureQueries { }
 - (NSUInteger)featureProfile { return 10001; }
-- (NSString *)name { return app_str("Malum llvmpipe"); }
+- (NSString *)name { return _model ? _model : app_str("Malum llvmpipe"); }
 - (NSString *)productName { return [self name]; }
 - (NSString *)vendorName { return app_str(app_opengl() ? "AMD" : "Mesa"); } /* the OpenGL layer aborts for a vendor it doesn't know */
-- (NSString *)familyName { return app_str("llvmpipe"); }
+- (NSString *)familyName { return _model ? _model : app_str("llvmpipe"); }
 - (uint64_t)registryID { return _reg; }
 - (id)deviceWrapper { return self; }
 /* MTLCopyDeviceForRegistryID returns this; VFX (Weather, Memoji) crashes when it is nil. */
@@ -2763,6 +2763,11 @@ static id malum_app_device(mach_port_t port) {
     if (!d) return nil;
     d->_port = port;
     IORegistryEntryGetRegistryEntryID(port, &d->_reg);
+#ifdef WINDFALL_ADDON
+    char model[128] = ""; /* IOKit cuts it off at the size, without a zero */
+    uint32_t size = sizeof model - 1;
+    if (!IORegistryEntryGetProperty(port, "model", model, &size) && model[0]) d->_model = [app_str(model) retain];
+#endif
     app_hook_functions();
     if (strcmp(prog, "WindowServer")) app_vm();
     return d;
