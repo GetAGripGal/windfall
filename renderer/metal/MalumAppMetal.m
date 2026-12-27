@@ -1073,9 +1073,9 @@ static id app_no_more(NSError **e) {
 - (id)newIntersectionFunctionTableWithDescriptor:(id)d stage:(NSUInteger)s { (void)s; return [self newIntersectionFunctionTableWithDescriptor:d]; }
 @end
 
-#define APP_STATIC (~0ul) /* MTLAttributeStrideStatic: no attribute stride */
+#define APP_PLAIN (~0ul - 1) /* bound without an attribute stride */
 /* an attribute stride as the renderer takes it: 0 is none */
-static uint32_t app_stride(NSUInteger t) { return (uint32_t)(t + 1); }
+static uint32_t app_stride(NSUInteger t) { return t == APP_PLAIN ? 0 : (uint32_t)(t < 0x7fffffff ? t : 0x7fffffff) + 1; }
 static void app_region(uint32_t *to, MTLRegion r) {
     const NSUInteger v[6] = {r.origin.x, r.origin.y, r.size.width, r.size.height, r.origin.z, r.size.depth};
     for (int i = 0; i < 6; i++) to[i] = (uint32_t)v[i];
@@ -1272,7 +1272,7 @@ static void app_bind_buffer(MalumAppCommands *cb, struct ma_stage *s, MalumAppBu
 }
 /* a table of intersection functions, whose buffers count as used with it */
 static void app_bind_table(MalumAppEncoder *e, MalumAppCommands *cb, struct ma_stage *s, MalumAppIntersections *t, NSUInteger i) {
-    app_bind_buffer(cb, s, t, 0, APP_STATIC, i, 0);
+    app_bind_buffer(cb, s, t, 0, APP_PLAIN, i, 0);
     for (int k = 0; t && k < APP_TABLE_BUFFERS; k++) [e useResource:t->_bound[k] usage:3];
 }
 static void app_bind_offset(struct ma_stage *s, NSUInteger off, NSUInteger t, NSUInteger i) {
@@ -1323,7 +1323,7 @@ static void app_execute(MalumAppCommands *cb, struct ma_execute *m, MalumAppIndi
 - (const char *)protocols { return "MTLComputeCommandEncoder MTLCommandEncoder"; }
 - (NSUInteger)dispatchType { return _concurrent; }
 - (void)setComputePipelineState:(MalumAppPipeline *)p { _m.pipe = p ? p->_id : 0; [_cb keep:p wrote:0]; }
-- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, b, o, APP_STATIC, i, 1); }
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, b, o, APP_PLAIN, i, 1); }
 - (void)setBuffer:(id)b offset:(NSUInteger)o attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, b, o, t, i, 1); }
 - (void)setBufferOffset:(NSUInteger)o attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_offset(&_m.s, o, t, i); }
 - (void)setBuffers:(const id *)b offsets:(const NSUInteger *)o attributeStrides:(const NSUInteger *)t withRange:(NSRange)r {
@@ -1333,7 +1333,7 @@ static void app_execute(MalumAppCommands *cb, struct ma_execute *m, MalumAppIndi
 - (void)setBuffers:(const id *)b offsets:(const NSUInteger *)o withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; i++) [self setBuffer:b[i] offset:o[i] atIndex:r.location + i];
 }
-- (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { app_bind_bytes(_cb, &_m.s, p, n, APP_STATIC, i); }
+- (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { app_bind_bytes(_cb, &_m.s, p, n, APP_PLAIN, i); }
 - (void)setBytes:(const void *)p length:(NSUInteger)n attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_bytes(_cb, &_m.s, p, n, t, i); }
 - (void)setTexture:(id)t atIndex:(NSUInteger)i { app_bind_texture(_cb, &_m.s, t, i); }
 - (void)setTextures:(const id *)t withRange:(NSRange)r {
@@ -1349,8 +1349,8 @@ static void app_execute(MalumAppCommands *cb, struct ma_execute *m, MalumAppIndi
 - (void)setSamplerStates:(const id *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; i++) [self setSamplerState:s[i] lodMinClamp:a[i] lodMaxClamp:b[i] atIndex:r.location + i];
 }
-- (void)setAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, a, 0, APP_STATIC, i, 0); }
-- (void)setVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, t, 0, APP_STATIC, i, 0); }
+- (void)setAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, a, 0, APP_PLAIN, i, 0); }
+- (void)setVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &_m.s, t, 0, APP_PLAIN, i, 0); }
 - (void)setVisibleFunctionTables:(const id *)t withBufferRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; i++) [self setVisibleFunctionTable:t[i] atBufferIndex:r.location + i];
 }
@@ -1608,7 +1608,7 @@ APP_EXECUTE
 - (void)setDepthStoreAction:(NSUInteger)a { (void)a; }
 - (void)setStencilStoreAction:(NSUInteger)a { (void)a; }
 #define APP_STAGE(Name, s, w) \
-- (void)set##Name##Buffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, b, o, APP_STATIC, i, w); } \
+- (void)set##Name##Buffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, b, o, APP_PLAIN, i, w); } \
 - (void)set##Name##Buffer:(id)b offset:(NSUInteger)o attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, b, o, t, i, w); } \
 - (void)set##Name##BufferOffset:(NSUInteger)o attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_offset(&s, o, t, i); } \
 - (void)set##Name##Buffers:(const id *)b offsets:(const NSUInteger *)o attributeStrides:(const NSUInteger *)t withRange:(NSRange)r { \
@@ -1616,12 +1616,12 @@ APP_EXECUTE
 - (void)set##Name##Bytes:(const void *)p length:(NSUInteger)n attributeStride:(NSUInteger)t atIndex:(NSUInteger)i { app_bind_bytes(_cb, &s, p, n, t, i); } \
 - (void)set##Name##BufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { if (i < MA_BUFS) s.buf[i].offset = o; } \
 - (void)set##Name##Buffers:(const id *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { \
-    for (NSUInteger i = 0; i < r.length; i++) app_bind_buffer(_cb, &s, b[i], o[i], APP_STATIC, r.location + i, w); } \
-- (void)set##Name##Bytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { app_bind_bytes(_cb, &s, p, n, APP_STATIC, i); } \
-- (void)set##Name##AccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, a, 0, APP_STATIC, i, 0); } \
-- (void)set##Name##VisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, t, 0, APP_STATIC, i, 0); } \
+    for (NSUInteger i = 0; i < r.length; i++) app_bind_buffer(_cb, &s, b[i], o[i], APP_PLAIN, r.location + i, w); } \
+- (void)set##Name##Bytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { app_bind_bytes(_cb, &s, p, n, APP_PLAIN, i); } \
+- (void)set##Name##AccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, a, 0, APP_PLAIN, i, 0); } \
+- (void)set##Name##VisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { app_bind_buffer(_cb, &s, t, 0, APP_PLAIN, i, 0); } \
 - (void)set##Name##VisibleFunctionTables:(const id *)t withBufferRange:(NSRange)r { \
-    for (NSUInteger i = 0; i < r.length; i++) app_bind_buffer(_cb, &s, t[i], 0, APP_STATIC, r.location + i, 0); } \
+    for (NSUInteger i = 0; i < r.length; i++) app_bind_buffer(_cb, &s, t[i], 0, APP_PLAIN, r.location + i, 0); } \
 - (void)set##Name##IntersectionFunctionTable:(id)t atBufferIndex:(NSUInteger)i { app_bind_table(self, _cb, &s, t, i); } \
 - (void)set##Name##IntersectionFunctionTables:(const id *)t withBufferRange:(NSRange)r { \
     for (NSUInteger i = 0; i < r.length; i++) app_bind_table(self, _cb, &s, t[i], r.location + i); } \
@@ -2935,7 +2935,7 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)isFramebufferReadSupported { return YES; }
 - (NSUInteger)readWriteTextureSupport { return 2; }
 - (NSUInteger)argumentBuffersSupport { return 1; } /* tier 2: addresses and resource IDs in buffers */
-- (NSUInteger)maxArgumentBufferSamplerCount { return 16; }
+- (NSUInteger)maxArgumentBufferSamplerCount { return 1024; }
 /* the base class has these in a table that stays zero here, and CoreImage renders nothing with zeros */
 - (NSUInteger)linearTextureAlignmentBytes { return 64; }
 - (NSUInteger)iosurfaceTextureAlignmentBytes { return 16; }
