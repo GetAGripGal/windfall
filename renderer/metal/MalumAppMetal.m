@@ -72,9 +72,18 @@ static int app_webgl(void) {
     }
     return on;
 }
-/* Godot's Metal renderer needs an Apple GPU: it looks for the newest Apple family without end when there is none. Games
- * exported from it are Godot too, so it is known by a class of its own, not by its name */
-static int app_godot(void) { return objc_getClass("GodotApplication") != nil; }
+/* Godot's Metal renderer needs an Apple GPU: it counts down from Apple 9 to the newest family there is, without end when
+ * there is none. Known by that and by a class of its own, as games made with Godot have names of theirs. Its Vulkan
+ * renderer must not see one: MoltenVK, which counts up, then uses what only Apple's GPUs do, and the window stays black */
+static BOOL app_apple_family(NSInteger f) {
+    static NSInteger last;
+    static BOOL godot;
+    if (f == 5001) return godot; /* Metal 3, for argument buffers without encoders */
+    if (f < 1001 || f > 1009) return NO;
+    if (f == 1007 && last == 1008 && objc_getClass("GodotApplication")) godot = YES;
+    last = f == 1009 || (f == 1008 && last == 1009) ? f : 0;
+    return godot && f <= 1007;
+}
 /* a property of one of Metal's descriptors, which may lack it */
 static NSUInteger app_u(id o, const char *name, NSUInteger otherwise) {
     SEL s = sel_registerName(name);
@@ -2917,9 +2926,9 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
 - (id)counterSets { return nil; }
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
- * WebKit and Godot are the exceptions (app_webgl, app_godot) */
+ * WebKit and Godot are the exceptions (app_webgl, app_apple_family) */
 - (BOOL)supportsFamily:(NSInteger)f {
-    return f == 3001 || (f == 2002 && app_webgl()) || (app_godot() && ((f >= 1001 && f <= 1007) || f == 5001));
+    return f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f);
 }
 - (BOOL)supportsFeatureSet:(NSUInteger)f { (void)f; return NO; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return n == 1 || n == 2 || n == 4; }
