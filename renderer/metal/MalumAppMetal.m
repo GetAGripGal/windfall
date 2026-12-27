@@ -526,10 +526,10 @@ static int app_planes(NSUInteger pf, struct app_planes *p) {
     *p = (struct app_planes){1 + ten, 2 + 2 * ten, k < 3, k < 2, 0, 0, 0, 0};
     return 1;
 }
-/* Metal makes no texture without a format, nor a cube of the formats that keep alpha in a second plane */
+/* Metal makes no texture without a format (0, or 263: unspecialized), nor a cube of the formats that keep alpha in a second plane */
 static int app_unmade(id desc) {
     const NSUInteger pf = app_u(desc, "pixelFormat", 70), type = app_u(desc, "textureType", 2);
-    return !pf || ((pf == 550 || pf == 551) && (type == 5 || type == 6));
+    return !pf || pf == 263 || ((pf == 550 || pf == 551) && (type == 5 || type == 6));
 }
 static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size_t offset, size_t stride,
                       const struct app_planes *two) {
@@ -3102,7 +3102,7 @@ RAVYN_RESOLVE_FALLBACK
     return app_indirect(self, d, n, o);
 }
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(id)d {
-    if (app_unmade(d)) return (MTLSizeAndAlign){0, app_u(d, "pixelFormat", 70) || app_u(d, "textureType", 2) == 9 ? 16 : 128};
+    if (app_unmade(d)) return (MTLSizeAndAlign){0, app_u(d, "pixelFormat", 70) >= 550 || app_u(d, "textureType", 2) == 9 ? 16 : 128};
     NSUInteger cubes = app_u(d, "textureType", 2) - 5 < 2 ? 6 : 1;
     NSUInteger n = app_texel_bytes(app_u(d, "pixelFormat", 70), app_u(d, "width", 1), app_u(d, "height", 1)) *
                    app_u(d, "depth", 1) * app_u(d, "arrayLength", 1) * app_u(d, "sampleCount", 1) * cubes;
