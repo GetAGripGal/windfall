@@ -116,3 +116,43 @@ diff -ruN a/air_to_nir.c b/air_to_nir.c
           for (unsigned k = 0; k < n; k++) {
              nir_def *val = air_get_ssa(c, term->operands[1 + k]);
              if (!val)
+@@ -10646,17 +10662,26 @@
+    return bits != NULL;
+ }
+ 
++static bool
++note_exact(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++   alu->instr.pass_flags = (alu->fp_math_ctrl & nir_fp_exact) != 0;
++   return false;
++}
++
+ /* x * y + z with one rounding, as Apple's compiler makes of a sum in fast math whose operand is a product nothing else
+- * uses */
++ * uses. On the way to a vertex's position other uses don't count, and nothing is reordered later: a game draws the same
++ * triangles again with another shader and expects equal depths (0 A.D.'s terrain had stripes) */
+ static bool
+ contract(nir_builder *b, nir_alu_instr *sum, void *data)
+ {
+-   if ((sum->op != nir_op_fadd && sum->op != nir_op_fsub) || (sum->fp_math_ctrl & nir_fp_exact) || sum->def.bit_size == 64)
++   if ((sum->op != nir_op_fadd && sum->op != nir_op_fsub) || sum->instr.pass_flags || sum->def.bit_size == 64)
+       return false;
++   const bool placed = sum->fp_math_ctrl & nir_fp_exact; /* only since nir_propagate_invariant */
+    for (unsigned i = 0; i < 2; i++) {
+       nir_def *m = sum->src[i].src.ssa;
+       nir_alu_instr *alu = nir_def_is_alu(m) ? nir_def_as_alu(m) : NULL;
+-      if (!alu || alu->op != nir_op_fmul || (alu->fp_math_ctrl & nir_fp_exact) || !list_is_singular(&m->uses))
++      if (!alu || alu->op != nir_op_fmul || alu->instr.pass_flags || (!placed && !list_is_singular(&m->uses)))
+          continue;
+       b->cursor = nir_before_instr(&sum->instr);
+       b->fp_math_ctrl = sum->fp_math_ctrl;
+@@ -11058,6 +11083,9 @@
+ 
+    NIR_PASS(_, c.nir, nir_opt_copy_prop);
+    NIR_PASS(_, c.nir, nir_opt_dce);
++   nir_shader_alu_pass(c.nir, note_exact, nir_metadata_all, NULL);
++   if (c.nir->info.stage == MESA_SHADER_VERTEX)
++      NIR_PASS(_, c.nir, nir_propagate_invariant, true);
+    NIR_PASS(_, c.nir, nir_shader_alu_pass, contract, nir_metadata_control_flow, NULL);
+ 
+    /* What the function constants leave dead, gone before any backend sees it. Each constant's
