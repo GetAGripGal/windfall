@@ -26,7 +26,9 @@ environment variables:
 - `GGML_METAL_MUL_MM_WMMA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, multiply every quantized type with `mul_mm_wmma.metal`,
   which uses the 16x16 matrix instruction of RDNA3 cards. Weights and activations are rounded to 16-bit floats. Flash
   attention with 16-bit keys and values uses it too, for heads of 64 to 128 values. Mixtures of experts keep the stock
-  kernels for the experts. Other cards refuse these kernels.
+  kernels for the experts. Other cards refuse these kernels. On a PRO W7700, Llama 3.2 3B
+  Q4_K_M reads a prompt of 512 tokens at 2154 tokens per second (1384 with `GGML_METAL_MUL_MM_GCN=1`) and one of 4096
+  tokens at 1989 (927).
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
