@@ -26,7 +26,7 @@ What the runs in macOS found:
 - The time per frame is one wait, for the copy of the finished picture (1920x1080, 16.6 MB) back into host memory: about 150 MB/s. The clocks aren't the cause, as `--clocks max` changes nothing. NVK copies with a compute shader there; Windfall now has it use the card's copy engine (`WINDFALL_NVIDIA_COPY=shader` goes back). On the card that takes 8 ms instead of 110. `windfall-nvidia serve` also prints the PCIe link now: gen 4 x16 at work, gen 1 when idle.
 - NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
 - Dragging a window takes 28 ms a frame, as it does on the CPU, but the renderer uses 12% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
-- **Open:** two of those draw states are refused: NVK has no BGR10A2Unorm textures that shaders write.
+- The other two draw states read a BGR10A2Unorm texture. The renderer asks for every texture to be writable by kernels, which NVK doesn't have for that format. It now asks again without that. Not run on the card.
 - **Open:** swapping the renderer under a running WindowServer loses pictures that WindowServer keeps (one window turned blue, the widgets disappeared). A desktop that starts on the card hasn't been tried.
 
 ## The path
