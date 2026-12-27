@@ -3393,6 +3393,7 @@ enum {
     MG_POLLIN = 1,
     MG_POLLOUT = 4,
     MG_POLLHUP = 16,
+    MG_FIONREAD = 0x4004667f,
     MG_EINTR = 4,
     MG_EPIPE = 32,
     MG_EAGAIN = 35,
@@ -3425,7 +3426,7 @@ static uint32_t gSameLen[32], gSameEpoch;
 static uint64_t gGpuNextTry, gGpuHelloDeadline;
 #if TARGET_ALTRA
 /* A renderer that is alive may be compiling shaders, up to 6 s each on the CPU, and a frame given up stays wrong on screen.
- * One that has gone closes its FIFO, which ends the wait at once. */
+ * One that has gone ends the wait: see malum_gpu_gone(). */
 #define MALUM_GPU_PATIENCE 120000000000ull
 #else
 #define MALUM_GPU_PATIENCE 20000000000ull
@@ -3478,7 +3479,43 @@ static void malum_gpu_drop(void) {
     *__error() = saved;
 }
 
+#if TARGET_ALTRA
+/* Darwin's struct stat on arm64 */
+struct mg_stat {
+    int32_t dev;
+    uint16_t mode, nlink;
+    uint64_t ino;
+    uint8_t rest[128];
+};
+extern int fstat(int, struct mg_stat *);
+extern int stat(const char *, struct mg_stat *);
+extern int select(int, void *, void *, void *, void *);
+extern int ioctl(int, unsigned long, ...);
+/* Whether the renderer this side talks to has gone. The next one makes new FIFOs as it starts; without a next one, wait
+ * 10 s for it (since: when this wait first saw the end, 0 before), as what is drawn meanwhile would be lost. macOS's poll()
+ * doesn't tell that a FIFO's last writer has gone, select() does: readable with nothing to read. */
+static int malum_gpu_gone(uint64_t *since) {
+    struct mg_stat ours, now;
+    if (gGpuFd < 0) return 0;
+    if (!fstat(gGpuFd, &ours) && !stat(MG_REP, &now) && (ours.ino != now.ino || ours.dev != now.dev)) return 1;
+    uint32_t set[32] = {0};
+    int64_t zero[2] = {0}; /* struct timeval */
+    int bytes = 0;
+    if (gGpuFd >= 1024) return 0;
+    set[gGpuFd / 32] = 1u << gGpuFd % 32;
+    if (select(gGpuFd + 1, set, NULL, NULL, zero) != 1 || ioctl(gGpuFd, MG_FIONREAD, &bytes) || bytes) {
+        *since = 0;
+        return 0;
+    }
+    if (!*since) *since = malum_gpu_now();
+    return malum_gpu_now() - *since >= 10000000000ull;
+}
+#endif
+
 static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
+#if TARGET_ALTRA
+    uint64_t since = 0;
+#endif
     for (;;) {
         uint64_t now = malum_gpu_now();
         if (now >= deadline) {
@@ -3486,9 +3523,20 @@ static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
             return -1;
         }
         int ms = (int)((deadline - now + 999999) / 1000000);
+#if TARGET_ALTRA
+        /* poll() sleeps through the renderer's end: look now and then */
+        if (ms > 250) ms = 250;
+#endif
         struct mg_pollfd p = {fd, events, 0};
         int n = poll(&p, 1, ms);
         if (n < 0 && *__error() == MG_EINTR) continue;
+#if TARGET_ALTRA
+        if (n == 0) {
+            if (!malum_gpu_gone(&since)) continue;
+            *__error() = MG_EPIPE;
+            return -1;
+        }
+#endif
         if (n > 0 && (p.revents & (events | MG_POLLHUP))) return 0;
         if (n >= 0) *__error() = n ? MG_EPIPE : MG_ETIMEDOUT;
         return -1;
@@ -3506,7 +3554,7 @@ static void malum_gpu_ring_wake(uint32_t *wait, uint32_t *seq) {
 static int malum_gpu_ring_put(const uint8_t *q, size_t n) {
     struct mg_ring *r = gRing;
     uint8_t *data = (uint8_t *)r + MG_RING_HDR;
-    uint64_t deadline = malum_gpu_now() + MALUM_GPU_PATIENCE;
+    uint64_t deadline = malum_gpu_now() + MALUM_GPU_PATIENCE, since = 0;
     while (n) {
         uint64_t t = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
         size_t room = MG_RING_DATA - (size_t)(gRingHead - t);
@@ -3520,8 +3568,7 @@ static int malum_gpu_ring_put(const uint8_t *q, size_t n) {
                 return -1;
             }
             os_sync_wait_on_address_with_timeout(&r->wr_seq, seq, 4, 1 /* shared */, 32 /* mach absolute */, 100000000);
-            struct mg_pollfd gone = {gGpuFd, 0, 0};
-            if (poll(&gone, 1, 0) > 0 && gone.revents & MG_POLLHUP) {
+            if (malum_gpu_gone(&since)) {
                 *__error() = MG_EPIPE;
                 malum_gpu_drop();
                 return -1;
