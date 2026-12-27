@@ -65,7 +65,7 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
     case 0x731365: CHECK(p.size() == 4); break;
     case 0x730102: CHECK(p == Bytes(12)); set(b, 24 + 8, 4u); break;
     case 0x730287: CHECK(p == Bytes(8)); set(b, 24 + 4, 0xfu); break;
-    case 0x730120: CHECK(p == Bytes(12)); set(b, 24 + 4, kDisplays); break;
+    case 0x730107: CHECK(p == Bytes(12)); set(b, 24 + 4, kDisplays); break;
     case 0x73028b:
         CHECK(p.size() == 56);
         set(b, 24 + 12, 2u);
@@ -76,7 +76,7 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         set(b, 24 + 16, 1u);
         set(b, 24 + 24, display() == 0x100 ? 0x61u : 0x46u);
         break;
-    case 0x730122:
+    case 0x730108:
         CHECK(p.size() == 16 && at<uint32_t>(p, 4) == 0);
         set(b, 24 + 8, at<uint32_t>(p, 8) & (fault == NO_MONITOR ? 0u : 0x100u));
         break;

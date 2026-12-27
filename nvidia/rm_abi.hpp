@@ -101,7 +101,7 @@ static_assert(sizeof(ChannelFault) == 0x28);
 enum DisplayClass : uint32_t { kDisplayCommon = 0x73, kAmpereDisplay = 0xc670, kAmpereCore = 0xc67d, kAmpereWindow = 0xc67e };
 enum DisplayCommand : uint32_t {
     kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
-    kHeadCount = 0x730102, kSupported = 0x730120, kConnected = 0x730122, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
+    kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
     kHeadMask = 0x730287, kOutputInfo = 0x73028b, kHdmiSink = 0x730293, kAssignSor = 0x731152, kManualDisplayPort = 0x731365,
 };
 struct DisplayStaticInfo {
