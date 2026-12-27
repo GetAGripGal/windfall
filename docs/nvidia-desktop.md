@@ -3,7 +3,7 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replays a recording of the desktop beside WindowServer correctly, at about 10 ms a frame (3fc97af, third boot): all 531 shaders build, no draw is refused, and both screens match the CPU renderer's. 25 of 28 textures match; the other three are levels of one small blur texture, with no visible effect. WindowServer itself ran on it for about five minutes in the fourth boot, with Finder, System Settings, Calculator, the Dock and Mission Control right, until Notification Center crashed the renderer (fixed, not run on the card again). Metal compute stays right there (136 of 136 checks).
+State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replays a recording of the desktop beside WindowServer correctly, at about 10 ms a frame (3fc97af, third boot): all 531 shaders build, no draw is refused, and both screens match the CPU renderer's. 25 of 28 textures match; the other three are levels of one small blur texture, with no visible effect. WindowServer itself ran on it for about five minutes in the fourth boot, with Finder, System Settings, Calculator, the Dock and Mission Control right, until Notification Center crashed the renderer. With that fixed, the recording of the crash replays on the card, and 4,094 of the 4,096 draw states that Core Animation has used there compile. The desktop itself hasn't run again yet. Metal compute stays right there (136 of 136 checks).
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
@@ -26,6 +26,7 @@ What the runs in macOS found:
 - The time per frame is one wait, for the copy of the finished picture (1920x1080, 16.6 MB) back into host memory: about 150 MB/s. The clocks aren't the cause, as `--clocks max` changes nothing. NVK copies with a compute shader there; Windfall now has it use the card's copy engine (`WINDFALL_NVIDIA_COPY=shader` goes back). On the card that takes 8 ms instead of 110. `windfall-nvidia serve` also prints the PCIe link now: gen 4 x16 at work, gen 1 when idle.
 - NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
 - Dragging a window takes 28 ms a frame, as it does on the CPU, but the renderer uses 12% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
+- **Open:** two of those draw states are refused: NVK has no BGR10A2Unorm textures that shaders write.
 - **Open:** swapping the renderer under a running WindowServer loses pictures that WindowServer keeps (one window turned blue, the widgets disappeared). A desktop that starts on the card hasn't been tried.
 
 ## The path
