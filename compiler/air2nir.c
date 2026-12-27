@@ -273,6 +273,7 @@ static bool g_keep_int64; /* see mf_air_keep_int64 */
 static bool g_keep_subgroup_ops; /* see mf_air_keep_subgroup_ops */
 static bool g_image_loads; /* see mf_air_image_loads */
 static bool g_global_size; /* see mf_air_global_size */
+static bool g_barrier_flags; /* see mf_air_barrier_flags */
 static bool g_constant_tables; /* see mf_air_constant_tables */
 static bool g_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
@@ -4925,9 +4926,11 @@ emit_call(struct ctx *c, LLVMValueRef inst)
    if (emit_imageblock_call(c, inst, name, nargs))
       return;
    if (starts(name, "air.wg.barrier")) {
+      LLVMValueRef flags = LLVMGetOperand(inst, 0);
+      const bool device = !g_barrier_flags || !LLVMIsAConstantInt(flags) || (LLVMConstIntGetZExtValue(flags) & 1);
       nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
                   .memory_semantics = NIR_MEMORY_ACQ_REL,
-                  .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
+                  .memory_modes = nir_var_mem_shared | (device ? nir_var_mem_ssbo : 0));
       return;
    }
    if (starts(name, "llvm.lifetime.") || starts(name, "llvm.assume") ||
@@ -6058,7 +6061,11 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
             set_def(c, inst, n == 1 ? q[0] : vec_any(b, q, n));
          break;
       }
-      set_def(c, inst, load_ptr(c, p, n, bits, LLVMGetAlignment(inst)));
+      nir_def *ld = load_ptr(c, p, n, bits, LLVMGetAlignment(inst));
+      if (LLVMGetVolatile(inst) && nir_def_is_intrinsic(ld) &&
+          nir_def_as_intrinsic(ld)->intrinsic == nir_intrinsic_load_ssbo)
+         nir_intrinsic_set_access(nir_def_as_intrinsic(ld), ACCESS_COHERENT | ACCESS_VOLATILE);
+      set_def(c, inst, ld);
       break;
    }
    case LLVMStore: {
@@ -6892,6 +6899,12 @@ void
 mf_air_global_size(bool on)
 {
    g_global_size = on;
+}
+
+void
+mf_air_barrier_flags(bool on)
+{
+   g_barrier_flags = on;
 }
 
 void

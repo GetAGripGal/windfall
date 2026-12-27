@@ -871,6 +871,73 @@ static void funnel_shift_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     check(ran && !wrong, [NSString stringWithFormat:@"rotations (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
 }
 
+/* Neighboring bytes and halves from every alignment, up to the buffer's last byte: compilers read them as whole words */
+static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct block { half d; char q[32]; };\n"
+        "kernel void bytes(device const uchar *a [[buffer(0)]], device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    uint s = 0; for (uint j = 0; j < 8; j++) s = s * 31u + a[i + j];\n"
+        "    for (uint j = 0; j < 3; j++) s = s * 37u + a[i + 5 + j];\n"
+        "    o[i] = s; }\n"
+        "kernel void blocks(device const block *a [[buffer(0)]], device int *o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    int s = 0; for (uint j = 0; j < 32; j++) s = s * 31 + a[i].q[j];\n"
+        "    o[i] = s * 31 + int(as_type<ushort>(a[i].d)); }\n"
+        "kernel void halves(device const ushort *a [[buffer(0)]], device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    uint s = 0; for (uint j = 0; j < 7; j++) s = s * 31u + a[i + j];\n"
+        "    o[i] = s; }\n"
+        /* what another SIMD-group wrote, after having read the old value: a barrier must empty the processor's cache */
+        "kernel void swap(device uint *a [[buffer(0)]], device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]],\n"
+        "                 uint l [[thread_position_in_threadgroup]]) {\n"
+        "    const uint other = i - l + ((l + 32u) & 63u); uint s = a[other];\n"
+        "    for (uint k = 0; k < 8; k++) {\n"
+        "        threadgroup_barrier(mem_flags::mem_device); a[i] = a[i] + i + k;\n"
+        "        threadgroup_barrier(mem_flags::mem_device); s = s * 31u + a[other]; }\n"
+        "    o[i] = s; }\n";
+    static const char *const names[] = {"bytes", "blocks", "halves", "swap"};
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    const uint32_t size = 64u << 10; /* whole pages: a read past the end finds nothing there */
+    for (uint32_t kind = 0; kind < 4; ++kind) {
+        id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@(names[kind])] error:&err] : nil;
+        const uint32_t n = kind == 0 ? size - 7 : kind == 1 ? size / 34 : kind == 2 ? size / 2 - 6 : size / 4;
+        id<MTLBuffer> a = [dev newBufferWithLength:size options:MTLResourceStorageModeShared];
+        id<MTLBuffer> o = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
+        uint8_t *v = a.contents, *old = malloc(size);
+        for (uint32_t i = 0; i < size; ++i) v[i] = (uint8_t)((i * 0x9e3779b9u) >> 23);
+        memcpy(old, v, size);
+        const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:a offset:0 atIndex:0];
+            [e setBuffer:o offset:0 atIndex:1];
+            [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        });
+        uint32_t wrong = 0;
+        const uint32_t *got = o.contents;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t s = 0;
+            if (kind == 0) {
+                for (uint32_t j = 0; j < 8; ++j) s = s * 31u + old[i + j];
+                for (uint32_t j = 0; j < 3; ++j) s = s * 37u + old[i + 5 + j];
+            } else if (kind == 1) {
+                for (uint32_t j = 0; j < 32; ++j) s = s * 31u + (uint32_t)(int8_t)old[i * 34 + 2 + j];
+                s = s * 31u + (old[i * 34] | (uint32_t)old[i * 34 + 1] << 8);
+            } else if (kind == 2) {
+                for (uint32_t j = 0; j < 7; ++j) s = s * 31u + (old[(i + j) * 2] | (uint32_t)old[(i + j) * 2 + 1] << 8);
+            } else {
+                const uint32_t other = (i & ~63u) + (((i & 63u) + 32u) & 63u);
+                uint32_t w;
+                memcpy(&w, old + other * 4ul, 4);
+                s = w;
+                for (uint32_t k = 0; k < 8; ++k) s = s * 31u + (w += other + k);
+            }
+            wrong += got[i] != s;
+        }
+        free(old);
+        check(ran && !wrong, [NSString stringWithFormat:@"%s in a buffer (%u of %u wrong)%s", kind == 3 ? "another SIMD-group's writes" : names[kind],
+                              wrong, n, p ? "" : err.description.UTF8String]);
+    }
+}
+
 /* Private arrays too large for registers: spills to threadgroup memory, with the whole GPU busy. */
 static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2286,6 +2353,7 @@ int main(int argc, char **argv) {
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
             funnel_shift_checks(dev, q);
+            narrow_load_checks(dev, q);
         }
 
         printf("Throughput (includes moving host copies over PCIe):\n");

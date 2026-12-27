@@ -1,0 +1,96 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
+# other come in whole words at any alignment, plain loads may use the processor's cache, volatile ones may not, and
+# a barrier empties that cache. No GPU needed.
+# Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="${WINDFALL_ACO_BUILD:-$HERE/../../build/windfall-aco}"
+BIN="$("${LLVM_CONFIG:-llvm-config}" --bindir)"
+grep -q /libnak.a "$ROOT/mesa.libs" || { echo "no Nvidia compiler in this build"; exit 0; }
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+FAILED=0
+
+# row: the dot product of a row of llama.cpp's q8_0 blocks (half scale; char q[32]) with floats, 8 values a step
+{
+    grep '^target' "$HERE/atomics.ll"
+    echo 'declare void @air.wg.barrier(i32, i32)'
+    echo 'declare float @air.convert.f.f32.s.i8(i8)'
+    echo 'declare float @air.convert.f.f32.f.f16(half)'
+    echo '%block = type { half, [32 x i8] }'
+    echo 'define void @row(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
+    echo 'entry:'
+    echo '  br label %loop'
+    echo 'loop:'
+    echo '  %k = phi i32 [ 0, %entry ], [ %next, %loop ]'
+    echo '  %sum = phi float [ 0.0, %entry ], [ %s8, %loop ]'
+    echo '  %at = add i32 %k, %i'
+    echo '  %n = zext i32 %at to i64'
+    echo '  %ps = getelementptr inbounds %block, ptr addrspace(1) %a, i64 %n, i32 0'
+    echo '  %h = load half, ptr addrspace(1) %ps, align 2'
+    echo '  %scale = call float @air.convert.f.f32.f.f16(half %h)'
+    echo '  %s0 = fadd float %sum, 0.0'
+    for j in 0 1 2 3 4 5 6 7; do
+        echo "  %p$j = getelementptr inbounds %block, ptr addrspace(1) %a, i64 %n, i32 1, i64 $j"
+        echo "  %q$j = load i8, ptr addrspace(1) %p$j, align 1"
+        echo "  %f$j = call float @air.convert.f.f32.s.i8(i8 %q$j)"
+        echo "  %x$j = getelementptr inbounds float, ptr addrspace(1) %o, i64 $((j + 8))"
+        echo "  %y$j = load float, ptr addrspace(1) %x$j, align 4"
+        echo "  %m$j = fmul float %f$j, %y$j"
+        echo "  %t$j = fmul float %m$j, %scale"
+        echo "  %s$((j + 1)) = fadd float %s$j, %t$j"
+    done
+    echo '  %next = add i32 %k, 1'
+    echo '  %more = icmp ult i32 %next, 100'
+    echo '  br i1 %more, label %loop, label %done'
+    echo 'done:'
+    echo '  %r = getelementptr inbounds float, ptr addrspace(1) %o, i64 0'
+    echo '  store float %s8, ptr addrspace(1) %r, align 4'
+    echo '  ret void'
+    echo '}'
+    for kind in plain volatile threadgroup; do
+        flags=1; access=; case $kind in volatile) access=volatile ;; threadgroup) flags=2 ;; esac # mem_device, mem_threadgroup
+        echo "define void @$kind(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {"
+        echo '  %n = zext i32 %i to i64'
+        echo '  %p = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %n'
+        echo "  %v = load $access i32, ptr addrspace(1) %p, align 4"
+        echo "  call void @air.wg.barrier(i32 $flags, i32 1)"
+        echo "  %w = load $access i32, ptr addrspace(1) %p, align 4"
+        echo '  %s = add i32 %v, %w'
+        echo '  %q = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n'
+        echo '  store i32 %s, ptr addrspace(1) %q, align 4'
+        echo '  ret void'
+        echo '}'
+    done
+    echo '!air.kernel = !{!1, !2, !3, !5}'
+    echo '!0 = !{}'
+    echo '!1 = !{ptr @row, !0, !4}'
+    echo '!2 = !{ptr @plain, !0, !4}'
+    echo '!3 = !{ptr @volatile, !0, !4}'
+    echo '!5 = !{ptr @threadgroup, !0, !4}'
+    grep -E '^!(4|6|7|8) = ' "$HERE/atomics.ll"
+} > "$OUT/loads.ll"
+"$BIN/llvm-as" "$OUT/loads.ll" -o "$OUT/loads.air"
+
+expect() { # kernel, what to count in its code, how often
+    local got
+    "$ROOT/windfall-aco" --gfx sm86 --air "$OUT/loads.air" --kernel "$1" --local 32,1,1 --disasm -o "$OUT/k.paco" > "$OUT/$1.txt"
+    got="$(grep -cE "$2" "$OUT/$1.txt" || true)"
+    if [ "$got" = "$3" ]; then
+        echo "$1, $2: PASS"
+    else
+        echo "$1, $2: FAIL, $got (want: $3)"
+        FAILED=1
+    fi
+}
+expect row 'ld\.global.*\.[us](8|16) ' 0      # the scale and 8 values: 3 words
+expect row 'ld\.global.*weak\.b32 ' 11      # and 8 floats
+expect plain 'ld\.global.*weak\.b32 ' 2
+expect plain 'cctl\.global' 2 # writes back, then empties
+expect plain 'membar\.sc\.+gpu' 1
+expect threadgroup 'cctl|membar\.sc\.+gpu' 0
+expect threadgroup 'membar\.sc\.+cta' 1
+expect volatile 'ld\.global.*strong\.gpu\.b32 ' 2
+exit $FAILED
