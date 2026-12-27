@@ -3192,6 +3192,9 @@ enum { kBlitPiece = 1u << 30 };
 - (void)popDebugGroup { }
 - (void)updateFence:(id)fence { (void)fence; }
 - (void)waitForFence:(id)fence { (void)fence; }
+/* Commands are copied out of the buffer when they are encoded, so a reset in encoding order is one right now */
+- (void)resetCommandsInBuffer:(id)commands withRange:(NSRange)range { [commands resetWithRange:range]; }
+- (void)optimizeIndirectCommandBuffer:(id)commands withRange:(NSRange)range { (void)commands, (void)range; }
 - (void)endEncoding { _cb->_encoding = NO; }
 WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
 @end
@@ -3419,7 +3422,7 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 - (NSUInteger)threadExecutionWidth { return 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _lds; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { (void)d; return 0; }
-- (BOOL)supportIndirectCommandBuffers { return NO; }
+- (BOOL)supportIndirectCommandBuffers { return YES; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
 WF_FORWARDING("MTLComputePipelineState")
 @end
@@ -3626,6 +3629,27 @@ static int record_dispatch(const WfOp *op) {
 }
 @end
 
+/* Indirect command buffers for compute, filled by the CPU (tinygrad's batches): each command keeps its state in an encoder
+ * of its own, which executeCommandsInBuffer: replays. Kernels can't fill one. */
+@interface WindfallIndirectCommand : NSObject {
+@public
+    WindfallComputeEncoder *_state;
+    BOOL _inheritPipeline, _inheritBuffers;
+    int _kind; /* 0: nothing to run, 1: threadgroups, 2: threads */
+    MTLSize _grid, _tg;
+}
+- (void)reset;
+- (void)runIn:(WindfallComputeEncoder *)e;
+@end
+@interface WindfallIndirectCommands : NSObject {
+@public
+    id _device;
+    NSString *_label;
+    NSUInteger _count, _options;
+    WindfallIndirectCommand **_commands;
+}
+@end
+
 @implementation WindfallComputeEncoder
 - (void)dealloc {
     for (uint32_t i = 0; i < kSlots; ++i) {
@@ -3820,8 +3844,102 @@ static int record_dispatch(const WfOp *op) {
 - (void)insertDebugSignpost:(NSString *)s { (void)s; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
+/* Takes the commands as they are now. Metal reads them when the GPU gets there, so a change between this call and commit
+ * is missed. */
+- (void)executeCommandsInBuffer:(id)commands withRange:(NSRange)range {
+    if (range.location > [commands size] || range.length > [commands size] - range.location) return;
+    for (NSUInteger i = 0; i < range.length; ++i) [((WindfallIndirectCommands *)commands)->_commands[range.location + i] runIn:self];
+    _overlapOK = NO;
+}
 - (void)endEncoding { _cb->_encoding = NO; }
 WF_FORWARDING("MTLComputeCommandEncoder", "MTLCommandEncoder")
+@end
+
+@implementation WindfallIndirectCommand
+- (void)dealloc {
+    [_state release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    if (!strcmp(protocol_getName(p), "MTLIndirectComputeCommand")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (void)reset {
+    [_state release];
+    _state = [[WindfallComputeEncoder alloc] init];
+    _kind = 0;
+}
+- (void)setComputePipelineState:(id)pso { [_state setComputePipelineState:pso]; }
+- (void)setKernelBuffer:(id)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index { [_state setBuffer:buffer offset:offset atIndex:index]; }
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { [_state setThreadgroupMemoryLength:length atIndex:index]; }
+- (void)concurrentDispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg {
+    _kind = 1, _grid = groups, _tg = tg;
+}
+- (void)concurrentDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
+    _kind = 2, _grid = grid, _tg = tg;
+}
+- (void)setBarrier { }   /* each command waits for the one before it anyway */
+- (void)clearBarrier { }
+- (void)runIn:(WindfallComputeEncoder *)e {
+    if (!_kind) return;
+    WindfallComputePipeline *const own = _state->_pso;
+    WindfallBuffer *buf[kSlots];
+    uint64_t off[kSlots];
+    if (_inheritPipeline) _state->_pso = e->_pso;
+    if (_inheritBuffers) { /* with setBytes: too, which the encoder keeps apart */
+        memcpy(buf, _state->_buf, sizeof buf);
+        memcpy(off, _state->_off, sizeof off);
+        memcpy(_state->_buf, e->_buf, sizeof buf);
+        memcpy(_state->_off, e->_off, sizeof off);
+        memcpy(_state->_bytes, e->_bytes, sizeof e->_bytes);
+        memcpy(_state->_len, e->_len, sizeof e->_len);
+    }
+    _state->_cb = e->_cb;
+    if (_kind == 1) [_state dispatchThreadgroups:_grid threadsPerThreadgroup:_tg];
+    else [_state dispatchThreads:_grid threadsPerThreadgroup:_tg];
+    _state->_cb = nil;
+    if (_inheritBuffers) {
+        memcpy(_state->_buf, buf, sizeof buf);
+        memcpy(_state->_off, off, sizeof off);
+        memset(_state->_bytes, 0, sizeof e->_bytes);
+        memset(_state->_len, 0, sizeof e->_len);
+    }
+    _state->_pso = own;
+}
+WF_FORWARDING("MTLIndirectComputeCommand")
+@end
+
+@implementation WindfallIndirectCommands
+- (void)dealloc {
+    for (NSUInteger i = 0; i < _count; ++i) [_commands[i] release];
+    free(_commands);
+    [_label release];
+    [_device release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    const char *n = protocol_getName(p);
+    if (!strcmp(n, "MTLIndirectCommandBuffer") || !strcmp(n, "MTLResource") || !strcmp(n, "MTLAllocation")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (id)device { return _device; }
+- (NSString *)label { return _label; }
+- (void)setLabel:(NSString *)label {
+    [_label release];
+    _label = [label copy];
+}
+- (NSUInteger)size { return _count; }
+- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? _commands[i] : nil; }
+- (void)resetWithRange:(NSRange)range {
+    for (NSUInteger i = range.location; i < _count && i - range.location < range.length; ++i) [_commands[i] reset];
+}
+- (NSUInteger)resourceOptions { return _options; }
+- (MTLStorageMode)storageMode { return (MTLStorageMode)((_options >> MTLResourceStorageModeShift) & 0xf); }
+- (MTLCPUCacheMode)cpuCacheMode { return (MTLCPUCacheMode)(_options & 0xf); }
+- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
+- (id)heap { return nil; }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
+WF_FORWARDING("MTLIndirectCommandBuffer", "MTLResource")
 @end
 
 
@@ -4758,11 +4876,28 @@ static int is_private(NSUInteger options) {
 }
 /* Metal's validation ends a program that builds a mesh pipeline if a count of 1 isn't supported */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
-/* Not supported. Callers that check for a method before they call it (Rust's objc2) end the program without these. */
-- (id)newIndirectCommandBufferWithDescriptor:(id)desc maxCommandCount:(NSUInteger)count options:(NSUInteger)options {
-    (void)desc, (void)count, (void)options;
-    return nil;
+- (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)desc maxCommandCount:(NSUInteger)count
+                                     options:(NSUInteger)options {
+    const NSUInteger compute = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    if (!count || !desc.commandTypes || (desc.commandTypes & ~compute)) return nil; /* no draws */
+    WindfallIndirectCommands *c = [[WindfallIndirectCommands alloc] init];
+    c->_commands = calloc(count, sizeof *c->_commands);
+    if (!c->_commands) {
+        [c release];
+        return nil;
+    }
+    c->_device = [self retain];
+    c->_count = count;
+    c->_options = options;
+    for (NSUInteger i = 0; i < count; ++i) {
+        c->_commands[i] = [[WindfallIndirectCommand alloc] init];
+        c->_commands[i]->_inheritPipeline = desc.inheritPipelineState;
+        c->_commands[i]->_inheritBuffers = desc.inheritBuffers;
+        [c->_commands[i] reset];
+    }
+    return c;
 }
+/* Not supported. Callers that check for a method before they call it (Rust's objc2) end the program without these. */
 - (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)type pixelFormat:(NSUInteger)format sampleCount:(NSUInteger)samples
                           sparsePageSize:(NSInteger)page {
     (void)type, (void)format, (void)samples, (void)page;
