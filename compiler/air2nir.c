@@ -276,6 +276,16 @@ static bool g_global_size; /* see mf_air_global_size */
 static bool g_constant_tables; /* see mf_air_constant_tables */
 static bool g_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
+/* bfloat, or a vector of it: no GPU arithmetic here works on it, so its values are their 16 bits, an integer (see
+ * bf_to_float) */
+static bool
+is_bfloat(LLVMTypeRef t)
+{
+   if (LLVMGetTypeKind(t) == LLVMVectorTypeKind)
+      t = LLVMGetElementType(t);
+   return LLVMGetTypeKind(t) == LLVMBFloatTypeKind;
+}
+
 static bool
 type_shape(LLVMTypeRef t, unsigned *ncomp, unsigned *bits, bool *is_float)
 {
@@ -290,6 +300,7 @@ type_shape(LLVMTypeRef t, unsigned *ncomp, unsigned *bits, bool *is_float)
    switch (LLVMGetTypeKind(t)) {
    case LLVMFloatTypeKind: *bits = 32; *is_float = true; return true;
    case LLVMHalfTypeKind:  *bits = 16; *is_float = true; return true;
+   case LLVMBFloatTypeKind: *bits = 16; *is_float = false; return true;
    case LLVMIntegerTypeKind:
       *bits = LLVMGetIntTypeWidth(t);
       *is_float = false;
@@ -404,7 +415,8 @@ raw_bits(LLVMTypeRef t)
       t = LLVMGetElementType(t);
    }
    switch (LLVMGetTypeKind(t)) {
-   case LLVMHalfTypeKind:    return n * 16;
+   case LLVMHalfTypeKind:
+   case LLVMBFloatTypeKind:  return n * 16;
    case LLVMFloatTypeKind:   return n * 32;
    case LLVMIntegerTypeKind: return n * LLVMGetIntTypeWidth(t);
    default:                  return 0;
@@ -457,7 +469,9 @@ const_scalar(struct ctx *c, LLVMValueRef v, unsigned bits, bool is_float)
    nir_builder *b = &c->b;
    if (LLVMIsAConstantFP(v)) {
       LLVMBool lossy;
-      return nir_imm_floatN_t(b, LLVMConstRealGetDouble(v, &lossy), bits);
+      const double d = LLVMConstRealGetDouble(v, &lossy);
+      return is_bfloat(LLVMTypeOf(v)) ? nir_imm_intN_t(b, fui((float)d) >> 16, 16) /* exact as a float */
+                                      : nir_imm_floatN_t(b, d, bits);
    }
    if (LLVMIsAConstantInt(v)) {
       if (bits == 1)
@@ -3046,6 +3060,24 @@ int_to_float_round(nir_builder *b, nir_def *x, char k, unsigned bits, char round
    return nir_bcsel(b, neg, nir_fneg(b, f), f);
 }
 
+/* The upper half of a float's bits is a bfloat. In integers, so that the GPU's float mode changes nothing. */
+static nir_def *
+bf_to_float(nir_builder *b, nir_def *x)
+{
+   return nir_ishl_imm(b, nir_u2u32(b, x), 16);
+}
+
+/* To the nearest bfloat, to the even one halfway; toward zero with 'z'. NaN stays NaN. */
+static nir_def *
+float_to_bf(nir_builder *b, nir_def *x, char round)
+{
+   nir_def *hi = nir_ushr_imm(b, x, 16), *n = hi;
+   if (round != 'z')
+      n = nir_ushr_imm(b, nir_iadd(b, x, nir_iadd_imm(b, nir_iand_imm(b, hi, 1), 0x7fff)), 16);
+   nir_def *nan = nir_ult_imm(b, nir_iand_imm(b, x, 0x7fffffff), 0x7f800001);
+   return nir_u2u16(b, nir_bcsel(b, nan, n, nir_ior_imm(b, hi, 0x40)));
+}
+
 /* Numeric conversion between kinds 'f'/'s'/'u' (source k, destination dk)
  * and a destination bit size; bool (1-bit) on either side as Metal does it.
  * round is the name's rounding mode, .rte .rtz .rtp .rtn: 'e' 'z' 'p' 'n', or 0. */
@@ -4927,6 +4959,15 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       snprintf(nbuf, sizeof(nbuf), "air.%s", name + 9);
       name = nbuf;
    }
+   if (!starts(name, "air.convert.")) {
+      bool bf = is_bfloat(LLVMTypeOf(inst));
+      for (unsigned i = 0; i < nargs; i++)
+         bf |= is_bfloat(LLVMTypeOf(LLVMGetOperand(inst, i)));
+      if (bf) {
+         fail(c, "%.80s: bfloat isn't supported here", name);
+         return;
+      }
+   }
    if (starts(name, "air.convert.") && strlen(name) > 16) {
       /* air.convert.<dk>.<dtype>.<sk>.<stype> */
       const char dk = name[12];
@@ -4934,6 +4975,18 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       const char sk = q ? q[1] : 0;
       if ((dk == 'f' || dk == 's' || dk == 'u') && (sk == 'f' || sk == 's' || sk == 'u')) {
          const char *r = strstr(q, ".rt");
+         const bool from_bf = is_bfloat(LLVMTypeOf(LLVMGetOperand(inst, 0))), to_bf = is_bfloat(LLVMTypeOf(inst));
+         if (from_bf || to_bf) {
+            if (to_bf && ((r && r[3] != 'e' && r[3] != 'z') || (sk != 'f' && a[0]->bit_size > 16))) {
+               fail(c, "%.80s: this conversion to bfloat isn't supported", name); /* a wide integer would round twice */
+               return;
+            }
+            nir_def *v = from_bf ? bf_to_float(b, a[0]) : convert(b, a[0], sk, 'f', 32);
+            set_def(c, inst, to_bf ? float_to_bf(b, v, r ? r[3] : 0)
+                                   : convert_round(b, v, 'f', dk, result_bits(LLVMTypeOf(inst)), r ? r[3] : 0,
+                                                   strstr(q, ".sat") != NULL));
+            return;
+         }
          set_def(c, inst, convert_round(b, a[0], sk, dk, result_bits(LLVMTypeOf(inst)), r ? r[3] : 0,
                                         strstr(q, ".sat") != NULL));
          return;
@@ -5421,6 +5474,38 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
          c->shared_epoch++;
    }
 #define OPD(i) getd(c, LLVMGetOperand(inst, i))
+   if (op == LLVMFAdd || op == LLVMFSub || op == LLVMFMul || op == LLVMFDiv || op == LLVMFRem || op == LLVMFNeg ||
+       op == LLVMFCmp || op == LLVMFPExt || op == LLVMFPTrunc || op == LLVMSIToFP || op == LLVMUIToFP ||
+       op == LLVMFPToSI || op == LLVMFPToUI) {
+      const bool from_bf = is_bfloat(LLVMTypeOf(LLVMGetOperand(inst, 0))), to_bf = is_bfloat(LLVMTypeOf(inst));
+      if (from_bf || to_bf) { /* in floats: with 24 bits for 8, rounding the result again is still correct */
+         nir_def *x = OPD(0), *y = LLVMGetNumOperands(inst) > 1 ? OPD(1) : NULL, *d = NULL;
+         if (from_bf) {
+            x = bf_to_float(b, x);
+            y = y ? bf_to_float(b, y) : NULL;
+         }
+         switch (op) {
+         case LLVMFAdd: d = nir_fadd(b, x, y); break;
+         case LLVMFSub: d = nir_fsub(b, x, y); break;
+         case LLVMFMul: d = nir_fmul(b, x, y); break;
+         case LLVMFDiv: d = precise_div(b, x, y); break;
+         case LLVMFNeg: d = nir_ixor(b, x, nir_imm_int(b, (int)0x80000000u)); break;
+         case LLVMFCmp: d = fcmp(b, LLVMGetFCmpPredicate(inst), x, y); break;
+         case LLVMFPExt: d = x; break;
+         case LLVMFPTrunc: d = x->bit_size == 32 ? x : NULL; break;
+         case LLVMFPToSI:
+         case LLVMFPToUI: d = convert(b, x, 'f', op == LLVMFPToSI ? 's' : 'u', result_bits(LLVMTypeOf(inst))); break;
+         case LLVMSIToFP:
+         case LLVMUIToFP: d = x->bit_size <= 16 ? convert(b, x, op == LLVMSIToFP ? 's' : 'u', 'f', 32) : NULL; break;
+         default: break;
+         }
+         if (!d)
+            fail(c, "this arithmetic on bfloat isn't supported");
+         else
+            set_def(c, inst, to_bf ? float_to_bf(b, d, 0) : d);
+         return;
+      }
+   }
    switch (op) {
    case LLVMFAdd: set_def(c, inst, nir_fadd(b, OPD(0), OPD(1))); break;
    case LLVMFSub: set_def(c, inst, nir_fsub(b, OPD(0), OPD(1))); break;
