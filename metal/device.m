@@ -2091,6 +2091,8 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
 - (id)heap { return _heapOwner; }
 - (id)iosurface { return nil; }
 - (NSUInteger)iosurfacePlane { return 0; }
+/* Private, asked for in Geekbench 7. Probably to share the buffer with the Neural Engine, which cannot reach this memory */
+- (id)_aneIOSurface { return nil; }
 - (NSUInteger)heapOffset { return (NSUInteger)_heapOffset; }
 - (BOOL)isAliasable { return _aliasable; }
 - (void)makeAliasable {
@@ -2778,6 +2780,7 @@ static WindfallTexture *new_texture(id device, WindfallHeap *heap, MTLTextureDes
 - (MTLHazardTrackingMode)hazardTrackingMode { return _hazard; }
 - (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)_options; }
 - (MTLHeapType)type { return _type; }
+- (NSUInteger)protectionOptions { return 0; } /* no protected video memory */
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
 - (id)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
     return heap_take(self, length, options, NSUIntegerMax, YES);

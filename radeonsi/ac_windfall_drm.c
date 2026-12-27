@@ -1521,7 +1521,7 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);
    /* A full card: host memory, as Linux does. Only where the CPU's caches are snooped is there enough of it. */
-   if (!in_gtt && !in_vram && (gtt || !dev->split || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
+   if (!in_gtt && !in_vram && (gtt || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
                                !vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset))) {
       LOG_FULL("out of VRAM for %llu bytes: %llu of %llu MiB free (AC_WINDFALL_HEAP_MB), %llu of %llu GPU-only "
           "(AC_WINDFALL_HIGH_MB), %llu of %llu GTT\n", (unsigned long long)req->alloc_size,
