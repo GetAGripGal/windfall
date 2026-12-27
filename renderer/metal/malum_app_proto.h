@@ -13,7 +13,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 4u
+#define MA_VERSION 5u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -74,7 +74,7 @@ enum {
 
 /* IDs are the app's, unique over all kinds, never 0 */
 struct ma_arena { struct ma_cmd h; uint32_t id, surface; uint64_t size; };
-struct ma_buffer { struct ma_cmd h; uint32_t id, arena; uint64_t offset, size; };
+struct ma_buffer { struct ma_cmd h; uint32_t id, arena; uint64_t offset, size; uint32_t hidden, pad; }; /* hidden: private storage, which the app never reads or writes */
 struct ma_free { struct ma_cmd h; uint32_t id, pad; };
 /* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT). The reply is 1 if the card's monitor shows the
  * texture from VRAM and its texels did not come back to the app's memory. */

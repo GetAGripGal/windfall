@@ -157,7 +157,8 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         perl -0pi -e 's/bool need_var = !\(is_domminated/bool need_var = level->irreducible || !(is_domminated/ or die "nir_lower_goto_ifs.c: need_var not found\n"' "$tmp/src/compiler/nir/nir_lower_goto_ifs.c"
         # Metal's 128 textures a function: together in the card's slots, or by handle
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-slots.patch")
-        # What vkQuake needed: argument buffers beside vertex streams, and a wait when copies hold all the staging memory
+        # What vkQuake needed: argument buffers beside vertex streams, a wait when copies hold all the staging memory, private
+        # buffers that stay on the card
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-games.patch")
         # Mesa 26.3.3 marks a function's output parameter with is_return, not main's nir_parameter_out
         perl -pi -e 's/\.mode = nir_parameter_out,/.is_return = true,/' "$tmp/src/compiler/air/air_to_nir.c"

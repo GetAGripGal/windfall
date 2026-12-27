@@ -10,7 +10,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -322,6 +322,75 @@ static int moved(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     if (post(s)) return 1;
     for (uint32_t x = 0; x < W; x += W - 1)
         if (s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x] != 255) return printf("a triangle moved by an argument buffer misses column %u\n", x), 1;
+    return 0;
+}
+/* a buffer of private storage: a kernel writes its indices, and the arguments of a dispatch. With
+ * copies, the app's memory of it stays as it was */
+static int unseen(struct side *s, int copied) {
+    enum { WORDS = 60000, ARGS = 50000, FEW = 5, VERTEX = 200, OUT = 2048 };
+    static const uint32_t first[4] = {0, 1, 0, 0}, more[4] = {0, 0, 0, 0};
+    uint32_t *seen = (void *)(s->mem + at[BIG]);
+    memcpy(s->mem + at[SMALL] + 256, first, sizeof first);
+    memcpy(s->mem + at[SMALL] + 512, more, sizeof more);
+    memset(s->mem + at[SMALL] + OUT, 0, 256);
+    memset(seen, 0, 4 * WORDS);
+    len = 0;
+    struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+    b->id = UNSEEN, b->arena = ARENA, b->offset = at[BIG], b->size = 4 * WORDS, b->hidden = 1;
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d); /* word i is i */
+    d->pipe = KERNEL, d->s.buf[0].id = UNSEEN, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, 256};
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    d->groups[0] = WORDS;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    if (copied && (seen[7] || seen[WORDS - 1])) return printf("a private buffer came back to the app\n"), 1;
+    for (int round = 0; round < 2; round++) { /* the second time without new writes to the buffer before it */
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *f = add(MA_FILL, sizeof *f); /* the arguments: FEW or one more, 1, 1 */
+        f->dst = UNSEEN, f->dst_offset = 4 * ARGS, f->bytes = 12;
+        for (int i = 1; i < 3; i++) {
+            f = add(MA_FILL, sizeof *f);
+            f->dst = UNSEEN, f->dst_offset = 4 * (ARGS + i), f->bytes = 1, f->value = 1;
+        }
+        ((uint32_t *)(void *)(s->mem + at[SMALL] + 512))[0] = FEW + (uint32_t)round;
+        d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = KERNEL, d->s.buf[0] = (struct ma_bind){UNSEEN, 0, 4 * ARGS}, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, 512};
+        for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1; /* and word 0, by the card */
+        d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = KERNEL, d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, OUT}, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, 256};
+        for (int i = 0; i < 3; i++) d->size[i] = 1;
+        d->indirect = UNSEEN, d->indirect_offset = 4 * ARGS;
+        d = add(MA_DISPATCH, sizeof *d); /* the card writes the buffer last: a word nobody uses */
+        d->pipe = KERNEL, d->s.buf[0] = (struct ma_bind){UNSEEN, 0, 4 * (WORDS - 1)}, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, 256};
+        for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_use *u = add(MA_USE, sizeof *u);
+        u->id = BUF0 + POINTS;
+        struct ma_draw *w = add(MA_DRAW, sizeof *w);
+        w->pipe = MOVED, w->prim = 3, w->instances = 1, w->index = UNSEEN, w->index_type = 1, w->index_offset = 4;
+        w->count = 3, w->base_vertex = -1;
+        w->v.buf[1].id = BUF0 + POINTS, w->v.buf[25] = (struct ma_bind){BUF0 + SMALL, 0, 1024}, w->f.buf[0].id = BUF0 + SMALL;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        const uint32_t *out = (const void *)(s->mem + at[SMALL] + OUT);
+        for (uint32_t i = 0; i < 8; i++)
+            if (out[i] != (i < FEW ? i * (uint32_t)(1 + round) : i == FEW && round ? i : 0)) return printf("word %u of a dispatch with private arguments is %u\n", i, out[i]), 1;
+        for (uint32_t x = 0; x < W; x += W - 1)
+            if (s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x] != 255) return printf("a triangle with private indices misses column %u\n", x), 1;
+    }
+    len = 0; /* and all of it through a copy */
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_copy *c = add(MA_COPY_BB, sizeof *c);
+    c->src = UNSEEN, c->dst = BUF0 + SMALL, c->src_offset = 4 * VERTEX, c->dst_offset = OUT, c->bytes = 256;
+    add(MA_END, sizeof(struct ma_cmd));
+    struct ma_free *gone = add(MA_FREE, sizeof *gone);
+    gone->id = UNSEEN;
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 64; i++)
+        if (((const uint32_t *)(const void *)(s->mem + at[SMALL] + OUT))[i] != VERTEX + i) return printf("a copy of a private buffer is wrong at %u\n", i), 1;
     return 0;
 }
 /* comparisons with and without NaN, words at offsets that the shader's data layout decides, and a texture's levels */
@@ -1385,8 +1454,17 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n)))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i)))
             printf("textures of some kind, ASTC blocks, depths, blend colors, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
+    }
+    const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */
+    for (int i = 0; i < 2 && hides && !rc; i++) {
+        len = 0;
+        struct ma_free *gone = add(MA_FREE, sizeof *gone);
+        gone->id = BUF0 + ODD;
+        struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+        b->id = BUF0 + ODD, b->arena = ARENA, b->offset = at[ODD], b->size = size[ODD], b->hidden = 1;
+        rc = post(&s[i]);
     }
     unsigned changed = 0;
     static uint8_t before[ARENA_BYTES];
@@ -1402,14 +1480,26 @@ int main(int argc, char **argv) {
         if ((rc = post(&s[0]) | post(&s[1]))) break;
         changed += memcmp(before, s[0].mem, ARENA_BYTES) != 0;
         for (uint32_t k = 0; k < ARENA_BYTES; k++)
-            if (s[0].mem[k] != s[1].mem[k]) {
+            if (s[0].mem[k] != s[1].mem[k] && !(hides && k >= at[ODD] && k < at[ODD] + size[ODD])) {
                 printf("seed %d, command buffer %d: byte %u is %02x in place and %02x with copies\n", seed, r, k, s[0].mem[k], s[1].mem[k]);
                 rc = 1;
                 break;
             }
+        static uint8_t kept[2][10007];
+        for (int i = 0; i < 2; i++) memcpy(kept[i], s[i].mem + at[ODD], size[ODD]);
         app_writes(s[0].mem, 0);
         /* the same writes for the other: from the first one's memory, now that both were the same */
         if (!rc) memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
+        for (int i = 0; i < 2 && hides; i++) memcpy(s[i].mem + at[ODD], kept[i], size[ODD]);
+    }
+    if (hides && !rc) { /* what is in it at the end */
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *c = add(MA_COPY_BB, sizeof *c);
+        c->src = BUF0 + ODD, c->dst = BUF0 + SMALL, c->bytes = size[ODD];
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(&s[0]) || post(&s[1]) || memcmp(s[0].mem + at[SMALL], s[1].mem + at[SMALL], size[ODD]))
+            rc = 1, printf("seed %d: the private buffers differ at the end\n", seed);
     }
     for (int i = 0; i < 2; i++) {
         kill(s[i].pid, 9);

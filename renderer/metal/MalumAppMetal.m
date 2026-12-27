@@ -447,7 +447,8 @@ static id app_buffer_of(Class c, MalumAppDevice *dev, size_t len, NSUInteger opt
     b->_options = options;
     b->_id = app_id();
     memset(b->_mem, 0, len);
-    struct ma_buffer m = {{MA_BUFFER, sizeof m}, b->_id, a->id, at, len};
+    const uint32_t hidden = (options >> 4 & 15) == 2 && c == objc_getClass("MalumAppBuffer"); /* others are filled in from here */
+    struct ma_buffer m = {{MA_BUFFER, sizeof m}, b->_id, a->id, at, len, hidden, 0};
     app_setup(&m, sizeof m);
     return b;
 }
@@ -2384,8 +2385,9 @@ RAVYN_RESOLVE_FALLBACK
 }
 - (id)newBufferWithBytesNoCopy:(void *)p length:(NSUInteger)n options:(NSUInteger)o deallocator:(id)d {
     if (!p) return nil;
-    MalumAppBuffer *b = app_buffer(self, n, o);
+    MalumAppBuffer *b = app_buffer(self, n, o & ~0xf0ul); /* not hidden from the app, whatever it says */
     if (!b) return nil;
+    b->_options = o;
     b->_user = p;
     b->_dealloc = [d copy];
     return b;
