@@ -23,7 +23,20 @@ diff -ruN a/air_metal.c b/air_metal.c
  size_t
  rwa_buffer_out_begin(struct rwa_buffer *buffer, size_t most)
  {
-@@ -4617,6 +4632,22 @@
+@@ -3129,6 +3144,12 @@
+    return handles_of(&compute->info, out, most);
+ }
+ 
++int
++rwa_compute_stores_near(const struct rwa_compute *compute)
++{
++   return compute->info.stores_near;
++}
++
+ unsigned
+ rwa_compute_buffers(const struct rwa_compute *compute, int written)
+ {
+@@ -4617,6 +4638,22 @@
         !caller_stride(texture, &box, stride, &row, why, why_size))
        return -1;
  
@@ -46,6 +59,19 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_transfer *xfer = NULL;
     const uint8_t *map = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box,
                                            &xfer);
+@@ -11672,6 +11709,12 @@
+    return handles_of(fragment ? &render->finfo : &render->vinfo, out, most);
+ }
+ 
++int
++rwa_render_stores_near(const struct rwa_render *render, int fragment)
++{
++   return fragment ? render->finfo.stores_near : !render->generated_vertex && render->vinfo.stores_near;
++}
++
+ unsigned
+ rwa_render_buffers(const struct rwa_render *render, int fragment, int written)
+ {
 diff -ruN a/air_metal.h b/air_metal.h
 --- a/air_metal.h
 +++ b/air_metal.h
@@ -65,6 +91,16 @@ diff -ruN a/air_metal.h b/air_metal.h
  int rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size);
  /* only the bytes from `from` to `to`: the caller's memory stays behind elsewhere */
  int rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+@@ -155,6 +157,9 @@
+ /* the buffer indices a pipeline's shader uses, or with `written` those it writes, one bit each */
+ unsigned rwa_compute_buffers(const struct rwa_compute *compute, int written);
+ unsigned rwa_render_buffers(const struct rwa_render *render, int fragment, int written);
++/* whether those are all it writes: nothing through the members of an argument buffer, whatever the app says of them */
++int rwa_compute_stores_near(const struct rwa_compute *compute);
++int rwa_render_stores_near(const struct rwa_render *render, int fragment);
+ /* The members of the argument buffers that a shader reads. An app may write gpuResourceIDs and gpuAddresses there itself:
+  * whoever knows them encodes each as `member` before the draw. */
+ struct rwa_handle {
 diff -ruN a/air_to_nir.c b/air_to_nir.c
 --- a/air_to_nir.c
 +++ b/air_to_nir.c
@@ -116,7 +152,42 @@ diff -ruN a/air_to_nir.c b/air_to_nir.c
           for (unsigned k = 0; k < n; k++) {
              nir_def *val = air_get_ssa(c, term->operands[1 + k]);
              if (!val)
-@@ -10646,17 +10662,26 @@
+@@ -10060,7 +10076,7 @@
+ air_find_written_buffers(nir_shader *nir, struct air_shader_info *info)
+ {
+    uint64_t written = 0;
+-   bool any = false;
++   bool any = false, elsewhere = false;
+ 
+    nir_foreach_function_impl(impl, nir) {
+       nir_foreach_block(block, impl) {
+@@ -10077,9 +10093,12 @@
+             case nir_intrinsic_ssbo_atomic_swap:
+                index = &intr->src[0];
+                break;
+-            default:
++            default: { /* by address: load_global and the like read */
++               const char *name = nir_intrinsic_infos[intr->intrinsic].name;
++               elsewhere |= strstr(name, "global") && strncmp(name, "load_", 5);
+                continue;
+             }
++            }
+             if (nir_src_is_const(*index) && nir_src_as_uint(*index) < 64)
+                written |= 1ull << nir_src_as_uint(*index);
+             else
+@@ -10093,6 +10112,11 @@
+           r->index < 64 && !(written & (1ull << r->index)))
+          r->write = false;
+    }
++   for (unsigned i = 0; i < info->num_resources; i++)
++      if (info->resources[i].kind == AIR_RESOURCE_DEVICE_BUFFER && info->resources[i].argbuf_set == ~0u &&
++          info->resources[i].index < 32)
++         written &= ~(1ull << info->resources[i].index);
++   info->stores_near = !any && !elsewhere && !written;
+ }
+ 
+ /*
+@@ -10646,17 +10670,26 @@
     return bits != NULL;
  }
  
@@ -146,7 +217,7 @@ diff -ruN a/air_to_nir.c b/air_to_nir.c
           continue;
        b->cursor = nir_before_instr(&sum->instr);
        b->fp_math_ctrl = sum->fp_math_ctrl;
-@@ -11058,6 +11083,9 @@
+@@ -11058,6 +11091,9 @@
  
     NIR_PASS(_, c.nir, nir_opt_copy_prop);
     NIR_PASS(_, c.nir, nir_opt_dce);
@@ -156,3 +227,16 @@ diff -ruN a/air_to_nir.c b/air_to_nir.c
     NIR_PASS(_, c.nir, nir_shader_alu_pass, contract, nir_metadata_control_flow, NULL);
  
     /* What the function constants leave dead, gone before any backend sees it. Each constant's
+diff -ruN a/nir_air.h b/nir_air.h
+--- a/nir_air.h
++++ b/nir_air.h
+@@ -261,6 +261,9 @@
+ 
+ struct air_shader_info {
+    struct air_mesh mesh;
++   /* the shader stores nothing in memory but in the device buffers it takes as arguments: none through an argument
++    * buffer's members, an address or a name */
++   bool stores_near;
+    mesa_shader_stage stage;     /* MESA_SHADER_NONE for an air.visible function */
+    const char *entry_point;
+    unsigned num_resources;
