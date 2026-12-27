@@ -97,17 +97,19 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 | llama.cpp, started with `windfall-mac run` | ✅ |
 | Connecting the dock while macOS runs | ✅ |
 | A second Mac display on the card's HDMI port, drawn by the Mac's GPU | ✅ |
-| Geekbench | Untested |
+| Geekbench 7, started with `windfall-mac run` | ✅ |
+| 3D in one program, on its own monitor | Our own tests only |
 | RX 6700 XT and PRO W7700 | Untested |
 | Sleep | Untested |
 | Desktop and apps drawn by the card | ❌ |
 | The card in every app's list of GPUs | ❌ |
 | System Integrity Protection on | ❌ |
 
-| Llama 3.2 3B on the M4 Mac mini (tokens/s) | RX 9070 XT | M4's own GPU |
+| Benchmark on the M4 Mac mini | RX 9070 XT | M4's own GPU (10 cores) |
 |---|---:|---:|
-| Prompt processing | 2557.8 | 549.8 |
-| Token generation | 190.9 | 46.6 |
+| Geekbench 7 Metal GPU | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 2557.8 | 549.8 |
+| Llama 3.2 3B token generation (tokens/s) | 190.9 | 46.6 |
 
 ## Nvidia GPU Support
 
