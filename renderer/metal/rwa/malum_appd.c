@@ -126,6 +126,7 @@ struct obj {
     uint32_t memory;         /* linear: the buffer the texels are in */
     uint8_t *last;           /* linear, copied: the texels both sides had when they were last the same */
     int known;               /* ... if they ever were */
+    uint8_t *words;          /* a format of codes: what the app wrote, padding bits too, until something draws there */
     struct rwa_sampler *smp;
     struct rwa_depth_stencil *ds;
     struct rwa_compute *cs;
@@ -212,6 +213,7 @@ static void forget(struct obj *o) {
     free(o->decl[1]);
     free(o->code);
     free(o->last);
+    free(o->words);
     free(o->own);
     free(o->held);
     free(o);
@@ -353,6 +355,7 @@ static int tex_in(struct obj *t) {
 static void tex_dirty(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->texels) r->dirty = 1;
+    if (r) free(r->words), r->words = NULL;
 }
 /* by a shader or a draw, which leave finer values than a format of codes has */
 static void tex_drawn(struct obj *t) {
@@ -664,7 +667,7 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
         const struct ma_blend *b = &m->color[i];
         s->color_format[i] = kept_as(b->format);
         if (s->color_format[i] != b->format) s->stand_ins |= 1u << i;
-        if (b->on && malum_xr(b->format)) codes_blend_range(b->format, s->blend_range[i]);
+        if (b->on && codes_blend_halves(b->format)) codes_blend_range(b->format, s->blend_range[i]);
         s->color_blend[i] = (struct rwa_color_blend){b->on, b->rgb_op, b->a_op, b->src_rgb, b->dst_rgb, b->src_a,
                                                      b->dst_a, codes_opaque(b->format) ? b->mask & ~1u : b->mask};
     }
@@ -991,7 +994,7 @@ static int begin_pass(const struct ma_pass *m) {
         if (copies && t->texels && t->seen != cb_no && pass.color[i].clear && covers(t))
             t->seen = cb_no, t->known = 0; /* all of it is cleared: what the app has there isn't needed */
         if (tex_in(t)) return -1;
-        if (!pass.color[i].clear && malum_xr(t->blocks) && t->shape.sample_count < 2 && t->shape.type != 7) {
+        if (!pass.color[i].clear && codes_blend_halves(t->blocks) && t->shape.sample_count < 2 && t->shape.type != 7) {
             const unsigned at[2] = {level[i], layer[i]};
             if (rwa_texture_round(t->tex, codes_blending(t->blocks), at, why, sizeof why)) return -1;
             pending = 1;
@@ -2137,6 +2140,26 @@ static int codes_io(struct obj *t, int out, uint32_t level, uint32_t slice, cons
     if (!out && !rc && (origin[0] || w < t->shape.width >> level)) rc = pairs_again(t, level, slice, origin, size);
     return rc;
 }
+/* the same of the words the app wrote, where the texture still has them */
+static int words_io(struct obj *t, int out, const uint32_t origin[3], const uint32_t size[3], uint8_t *mem, uint64_t row) {
+    struct obj *r = get(t->root, K_TEXTURE);
+    if (!r || !r->words || !size[1]) return 0;
+    const size_t texel = codes_bytes(r->blocks, 0), line = size[0] * texel, pitch = r->shape.width * texel;
+    if (origin[0] + size[0] > r->shape.width || origin[1] + size[1] > r->shape.height) return 0;
+    for (uint32_t y = 0; y < size[1]; y++) {
+        uint8_t *kept = r->words + (origin[1] + y) * pitch + origin[0] * texel, *theirs = mem + y * row;
+        memcpy(out ? theirs : kept, out ? kept : theirs, line);
+    }
+    return 1;
+}
+static int words_written(struct obj *t, const uint32_t origin[3], const uint32_t size[3], uint8_t *mem, uint64_t row, int rc) {
+    if (!rc) words_io(t, 0, origin, size, mem, row);
+    return rc;
+}
+static int keeps_words(const struct obj *t) {
+    const struct obj *r = get(t->root, K_TEXTURE);
+    return r && r->words;
+}
 static int copy(const struct ma_copy *of) {
     struct ma_copy edged = *of;
     const struct ma_copy *const m = &edged;
@@ -2148,7 +2171,7 @@ static int copy(const struct ma_copy *of) {
     if (m->h.type != MA_COPY_BT) to_edge(st, m->src_level, m->src_origin, edged.size);
     if (m->h.type != MA_COPY_TB) to_edge(dt, m->dst_level, m->dst_origin, edged.size);
     if ((st && tex_in(st)) || (dt && tex_in(dt))) return -1;
-    if (dt) tex_dirty(dt);
+    if (dt && (m->h.type != MA_COPY_BT || !keeps_words(dt))) tex_dirty(dt);
     if ((sb && buf_out(sb)) || (db && buf_out(db))) return -1;
     if (db) buf_changed(db);
     if (copies) pending = 1;
@@ -2166,9 +2189,11 @@ static int copy(const struct ma_copy *of) {
     case MA_COPY_BT:
         if (!sb || !sb->buf || !dt) return bad("a copy without its ends");
         if (codes_plain(dt->blocks))
-            return m->src_offset > sb->size ? bad("a copy past a buffer's end")
-                                            : codes_io(dt, 0, m->dst_level, m->dst_slice + dt->slice, m->dst_origin, m->size,
-                                                       sb->p + m->src_offset, m->row, m->image, sb->size - m->src_offset);
+            return m->src_offset > sb->size
+                       ? bad("a copy past a buffer's end")
+                       : words_written(dt, m->dst_origin, m->size, sb->p + m->src_offset, m->row,
+                                       codes_io(dt, 0, m->dst_level, m->dst_slice + dt->slice, m->dst_origin, m->size,
+                                                sb->p + m->src_offset, m->row, m->image, sb->size - m->src_offset));
         if (dt->blocks)
             return m->src_offset > sb->size ? bad("a copy past a buffer's end")
                                             : blocks_write(dt, m->dst_level, m->dst_slice + dt->slice, m->dst_origin, m->size,
@@ -2179,6 +2204,9 @@ static int copy(const struct ma_copy *of) {
         if (!st || !db || !db->buf) return bad("a copy without its ends");
         if (codes_plain(st->blocks))
             return m->dst_offset > db->size ? bad("a copy past a buffer's end")
+                   : (uint64_t)m->row * m->size[1] <= db->size - m->dst_offset &&
+                             words_io(st, 1, m->src_origin, m->size, db->p + m->dst_offset, m->row)
+                       ? 0
                                             : codes_io(st, 1, m->src_level, m->src_slice + st->slice, m->src_origin, m->size,
                                                        db->p + m->dst_offset, m->row, m->image, db->size - m->dst_offset);
         if (st->blocks) return bad("these blocks can't be read back");
@@ -2232,6 +2260,8 @@ static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
         size_t n = (size_t)m->stride * rows * m->size[2];
         if (!n || n > MA_DATA_SIZE) return bad("a read that does not fit");
         if (!tmp && !(tmp = malloc(MA_DATA_SIZE))) return bad("out of memory");
+        if (t->blocks && m->stride >= m->size[0] * codes_bytes(t->blocks, 0) && words_io(t, 1, m->origin, m->size, tmp, m->stride))
+            return answer(tmp, n);
         if (t->blocks)
             return codes_io(t, 1, m->level, m->slice + t->slice, m->origin, m->size, tmp, m->stride, m->stride * rows, n) ? -1 : answer(tmp, n);
         return rwa_texture_read(t->tex, m->level, m->slice + t->slice, m->origin, size, tmp, m->stride, why, sizeof why)
@@ -2239,11 +2269,12 @@ static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
                    : answer(tmp, n);
     }
     if ((size_t)(end - (const uint8_t *)(m + 1)) < (size_t)m->stride * rows) return bad("cut-off texels");
-    tex_dirty(t);
+    if (!keeps_words(t)) tex_dirty(t);
     if (copies) pending = 1;
     if (codes_plain(t->blocks)) {
         uint8_t *from = (uint8_t *)(uintptr_t)(m + 1); /* only read */
-        return codes_io(t, 0, m->level, m->slice + t->slice, m->origin, m->size, from, m->stride, 0, (uint64_t)(end - from));
+        return words_written(t, m->origin, m->size, from, m->stride,
+                             codes_io(t, 0, m->level, m->slice + t->slice, m->origin, m->size, from, m->stride, 0, (uint64_t)(end - from)));
     }
     if (t->blocks)
         return blocks_write(t, m->level, m->slice + t->slice, m->origin, m->size, (const uint8_t *)(m + 1), m->stride, 0,
@@ -2285,7 +2316,9 @@ static int make_texture(const struct ma_texture *m) {
         o->texels = b->p + m->offset;
         o->memory = m->mem;
         o->stride = m->stride;
-    }
+    } else if (codes_coarse(m->format) && !codes_bytes(m->format, 1) && m->type == 2 && m->levels == 1 && m->samples < 2 &&
+               (uint64_t)m->w * m->height < 1u << 22)
+        o->words = calloc((size_t)m->w * m->height, codes_bytes(m->format, 0));
     return 0;
 }
 /* the name that shaders find it by in memory */

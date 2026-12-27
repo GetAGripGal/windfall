@@ -101,18 +101,23 @@ static const struct rwa_rounding *codes_rounding(uint32_t format) {
     return r;
 }
 /* the values that blending works on: half floats, and no alpha beyond 0..1 */
+static int codes_blend_halves(uint32_t format) { return codes_coarse(format) && !codes_brain(format); }
 static const struct rwa_rounding *codes_blending(uint32_t format) {
-    static struct rwa_rounding all[6];
-    struct rwa_rounding *r = &all[format - 550];
+    static struct rwa_rounding all[14];
+    struct rwa_rounding *r = &all[codes_rounding(format)->kind];
     if (r->steps != 0) return r;
     *r = *codes_rounding(format);
-    r->kind = 16 + format - 550;
+    r->kind += 16;
     for (int i = 0; i < 1024; i++) r->value[i] = (float)(_Float16)r->value[i];
     for (int i = 0; i < 512; i++) r->alpha_value[i] = (float)(_Float16)r->alpha_value[i];
     return r;
 }
 /* what a color is cut to before it is blended */
 static void codes_blend_range(uint32_t format, float range[2]) {
+    if (!malum_xr(format)) {
+        range[0] = 1, range[1] = -1;
+        return;
+    }
     const int far = format == 553; /* its own 1022 codes; the other sRGB ones have the linear ones' range */
     range[0] = far ? codes_rounding(format)->value[0] : -384 / 510.0f;
     range[1] = far ? codes_rounding(format)->value[1022] : 638 / 510.0f;
