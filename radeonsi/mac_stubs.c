@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT
  * What radeonsi links against but the RX 460 on macOS never reaches: libelf (only for LLVM-compiled shaders; ACO
  * shaders are raw), the legacy radeon kernel interface and dma-buf export.
+ * And what NVK does: libelf for CUDA's shaders, and Linux's fences.
  * Each fails, so a path that does reach one reports an error instead of crashing.
  */
 #include <stddef.h>
@@ -24,6 +25,7 @@ FAIL_INT(elf_getshdrnum, -1)
 FAIL_INT(elf_getshdrstrndx, -1)
 FAIL_INT(elf_ndxscn, 0)
 FAIL_INT(elf_end, 0)
+FAIL_INT(elf_kind, 0)
 FAIL_INT(elf_errno, 0)
 const char *elf_errmsg(int e) { (void)e; return "no libelf on macOS"; }
 
@@ -32,3 +34,5 @@ FAIL_INT(drmIoctl, -1)
 FAIL_INT(drmCommandWrite, -19)
 FAIL_INT(drmCommandWriteRead, -19)
 FAIL_INT(drmPrimeHandleToFD, -38)
+
+FAIL_INT(vk_drm_syncobj_copy_payloads, -13) /* VK_ERROR_UNKNOWN */

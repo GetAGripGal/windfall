@@ -1,0 +1,811 @@
+diff --git a/air_metal.c b/air_metal.c
+index bcc820d..4d5e609 100644
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -62,12 +62,18 @@
+ #include "util/xmlconfig.h"
+ #include "target-helpers/inline_sw_helper.h"
+ #include "null/null_sw_winsys.h"
+-#ifdef GALLIUM_RADEONSI
+ #include <fcntl.h>
++#ifdef GALLIUM_RADEONSI
+ #include "radeonsi/si_public.h"
+ #include "util/driconf.h"
+ #include "util/xmlconfig.h"
+ #endif
++#ifdef WINDFALL_ZINK
++#include "zink/zink_public.h"
++#endif
++#ifdef WINDFALL_NVC0
++#include "nouveau/drm/nouveau_drm_public.h"
++#endif
+ #ifdef GALLIUM_V3D
+ #include "v3d/drm/v3d_drm_public.h"
+ #include <dtvdrm.h>
+@@ -125,7 +131,7 @@ struct rwa_named {
+ struct rwa_device {
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
+-#if defined(GALLIUM_V3D) || defined(GALLIUM_RADEONSI)
++#if defined(GALLIUM_V3D) || defined(GALLIUM_RADEONSI) || defined(WINDFALL_ZINK) || defined(WINDFALL_NVC0)
+    int drm_fd;
+    driOptionCache option_info;
+    driOptionCache option_cache;
+@@ -136,6 +142,11 @@ struct rwa_device {
+     * reads with a framebuffer fetch (rwa_render_draw), which bind_stage binds past the
+     * shader's own textures; NULL outside it */
+    struct pipe_sampler_view *sw_fetch[8];
++   /* Zink: a sampler belongs to a texture's unit, as in OpenGL (pair_units) */
++   bool paired;
++   /* Zink tells index buffers apart by their pointers alone: the last one stays until the next is drawn with, so that no new
++    * one gets its pointer */
++   struct pipe_resource *last_index;
+ 
+    /* The compiled stages, shared by every pipeline whose stage is the same NIR
+     * (make_stage_cso). Under stage_cache_lock.
+@@ -147,6 +158,7 @@ struct rwa_device {
+     * the consumer can be handed (what it may leave for the backend to lower).
+     */
+    const struct nir_shader_compiler_options *nir_options;
++   nir_shader_compiler_options own_options;   /* where they are not the screen's own */
+ 
+    /* what the screen says about dispatching, read once (see rwa_device_open) */
+    unsigned max_threads_per_group;
+@@ -400,6 +412,7 @@ struct rwa_compute {
+     */
+    struct rwa_slot slots[RWA_MAX_TEXTURES];
+    void *own_sampler[RWA_MAX_SAMPLERS];
++   uint8_t pair[RWA_MAX_TEXTURES];   /* Zink's units (pair_units) */
+ 
+    /* and which sampler slots a shadow instruction reads, so a stage binds the
+     * comparing state object into those and the plain one everywhere else: struct
+@@ -1384,11 +1397,32 @@ barycentric_weights(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+    return true;
+ }
+ 
++/* Gives a resource back. The last reference goes through the context: Zink, unlike radeonsi, keeps what its commands use only
++ * if it is told. */
++static void
++let_go(struct rwa_device *device, struct pipe_resource **res)
++{
++   if (*res && p_atomic_read(&(*res)->reference.count) == 1)
++      pipe_resource_release(device->pipe, *res), *res = NULL;
++   else
++      pipe_resource_reference(res, NULL);
++}
++
++static void
++keep_index(struct rwa_device *device, struct pipe_resource *res)
++{
++   if (device->last_index == res)
++      return;
++   let_go(device, &device->last_index);
++   pipe_resource_reference(&device->last_index, res);
++}
++
+ /* llvmpipe takes constants only in a buffer, not at a pointer. */
+ static void
+-bind_constants(struct pipe_context *pipe, mesa_shader_stage stage, unsigned slot,
++bind_constants(struct rwa_device *device, mesa_shader_stage stage, unsigned slot,
+                const struct pipe_constant_buffer *cb)
+ {
++   struct pipe_context *pipe = device->pipe;
+    struct pipe_constant_buffer up = cb ? *cb : (struct pipe_constant_buffer){ 0 };
+    if (!up.user_buffer || strncmp(pipe->screen->get_name(pipe->screen), "llvmpipe", 8)) {
+       pipe->set_constant_buffer(pipe, stage, slot, cb);
+@@ -1544,7 +1578,90 @@ sw_samplerless_units(nir_shader *nir)
+    }
+ }
+ 
+-#ifdef GALLIUM_RADEONSI
++#ifdef WINDFALL_ZINK
++/* Vulkan takes 16-bit values between the stages and out of the last one only with storageInputOutput16, which neither NVK
++ * nor lavapipe has: a half there was drawn as the bits it is, black. */
++static bool
++zink_io_16bit(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   (void)data;
++   switch (intr->intrinsic) {
++   case nir_intrinsic_store_output: case nir_intrinsic_store_per_vertex_output: case nir_intrinsic_store_per_primitive_output: {
++      nir_def *v = intr->src[0].ssa;
++      if (v->bit_size != 16)
++         return false;
++      const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_src_type(intr));
++      b->cursor = nir_before_instr(&intr->instr);
++      nir_src_rewrite(&intr->src[0], base == nir_type_float ? nir_f2f32(b, v)
++                                   : base == nir_type_int   ? nir_i2i32(b, v) : nir_u2u32(b, v));
++      nir_intrinsic_set_src_type(intr, base | 32);
++      return true;
++   }
++   case nir_intrinsic_load_input: case nir_intrinsic_load_interpolated_input: case nir_intrinsic_load_per_vertex_input:
++   case nir_intrinsic_load_output: case nir_intrinsic_load_per_primitive_input: {
++      if (intr->def.bit_size != 16)
++         return false;
++      const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr));
++      intr->def.bit_size = 32;
++      nir_intrinsic_set_dest_type(intr, base | 32);
++      b->cursor = nir_after_instr(&intr->instr);
++      nir_def *v = base == nir_type_float ? nir_f2f16(b, &intr->def) : nir_u2u16(b, &intr->def);
++      nir_def_rewrite_uses_after(&intr->def, v);
++      return true;
++   }
++   default: return false;
++   }
++}
++#endif
++#if defined(WINDFALL_ZINK) || defined(WINDFALL_NVC0)
++/* What Zink has no SPIR-V for: the high half of a product, and a conversion that says it rounds to even (Vulkan leaves the
++ * way open, NVK and lavapipe round to even). */
++static bool
++zink_lower_alu(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++   (void)data;
++   b->cursor = nir_before_instr(&alu->instr);
++   if (alu->op == nir_op_f2f16_rtne) {
++      alu->op = nir_op_f2f16;
++      return true;
++   }
++   if (alu->op == nir_op_ffma) {
++      /* fused where the Vulkan driver has VK_KHR_shader_fma for the size (NVK does, a CPU driver may not) */
++      const nir_shader_compiler_options *o = b->shader->options;
++      const nir_float_muladd_support has = alu->def.bit_size == 16 ? o->float_mul_add16 : o->float_mul_add32;
++      if (has & nir_float_muladd_support_has_ffma)
++         return false;
++      b->fp_math_ctrl = alu->fp_math_ctrl;
++      return lp_split_ffma(b, alu, NULL);
++   }
++   if ((alu->op != nir_op_umul_high && alu->op != nir_op_imul_high) || alu->def.bit_size > 32)
++      return false;
++   const unsigned bits = alu->def.bit_size;
++   nir_def *x = nir_ssa_for_alu_src(b, alu, 0), *y = nir_ssa_for_alu_src(b, alu, 1), *high;
++   if (alu->op == nir_op_umul_high)
++      high = nir_ushr_imm(b, nir_imul(b, nir_u2uN(b, x, 2 * bits), nir_u2uN(b, y, 2 * bits)), bits);
++   else
++      high = nir_ishr_imm(b, nir_imul(b, nir_i2iN(b, x, 2 * bits), nir_i2iN(b, y, 2 * bits)), bits);
++   nir_def_replace(&alu->def, nir_u2uN(b, high, bits));
++   return true;
++}
++
++/* Metal's buffer n is constant buffer n + 1 (ubo_base). OpenGL keeps slot 0 for its uniforms: the module's constant tables
++ * go there, as a last slot past Metal's is more than either driver has. */
++static bool
++gl_shift_ubo(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   (void)data;
++   if (in->intrinsic != nir_intrinsic_load_ubo && in->intrinsic != nir_intrinsic_get_ubo_size)
++      return false;
++   b->cursor = nir_before_instr(&in->instr);
++   const bool tables = nir_src_is_const(in->src[0]) && nir_src_as_uint(in->src[0]) == AIR_CONSTANT_DATA_UBO;
++   nir_src_rewrite(&in->src[0], tables ? nir_imm_int(b, 0) : nir_iadd_imm(b, in->src[0].ssa, 1));
++   return true;
++}
++#endif
++
++#if defined(GALLIUM_RADEONSI) || defined(WINDFALL_ZINK)
+ /* sampler and image types know only 32-bit float, int and uint */
+ static enum glsl_base_type
+ si_base32(nir_alu_type t)
+@@ -1625,7 +1742,7 @@ si_lod_query(nir_builder *b, nir_tex_instr *tex, void *data)
+ static bool
+ si_index_to_deref(nir_builder *b, nir_instr *instr, void *data)
+ {
+-   (void)data;
++   const bool paired = data && *(const bool *)data; /* one variable is the texture and its sampler (pair_units) */
+    if (instr->type == nir_instr_type_tex) {
+       nir_tex_instr *tex = nir_instr_as_tex(instr);
+       /* GFX8 returns 16-bit texels unpacked, a dword each, and Mesa 26.3's ACO reads them packed (main fixed it in
+@@ -1660,8 +1777,9 @@ si_index_to_deref(nir_builder *b, nir_instr *instr, void *data)
+                                &si_binding_deref(b, nir_var_uniform, tt, tex->texture_index, "rwa_tex", ti)->def);
+       if (nir_tex_instr_need_sampler(tex)) {
+          nir_tex_instr_add_src(tex, nir_tex_src_sampler_deref,
+-                               &si_binding_deref(b, nir_var_uniform, glsl_bare_sampler_type(), tex->sampler_index,
+-                                                 "rwa_smp", si)->def);
++                               &(paired ? si_binding_deref(b, nir_var_uniform, tt, tex->texture_index, "rwa_tex", ti)
++                                        : si_binding_deref(b, nir_var_uniform, glsl_bare_sampler_type(), tex->sampler_index,
++                                                           "rwa_smp", si))->def);
+          /* a sampler's state sits in the descriptor slot of the texture of its number, and radeonsi
+           * uploads only the slots below the last texture used */
+          if (tex->sampler_index < BITSET_SIZE(b->shader->info.textures_used))
+@@ -1864,7 +1982,7 @@ rwa_out_probe(nir_shader *nir)
+    fprintf(stderr, "RWA_OUT: %s writes %%%u%s\n", nir->info.name, idx, w ? ".w" : "");
+ }
+ 
+-#ifdef GALLIUM_RADEONSI
++#if defined(GALLIUM_RADEONSI) || defined(WINDFALL_ZINK)
+ /* whether a shader's result depends on the width of its SIMD groups */
+ static bool
+ uses_simd_group(const nir_shader *nir)
+@@ -2041,6 +2159,69 @@ reread_texels(nir_shader *nir)
+             }
+ }
+ 
++static bool
++is_zink(struct pipe_screen *screen)
++{
++   return !strncmp(screen->get_name(screen), "zink", 4);
++}
++
++static bool
++is_nvc0(struct pipe_screen *screen)
++{
++   return !strncmp(screen->get_name(screen), "NV", 2);
++}
++
++/* Zink's shaders name one unit for a texture and its sampler; Metal chooses the two apart. A texture keeps its own unit for
++ * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[32 + u] - 1 with sampler
++ * pair[u] - 1. False when 32 units are too few. */
++static bool
++pair_units(nir_shader *nir, uint8_t *pair)
++{
++   memset(pair, 0, RWA_MAX_TEXTURES);
++   nir_foreach_function_impl(impl, nir) { /* the units that are taken as they are */
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            nir_tex_instr *tex = instr->type == nir_instr_type_tex ? nir_instr_as_tex(instr) : NULL;
++            if (!tex)
++               continue;
++            if (tex->texture_index >= 32)
++               return false;
++            pair[32 + tex->texture_index] = tex->texture_index + 1;
++         }
++      }
++   }
++   unsigned t;
++   BITSET_FOREACH_SET(t, nir->info.textures_used, 32)
++      pair[32 + t] = t + 1;
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            nir_tex_instr *tex = instr->type == nir_instr_type_tex ? nir_instr_as_tex(instr) : NULL;
++            if (!tex)
++               continue;
++            const unsigned first = tex->texture_index, wanted = tex->sampler_index + 1;
++            unsigned u = first;
++            if (nir_tex_instr_need_sampler(tex)) {
++               if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
++                  /* an array of textures: its elements are the units from its first to the last one used */
++                  for (unsigned e = first; e < 32 && pair[32 + e] == e + 1; e++)
++                     pair[e] = wanted;
++               } else if (pair[first] && pair[first] != wanted) {
++                  for (u = 0; u < 32 && !(pair[32 + u] == first + 1 && pair[u] == wanted); u++);
++                  if (u == 32)
++                     for (u = 0; u < 32 && pair[32 + u]; u++);
++                  if (u == 32)
++                     return false;
++               }
++               pair[u] = wanted, pair[32 + u] = first + 1;
++            }
++            tex->texture_index = tex->sampler_index = u;
++         }
++      }
++   }
++   return true;
++}
++
+ static void
+ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+ {
+@@ -2058,7 +2239,7 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+    fold_grid_threads(nir, -1);
+    fold_buffer_ids(nir, NULL);
+    /* gallivm has no load_constant either: it reads an undefined value and the process ends */
+-   if (!strncmp(screen->get_name(screen), "llvmpipe", 8))
++   if (!strncmp(screen->get_name(screen), "llvmpipe", 8) || is_zink(screen) || is_nvc0(screen))
+       NIR_PASS(_, nir, constant_data_to_ubo);
+    if (!strcmp(screen->get_name(screen), "softpipe")) {
+       /* a compute stage's only: a render stage's units are paired by software_pair_samplers, and
+@@ -2192,6 +2373,52 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+        strncmp(screen->get_name(screen), "V3D", 3) != 0)
+       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                type_size_vec4, nir_lower_io_use_interpolated_input_intrinsics);
++#ifdef WINDFALL_ZINK
++   if (is_zink(screen)) {
++      bool paired = true;
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, zink_io_16bit, nir_metadata_control_flow, NULL);
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, image_16bit_instr, nir_metadata_control_flow, NULL);
++      NIR_PASS(_, nir, nir_shader_instructions_pass, si_index_to_deref, nir_metadata_control_flow, &paired);
++      bool shifted = false;
++      NIR_PASS(shifted, nir, nir_shader_intrinsics_pass, gl_shift_ubo, nir_metadata_control_flow, NULL);
++      if (shifted || nir->info.num_ubos) {
++         /* slot 0 is for OpenGL's uniforms; Zink sizes the others by their variables, of which the translator makes none */
++         nir->info.num_ubos = MIN2(nir->info.num_ubos + 1, PIPE_MAX_CONSTANT_BUFFERS);
++         nir->info.first_ubo_is_default_ubo = true;
++         struct glsl_struct_field field = { .name = "words", .type = glsl_array_type(glsl_vec4_type(), 4096, 16) };
++         nir_variable *v = nir_variable_create(nir, nir_var_mem_ubo,
++                                               glsl_interface_type(&field, 1, GLSL_INTERFACE_PACKING_STD140, false, "rwa_ubo"), "rwa_ubo");
++         v->interface_type = v->type;
++         v->data.driver_location = 1;
++         if (nir->constant_data_size) {
++            nir->num_uniforms = DIV_ROUND_UP(nir->constant_data_size, 16);
++            field.type = glsl_array_type(glsl_vec4_type(), nir->num_uniforms, 16);
++            v = nir_variable_create(nir, nir_var_mem_ubo,
++                                    glsl_interface_type(&field, 1, GLSL_INTERFACE_PACKING_STD140, false, "rwa_tables"), "rwa_tables");
++            v->interface_type = v->type;
++            v->data.driver_location = 0;
++         }
++      }
++      NIR_PASS(_, nir, nir_shader_alu_pass, zink_lower_alu, nir_metadata_control_flow, NULL);
++      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++      nir->info.io_lowered = true;
++      if ((compute_cap(screen, subgroup_sizes) & 32) && uses_simd_group(nir))
++         nir->info.api_subgroup_size = nir->info.max_subgroup_size = nir->info.min_subgroup_size = 32;
++      screen->finalize_nir(screen, nir, true);
++   }
++#endif
++#ifdef WINDFALL_NVC0
++   if (is_nvc0(screen)) {
++      /* its compiler has no 16-bit floats */
++      NIR_PASS(_, nir, nir_lower_pack);
++      NIR_PASS(_, nir, nir_opt_copy_prop);
++      NIR_PASS(_, nir, nir_opt_dce);
++      NIR_PASS(_, nir, widen_16bit);
++      NIR_PASS(_, nir, nir_opt_dce);
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, gl_shift_ubo, nir_metadata_control_flow, NULL);
++      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   }
++#endif
+ #ifdef GALLIUM_RADEONSI
+    if (strstr(screen->get_name(screen), "radeonsi")) {
+       NIR_PASS(_, nir, nir_shader_instructions_pass, si_index_to_deref, nir_metadata_control_flow, NULL);
+@@ -2618,6 +2845,45 @@ rwa_device_open(char *why, size_t why_size)
+       }
+    }
+ #endif
++#if defined(WINDFALL_ZINK) || defined(WINDFALL_NVC0)
++   /* RWA_ZINK=/dev/dri/renderD128 or RWA_NVC0=...: Mesa's OpenGL drivers for Nvidia cards on Linux. RWA_ZINK=any takes the
++    * first Vulkan device, which can be the CPU's. */
++   const char *zink = software ? NULL : getenv("RWA_ZINK"), *nvc0 = software || zink ? NULL : getenv("RWA_NVC0");
++#ifdef WINDFALL_NVK /* on macOS it is in this program, and there is nothing else */
++   if (!software && !zink)
++      zink = "any";
++#endif
++   if (zink || nvc0) {
++      const char *node = zink ? zink : nvc0;
++      int fd = strcmp(node, "any") ? open(node, O_RDWR | O_CLOEXEC) : -1;
++      if (fd < 0 && strcmp(node, "any")) {
++         say(why, why_size, "cannot open %s: %s", node, strerror(errno));
++         goto fail;
++      }
++      device->drm_fd = fd;
++#ifdef WINDFALL_ZINK
++      if (zink) {
++         static const driOptionDescription zink_driconf[] = {
++#include "zink/driinfo_zink.h"
++         };
++         driParseOptionInfo(&device->option_info, zink_driconf, ARRAY_SIZE(zink_driconf));
++         driParseConfigFiles(&device->option_cache, &device->option_info, &(driConfigFileParseParams){.driverName = "zink"});
++         device->options_initialized = true;
++         struct pipe_screen_config config = { .options = &device->option_cache, .options_info = &device->option_info };
++         device->screen = fd < 0 ? zink_create_screen(NULL, &config) : zink_drm_create_screen(fd, &config, NULL);
++         device->paired = true;
++      }
++#endif
++#ifdef WINDFALL_NVC0
++      if (nvc0 && fd >= 0)
++         device->screen = nouveau_drm_screen_create(fd);
++#endif
++      if (!device->screen) {
++         say(why, why_size, "%s made no screen for %s", zink ? "Zink" : "nouveau", node);
++         goto fail;
++      }
++   }
++#endif
+ #ifdef GALLIUM_V3D
+    if (!software) {
+       int fd = dtvdrm_open();
+@@ -2667,6 +2933,12 @@ rwa_device_open(char *why, size_t why_size)
+       device->software = false;
+ 
+    device->nir_options = device->screen->nir_options[MESA_SHADER_COMPUTE];
++   if (is_zink(device->screen) && device->nir_options && device->nir_options->float_mul_add32 & nir_float_muladd_support_has_ffma) {
++      /* a card behind Vulkan divides by a reciprocal, which Zink doesn't say: air_divide corrects it, with fused steps */
++      device->own_options = *device->nir_options;
++      device->own_options.lower_fdiv = true;
++      device->nir_options = &device->own_options;
++   }
+    if (!device->nir_options) {
+       say(why, why_size, "%s takes no NIR, so no Metal shader can be given to it",
+           device->screen->get_name(device->screen));
+@@ -2722,7 +2994,11 @@ rwa_device_open(char *why, size_t why_size)
+    if (device->software)
+       texture_slots = 32; /* sampled at units of the same number (software_pair_samplers) */
+    device->ubo_base = !strncmp(device->screen->get_name(device->screen), "V3D", 3) ||
+-                      strstr(device->screen->get_name(device->screen), "radeonsi") ? 1 : 0;
++                      strstr(device->screen->get_name(device->screen), "radeonsi") || is_zink(device->screen) || is_nvc0(device->screen) ? 1 : 0;
++   if (is_zink(device->screen) || is_nvc0(device->screen)) {
++      const struct pipe_shader_caps *caps = &device->screen->shader_caps[MESA_SHADER_FRAGMENT];
++      texture_slots = MIN2(caps->max_sampler_views, 32), image_slots = caps->max_shader_images;
++   }
+    if (strstr(device->screen->get_name(device->screen), "radeonsi"))
+       texture_slots = 32, image_slots = 16, takes_handles = true; /* SI_NUM_SAMPLERS, SI_NUM_IMAGES */
+ 
+@@ -2763,6 +3039,7 @@ rwa_device_close(struct rwa_device *device)
+ {
+    if (!device)
+       return;
++   pipe_resource_reference(&device->last_index, NULL);
+    if (device->default_sampler)
+       device->pipe->delete_sampler_state(device->pipe, device->default_sampler);
+    if (device->null_handle)
+@@ -3047,7 +3324,7 @@ out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t w
+                                                  (unsigned)(back ? at - buffer->valid : at), (unsigned)n,
+                                                  PIPE_MAP_READ, &xfer);
+       if (!map) {
+-         pipe_resource_reference(&back, NULL);
++         let_go(buffer->device, &back);
+          say(why, why_size, "the GPU driver would not map a buffer to read back");
+          return -1;
+       }
+@@ -3066,7 +3343,7 @@ out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t w
+       }
+       pipe_buffer_unmap(pipe, xfer);
+    }
+-   pipe_resource_reference(&back, NULL);
++   let_go(buffer->device, &back);
+    return 0;
+ }
+ 
+@@ -3081,7 +3358,7 @@ rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why
+ {
+    if (!buffer->copied || !buffer->res)
+       return 0;
+-   pipe_resource_reference(&buffer->back, NULL);
++   let_go(buffer->device, &buffer->back);
+    return out_range(buffer, MAX2(from, buffer->valid), MIN2(to, buffer->size), why, why_size);
+ }
+ 
+@@ -3219,8 +3496,8 @@ rwa_buffer_destroy(struct rwa_buffer *buffer)
+    rwa_buffer_name(buffer, 0);
+    if (buffer->xfer)
+       pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
+-   pipe_resource_reference(&buffer->res, NULL);
+-   pipe_resource_reference(&buffer->back, NULL);
++   let_go(buffer->device, &buffer->res);
++   let_go(buffer->device, &buffer->back);
+    free(buffer->last);
+    free(buffer);
+ }
+@@ -4322,7 +4599,7 @@ rwa_texture_destroy(struct rwa_texture *texture)
+    }
+    if (texture->view)
+       pipe_sampler_view_reference(&texture->view, NULL);
+-   pipe_resource_reference(&texture->res, NULL);
++   let_go(texture->device, &texture->res);
+    free(texture);
+ }
+ 
+@@ -5898,6 +6175,19 @@ rwa_compute_destroy(struct rwa_compute *compute)
+    free(compute);
+ }
+ 
++/* The threadgroup memory that a dispatch of groups of this size adds to the kernel's own: every buffer up to the last the
++ * kernel takes, each rounded up as its base was, after an explicit imageblock of a pixel per thread of the group's x by y */
++static unsigned
++threadgroup_bytes(const struct rwa_compute *compute, const unsigned block[3])
++{
++   const unsigned *ib = compute->imageblock[0] ? compute->imageblock : block;
++   unsigned bytes = ALIGN_POT(compute->info.imageblock_pixel_bytes * ib[0] * ib[1], 16);
++   for (unsigned k = 0; k < 32; k++)
++      if (compute->info.threadgroup_buffers >> k)
++         bytes += ALIGN_POT(compute->threadgroup_len[k], 16);
++   return bytes;
++}
++
+ /* The compiled state for one threadgroup size, made on demand and kept.
+  *
+  * The size is baked in rather than left variable, and that is not optional: softpipe
+@@ -5920,8 +6210,9 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+    struct rwa_device *device = compute->device;
+    bool guarded = grid_slot >= 0, regioned = region_slot >= 0, far = far_slot >= 0;
+ 
+-   /* the threadgroup bases matter only to a kernel with a buffer past index 0 */
+-   bool bases = compute->info.threadgroup_buffers & ~1u;
++   /* the threadgroup bases matter only to a kernel with a buffer past index 0, but Vulkan has no variable part:
++    * there the lengths are part of the shader */
++   bool bases = compute->info.threadgroup_buffers & (is_zink(device->screen) ? ~0u : ~1u);
+    unsigned kept = 0;
+    for (struct rwa_compute_state **at = &compute->states, *s; (s = *at); at = &s->next, kept++) {
+       if (memcmp(s->block, block, sizeof(s->block)) || s->guarded != guarded || s->regioned != regioned || s->far != far ||
+@@ -5941,6 +6232,11 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+       say(why, why_size, "out of memory compiling the shader");
+       return NULL;
+    }
++   if (device->paired && !pair_units(cs, compute->pair)) {
++      say(why, why_size, "%s needs more than 32 pairs of a texture and a sampler", compute->info.entry_point);
++      ralloc_free(cs);
++      return NULL;
++   }
+    cs->info.workgroup_size[0] = block[0];
+    cs->info.workgroup_size[1] = block[1];
+    cs->info.workgroup_size[2] = block[2];
+@@ -5954,6 +6250,8 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+       guard_grid(cs, (unsigned)grid_slot);
+    if (far)
+       NIR_PASS(_, cs, nir_shader_intrinsics_pass, lower_far_grid, nir_metadata_control_flow, &far_slot);
++   if (is_zink(device->screen))
++      cs->info.shared_size += threadgroup_bytes(compute, block);
+    NIR_PASS(_, cs, nir_shader_intrinsics_pass, fix_image, nir_metadata_control_flow, compute->image_fixes);
+ 
+    finalize_for_gallium(cs, device->screen);
+@@ -6595,7 +6893,15 @@ buffer_names(struct rwa_device *device, const struct air_shader_info *info, cons
+       const struct rwa_named *what = &device->named[i];
+       uint32_t *entry = names[ARRAY_SIZE(direct)] + (AIR_TABLE_HEAD + AIR_TABLE_ENTRY * i) / 4;
+       if (what->buffer && what->buffer->res) {
+-         const uint64_t at = device->screen->resource_get_address(device->screen, what->buffer->res);
++         uint64_t at = 0;
++         if (is_zink(device->screen)) {
++            /* Zink has to know that the shader may use it, to wait for it when the CPU reads it */
++            uint32_t *handle = (uint32_t *)&at;
++            device->pipe->set_global_binding(device->pipe, 0, 1, &what->buffer->res, &handle);
++            device->pipe->set_global_binding(device->pipe, 0, 1, NULL, NULL);
++         } else {
++            at = device->screen->resource_get_address(device->screen, what->buffer->res);
++         }
+          memcpy(entry, (uint32_t[]){ (uint32_t)at, (uint32_t)(at >> 32), (uint32_t)what->buffer->size }, 12);
+       }
+       if (info->reads_handles && what->texture)
+@@ -6891,7 +7197,7 @@ bind_handles(struct rwa_device *device, mesa_shader_stage stage, const struct ai
+       pipe->make_image_handle_resident(pipe, bound->handles[bound->num_handles + i],
+                                        PIPE_IMAGE_ACCESS_READ | PIPE_IMAGE_ACCESS_WRITE, true);
+    struct pipe_constant_buffer cb = { .user_buffer = table, .buffer_size = sizeof(table) };
+-   bind_constants(pipe, stage, info->handles - 1 + device->ubo_base, &cb);
++   bind_constants(device, stage, info->handles - 1 + device->ubo_base, &cb);
+    return 0;
+ }
+ 
+@@ -6933,7 +7239,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+    struct pipe_sampler_view *views[RWA_MAX_TEXTURES + 8];
+    struct pipe_image_view images[RWA_MAX_TEXTURES];
+    struct rwa_texture *view_of[RWA_MAX_TEXTURES], *image_of[RWA_MAX_TEXTURES]; /* for their handles */
+-   memset(views, 0, (device->software ? ARRAY_SIZE(views) : last_slot) * sizeof(views[0]));
++   memset(views, 0, (device->software || device->paired ? ARRAY_SIZE(views) : last_slot) * sizeof(views[0]));
+    memset(images, 0, last_slot * sizeof(images[0]));
+    memset(view_of, 0, last_slot * sizeof(view_of[0]));
+    memset(image_of, 0, last_slot * sizeof(image_of[0]));
+@@ -6943,11 +7249,13 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+    /* the module's constant tables, where softpipe and llvmpipe read them (constant_data_to_ubo); ir3 takes
+     * load_constant itself and uploads them with the shader */
+    if (info->constant_data_size &&
+-       (device->software || !strncmp(device->screen->get_name(device->screen), "llvmpipe", 8))) {
++       (device->software || !strncmp(device->screen->get_name(device->screen), "llvmpipe", 8) ||
++        is_zink(device->screen) || is_nvc0(device->screen))) {
+       struct pipe_constant_buffer cdata = {
+          .user_buffer = info->constant_data, .buffer_size = info->constant_data_size,
+       };
+-      bind_constants(pipe, stage, AIR_CONSTANT_DATA_UBO + device->ubo_base, &cdata);
++      const bool gl = is_zink(device->screen) || is_nvc0(device->screen); /* gl_shift_ubo */
++      bind_constants(device, stage, gl ? 0 : AIR_CONSTANT_DATA_UBO + device->ubo_base, &cdata);
+    }
+ 
+    for (unsigned i = 0; i < info->num_resources; i++) {
+@@ -7085,7 +7393,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+             if (num_copies < ARRAY_SIZE(copies))
+                copies[num_copies++] = copy;
+             else
+-               pipe_resource_reference(&copy, NULL);   /* (cannot happen: one per slot) */
++               let_go(device, &copy);   /* (cannot happen: one per slot) */
+          }
+          num_ssbo = MAX2(num_ssbo, r->index + 1);
+          if (r->write)
+@@ -7105,7 +7413,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+          }
+          if (!b) { /* a member that was never set */
+             struct pipe_constant_buffer zeros = { .buffer = null_constants(device), .buffer_size = RWA_NULL_CONSTANTS };
+-            bind_constants(pipe, stage, r->index + device->ubo_base, zeros.buffer ? &zeros : NULL);
++            bind_constants(device, stage, r->index + device->ubo_base, zeros.buffer ? &zeros : NULL);
+             break;
+          }
+          /* in whole words, as they are read (a constant half alone in its buffer was 0) */
+@@ -7143,7 +7451,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+             cb.buffer_offset = 0;
+             cb.buffer_size = (unsigned)want;
+          }
+-         bind_constants(pipe, stage, r->index + device->ubo_base, &cb);
++         bind_constants(device, stage, r->index + device->ubo_base, &cb);
+          break;
+       }
+ 
+@@ -7300,6 +7608,22 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+       }
+    }
+ 
++   /* Zink: a unit's texture and sampler (pair_units) */
++   if (device->paired && sw_pair) {
++      struct pipe_sampler_view *as_named[32];
++      void *as_declared[32];
++      memcpy(as_named, views, sizeof(as_named));
++      memcpy(as_declared, samplers, sizeof(as_declared));
++      for (unsigned u = 0; u < 32; u++) {
++         views[u] = sw_pair[32 + u] ? as_named[sw_pair[32 + u] - 1] : NULL;
++         samplers[u] = sw_pair[u] ? as_declared[sw_pair[u] - 1] : NULL;
++         if (views[u])
++            num_views = MAX2(num_views, u + 1);
++         if (samplers[u])
++            num_samplers = MAX2(num_samplers, u + 1);
++      }
++   }
++
+    /* softpipe's framebuffer fetch: the copies rwa_render_draw made, at the units the fetch reads */
+    if (device->software && stage == MESA_SHADER_FRAGMENT) {
+       for (unsigned i = 0; i < 8; i++) {
+@@ -7328,7 +7652,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+    if (num_ssbo)
+       pipe->set_shader_buffers(pipe, stage, 0, num_ssbo, sb, writable);
+    for (unsigned i = 0; i < num_copies; i++)
+-      pipe_resource_reference(&copies[i], NULL);
++      let_go(device, &copies[i]);
+    if (info->handles) {
+       if (bind_handles(device, stage, info, views, view_of, num_views, images, image_of, num_images, bound, why, why_size) != 0)
+          return -1;
+@@ -7366,8 +7690,8 @@ unbind_stage(struct rwa_device *device, mesa_shader_stage stage,
+          u_box_1d(0, (int)bound->back[i].size, &box);
+          pipe->resource_copy_region(pipe, home, 0, bound->back[i].offset, 0, 0, copy, 0, &box);
+       }
+-      pipe_resource_reference(&copy, NULL);
+-      pipe_resource_reference(&home, NULL);
++      let_go(device, &copy);
++      let_go(device, &home);
+    }
+    for (unsigned i = 0; i < bound->num_handles; i++)
+       pipe->make_texture_handle_resident(pipe, bound->handles[i], false);
+@@ -8202,7 +8526,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+       return -1;
+    }
+ 
+-   unsigned variable_shared = 0;
++   unsigned variable_shared;
+    for (unsigned k = 0; k < 32; k++) {
+       if (!(compute->info.threadgroup_buffers & (1u << k)))
+          continue;
+@@ -8213,13 +8537,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+          return -1;
+       }
+    }
+-   /* every buffer up to the last the kernel takes, each rounded up as its base was, after
+-    * an explicit imageblock of a pixel per thread of the group's x by y */
+-   const unsigned *ib = compute->imageblock[0] ? compute->imageblock : group_size;
+-   variable_shared = ALIGN_POT(compute->info.imageblock_pixel_bytes * ib[0] * ib[1], 16);
+-   for (unsigned k = 0; k < 32; k++)
+-      if (compute->info.threadgroup_buffers >> k)
+-         variable_shared += ALIGN_POT(compute->threadgroup_len[k], 16);
++   variable_shared = is_zink(device->screen) ? 0 : threadgroup_bytes(compute, group_size);
+    /* (The frontend puts that buffer after the kernel's own threadgroup memory, where Gallium
+     * puts the variable part: the two may both be there.) */
+ 
+@@ -8305,7 +8623,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+     */
+    struct rwa_bound bound = { 0 };
+    if (bind_stage(device, MESA_SHADER_COMPUTE, &compute->info, compute->own_sampler,
+-                  compute->compare_sampler, NULL,
++                  compute->compare_sampler, device->paired ? compute->pair : NULL,
+                   bindings, table, table_count, name, &bound, why, why_size) != 0)
+       return -1;
+ 
+@@ -8326,7 +8644,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+       struct pipe_constant_buffer cb = {
+          .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words),
+       };
+-      bind_constants(pipe, MESA_SHADER_COMPUTE, (unsigned)MAX3(grid_slot, region_slot, far_slot) + device->ubo_base,
++      bind_constants(device, MESA_SHADER_COMPUTE, (unsigned)MAX3(grid_slot, region_slot, far_slot) + device->ubo_base,
+                                 &cb);
+    }
+ 
+@@ -8347,7 +8665,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+       for (unsigned z = 0; z < groups[2]; z += RWA_FAR_GROUPS) {
+          for (unsigned y = 0; y < groups[1]; y += RWA_FAR_GROUPS) {
+             memcpy(compute->grid_words + RWA_FAR_WORD, (unsigned[]){ 0, y, z }, 12);
+-            bind_constants(pipe, MESA_SHADER_COMPUTE, (unsigned)far_slot + device->ubo_base,
++            bind_constants(device, MESA_SHADER_COMPUTE, (unsigned)far_slot + device->ubo_base,
+                            &(struct pipe_constant_buffer){ .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words) });
+             grid.grid[1] = MIN2(groups[1] - y, RWA_FAR_GROUPS);
+             grid.grid[2] = MIN2(groups[2] - z, RWA_FAR_GROUPS);
+@@ -8571,7 +8889,7 @@ rwa_dispatch_tiles(struct rwa_compute *compute, const struct rwa_bindings *bindi
+       if (!rc)
+          pipe->resource_copy_region(pipe, at->texture->res, at->level + at->texture->view_level, 0, 0, at->slice,
+                                     whole[i].res, 0, &box);
+-      pipe_resource_reference(&whole[i].res, NULL);
++      let_go(device, &whole[i].res);
+    }
+    return rc;
+ }
+@@ -10153,7 +10471,7 @@ struct rwa_render {
+    /* SOFTPIPE ONLY: the attachments the fragment stage reads with a framebuffer fetch, copied
+     * before each draw for it to read (sw_fbfetch_instr) */
+    unsigned sw_fbfetch;
+-   bool si_fbfetch; /* radeonsi: a draw reads what the last one drew only after a barrier */
++   bool si_fbfetch; /* radeonsi, and Zink without coherent reads: a draw reads what the last one drew only after a barrier */
+ 
+    /* the compiled state, made once: a render pipeline has a fixed shape, so unlike a
+     * compute state there is no threadgroup size to recompile for
+@@ -10357,6 +10675,12 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+    }
+    if (device->software && sw_pair)
+       software_pair_samplers(clone, sw_pair);
++   if (device->paired && !pair_units(clone, sw_pair)) {
++      say(why, why_size, "the %s stage needs more than 32 pairs of a texture and a sampler",
++          nir->info.stage == MESA_SHADER_VERTEX ? "vertex" : "fragment");
++      ralloc_free(clone);
++      return NULL;
++   }
+    if (device->software)
+       software_widen_outputs(clone);
+ 
+@@ -10376,7 +10700,7 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+    blake3_hash key;
+    bool cached = true;
+    uint8_t pair[RWA_MAX_TEXTURES] = { 0 };
+-   if (device->software && sw_pair)
++   if ((device->software || device->paired) && sw_pair)
+       memcpy(pair, sw_pair, sizeof(pair));
+    if (cached) {
+       struct blob b;
+@@ -10391,7 +10715,7 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+          if (e->stage == nir->info.stage && memcmp(e->key, key, sizeof(blake3_hash)) == 0) {
+             e->refs++;
+             void *cso = e->cso;
+-            if (device->software && sw_pair)
++            if ((device->software || device->paired) && sw_pair)
+                memcpy(sw_pair, e->sw_pair, sizeof(e->sw_pair));
+             simple_mtx_unlock(&stage_cache_lock);
+             ralloc_free(clone);
+@@ -12194,7 +12518,18 @@ rwa_render_create(struct rwa_device *device,
+    double t_cso = cost_now_ms();
+    if (device->software)
+       render->sw_fbfetch = fbfetch_mask(fs);
+-   render->si_fbfetch = strstr(device->screen->get_name(device->screen), "radeonsi") && fbfetch_mask(fs);
++   const bool zink = strstr(device->screen->get_name(device->screen), "zink") != NULL;
++   if (zink && shape->alpha_test) {
++      say(why, why_size, "no alpha test on this GPU's driver yet");
++      goto fail;
++   }
++   render->si_fbfetch = (strstr(device->screen->get_name(device->screen), "radeonsi") ||
++                         (zink && !device->screen->caps.fbfetch_coherent)) && fbfetch_mask(fs);
++   if (zink && util_bitcount(fbfetch_mask(fs)) > 1) {
++      say(why, why_size, "the fragment function reads %u color targets, and this GPU's driver lets it read one",
++          util_bitcount(fbfetch_mask(fs)));
++      goto fail;
++   }
+    render->fs_cso = make_stage_cso(device, fs, render->frag_sw_pair, why, why_size);
+    render->times_ms[3] = cost_now_ms() - t_cso;
+    if (!render->fs_cso)
+@@ -12616,7 +12951,7 @@ rwa_render_destroy(struct rwa_render *render)
+       pipe->delete_vertex_elements_state(pipe, render->velem);
+    }
+    if (render->vbuf)
+-      pipe_resource_reference(&render->vbuf, NULL);
++      let_go(render->device, &render->vbuf);
+ 
+    for (unsigned i = 0; i < RWA_MAX_SAMPLERS; i++) {
+       if (render->frag_own_sampler[i])
+@@ -13178,7 +13513,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+    pipe->bind_vertex_elements_state(pipe, velem);
+    pipe->set_vertex_buffers(pipe, nvb, vbs);
+    for (unsigned k = 0; k < nvb; k++)
+-      pipe_resource_reference(&vbs[k].buffer.resource, NULL);
++      let_go(device, &vbs[k].buffer.resource);
+ 
+    struct rwa_bound fbound = { 0 }, vbound = { 0 };
+    struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */
+@@ -13210,7 +13545,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+       u_sampler_view_default_template(&vt, copy, copy->format);
+       fetch_views[i] = pipe->create_sampler_view(pipe, copy, &vt);
+       fetch_boxes[i] = box;
+-      pipe_resource_reference(&copy, NULL);
++      let_go(device, &copy);
+       if (!fetch_views[i]) {
+          say(why, why_size, "no view of colour attachment %u's copy for its framebuffer fetch", i);
+          goto unbind;
+@@ -13353,8 +13688,12 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+                pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
+             }
+          }
+-         pipe_resource_reference(&tris, NULL);
++         if (tris)
++            keep_index(device, tris);
++         let_go(device, &tris);
+       }
++      if (info.index_size && draw->index_buffer && info.index.resource == draw->index_buffer->res)
++         keep_index(device, info.index.resource);
+       if (probe_p) {
+          union pipe_query_result r;
+          pipe->end_query(pipe, probe_p);

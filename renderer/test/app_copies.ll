@@ -19,6 +19,15 @@
 ; kept: threads 0 to 3 keep a generic pointer, into threadgroup memory for even ones and to the device word k[i + 8] for odd ones, in k[i];
 ;   after a barrier each adds 10 to what its right neighbor's pointer reaches, and o[i] is what that held, plus 100 if it is threadgroup memory
 ;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
+;   struct Halves { float4 at [[position]]; half4 color; half2 pair; half one; };
+;   vertex Halves narrow(const device float4 *v [[buffer(0)]], uint i [[vertex_id]]) {
+;     half w = v[i].w; return {v[i], half4(0.2, 0.4, 0.6, 0.8) * w, half2(0.2, 0.6) * w, w}; }
+;   fragment half4 narrower(Halves in [[stage_in]]) { return half4(in.color.w, in.pair.y, in.one, in.color.y); }
+;   fragment half4 fade(Halves in [[stage_in]], half4 under [[color(0)]]) { return under * 0.5h + in.color; }
+;   kernel void unordered(device float *b [[buffer(0)]], constant float4 &c [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+;     b[i + 64] = isordered(c.x, b[i]) + 2 * isunordered(c.x, b[i]) + 4 * isordered(c.y, b[i]) + 8 * isunordered(c.y, b[i]); }
+;   struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
+;   fragment Two fades(Halves in [[stage_in]], half4 under [[color(1)]]) { return {under, under * 0.5h + in.color}; }
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; copy: u.write(t.read(uint2(0)), uint2(0)) of a read_write t and a write-only u, for their swizzles
 ; calls: halves(b, 3.0f) and halves(b, *b), declared as void halves(device float *, float), where the function that is linked is
@@ -1365,6 +1374,124 @@ define void @high(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %group, <3 x i32
 !5 = !{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"group"}
 !6 = !{i32 3, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"groups"}
 !7 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"threads"}
+;;; narrow
+%narrow = type { <4 x float>, <4 x half>, <2 x half>, half }
+define %narrow @narrow(ptr addrspace(1) %v, i32 %i) {
+  %x = getelementptr inbounds <4 x float>, ptr addrspace(1) %v, i32 %i
+  %p = load <4 x float>, ptr addrspace(1) %x, align 16
+  %w = extractelement <4 x float> %p, i32 3
+  %one = fptrunc float %w to half
+  %x1 = fmul half %one, 0xH3266
+  %x2 = fmul half %one, 0xH3666
+  %x3 = fmul half %one, 0xH38CD
+  %x4 = fmul half %one, 0xH3A66
+  %c1 = insertelement <4 x half> undef, half %x1, i32 0
+  %c2 = insertelement <4 x half> %c1, half %x2, i32 1
+  %c3 = insertelement <4 x half> %c2, half %x3, i32 2
+  %c4 = insertelement <4 x half> %c3, half %x4, i32 3
+  %d1 = insertelement <2 x half> undef, half %x1, i32 0
+  %d2 = insertelement <2 x half> %d1, half %x3, i32 1
+  %r0 = insertvalue %narrow undef, <4 x float> %p, 0
+  %r1 = insertvalue %narrow %r0, <4 x half> %c4, 1
+  %r2 = insertvalue %narrow %r1, <2 x half> %d2, 2
+  %r3 = insertvalue %narrow %r2, half %one, 3
+  ret %narrow %r3
+}
+!air.vertex = !{!100}
+!100 = !{ptr @narrow, !101, !106}
+!101 = !{!102, !103, !104, !105}
+!102 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"at"}
+!103 = !{!"air.vertex_output", !"generated(5colorDv4_Dh)", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!104 = !{!"air.vertex_output", !"generated(4pairDv2_Dh)", !"air.arg_type_name", !"half2", !"air.arg_name", !"pair"}
+!105 = !{!"air.vertex_output", !"generated(3oneDh)", !"air.arg_type_name", !"half", !"air.arg_name", !"one"}
+!106 = !{!107, !108}
+!107 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"v"}
+!108 = !{i32 1, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
+;;; narrower
+define <4 x half> @narrower(<4 x float> %p, <4 x half> %c, <2 x half> %d, half %one) {
+  %r = extractelement <4 x half> %c, i32 3
+  %g = extractelement <2 x half> %d, i32 1
+  %a = extractelement <4 x half> %c, i32 1
+  %c1 = insertelement <4 x half> undef, half %r, i32 0
+  %c2 = insertelement <4 x half> %c1, half %g, i32 1
+  %c3 = insertelement <4 x half> %c2, half %one, i32 2
+  %c4 = insertelement <4 x half> %c3, half %a, i32 3
+  ret <4 x half> %c4
+}
+!air.fragment = !{!110}
+!110 = !{ptr @narrower, !111, !113}
+!111 = !{!112}
+!112 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!113 = !{!114, !115, !116, !117}
+!114 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"at"}
+!115 = !{i32 1, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!116 = !{i32 2, !"air.fragment_input", !"generated(4pairDv2_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half2", !"air.arg_name", !"pair"}
+!117 = !{i32 3, !"air.fragment_input", !"generated(3oneDh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half", !"air.arg_name", !"one"}
+
+;;; fade
+define <4 x half> @fade(<4 x half> %c, <4 x half> %under) {
+  %h = fmul <4 x half> %under, <half 0xH3800, half 0xH3800, half 0xH3800, half 0xH3800>
+  %r = fadd <4 x half> %h, %c
+  ret <4 x half> %r
+}
+!air.fragment = !{!120}
+!120 = !{ptr @fade, !121, !123}
+!121 = !{!122}
+!122 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!123 = !{!124, !125}
+!124 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!125 = !{i32 1, !"air.render_target", i32 0, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}
+
+;;; fades
+%two = type { <4 x half>, <4 x half> }
+define %two @fades(<4 x half> %c, <4 x half> %under) {
+  %h = fmul <4 x half> %under, <half 0xH3800, half 0xH3800, half 0xH3800, half 0xH3800>
+  %r = fadd <4 x half> %h, %c
+  %t0 = insertvalue %two undef, <4 x half> %under, 0
+  %t1 = insertvalue %two %t0, <4 x half> %r, 1
+  ret %two %t1
+}
+!air.fragment = !{!130}
+!130 = !{ptr @fades, !131, !134}
+!131 = !{!132, !133}
+!132 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!133 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"half4"}
+!134 = !{!135, !136}
+!135 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!136 = !{i32 1, !"air.render_target", i32 1, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}
+
+;;; unordered
+define void @unordered(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
+  %x = getelementptr inbounds float, ptr addrspace(1) %b, i32 %i
+  %v = load float, ptr addrspace(1) %x, align 4
+  %k = load <4 x float>, ptr addrspace(2) %c, align 16
+  %k0 = extractelement <4 x float> %k, i64 0
+  %k1 = extractelement <4 x float> %k, i64 1
+  %o0 = fcmp ord float %k0, %v
+  %u0 = fcmp uno float %k0, %v
+  %o1 = fcmp ord float %k1, %v
+  %u1 = fcmp uno float %k1, %v
+  %r0 = select i1 %o0, float 1.0, float 0.0
+  %r1 = select i1 %u0, float 2.0, float 0.0
+  %r2 = select i1 %o1, float 4.0, float 0.0
+  %r3 = select i1 %u1, float 8.0, float 0.0
+  %s0 = fadd float %r0, %r1
+  %s1 = fadd float %r2, %r3
+  %s = fadd float %s0, %s1
+  %j = add i32 %i, 64
+  %y = getelementptr inbounds float, ptr addrspace(1) %b, i32 %j
+  store float %s, ptr addrspace(1) %y, align 4
+  ret void
+}
+!air.kernel = !{!140}
+!140 = !{ptr @unordered, !141, !142}
+!141 = !{}
+!142 = !{!143, !144, !145}
+!143 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"b"}
+!144 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"c"}
+!145 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
 ;;; copy
 define void @copy(ptr addrspace(1) %t, ptr addrspace(1) %u) {
   %r = tail call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 3)

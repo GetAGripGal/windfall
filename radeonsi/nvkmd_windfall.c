@@ -1,0 +1,751 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * nvkmd_windfall: Mesa's NVK over WindfallAccelerator instead of Linux's nouveau (docs/nvidia-desktop.md). It answers
+ * NVK's nvkmd.h.
+ *
+ * - Addresses are fixed: windfall-nvidia mapped all of VRAM once for each kind of page, and the host window at its bus
+ *   address. So an address follows from where memory is, "binding" memory to an address range only computes it, and
+ *   the range has no address before that.
+ * - VRAM comes from the kernel in blocks (ALLOC), and this file places buffers in them. NVKMD_MEM_GART is the host window.
+ * - NVK's growing tables want one address range and add memory to it later. They get all of their memory at once, and
+ *   what NVK adds moves there.
+ * - Everything a process sends goes to its own channel in order (PUSH). So waiting for its own work on the card takes
+ *   nothing, and a semaphore or fence is a list of the kernel's sequence numbers.
+ * - Left out: sparse memory, compression, sharing with other processes, video.
+ */
+#include "nvkmd_windfall.h"
+
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdio.h>
+
+#include "util/cnd_monotonic.h"
+#include "util/os_time.h"
+#include "util/u_dynarray.h"
+#include "util/u_memory.h"
+#include "util/vma.h"
+#include "vk_log.h"
+#include "vk_sync.h"
+
+#include "windfall_abi.h"
+#include "windfall_nvidia.h"
+
+/* IOKit, declared here: the build has no Apple SDK. On Linux the renderer's tests bring their own (LD_PRELOAD), and
+ * without them there is no such card. */
+#ifndef __APPLE__
+#pragma weak mach_task_self_
+#pragma weak IOServiceMatching
+#pragma weak IOServiceNameMatching
+#pragma weak IOServiceGetMatchingService
+#pragma weak IOServiceOpen
+#pragma weak IOServiceClose
+#pragma weak IOObjectRelease
+#pragma weak IOConnectCallMethod
+#pragma weak IOConnectMapMemory64
+#pragma weak vram_fixup_install
+#endif
+typedef unsigned io_object_t, io_connect_t;
+extern unsigned mach_task_self_;
+void *IOServiceMatching(const char *name);
+void *IOServiceNameMatching(const char *name);
+io_object_t IOServiceGetMatchingService(unsigned main_port, void *matching);
+int IOServiceOpen(io_object_t service, unsigned task, uint32_t type, io_connect_t *connect);
+int IOServiceClose(io_connect_t connect);
+int IOObjectRelease(io_object_t object);
+int IOConnectCallMethod(io_connect_t c, uint32_t sel, const uint64_t *in, uint32_t nin, const void *in_struct,
+                        size_t in_bytes, uint64_t *out, uint32_t *nout, void *out_struct, size_t *out_bytes);
+int IOConnectMapMemory64(io_connect_t c, uint32_t type, unsigned task, uint64_t *addr, uint64_t *size, uint32_t opt);
+void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
+#define IO_TIMEOUT 0xe00002d6 /* kIOReturnTimeout */
+#define IO_BUSY 0xe00002d5    /* kIOReturnBusy */
+
+#define VRAM_STEP (64ull << 20) /* what to ask the kernel for at a time */
+#define HOST_STEP (16ull << 20)
+#define PAGE 4096u
+
+/* ------------------------------------------------------------------------------------------------------- the card */
+
+/* One for the process: NVK has one physical device, and it doesn't matter which of its devices a buffer is for. */
+static struct card {
+   io_connect_t conn;
+   uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t host_address, host_bytes;
+   uint8_t *vram, *host;
+
+   simple_mtx_t lock; /* the heaps */
+   struct util_vma_heap heap[2]; /* offsets in VRAM, and in the host window from WF_HOST_OFFSET */
+   uint64_t used;                /* VRAM from the kernel */
+
+   mtx_t sync_lock; /* the rest */
+   struct u_cnd_monotonic changed;
+   uint32_t sent, done; /* sequence numbers of PUSH */
+   bool lost;
+} card;
+
+static int call(uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t nout)
+{
+   return IOConnectCallMethod(card.conn, sel, in, nin, NULL, 0, out, &nout, NULL, NULL);
+}
+
+static bool card_open(uint64_t info[9], uint32_t *device)
+{
+#ifndef __APPLE__
+   if (!IOServiceMatching)
+      return false;
+#endif
+   io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching(WF_SERVICE_CLASS));
+   if (!s)
+      s = IOServiceGetMatchingService(0, IOServiceNameMatching(WF_SERVICE_CLASS));
+   if (!s)
+      return false;
+   const int opened = IOServiceOpen(s, mach_task_self_, 0, &card.conn);
+   IOObjectRelease(s);
+   if (opened)
+      return false;
+
+   uint64_t ids[7], host[2], address, size;
+   if (call(WF_SEL_INFO, NULL, 0, info, 9) || !(info[8] & WF_CAP_NVIDIA) || !(info[8] & WF_CAP_CHANNELS) ||
+       !(info[8] & WF_CAP_COHERENT) || call(WF_SEL_IDS, NULL, 0, ids, 7) || call(WF_SEL_HOST, NULL, 0, host, 2))
+      goto fail;
+   /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c */
+   if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1))
+      goto fail;
+   card.vram = (uint8_t *)(uintptr_t)address;
+   card.vram_visible = MIN2(size, info[4] + info[5]);
+   vram_fixup_install(card.vram, size);
+   if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW, mach_task_self_, &address, &size, 1))
+      goto fail;
+   card.host = (uint8_t *)(uintptr_t)address;
+   card.host_address = host[0];
+   card.host_bytes = MIN2(size, host[1]);
+   card.vram_address = info[3];
+   *device = ids[0];
+
+   simple_mtx_init(&card.lock, mtx_plain);
+   mtx_init(&card.sync_lock, mtx_plain);
+   u_cnd_monotonic_init(&card.changed);
+   for (unsigned i = 0; i < 2; i++) {
+      util_vma_heap_init(&card.heap[i], 0, 0);
+      card.heap[i].alloc_high = false;
+   }
+   return true;
+
+fail:
+   IOServiceClose(card.conn);
+   return false;
+}
+
+/* An offset as ALLOC gives them, or 0 when there is no room */
+static uint64_t card_alloc(bool host, uint64_t size, uint64_t align)
+{
+   struct util_vma_heap *heap = &card.heap[host];
+   const uint64_t step = host ? HOST_STEP : VRAM_STEP;
+   simple_mtx_lock(&card.lock);
+   uint64_t at = util_vma_heap_alloc(heap, size, align);
+   if (!at) {
+      /* the kernel's blocks start at multiples of 64 KiB */
+      const uint64_t least = align64(size + (align > 0x10000 ? align : 0), 0x10000);
+      for (uint64_t bytes = MAX2(least, step); !at; bytes = least) {
+         const uint64_t in[2] = {bytes, host ? WF_ALLOC_HOST : WF_ALLOC_TOP};
+         uint64_t block;
+         if (!call(WF_SEL_ALLOC, in, 2, &block, 1)) {
+            util_vma_heap_free(heap, block, bytes);
+            card.used += host ? 0 : bytes;
+            at = util_vma_heap_alloc(heap, size, align);
+            break;
+         }
+         if (bytes == least)
+            break;
+      }
+   }
+   simple_mtx_unlock(&card.lock);
+   return at;
+}
+
+static void card_free(uint64_t offset, uint64_t size)
+{
+   simple_mtx_lock(&card.lock);
+   util_vma_heap_free(&card.heap[offset >= WF_HOST_OFFSET], offset, size);
+   simple_mtx_unlock(&card.lock);
+}
+
+static uint64_t address_of(uint64_t offset)
+{
+   return offset >= WF_HOST_OFFSET ? card.host_address + (offset - WF_HOST_OFFSET) : card.vram_address + offset;
+}
+
+static void *cpu_of(uint64_t offset)
+{
+   return offset >= WF_HOST_OFFSET ? card.host + (offset - WF_HOST_OFFSET) : card.vram + offset;
+}
+
+/* ------------------------------------------------------------------------------------------------ fences, semaphores */
+
+struct point {
+   uint64_t value;
+   uint32_t seq;
+};
+struct wf_sync {
+   struct vk_sync base;
+   uint64_t value;            /* reached. A binary one is at 0 or 1 */
+   struct util_dynarray later; /* struct point, on their way, in order */
+};
+
+static struct wf_sync *to_sync(struct vk_sync *s) { return container_of(s, struct wf_sync, base); }
+static bool reached(uint32_t seq) { return (int32_t)(card.done - seq) >= 0; }
+static uint64_t target(const struct vk_sync *s, uint64_t value) { return s->flags & VK_SYNC_IS_TIMELINE ? value : 1; }
+
+/* Drops the points that the card has passed. Holds sync_lock, as all of those below that end in _locked. */
+static void sync_update_locked(struct wf_sync *s)
+{
+   unsigned passed = 0;
+   util_dynarray_foreach(&s->later, struct point, p) {
+      if (!reached(p->seq))
+         break;
+      s->value = MAX2(s->value, p->value);
+      passed++;
+   }
+   if (!passed)
+      return;
+   const unsigned left = util_dynarray_num_elements(&s->later, struct point) - passed;
+   memmove(s->later.data, util_dynarray_element(&s->later, struct point, passed), left * sizeof(struct point));
+   s->later.size = left * sizeof(struct point);
+}
+
+static VkResult sync_init(struct vk_device *device, struct vk_sync *sync, uint64_t initial)
+{
+   struct wf_sync *s = to_sync(sync);
+   s->value = initial;
+   s->later = UTIL_DYNARRAY_INIT;
+   return VK_SUCCESS;
+}
+
+static void sync_finish(struct vk_device *device, struct vk_sync *sync) { util_dynarray_fini(&to_sync(sync)->later); }
+
+static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint64_t value)
+{
+   struct wf_sync *s = to_sync(sync);
+   mtx_lock(&card.sync_lock);
+   if (!(sync->flags & VK_SYNC_IS_TIMELINE))
+      util_dynarray_clear(&s->later);
+   s->value = target(sync, value);
+   u_cnd_monotonic_broadcast(&card.changed);
+   mtx_unlock(&card.sync_lock);
+   return VK_SUCCESS;
+}
+
+/* Asks the kernel how far the card is, after waiting for seq for up to timeout_us. Doesn't hold the lock meanwhile. */
+static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
+{
+   mtx_unlock(&card.sync_lock);
+   const uint64_t in[2] = {seq, timeout_us};
+   uint64_t last = 0;
+   const int r = call(WF_SEL_WAIT, in, 2, &last, 1);
+   mtx_lock(&card.sync_lock);
+   if (r && r != (int)IO_TIMEOUT)
+      card.lost = true;
+   else if (r == 0 && !reached(seq))
+      card.done = seq;
+   return card.lost ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+static VkResult sync_get_value(struct vk_device *device, struct vk_sync *sync, uint64_t *value)
+{
+   struct wf_sync *s = to_sync(sync);
+   VkResult result = VK_SUCCESS;
+   mtx_lock(&card.sync_lock);
+   sync_update_locked(s);
+   /* The kernel tells whether a number is done, so it takes a question for each that may be. */
+   while (result == VK_SUCCESS && s->later.size) {
+      const uint32_t seq = util_dynarray_element(&s->later, struct point, 0)->seq;
+      result = card_wait_locked(seq, 0);
+      if (!reached(seq))
+         break;
+      sync_update_locked(s);
+   }
+   *value = s->value;
+   mtx_unlock(&card.sync_lock);
+   return result;
+}
+
+static VkResult sync_reset(struct vk_device *device, struct vk_sync *sync)
+{
+   struct wf_sync *s = to_sync(sync);
+   mtx_lock(&card.sync_lock);
+   s->value = 0;
+   util_dynarray_clear(&s->later);
+   mtx_unlock(&card.sync_lock);
+   return VK_SUCCESS;
+}
+
+static VkResult sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync *src)
+{
+   struct wf_sync *d = to_sync(dst), *s = to_sync(src);
+   mtx_lock(&card.sync_lock);
+   const struct util_dynarray later = d->later;
+   d->value = s->value;
+   d->later = s->later;
+   s->value = 0;
+   s->later = later;
+   util_dynarray_clear(&s->later);
+   u_cnd_monotonic_broadcast(&card.changed);
+   mtx_unlock(&card.sync_lock);
+   return VK_SUCCESS;
+}
+
+static VkResult sync_wait(struct vk_device *device, struct vk_sync *sync, uint64_t value, enum vk_sync_wait_flags flags,
+                          uint64_t end_ns)
+{
+   struct wf_sync *s = to_sync(sync);
+   VkResult result = VK_SUCCESS;
+   value = target(sync, value);
+   mtx_lock(&card.sync_lock);
+   while (result == VK_SUCCESS) {
+      sync_update_locked(s);
+      if (s->value >= value)
+         break;
+      const struct point *next = NULL;
+      util_dynarray_foreach(&s->later, struct point, p) {
+         if (p->value >= value) {
+            next = p;
+            break;
+         }
+      }
+      if (next && (flags & VK_SYNC_WAIT_PENDING))
+         break;
+      const uint64_t now = os_time_get_nano(), left = end_ns > now ? end_ns - now : 0;
+      if (next) {
+         const uint32_t seq = next->seq;
+         result = card_wait_locked(seq, MIN2(left / 1000, 1000000));
+         if (result == VK_SUCCESS && !left && !reached(seq))
+            result = VK_TIMEOUT;
+      } else if (!left) {
+         result = VK_TIMEOUT;
+      } else { /* nobody has sent it yet */
+         const uint64_t until = now + MIN2(left, 1000000000ull);
+         const struct timespec t = {until / 1000000000ull, until % 1000000000ull};
+         u_cnd_monotonic_timedwait(&card.changed, &card.sync_lock, &t);
+         if (card.lost)
+            result = VK_ERROR_DEVICE_LOST;
+      }
+   }
+   mtx_unlock(&card.sync_lock);
+   return result;
+}
+
+static const struct vk_sync_type sync_type = {
+   .size = sizeof(struct wf_sync),
+   .features = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_TIMELINE | VK_SYNC_FEATURE_GPU_WAIT |
+               VK_SYNC_FEATURE_GPU_MULTI_WAIT | VK_SYNC_FEATURE_CPU_WAIT | VK_SYNC_FEATURE_CPU_RESET |
+               VK_SYNC_FEATURE_CPU_SIGNAL | VK_SYNC_FEATURE_WAIT_PENDING,
+   .init = sync_init,
+   .finish = sync_finish,
+   .signal = sync_signal,
+   .get_value = sync_get_value,
+   .reset = sync_reset,
+   .move = sync_move,
+   .wait = sync_wait,
+};
+static const struct vk_sync_type *const sync_types[] = {&sync_type, NULL};
+
+/* --------------------------------------------------------------------------------------------- memory and addresses */
+
+struct nvkmd_windfall_mem {
+   struct nvkmd_mem base;
+   uint64_t offset;
+   bool moved; /* into a table's memory, which isn't this one's to free */
+};
+struct nvkmd_windfall_va {
+   struct nvkmd_va base;
+   uint64_t align, offset; /* offset: of a table's own memory, or 0 */
+};
+struct nvkmd_windfall_ctx {
+   struct nvkmd_ctx base;
+   uint32_t count;
+   uint64_t entries[WF_PUSH_MAX];
+};
+NVKMD_DECL_SUBCLASS(mem, windfall);
+NVKMD_DECL_SUBCLASS(va, windfall);
+NVKMD_DECL_SUBCLASS(ctx, windfall);
+extern const struct nvkmd_pdev_ops nvkmd_windfall_pdev_ops;
+extern const struct nvkmd_dev_ops nvkmd_windfall_dev_ops;
+
+static VkResult alloc_va(struct nvkmd_dev *dev, struct vk_object_base *log_obj, enum nvkmd_va_flags flags, uint8_t kind,
+                         uint64_t size, uint64_t align, uint64_t fixed, struct nvkmd_va **out)
+{
+   if (flags & (NVKMD_VA_SPARSE | NVKMD_VA_REPLAY | NVKMD_VA_ALLOC_FIXED))
+      return vk_errorf(log_obj, VK_ERROR_FEATURE_NOT_PRESENT, "no such address ranges here");
+   if (kind >= WF_NV_KINDS)
+      return vk_errorf(log_obj, VK_ERROR_FEATURE_NOT_PRESENT, "memory of kind %u isn't mapped", kind);
+   struct nvkmd_windfall_va *va = CALLOC_STRUCT(nvkmd_windfall_va);
+   if (!va)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   align = MAX2(align, PAGE);
+   va->base = (struct nvkmd_va){.ops = &nvkmd_windfall_va_ops, .dev = dev, .flags = flags, .pte_kind = kind,
+                                .size_B = align64(size, align)};
+   va->align = align;
+   if (!kind) { /* a table (nvk_mem_arena.c) */
+      va->offset = card_alloc(false, va->base.size_B, align);
+      if (!va->offset) {
+         FREE(va);
+         return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no VRAM for a table of %" PRIu64 " bytes", size);
+      }
+      va->base.addr = address_of(va->offset);
+   }
+   *out = &va->base;
+   return VK_SUCCESS;
+}
+
+static void va_free(struct nvkmd_va *base)
+{
+   struct nvkmd_windfall_va *va = nvkmd_windfall_va(base);
+   if (va->offset)
+      card_free(va->offset, base->size_B);
+   FREE(va);
+}
+
+static VkResult va_bind_mem(struct nvkmd_va *base, struct vk_object_base *log_obj, uint64_t va_offset,
+                            struct nvkmd_mem *base_mem, uint64_t mem_offset, uint64_t range)
+{
+   struct nvkmd_windfall_va *va = nvkmd_windfall_va(base);
+   struct nvkmd_windfall_mem *mem = nvkmd_windfall_mem(base_mem);
+   if (va->offset) {
+      assert(!mem_offset && range == mem->base.size_B && !mem->moved);
+      if (mem->base.map)
+         memcpy(cpu_of(va->offset + va_offset), mem->base.map, range);
+      card_free(mem->offset, mem->base.size_B);
+      mem->offset = va->offset + va_offset;
+      mem->moved = true;
+      mem->base.va->addr = address_of(mem->offset);
+      if (mem->base.map)
+         mem->base.map = cpu_of(mem->offset);
+      return VK_SUCCESS;
+   }
+   const uint64_t offset = mem->offset + mem_offset;
+   if (va_offset || range != base->size_B || offset >= WF_HOST_OFFSET || offset & (va->align - 1))
+      return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "an image can't be at 0x%" PRIx64 ", 0x%" PRIx64 " bytes of 0x%" PRIx64,
+                       offset, range, base->size_B);
+   base->addr = address_of(offset) + wf_nv_kind(base->pte_kind);
+   return VK_SUCCESS;
+}
+
+static VkResult va_unbind(struct nvkmd_va *va, struct vk_object_base *log_obj, uint64_t va_offset, uint64_t range)
+{
+   return vk_errorf(log_obj, VK_ERROR_FEATURE_NOT_PRESENT, "no sparse memory here");
+}
+
+const struct nvkmd_va_ops nvkmd_windfall_va_ops = {.free = va_free, .bind_mem = va_bind_mem, .unbind = va_unbind};
+
+static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj, uint64_t size, uint64_t align,
+                          enum nvkmd_mem_flags flags, struct nvkmd_mem **out)
+{
+   struct nvkmd_windfall_mem *mem = CALLOC_STRUCT(nvkmd_windfall_mem);
+   struct nvkmd_windfall_va *va = CALLOC_STRUCT(nvkmd_windfall_va);
+   if (!mem || !va)
+      goto fail;
+   /* An image's address follows from its memory's, so all memory is aligned as an image that fills it would be. */
+   size = align64(size, MAX2(align, PAGE));
+   align = MAX2(align, MIN2(util_next_power_of_two64(size), 0x10000));
+   const bool host = flags & NVKMD_MEM_GART;
+   mem->offset = card_alloc(host, size, align);
+   if (!mem->offset && (flags & NVKMD_MEM_LOCAL))
+      mem->offset = card_alloc(true, size, align);
+   if (!mem->offset)
+      goto fail;
+   nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags | NVKMD_MEM_COHERENT, size, PAGE);
+   va->base = (struct nvkmd_va){.ops = &nvkmd_windfall_va_ops, .dev = dev, .addr = address_of(mem->offset), .size_B = size};
+   mem->base.va = &va->base;
+   *out = &mem->base;
+   return VK_SUCCESS;
+
+fail:
+   FREE(mem);
+   FREE(va);
+   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
+}
+
+static VkResult alloc_tiled_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj, uint64_t size, uint64_t align,
+                                uint8_t kind, uint16_t tile_mode, enum nvkmd_mem_flags flags, struct nvkmd_mem **out)
+{
+   const VkResult result = alloc_mem(dev, log_obj, size, align, flags, out);
+   if (result == VK_SUCCESS) {
+      (*out)->va->pte_kind = kind;
+      (*out)->va->addr += wf_nv_kind(kind);
+   }
+   return result;
+}
+
+static VkResult import_dma_buf(struct nvkmd_dev *dev, struct vk_object_base *log_obj, int fd, struct nvkmd_mem **out)
+{
+   return vk_error(log_obj, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+}
+
+static void mem_free(struct nvkmd_mem *base)
+{
+   struct nvkmd_windfall_mem *mem = nvkmd_windfall_mem(base);
+   if (!mem->moved)
+      card_free(mem->offset, base->size_B);
+   nvkmd_va_free(base->va);
+   FREE(mem);
+}
+
+static VkResult mem_map(struct nvkmd_mem *base, struct vk_object_base *log_obj, enum nvkmd_mem_map_flags flags, void *fixed,
+                        void **out)
+{
+   const uint64_t offset = nvkmd_windfall_mem(base)->offset;
+   if (flags & NVKMD_MEM_MAP_FIXED || (offset < WF_HOST_OFFSET && offset + base->size_B > card.vram_visible))
+      return vk_error(log_obj, VK_ERROR_MEMORY_MAP_FAILED);
+   *out = cpu_of(offset);
+   return VK_SUCCESS;
+}
+
+static void mem_unmap(struct nvkmd_mem *mem, enum nvkmd_mem_map_flags flags, void *map) {}
+
+static VkResult mem_overmap(struct nvkmd_mem *mem, struct vk_object_base *log_obj, enum nvkmd_mem_map_flags flags, void *map)
+{
+   return vk_error(log_obj, VK_ERROR_MEMORY_MAP_FAILED);
+}
+
+static VkResult mem_export(struct nvkmd_mem *mem, struct vk_object_base *log_obj, int *fd)
+{
+   return vk_error(log_obj, VK_ERROR_FEATURE_NOT_PRESENT);
+}
+
+static uint32_t mem_log_handle(struct nvkmd_mem *mem) { return (uint32_t)(nvkmd_windfall_mem(mem)->offset >> 12); }
+
+const struct nvkmd_mem_ops nvkmd_windfall_mem_ops = {
+   .free = mem_free,
+   .map = mem_map,
+   .unmap = mem_unmap,
+   .overmap = mem_overmap,
+   .export_dma_buf = mem_export,
+   .log_handle = mem_log_handle,
+};
+
+/* --------------------------------------------------------------------------------------------------- work for the card */
+
+static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj)
+{
+   struct nvkmd_windfall_ctx *ctx = nvkmd_windfall_ctx(base);
+   if (!ctx->count)
+      return VK_SUCCESS;
+   const uint64_t in = 0;
+   int r;
+   /* The lock keeps the numbers in order: NVK's upload queue and its main one share the channel. */
+   mtx_lock(&card.sync_lock);
+   for (unsigned tries = 0;; tries++) {
+      uint64_t seq = 0;
+      uint32_t n = 1;
+      r = IOConnectCallMethod(card.conn, WF_SEL_PUSH, &in, 1, ctx->entries, ctx->count * sizeof(ctx->entries[0]), &seq, &n,
+                              NULL, NULL);
+      if (!r)
+         card.sent = (uint32_t)seq;
+      if (r != (int)IO_BUSY || tries == 10000)
+         break;
+      mtx_unlock(&card.sync_lock);
+      os_time_sleep(500);
+      mtx_lock(&card.sync_lock);
+   }
+   ctx->count = 0;
+   card.lost |= r != 0;
+   mtx_unlock(&card.sync_lock);
+   return r ? vk_errorf(log_obj, VK_ERROR_DEVICE_LOST, "the kernel refuses commands: 0x%x", r) : VK_SUCCESS;
+}
+
+static VkResult ctx_exec(struct nvkmd_ctx *base, struct vk_object_base *log_obj, uint32_t count,
+                         const struct nvkmd_ctx_exec *execs)
+{
+   struct nvkmd_windfall_ctx *ctx = nvkmd_windfall_ctx(base);
+   for (uint32_t i = 0; i < count; i++) {
+      if (!execs[i].size_B)
+         continue;
+      uint32_t whole = 1; /* those that must stay together */
+      while (execs[i + whole - 1].incomplete)
+         whole++;
+      assert(i + whole <= count && whole <= WF_PUSH_MAX);
+      if (ctx->count + whole > WF_PUSH_MAX) {
+         const VkResult result = ctx_flush(base, log_obj);
+         if (result != VK_SUCCESS)
+            return result;
+      }
+      assert(!(execs[i].addr & 3) && !(execs[i].size_B & 3) && execs[i].size_B < 1u << 23);
+      ctx->entries[ctx->count++] =
+         wf_nv_entry(execs[i].addr, execs[i].size_B / 4) | (execs[i].no_prefetch ? WF_NV_ENTRY_WAIT : 0);
+   }
+   return VK_SUCCESS;
+}
+
+static VkResult ctx_wait(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj, uint32_t count, const struct vk_sync_wait *waits)
+{
+   /* What this process sent before is ahead of it in the channel. The runtime has seen to it that it was sent
+    * (VK_SYNC_FEATURE_WAIT_PENDING). */
+   return VK_SUCCESS;
+}
+
+static VkResult ctx_signal(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj, uint32_t count,
+                           const struct vk_sync_signal *signals)
+{
+   const VkResult result = ctx_flush(ctx, log_obj);
+   if (result != VK_SUCCESS)
+      return result;
+   mtx_lock(&card.sync_lock);
+   for (uint32_t i = 0; i < count; i++) {
+      struct wf_sync *s = to_sync(signals[i].sync);
+      if (!(s->base.flags & VK_SYNC_IS_TIMELINE)) {
+         util_dynarray_clear(&s->later);
+         s->value = 0;
+      }
+      const struct point p = {target(&s->base, signals[i].signal_value), card.sent};
+      util_dynarray_append(&s->later, p);
+   }
+   u_cnd_monotonic_broadcast(&card.changed);
+   mtx_unlock(&card.sync_lock);
+   return VK_SUCCESS;
+}
+
+static VkResult ctx_sync(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj)
+{
+   VkResult result = ctx_flush(ctx, log_obj);
+   mtx_lock(&card.sync_lock);
+   const uint32_t seq = card.sent;
+   for (unsigned i = 0; result == VK_SUCCESS && !reached(seq) && i < 10; i++)
+      result = card_wait_locked(seq, 1000000);
+   if (result == VK_SUCCESS && !reached(seq))
+      result = VK_ERROR_DEVICE_LOST;
+   mtx_unlock(&card.sync_lock);
+   return result;
+}
+
+static void ctx_destroy(struct nvkmd_ctx *ctx) { FREE(nvkmd_windfall_ctx(ctx)); }
+
+static VkResult ctx_bind(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj, uint32_t count, const struct nvkmd_ctx_bind *binds)
+{
+   return vk_errorf(log_obj, VK_ERROR_FEATURE_NOT_PRESENT, "no sparse memory here");
+}
+
+const struct nvkmd_ctx_ops nvkmd_windfall_ctx_ops = {
+   .destroy = ctx_destroy,
+   .wait = ctx_wait,
+   .exec = ctx_exec,
+   .bind = ctx_bind,
+   .signal = ctx_signal,
+   .flush = ctx_flush,
+   .sync = ctx_sync,
+};
+
+static VkResult create_ctx(struct nvkmd_dev *dev, struct vk_object_base *log_obj, enum nvkmd_engines engines,
+                           struct nvkmd_ctx **out)
+{
+   if (engines & NVKMD_ENGINE_VDEC)
+      return vk_error(log_obj, VK_ERROR_FEATURE_NOT_PRESENT);
+   struct nvkmd_windfall_ctx *ctx = CALLOC_STRUCT(nvkmd_windfall_ctx);
+   if (!ctx)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   ctx->base = (struct nvkmd_ctx){.ops = &nvkmd_windfall_ctx_ops, .dev = dev};
+   *out = &ctx->base;
+   return VK_SUCCESS;
+}
+
+/* ----------------------------------------------------------------------------------------------------- the device */
+
+static uint64_t get_timestamp(struct nvkmd_dev *dev) { return os_time_get_nano(); }
+
+static void dev_destroy(struct nvkmd_dev *dev)
+{
+   simple_mtx_destroy(&dev->mems_mutex);
+   FREE(dev);
+}
+
+const struct nvkmd_dev_ops nvkmd_windfall_dev_ops = {
+   .destroy = dev_destroy,
+   .get_gpu_timestamp = get_timestamp,
+   .alloc_mem = alloc_mem,
+   .alloc_tiled_mem = alloc_tiled_mem,
+   .import_dma_buf = import_dma_buf,
+   .alloc_va = alloc_va,
+   .create_ctx = create_ctx,
+};
+
+static VkResult create_dev(struct nvkmd_pdev *pdev, struct vk_object_base *log_obj, struct nvkmd_dev **out)
+{
+   struct nvkmd_dev *dev = CALLOC_STRUCT(nvkmd_dev);
+   if (!dev)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   dev->ops = &nvkmd_windfall_dev_ops;
+   dev->pdev = pdev;
+   dev->va_end = card.vram_address + WF_NV_KINDS * WF_NV_TILED;
+   list_inithead(&dev->mems);
+   simple_mtx_init(&dev->mems_mutex, mtx_plain);
+   *out = dev;
+   return VK_SUCCESS;
+}
+
+static uint64_t get_vram_used(struct nvkmd_pdev *pdev) { return card.used; }
+static void pdev_destroy(struct nvkmd_pdev *pdev) { FREE(pdev); } /* the connection stays: buffers may outlive it */
+
+const struct nvkmd_pdev_ops nvkmd_windfall_pdev_ops = {
+   .destroy = pdev_destroy,
+   .get_vram_used = get_vram_used,
+   .create_dev = create_dev,
+};
+
+VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk_debug debug_flags, struct nvkmd_pdev **out)
+{
+   static const struct {
+      uint16_t device, chipset;
+      uint8_t gpcs, tpcs;
+      const char *name, *chip;
+   } cards[] = {
+      {0x2503, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2504, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
+   };
+   static uint64_t info[9];
+   static uint32_t device;
+   if (!card.conn && !card_open(info, &device)) {
+      card.conn = 0;
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+   }
+   unsigned i = 0;
+   while (i < ARRAY_SIZE(cards) && cards[i].device != device)
+      i++;
+   if (i == ARRAY_SIZE(cards))
+      return vk_errorf(log_obj, VK_ERROR_INCOMPATIBLE_DRIVER, "Windfall doesn't know the card %04x", device);
+
+   struct nvkmd_pdev *pdev = CALLOC_STRUCT(nvkmd_pdev);
+   if (!pdev)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   pdev->ops = &nvkmd_windfall_pdev_ops;
+   pdev->debug_flags = debug_flags;
+   /* What Mesa's nouveau_device.c finds out from Linux, for a GA10x card */
+   pdev->dev_info = (struct nv_device_info){
+      .type = NV_DEVICE_TYPE_DIS,
+      .device_id = device,
+      .chipset = cards[i].chipset,
+      .sm = 86,
+      .gpc_count = cards[i].gpcs,
+      .tpc_count = cards[i].tpcs,
+      .mp_per_tpc = 2,
+      .max_warps_per_mp = 48,
+      .max_blocks_per_mp = 16,
+      .nc_atom_size_B = 64,
+      .cls_copy = 0xc7b5,
+      .cls_eng2d = 0x902d,
+      .cls_eng3d = 0xc797,
+      .cls_m2mf = 0xa140,
+      .cls_compute = 0xc7c0,
+      .cls_gpfifo = 0xc56f,
+      .vram_size_B = info[2] << 20,
+      /* The CPU reaches all of it, but slowly, so that NVK should have the card copy large things. */
+      .bar_size_B = MIN2(card.vram_visible, 256ull << 20),
+      .max_smem_per_wg_kB = 100,
+      .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100},
+      .sm_smem_size_count = 6,
+   };
+   snprintf(pdev->dev_info.device_name, sizeof(pdev->dev_info.device_name), "%s", cards[i].name);
+   snprintf(pdev->dev_info.chipset_name, sizeof(pdev->dev_info.chipset_name), "%s", cards[i].chip);
+   pdev->kmd_info.has_get_vram_used = true;
+   pdev->bind_align_B = PAGE;
+   pdev->sync_types = sync_types;
+   *out = pdev;
+   return VK_SUCCESS;
+}

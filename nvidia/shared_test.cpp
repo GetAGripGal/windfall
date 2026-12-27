@@ -4,6 +4,7 @@
 #include "shaders/metal_kernels.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace windfall::nvidia {
@@ -209,41 +210,51 @@ uint32_t plane_offset(const metal::Plane &p, uint32_t x, uint32_t y) {
            ((x & 32) << 3 | (x & 16) << 2 | (y & 4) << 5 | (y & 3) << 4 | (x & 15));
 }
 
-// Rows of texels go into a tiled texture, through the card's texture units into a second one, and back.
-void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Kernel &sample, const Compute::Buffer &host) {
-    constexpr uint32_t kWidth = metal::kTextureWidth, kHeight = metal::kTextureHeight, kRow = kWidth * 4, kPitch = kRow + 12, kHeaders = std::size(metal::kTextureHeaders);
+constexpr uint32_t kWidth = metal::kTextureWidth, kHeight = metal::kTextureHeight, kRow = kWidth * 4, kPitch = kRow + 12;
+struct Textures {
+    std::array<uint64_t, 2> texture; // their addresses
+    std::array<uint32_t, 2> first;   // the places of their headers
+};
+Textures make_textures(Client &c) { // and the tables for them, from the client's next submission on
+    constexpr uint32_t kHeaders = std::size(metal::kTextureHeaders);
     // Metal places textures at any multiple of 4096 bytes, however large their blocks are.
-    const uint64_t texture[2] = {c.address(c.alloc(metal::kTextureBytes + 4096) + 4096), c.address(c.alloc(metal::kTextureBytes))};
+    const uint64_t odd = c.address(c.alloc(metal::kTextureBytes + 4096) + 4096);
+    const Textures t{{odd, c.address(c.alloc(metal::kTextureBytes))}, {1, 1 + kHeaders}};
     // Place 0 of the headers is the empty one, and that of the samplers the one for unfiltered reads.
     const uint64_t headers = c.alloc(4096), samplers = c.alloc(4096);
-    uint32_t h[1 + 2 * kHeaders][8] = {}, first[2] = {1, 1 + kHeaders};
-    for (int t = 0; t < 2; t++)
+    uint32_t h[1 + 2 * kHeaders][8] = {};
+    for (int n = 0; n < 2; n++)
         for (uint32_t i = 0; i < kHeaders; i++) {
-            uint32_t *to = h[first[t] + i];
+            uint32_t *to = h[t.first[n] + i];
             memcpy(to, metal::kTextureHeaders[i], 32);
             uint64_t at;
             memcpy(&at, to + 1, 8);
-            at += texture[t];
+            at += t.texture[n];
             memcpy(to + 1, &at, 8);
         }
     c.write(headers, h, sizeof h);
     c.write(samplers, metal::kSamplerHeaders, sizeof metal::kSamplerHeaders);
     c.texture_tables(c.address(headers), std::size(h), c.address(samplers), std::size(metal::kSamplerHeaders));
+    return t;
+}
+void texture_entry(std::vector<uint32_t> &table, uint32_t place) {
+    table.insert(table.end(), metal::kTextureEntry, metal::kTextureEntry + 8);
+    table[table.size() - 8] += place;
+}
+const paco_nv_grid kTexelGrid{{(kWidth + 7) / 8, (kHeight + 7) / 8, 1}, {kWidth % 8, kHeight % 8, 0}, {}};
 
+// Rows of texels go into a tiled texture, through the card's texture units into a second one, and back.
+void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Kernel &sample, const Compute::Buffer &host) {
+    const auto [texture, first] = make_textures(c);
     std::vector<uint8_t> texels(kPitch * kHeight), want(kPitch * kHeight, 0x11);
     for (size_t i = 0; i < texels.size(); i++) texels[i] = uint8_t(i * 13 ^ i >> 7);
     const uint64_t raw = c.alloc(kPitch * kHeight + 4), end = c.address(raw) + kPitch * kHeight + 4;
     c.write(raw, texels.data(), texels.size());
     memset(host.host.cpu, 0x11, host.size);
-    const auto entry = [&](std::vector<uint32_t> &table, uint32_t place) {
-        table.insert(table.end(), metal::kTextureEntry, metal::kTextureEntry + 8);
-        table[table.size() - 8] += place;
-    };
-    const paco_nv_grid grid{{(kWidth + 7) / 8, (kHeight + 7) / 8, 1}, {kWidth % 8, kHeight % 8, 0}, {}};
     copy_plane(c, plane, plane_at(texture[0], metal::kTexturePlanes[0], 0, 0), rows_at(c.address(raw), end, kPitch), kRow, kHeight);
     std::vector<uint32_t> table;
-    entry(table, first[0]), entry(table, first[1]);
-    c.dispatch_table(readWrite, table, grid);
+    texture_entry(table, first[0]), texture_entry(table, first[1]);
+    c.dispatch_table(readWrite, table, kTexelGrid);
     copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
     c.submit();
     c.wait();
@@ -260,9 +271,9 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
     const float scale[2] = {1.0f / kWidth, 1.0f / kHeight};
     const Binding k = c.bytes(scale, sizeof scale);
     table = {uint32_t(k.address), uint32_t(k.address >> 32), uint32_t(k.size), 0, 0, 0, 0, 0};
-    entry(table, first[0]), entry(table, first[1]);
+    texture_entry(table, first[0]), texture_entry(table, first[1]);
     table.insert(table.end(), {1u << 20, 0, 0, 0});
-    c.dispatch_table(sample, table, grid);
+    c.dispatch_table(sample, table, kTexelGrid);
     copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
     c.submit();
     c.wait();
@@ -345,6 +356,77 @@ void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &hand
     compare("700 submissions", c.read(vram, 1024).data(), trail);
 
     textures(c, c.load(metal::kPlane), c.load(metal::kReadWrite), c.load(metal::kSample), host);
+}
+
+void test_two_channels(Bus &bus, Compute &compute, const std::array<Compute::Handoff, 2> &handoffs, const Compute::Buffer &host) {
+    constexpr uint32_t kSize = 64 << 10, kRounds = 300;
+    if (host.size < 2 * kSize || host.vram) fail("the test's host memory is too small");
+    struct Side {
+        Client c;
+        Kernel fill, copy, plane, readWrite;
+        uint64_t memory;
+        std::vector<uint8_t> texels;
+        Textures t;
+    };
+    std::vector<Side> sides;
+    for (uint32_t i = 0; i < 2; i++) { // each gets half of the VRAM that the CPU sees
+        Compute::Handoff h = handoffs[i];
+        h[7] /= 2, h[6] += i * h[7];
+        Client c(bus, compute, h);
+        const Kernel fillKernel = c.load(metal::kFill), copyKernel = c.load(metal::kCopy), plane = c.load(metal::kPlane), readWrite = c.load(metal::kReadWrite);
+        const uint64_t memory = c.alloc(kSize);
+        sides.push_back({std::move(c), fillKernel, copyKernel, plane, readWrite, memory, std::vector<uint8_t>(kPitch * kHeight), {}});
+    }
+
+    // Both rings fill up side by side and wrap; nobody waits for the other.
+    for (Side &s : sides) {
+        const uint64_t at = s.c.address(s.memory);
+        fill(s.c, s.fill, at, at + kSize, 4096, 0);
+        fill(s.c, s.fill, at, at + kSize, 1, &s == &sides[0] ? 0x5a : 0xc3);
+        s.c.submit();
+    }
+    for (uint32_t i = 0; i < kRounds; i++)
+        for (Side &s : sides) {
+            const uint64_t at = s.c.address(s.memory);
+            copy(s.c, s.copy, at + i + 1, at + kSize, 0, at + i, at + kSize, 0, 1, 1);
+            s.c.submit();
+        }
+    for (Side &s : sides) {
+        s.c.wait();
+        std::vector<uint8_t> trail(4096, 0);
+        std::fill_n(trail.begin(), kRounds + 1, uint8_t(&s == &sides[0] ? 0x5a : 0xc3));
+        compare(&s == &sides[0] ? "the first channel's submissions" : "the second channel's submissions", s.c.read(s.memory, 1024).data(), trail);
+    }
+
+    // Each sets its tables once. They must still be there after the other channel has set and used its own.
+    for (Side &s : sides) {
+        const uint8_t key = &s == &sides[0] ? 0x35 : 0xca;
+        for (size_t i = 0; i < s.texels.size(); i++) s.texels[i] = uint8_t(i * 13 ^ i >> 7) ^ key;
+        s.t = make_textures(s.c);
+        const uint64_t raw = s.c.alloc(s.texels.size() + 4);
+        s.c.write(raw, s.texels.data(), s.texels.size());
+        copy_plane(s.c, s.plane, plane_at(s.t.texture[0], metal::kTexturePlanes[0], 0, 0),
+                   rows_at(s.c.address(raw), s.c.address(raw) + s.texels.size() + 4, kPitch), kRow, kHeight);
+        s.c.submit();
+        s.c.texture_tables(0, 0, 0, 0);
+    }
+    for (int round = 0; round < 3; round++) {
+        memset(host.host.cpu, 0x11, host.size);
+        for (Side &s : sides) {
+            std::vector<uint32_t> table;
+            texture_entry(table, s.t.first[0]), texture_entry(table, s.t.first[1]);
+            s.c.dispatch_table(s.readWrite, table, kTexelGrid);
+            const uint64_t to = host.address + (&s - sides.data()) * (host.size / 2);
+            copy_plane(s.c, s.plane, rows_at(to, to + host.size / 2, kPitch), plane_at(s.t.texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
+            s.c.submit();
+        }
+        for (Side &s : sides) {
+            s.c.wait();
+            std::vector<uint8_t> want(kPitch * kHeight, 0x11);
+            for (uint32_t y = 0; y < kHeight; y++) std::copy_n(s.texels.begin() + y * kPitch, kRow, want.begin() + y * kPitch);
+            compare(&s == &sides[0] ? "the first channel's texture" : "the second channel's texture", host.host.cpu + (&s - sides.data()) * (host.size / 2), want);
+        }
+    }
 }
 
 } // namespace windfall::nvidia

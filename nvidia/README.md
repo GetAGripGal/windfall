@@ -7,7 +7,7 @@ It can also run a compute shader (`compute`): all results were right in 3 of 3 r
 The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
 Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
-136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. Nothing here draws anything.
+136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK: see [the design and its results](../docs/nvidia-desktop.md).
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -78,6 +78,9 @@ sudo ./windfall-nvidia.mac serve FWDIR
 `serve` starts the card, gives the kernel its channel and stays until Ctrl-C or SIGTERM. Apps then find the card as a Metal
 device through `WindfallMetal.bundle` ([metal/README.md](../metal/README.md)). When `serve` ends, apps' work on the card fails
 and macOS must be restarted before the card is used again if it did not stop cleanly.
+
+`--clocks max` asks the firmware for the card's fastest state while `serve` runs, which costs power. The default, `auto`, leaves the
+state to the firmware. Both print the state at the start and at the end. Not run on a card yet.
 
 - The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
 - Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the

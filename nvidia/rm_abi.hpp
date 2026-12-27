@@ -14,14 +14,15 @@ struct Free { uint32_t client, parent, object, status; };
 
 enum Class : uint32_t {
     kRoot = 0, kDevice = 0x80, kSubdevice = 0x2080, kAddressSpace = 0x90f1,
-    kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0,
+    kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kFermi2d = 0x902d, kKeplerInline = 0xa140,
 };
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
+    kPerformanceState = 0x20802068, kBoost = 0x20800a9a,
     kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104,
 };
-constexpr uint32_t kGraphicsEngine = 1;
+constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
 
 struct RootParams { uint32_t client, process; char name[100]; uint32_t padding; uint64_t pid; };
 static_assert(sizeof(RootParams) == 0x78 && offsetof(RootParams, pid) == 0x70);
@@ -32,6 +33,8 @@ struct DeviceParams {
 };
 static_assert(sizeof(DeviceParams) == 0x38);
 struct SubdeviceParams { uint32_t subdevice; };
+struct BoostParams { uint8_t level, padding[3]; uint32_t seconds; }; // level 0: none, 2: the highest state; seconds ~0: until the next command
+static_assert(sizeof(BoostParams) == 8);
 
 struct AddressSpaceParams {
     uint32_t index, flags;
@@ -73,6 +76,7 @@ struct Bind { uint32_t engine; };
 struct Schedule { uint8_t enable, skipSubmit; };
 
 struct DeviceEntry { uint32_t data[16], pbdma[2], pbdmaFault[2], pbdmas; char name[16]; };
+struct CopyParams { uint32_t version, engine; }; // version 1: engine as in the device table
 enum DeviceData { kEngineType = 2, kRunlist = 3 };
 struct DeviceTable { uint32_t first, count; uint8_t more, padding[3]; DeviceEntry entry[32]; };
 static_assert(sizeof(DeviceTable) == 12 + 32 * 0x64);
