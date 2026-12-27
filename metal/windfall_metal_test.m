@@ -522,14 +522,15 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static const uint32_t words[] = {96, 256}; /* in registers, and spilled to threadgroup memory */
     int count = 0;
     while (count < 2 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
-    if (count == 1 && [err.description containsString:@"scratch"]) {
-        printf("  256 words: skipped, this card would need scratch memory (GFX8)\n");
+    const BOOL nvidia = strstr(dev.name.UTF8String ?: "", "NVIDIA") != NULL;
+    if ((count == 1 || (nvidia && !count)) && strstr(err.description.UTF8String ?: "", "scratch")) {
+        printf("  %u words: skipped, this card would need scratch memory (GFX8, Nvidia)\n", words[count]);
     } else if (count < 2) {
         check(NO, [NSString stringWithFormat:@"kernels with private arrays: %s", err.description.UTF8String]);
         return;
     }
     static const uint32_t sizes[] = {64, 300000}; /* one wave, then more than fit on the card at once */
-    for (int t = 0; t < 2; ++t) {
+    for (int t = 0; t < 2 && count; ++t) {
         const uint32_t n = sizes[t];
         id<MTLBuffer> b[2];
         for (int k = 0; k < count; ++k) b[k] = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];

@@ -23,6 +23,11 @@ struct paco_kernel {
    uint32_t *code; /* h.code_dw dwords, malloc'd */
    bool disasm;    /* print ACO's disassembly to stdout */
    uint32_t tg_mask; /* out: [[threadgroup(n)]] buffer arguments the kernel declares */
+   /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
+    * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
+#define PACO_MAX_INLINE_SAMPLERS 32
+   uint32_t inline_samplers;
+   uint32_t inline_sampler[PACO_MAX_INLINE_SAMPLERS][8];
 };
 
 /* Compiles the kernel function 'kernel' of an AIR module for a fixed
@@ -40,6 +45,19 @@ bool paco_compile_linked(const void *air, size_t air_size, const char *kernel,
                          const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
                          const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                          size_t errlen);
+/* The kernel behind copies to, from and between tiled textures (paco_texture.h, paco_plane), for all of which the GPU family
+ * is Nvidia's: rows of bytes between two pieces of memory. Buffer 0: the destination, buffer 1: the source, both bound at a
+ * multiple of 4 bytes; buffer 2: struct paco_plane_copy. The grid is threads x rows, one threadgroup of local[0] threads high. */
+struct paco_plane_copy {
+   uint32_t row_bytes, rows, threads, zero; /* threads: the most words that a destination row can touch */
+   struct paco_plane_side {
+      uint32_t x, y;    /* where the first row starts: x in bytes, y 0 if the memory isn't tiled */
+      uint32_t tiling;  /* 0: not tiled, else 1 << 16 | block_log2 << 8 | y_log2 */
+      uint32_t pitch;   /* paco_plane's row_bytes */
+   } dst, src;
+};
+bool paco_compile_plane_copy(const unsigned local[3], bool print_nir, bool disasm, struct paco_kernel *out, char *err, size_t errlen);
+
 void paco_kernel_free(struct paco_kernel *k);
 
 /* Mesa's description of the GPU (for paco_texture.c); false if it has none. */

@@ -21,26 +21,33 @@ const struct nak_constant_offset_info nak_const_offsets_base, nak_const_offsets_
 
 static struct nak_compiler *g_nak;
 
+/* An RTX 3060. The counts matter only for limits, not for the code. */
+static const struct nv_device_info k_card = {
+   .type = NV_DEVICE_TYPE_DIS,
+   .device_id = 0x2503,
+   .chipset = 0x176,
+   .sm = PACO_SM86,
+   .gpc_count = 3,
+   .tpc_count = 14,
+   .mp_per_tpc = 2,
+   .max_warps_per_mp = 16,
+   .cls_eng3d = 0xc797,
+   .cls_compute = 0xc7c0,
+   .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100},
+   .sm_smem_size_count = 6,
+   .max_smem_per_wg_kB = 100,
+};
+const struct nv_device_info *
+paco_nak_device(void)
+{
+   return &k_card;
+}
+
 const struct nir_shader_compiler_options *
 paco_nak_options(void)
 {
    if (!g_nak) {
-      /* An RTX 3060. The counts matter only for limits, not for the code. */
-      static const struct nv_device_info dev = {
-         .type = NV_DEVICE_TYPE_DIS,
-         .device_id = 0x2503,
-         .chipset = 0x176,
-         .sm = PACO_SM86,
-         .gpc_count = 3,
-         .tpc_count = 14,
-         .mp_per_tpc = 2,
-         .max_warps_per_mp = 16,
-         .cls_compute = 0xc7c0,
-         .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100},
-         .sm_smem_size_count = 6,
-         .max_smem_per_wg_kB = 100,
-      };
-      g_nak = nak_compiler_create(&dev);
+      g_nak = nak_compiler_create(&k_card);
    }
    return g_nak ? nak_nir_options(g_nak) : NULL;
 }
