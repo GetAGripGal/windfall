@@ -3,7 +3,7 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. Nothing has run on a card yet, and nvc0's path has only been compiled.
+State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. On an RTX 3060 in Linux (nouveau, 2026-12-27) 25 are right on Zink and NVK on the first try, and 8 are wrong. Two of those need fragment shader interlock, for Metal's raster order groups and imageblocks in fragment functions, which NVK doesn't have. On nvc0 the card stopped the channel in the first check, a copy into a texture, so Zink stays the plan.
 
 ## The path
 
@@ -42,7 +42,8 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Threadgroup memory whose size only the dispatch knows becomes part of the shader, as Vulkan has no such size.
    - The last reference to a buffer goes back through the context. Zink otherwise frees what its commands still use.
    - Zink itself listed a texture twice that a shader both reads and asks for its size, which overwrote memory in lavapipe (`radeonsi/mesa-zink.patch`).
-   - Not done: textures by handle, for more than 32 in a shader.
+   - Division: the card multiplies with a reciprocal, which is zero for the largest divisors, so the renderer corrects it as it does for AMD's cards.
+   - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
 6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 

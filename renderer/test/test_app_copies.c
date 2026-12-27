@@ -957,9 +957,10 @@ static int numbers(struct side *s, const uint8_t *air, uint32_t n) {
     for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
     add(MA_END, sizeof(struct ma_cmd));
     if (post(s)) return 1;
+    int wrong = 0;
     for (int i = 0; i < 24; i++)
-        if (b[64 + i] != want[i]) return printf("number %d is %x, not %x\n", i, b[64 + i], want[i]), 1;
-    return 0;
+        if (b[64 + i] != want[i]) wrong = 1, printf("number %d is %x, not %x\n", i, b[64 + i], want[i]);
+    return wrong;
 }
 /* functions out of a table with an entry that was never set: 2 * i, i - 5, and what the shader says of the missing one, plus the
  * table's length */
