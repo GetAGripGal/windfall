@@ -3,7 +3,7 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. On an RTX 3060 in Linux (nouveau, 2026-12-27) 25 are right on Zink and NVK on the first try, and 8 are wrong. Two of those need fragment shader interlock, for Metal's raster order groups and imageblocks in fragment functions, which NVK doesn't have. On nvc0 the card stopped the channel in the first check, a copy into a texture, so Zink stays the plan.
+State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. On an RTX 3060 in Linux (nouveau, 2026-12-27) 25 are right on Zink and NVK on the first try, and 8 are wrong. Two of those need fragment shader interlock, for Metal's raster order groups and imageblocks in fragment functions, which NVK doesn't have. Of the other six, four are fixed in the source but haven't run on the card again (`radeonsi/mesa-zink.patch` and the renderer's division), one comes from the Altra, which damages writes to write-combined VRAM, and one is open. On nvc0 the card stopped the channel in the first check, a copy into a texture, so Zink stays the plan.
 
 ## The path
 
@@ -34,7 +34,9 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Images: NVK wants to choose the kind of each page. Our page tables are made once, by `serve`. So an image gets its memory's address in the second mapping (`WF_NV_TILED`), which is right for color and for 32-bit float depth. 16-bit depth, 24-bit depth and stencil have kinds of their own: more fixed mappings, or `serve` changes pages on request. No compression at first, which costs speed.
    - Sparse resources: left out.
    - Fences: the kernel's sequence numbers, as `radeonsi/ac_windfall_drm.c` does for AMD's.
-2. **A channel for each client.** Today all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault would also stop only one client. **Open:** several channels on this firmware, each with its own graphics context.
+   Written: `radeonsi/nvkmd_windfall.c`. The kinds of pages are six more fixed mappings (`wf_nv_kind()`), and commands go through `PUSH` instead of `SUBMIT`. NVK starts on it and sends its commands, checked by a stand-in for the kernel in Linux (`renderer/test/test_nvidia.sh WORKDIR windfall`). It hasn't run on a card.
+2. **A channel for each client.** At first all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault would also stop only one client. 
+   Written: `serve` makes seven channels. The first is still everyone's, for `SUBMIT`, and `PUSH` gives a client one of the others (`kernel/windfall_channels.hpp`, `ci/kernel/turns_test.sh`). **Open:** several channels on the real firmware, and more than six programs that draw at once: the seventh gets an error and draws on the CPU.
 3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
 4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink has a third. What it had to change:
    - Zink has one unit for a texture and its sampler, where Metal chooses the two apart: each pair in use gets a unit.
@@ -54,7 +56,7 @@ Each step has its own check, and the riskiest parts that need no macOS come firs
 | Step | Checked by |
 |---|---|
 | 1. The renderer on Zink and on nvc0, on the machine's Linux with nouveau | `renderer/test/test_nvidia.sh`, then a recording replayed and compared with radeonsi's textures (`cmptex.py`) |
-| 2. Several channels in `windfall-nvidia` | the simulator, then `compute` on two channels at once, in Linux |
+| 2. Several channels in `windfall-nvidia` | the simulator, then `compute` on two channels at once, in Linux. After that the renderer on NVK over our own bring-up, still in Linux: `nvidia/test-linux.sh serve` |
 | 3. `nvkmd/windfall` | a triangle and a texture through NVK, first against the self-test's stand-in for the kernel in Linux, then in macOS |
 | 4. The kernel gives each client a channel | `windfall-metal-test` beside step 3's test |
 | 5. The renderer for macOS | a recording replayed beside WindowServer, then the desktop itself |

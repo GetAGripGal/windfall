@@ -13,7 +13,7 @@ constexpr uint64_t kPage = 4096, kHugePage = 2 << 20;
 constexpr uint64_t kSharedWindow = 0xfe000000, kScratchWindow = 0xff000000, kWindowsEnd = 1ull << 32;
 constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our handles, the same numbers as nouveau's
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
-constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000;
+constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
 constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = 7; // whose USERDs are in one page, as the firmware counts them
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
@@ -107,7 +107,7 @@ void AddressSpace::map(uint64_t address, uint64_t physical, bool huge, uint32_t 
     if (flags & kHost) entry |= 2 << 1 | 1 << 3; // coherent, not cached on the card
     if (flags & kPrivileged) entry |= 1 << 5;
     if (flags & kReadOnly) entry |= 1 << 6;
-    if (flags & kTiled) entry |= 6ull << 56; // the kind of memory: generic
+    entry |= uint64_t(flags / kKind) << 56;
     const int level = huge ? 3 : 4;
     c_.vram_wr64(table(level, address) + (huge ? (address >> 21 & 255) * 16 : (address >> 12 & 511) * 8), entry);
 }
@@ -221,6 +221,10 @@ void Compute::query() {
     bool found = false;
     for (uint32_t i = 0; i < std::min(table.count, 32u) && !found; i++)
         if (table.entry[i].data[rm::kEngineType] == rm::kGraphicsEngine) runlist_ = table.entry[i].data[rm::kRunlist], found = true;
+    for (uint32_t i = 0; i < std::min(table.count, 32u) && !copyEngine_; i++) {
+        const uint32_t engine = table.entry[i].data[rm::kEngineType];
+        if (engine >= rm::kFirstCopyEngine && engine <= rm::kLastCopyEngine && table.entry[i].data[rm::kRunlist] == runlist_) copyEngine_ = engine;
+    }
     if (!found) fail("the firmware lists no graphics engine among %u", table.count);
     struct MethodBufferSize { uint32_t size; };
     methodBufferSize_ = ask(rm::kMethodBufferSize, MethodBufferSize{}).size;
@@ -365,7 +369,13 @@ void Compute::open_channel(Channel &c) {
     control(kClient, channel, rm::kSchedule, &schedule, sizeof schedule);
     promote(kClient, channel, *space_, false);
     flush_tlb();
+    alloc(kClient, channel, k3dHandle | c.id, rm::kAmpere3d, nullptr, 0);
     alloc(kClient, channel, kComputeHandle | c.id, rm::kAmpereCompute, nullptr, 0);
+    alloc(kClient, channel, k2dHandle | c.id, rm::kFermi2d, nullptr, 0);
+    alloc(kClient, channel, kInlineHandle | c.id, rm::kKeplerInline, nullptr, 0);
+    if (!copyEngine_) fail("the firmware lists no copy engine beside the graphics engine");
+    const rm::CopyParams copy{1, copyEngine_};
+    alloc(kClient, channel, kCopyHandle | c.id, rm::kAmpereCopy, &copy, sizeof copy);
 
     // Where shaders see shared and scratch memory, 16 MiB each: below everything that reserve() gives out
     std::vector<uint32_t> first;
@@ -375,26 +385,25 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
-Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken) {
+Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
     taken = up(taken, 0x10000);
     if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < kWindowsEnd && window + windowSize > kSharedWindow))
         fail("shaders can't see host memory at 0x%llx, 0x%llx bytes", (unsigned long long)window, (unsigned long long)windowSize);
     if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
-    for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, window + i, false, AddressSpace::kHost);
+    for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, host ? host->address(i) : window + i, false, AddressSpace::kHost);
     // The page tables themselves come from the end of VRAM, so they are made first, for more than will be mapped.
     const uint64_t kernelArea = down(channels_[0].ring.vram, kHugePage), start = up(vramStart_, kHugePage), most = vramEnd_;
     const uint64_t aperture = down(std::min(bus_.bar1_size(), most), kHugePage);
     AddressSpace bar1(*this, info_.bar1Root);
     bar1Entry_ = uint64_t(vram_rd32(info_.bar1Root + 4)) << 32 | vram_rd32(info_.bar1Root);
     shared_ = true;
-    for (uint64_t i = start; i < most; i += kHugePage) space_->table(3, kVramBase + i), space_->table(3, kTiledBase + i);
+    for (uint64_t i = start; i < most; i += kHugePage)
+        for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->table(3, kVramBase + wf_nv_kind(kind) + i);
     for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(3, i);
     const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
     if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);
-    for (uint64_t i = start; i < end; i += kHugePage) {
-        space_->map(kVramBase + i, i, true, 0);
-        space_->map(kTiledBase + i, i, true, AddressSpace::kTiled);
-    }
+    for (uint64_t i = start; i < end; i += kHugePage)
+        for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->map(kVramBase + wf_nv_kind(kind) + i, i, true, kind * AddressSpace::kKind);
     for (uint64_t i = kernelArea; i < std::min(aperture, end); i += kHugePage) bar1.map(i, i, true, 0);
     flush_tlb();
     flush_tlb(info_.bar1Root, 7); // BAR1's too, in every address space
@@ -412,6 +421,13 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     }
     // The kernel keeps clients away from the last 16 MiB of the size it is told.
     sharedArea_ = {0, 0, 0, 0, 0, kVramBase, start, clientEnd - start, WF_NV_CARD, 0, 0, taken, 0, ((end - kHugePage) >> 20) + 16};
+    const Handoff first = handoff(0);
+    if (channels_.size() == 1) return first;
+    const uint64_t stride = handoff(1)[0] - first[0];
+    for (uint32_t i = 1; i < channels_.size(); i++) // the kernel gets only the first one's numbers and the stride
+        for (const size_t field : {0, 3, 9, 10})
+            if (handoff(i)[field] != first[field] + i * (field == 10 ? 1 : stride)) fail("channel %u is not where the kernel looks for it", i);
+    sharedArea_[12] = WF_NV_CHANNELS(channels_.size(), stride);
     return handoff(0);
 }
 Compute::Handoff Compute::handoff(uint32_t channel) const {
@@ -434,8 +450,7 @@ void Compute::stop() {
         shared_ = false;
     }
     for (const Channel &c : channels_) {
-        free(kClient, kComputeHandle | c.id);
-        free(kClient, kChannelHandle | c.id);
+        for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | c.id);
     }
     channels_.clear();
     const rm::UnsetPageDirectory unset{kSpaceHandle, 0};

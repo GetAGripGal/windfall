@@ -10,8 +10,10 @@
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
 //   serve FWDIR [--logs DIR]
-//                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM
-// On macOS WINDFALL_PCI can be left out. On Linux start and compute need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about 90 MiB free (test-linux.sh makes one).
+//                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
+//                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead
+// On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
+// 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
 #include "gsp.hpp"
 #include "shared_test.hpp"
@@ -196,6 +198,8 @@ public:
         printf("%s\n", line.c_str());
         fflush(stdout);
     }
+    const std::string &directory() const { return dir_; }
+    const std::string &last_file() const { return files_.back(); } // of an alloc() of more than 2 MiB
     PciInfo info;
 
 private:
@@ -306,12 +310,46 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("channels freed", [&] { c.stop(); });
 }
 
+#ifdef __linux__
+// Three channels for the renderer's tests, which bring their own IOKit (renderer/test/nvidia_kernel.c). It reads this file.
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
+    const char *file = getenv("WINDFALL_NVIDIA_CARD");
+    if (!file) fail("set WINDFALL_NVIDIA_CARD to the file that the programs read");
+    constexpr uint32_t kChannels = 3;
+    constexpr uint64_t kWindow = 0xb0000000, kWindowSize = 96 << 20;
+    Compute c(bus, gsp, info);
+    c.start(kChannels);
+    for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
+    const Memory host = bus.alloc(kWindowSize);
+    const std::string hostfile = bus.last_file();
+    const auto first = c.share(kWindow, kWindowSize, 0, &host);
+    const std::string temporary = std::string(file) + ".new";
+    FILE *f = fopen(temporary.c_str(), "w");
+    if (!f) fail("%s: %s", temporary.c_str(), strerror(errno));
+    fprintf(f, "pci %s\nhost %" PRIx64 " %" PRIx64 "\nhostfile %s\nchannels %u\n", bus.directory().c_str(), kWindow, kWindowSize, hostfile.c_str(), kChannels);
+    for (uint32_t i = 0; i < kChannels; i++)
+        for (const uint64_t v : c.handoff(i)) fprintf(f, "%" PRIx64 "\n", v);
+    if (fclose(f) || rename(temporary.c_str(), file)) fail("%s: %s", file, strerror(errno));
+    printf("%u channels in %s: %" PRIu64 " MiB of VRAM\n", kChannels, file, first[7] >> 20);
+    fflush(stdout);
+    try {
+        while (!interrupted) c.watch(100000);
+    } catch (...) {
+        unlink(file); // the programs stop when it is gone
+        throw;
+    }
+    unlink(file);
+    c.stop();
+}
+#endif
+
 #ifdef WINDFALL_MALUM
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
 void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
+    constexpr uint32_t kChannels = 7; // one for all clients that SUBMIT, and one for each that PUSHes
     Compute c(bus, gsp, info);
-    c.start();
-    c.fence();
+    c.start(kChannels);
+    for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     printf("the card is the kernel's: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
@@ -352,9 +390,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
-#ifdef WINDFALL_MALUM
         if (what == "serve") serve(bus, gsp, i);
-#endif
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
     } catch (const Error &e) {
@@ -398,12 +434,7 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    #ifdef WINDFALL_MALUM
-    const bool serves = command == "serve";
-#else
-    const bool serves = false;
-#endif
-    if ((command == "start" || command == "compute" || serves) && argc >= 3) {
+    if ((command == "start" || command == "compute" || command == "serve") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         for (int i = 3; i < argc; i += 2) {

@@ -24,7 +24,7 @@ class Compute;
 class AddressSpace {
 public:
     explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
-    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kTiled = 8 };
+    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
     uint64_t table(int level, uint64_t address); // VRAM address of a table, made if it is missing. 0: the root
@@ -43,13 +43,11 @@ public:
     using Handoff = std::array<uint64_t, 14>;
     // Lets every client's shaders reach the VRAM that is left at kVramBase and the host window, from `taken` on, at its bus
     // address, and the CPU that VRAM through BAR1. The channels are the kernel's from then on: call only watch(), handoff() and
-    // stop(). The answer is for the first channel.
-    Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken);
+    // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
+    Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
-    static constexpr uint64_t kVramBase = 1ull << 37;
-    // The same VRAM once more, as the card wants it mapped for textures in its own tiled layout (WF_NV_TILED)
-    static constexpr uint64_t kTiledBase = kVramBase + WF_NV_TILED;
+    static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
     void start(uint32_t channels = 1); // 1 to 7, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
@@ -106,7 +104,7 @@ private:
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;
-    uint32_t runlist_ = 0, methodBufferSize_ = 0;
+    uint32_t runlist_ = 0, copyEngine_ = 0, methodBufferSize_ = 0; // copyEngine_: the one that a graphics channel's copies go to, or 0
     std::vector<Memory> methodBuffers_;
     std::unique_ptr<AddressSpace> space_;
     std::vector<Channel> channels_;

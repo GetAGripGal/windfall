@@ -4,18 +4,20 @@
 # (Mesa 26.3.3 with radeonsi's patches; about ten minutes the first time) and runs each kind of command of test_app_copies.
 # Needs clang, meson, ninja, bison, flex, mako, glslang, libdrm, LLVM 19 or later (LLVM_CONFIG), and for NVK Rust, bindgen,
 # cbindgen, libclc and SPIRV-LLVM-Translator.
-# Usage: LLVM_CONFIG=llvm-config-19 renderer/test/test_nvidia.sh WORKDIR [cpu|zink|nvc0] [/dev/dri/renderD128]
+# Usage: LLVM_CONFIG=llvm-config-19 renderer/test/test_nvidia.sh WORKDIR [cpu|zink|nvc0|windfall] [/dev/dri/renderD128]
 #   cpu   Zink on lavapipe, Mesa's Vulkan driver for the CPU: no card needed (the default)
 #   zink  Zink on NVK, on the card that nouveau has
 #   nvc0  Mesa's older driver, on the same card
+#   windfall  Zink on NVK on Windfall instead of nouveau (nvidia_kernel.c): on the card if WINDFALL_NVIDIA_CARD is set, see
+#         nvidia/test-linux.sh. Otherwise nothing is drawn, and this only checks the addresses that the driver uses
 # Shaders with more than 32 textures ("slots") are refused so far.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 wf="$(cd "$here/../.." && pwd)"
 LLVM_CONFIG="$(command -v "${LLVM_CONFIG:-llvm-config}")"
-mkdir -p "${1:?usage: $0 WORKDIR [cpu|zink|nvc0] [NODE]}"
+mkdir -p "${1:?usage: $0 WORKDIR [cpu|zink|nvc0|windfall] [NODE]}"
 cd "$1"
-work="$PWD" on="${2:-cpu}" node="${3:-/dev/dri/renderD128}"
+work="$PWD" gpud=./gpud on="${2:-cpu}" node="${3:-/dev/dri/renderD128}"
 WINDFALL_AIR=1 WINDFALL_RADEONSI_BUILD="$work" "$wf/radeonsi/build.sh" source
 printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_CONFIG" > native.ini
 [ -f mesa-build/build.ninja ] || meson setup mesa-build mesa --native-file native.ini -Dbuildtype=release \
@@ -60,9 +62,20 @@ case "$on" in
 cpu) icd "${vulkan[0]}"; export RWA_ZINK=any LIBGL_ALWAYS_SOFTWARE=1 ;;
 zink) icd "${vulkan[1]}"; export RWA_ZINK="$node" ;;
 nvc0) export RWA_NVC0="$node" ;;
-*) echo "cpu, zink or nvc0, not $on" >&2; exit 2 ;;
+windfall)
+    icd "${vulkan[1]}"; export RWA_ZINK=any
+    clang -shared -fPIC -O2 -Wall -Wextra -I"$wf/include" "$here/nvidia_kernel.c" -o nvidia_kernel.so
+    printf '#!/bin/sh\nLD_PRELOAD="%s" exec "%s" "$@"\n' "$work/nvidia_kernel.so" "$work/gpud" > gpud-windfall
+    chmod +x gpud-windfall; gpud=./gpud-windfall ;;
+*) echo "cpu, zink, nvc0 or windfall, not $on" >&2; exit 2 ;;
 esac
-./test_app_copies ./gpud . 1 parts > parts.log 2>&1 || true
+./test_app_copies "$gpud" . 1 parts > parts.log 2>&1 || true
+if [ "$on" = windfall ] && [ -z "${WINDFALL_NVIDIA_CARD:-}" ]; then
+    if ! grep -q 'ready on zink.*NVK' parts.log || ! grep -q '^high: ' parts.log; then tail -5 parts.log; exit 1; fi
+    if grep -m10 'NVIDIA KERNEL: [^n]' parts.log; then exit 1; fi # "no card" is all it should say
+    echo "NVK's commands and addresses are right as far as a card without shaders can tell"
+    exit
+fi
 grep -E ': (ok|WRONG)$' parts.log
 bad="$(grep ': WRONG$' parts.log | grep -vc '^slots:' || true)"
 echo "$(grep -c ': ok$' parts.log) kinds of command right, $bad wrong (parts.log)"

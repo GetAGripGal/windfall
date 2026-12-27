@@ -1,0 +1,86 @@
+diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
+index 029ecbd..01f995d 100644
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -154,6 +154,13 @@ nvk_drirc = custom_target(
+   ],
+ )
+ 
++# Windfall's kernel module in place of nouveau (radeonsi/nvkmd_windfall.c there)
++windfall_nvk_args = []
++if fs.exists('nvkmd/nvkmd_windfall.c')
++  nvk_files += files('nvkmd/nvkmd_windfall.c')
++  windfall_nvk_args = ['-DWINDFALL_NVK']
++endif
++
+ nvk_deps = [
+   dep_libdrm,
+   dep_elf,
+@@ -290,7 +297,7 @@ libnvk = static_library(
+   include_directories : nvk_include_directories,
+   dependencies : nvk_deps,
+   link_with : [libnvk_rs],
+-  c_args : [no_override_init_args, nvk_flags],
++  c_args : [no_override_init_args, nvk_flags, windfall_nvk_args],
+   gnu_symbol_visibility : 'hidden',
+ )
+ 
+diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
+index ce217ce..587ba20 100644
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -128,6 +128,19 @@ nvk_init_dri_options(struct nvk_instance *instance)
+       instance->debug_flags |= NVK_DEBUG_ZERO_MEMORY;
+ }
+ 
++#ifdef WINDFALL_NVK
++/* The card of Windfall's kernel module, or else what Linux has */
++static VkResult
++nvk_enumerate_windfall(struct vk_instance *instance)
++{
++   struct vk_physical_device *pdev = NULL;
++   VkResult result = nvk_create_drm_physical_device(instance, NULL, &pdev);
++   if (result == VK_SUCCESS)
++      list_addtail(&pdev->link, &instance->physical_devices.list);
++   return result;
++}
++#endif
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+                    const VkAllocationCallbacks *pAllocator,
+@@ -163,6 +176,9 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+ 
+    instance->vk.physical_devices.try_create_for_drm =
+       nvk_create_drm_physical_device;
++#ifdef WINDFALL_NVK
++   instance->vk.physical_devices.enumerate = nvk_enumerate_windfall;
++#endif
+    instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
+ 
+    const struct build_id_note *note =
+diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.c b/src/nouveau/vulkan/nvkmd/nvkmd.c
+index 3dacb0a..5a59075 100644
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.c
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
+@@ -5,6 +5,9 @@
+ 
+ #include "nvkmd.h"
+ #include "nouveau/nvkmd_nouveau.h"
++#ifdef WINDFALL_NVK
++#include "nvkmd_windfall.h"
++#endif
+ #include "nv_push.h"
+ #include "util/cache_ops.h"
+ #include "util/u_math.h"
+@@ -88,6 +91,10 @@ nvkmd_try_create_pdev_for_drm(struct _drmDevice *drm_device,
+                               enum nvk_debug debug_flags,
+                               struct nvkmd_pdev **pdev_out)
+ {
++#ifdef WINDFALL_NVK
++   if (!drm_device) /* nvk_enumerate_windfall() */
++      return nvkmd_windfall_try_create_pdev(log_obj, debug_flags, pdev_out);
++#endif
+    return nvkmd_nouveau_try_create_pdev(drm_device, log_obj,
+                                         debug_flags, pdev_out);
+ }

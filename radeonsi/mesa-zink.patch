@@ -28,3 +28,47 @@
                 zs->num_bindings[ztype]++;
              } else if (var->data.mode == nir_var_uniform) {
                 /* this is a dead uniform */
+diff --git a/src/gallium/auxiliary/util/u_blitter.c b/src/gallium/auxiliary/util/u_blitter.c
+index f750651..435e4b1 100644
+--- a/src/gallium/auxiliary/util/u_blitter.c
++++ b/src/gallium/auxiliary/util/u_blitter.c
+@@ -2889,6 +2889,12 @@ util_blitter_stencil_fallback(struct blitter_context *blitter,
+    struct pipe_sampler_view src_templ, *src_view;
+    util_blitter_default_src_texture(blitter, &src_templ, src, src_level);
+    src_templ.format = util_format_stencil_only(src_templ.format);
++   /* the shader fetches from a 2D texture: without this, always from layer 0 */
++   if (src->target == PIPE_TEXTURE_2D_ARRAY || src->target == PIPE_TEXTURE_CUBE ||
++       src->target == PIPE_TEXTURE_CUBE_ARRAY) {
++      src_templ.target = PIPE_TEXTURE_2D;
++      src_templ.u.tex.first_layer = src_templ.u.tex.last_layer = srcbox->z;
++   }
+    src_view = pipe->create_sampler_view(pipe, src, &src_templ);
+ 
+    /* bind states */
+diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
+index e639b1e..eb46fa1 100644
+--- a/src/gallium/drivers/zink/zink_device_info.py
++++ b/src/gallium/drivers/zink/zink_device_info.py
+@@ -123,6 +123,7 @@ EXTENSIONS = [
+     Extension("VK_EXT_depth_clip_control",
+               alias="clip_control",
+               features=True),
++    Extension("VK_EXT_depth_range_unrestricted"),
+     Extension("VK_EXT_depth_clamp_zero_one",
+               alias="clamp_01",
+               features=True),
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 0de19b3..b01cdf2 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -442,6 +442,10 @@ get_image_usage_for_feats(struct zink_screen *screen, VkFormatFeatureFlags2 feat
+    if ((is_planar || (feats & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) && (bind & PIPE_BIND_SHADER_IMAGE)) {
+       assert(templ->nr_samples <= 1 || screen->info.feats.features.shaderStorageImageMultisample);
+       usage |= VK_IMAGE_USAGE_STORAGE_BIT;
++   } else if ((bind & PIPE_BIND_SHADER_IMAGE) && util_format_is_srgb(templ->format)) {
++      /* written through a view of the format without sRGB */
++      *need_extended = true;
++      return 0;
+    }
+ 
+    if (bind & PIPE_BIND_RENDER_TARGET) {

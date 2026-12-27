@@ -84,6 +84,14 @@
  *               that ended since the last call [2] how many were urgent, [3]
  *               microseconds they waited, together, [4] the longest wait, [5]
  *               the card's time on them, and [6-9] the same of the others
+ *  15 PUSH      (WF_CAP_CHANNELS) the structure input is an array of up to
+ *               WF_PUSH_MAX wf_nv_entry() (windfall_nvidia.h): commands that
+ *               run one after the other on a channel that is this client's
+ *               alone, with nothing of anyone's between them. in[0] 0 ->
+ *               out[0] sequence, which counts this client's PUSHes, and from
+ *               the first on that is what its WAIT takes and gives. A client
+ *               that has PUSHed can't SUBMIT. Busy: no room yet.
+ *               kIOReturnNoResources: other clients have all the channels
  *
  * clientMemoryForType: WF_MAP_* below. A new HANDOFF forgets all VRAM and
  * host-window allocations.
@@ -112,7 +120,8 @@ enum {
     WF_SEL_DISPLAY = 12,
     WF_SEL_VGA = 13,
     WF_SEL_TURNS = 14,
-    WF_SEL_COUNT = 15,
+    WF_SEL_PUSH = 15,
+    WF_SEL_COUNT = 16,
 };
 enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
@@ -150,6 +159,8 @@ struct wf_display {
 #define WF_CAP_TURNS (1u << 13)        /* clients take turns on the card (docs/gpu-queues.md); SUBMIT in[2], TURNS */
 #define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
+#define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
+#define WF_PUSH_MAX 128u               /* entries in one PUSH */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
 
 /* ALLOC in[1] */

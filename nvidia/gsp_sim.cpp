@@ -831,11 +831,17 @@ public:
             break;
         }
         case 0xc797:
-            CHECK(!golden && above == 0xc56f && a.empty() && promoted == 9);
+            if (golden) {
+                CHECK(above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on);
+                break;
+            }
+            CHECK(above == 0xc56f && a.empty() && promoted == 9);
             golden = true;
             promoted = 0;
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
+        case 0x902d: case 0xa140: CHECK(golden && above == 0xc56f && a.empty() && channel_of(parent).on); break;
+        case 0xc7b5: CHECK(golden && above == 0xc56f && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
         case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on); break;
         default: bad("object of class 0x%x", cls);
         }
@@ -858,11 +864,11 @@ public:
         }
         case 0x20801112:
             CHECK(size == 12 + 32 * 0x64);
-            set(b, 24 + 4, uint32_t(3));
-            for (uint32_t i = 0; i < 3; i++) { // copy engine, graphics, video
-                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 10u : 1u, 0x13};
+            set(b, 24 + 4, uint32_t(4));
+            for (uint32_t i = 0; i < 4; i++) { // copy engine, graphics, video, and the copy engine that belongs to graphics
+                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x13, 10};
                 set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
-                set(b, 24 + 12 + i * 0x64 + 12, i == 1 ? kRunlist : i);
+                set(b, 24 + 12 + i * 0x64 + 12, i & 1 ? kRunlist : i);
             }
             break;
         case 0x20802a08:
@@ -959,12 +965,17 @@ public:
         if (large) {
             const uint64_t place = large & ~0xffull & ~(0xffull << 56);
             CHECK(large & 1 && !(place << 4 & (2 * M - 1)));
-            CHECK(large >> 56 == (from == root && a >= Compute::kTiledBase && a < Compute::kTiledBase + kVram ? 6 : 0)); // generic memory, for tiled textures
+            CHECK(large >> 56 == (from == root ? kind_of(a) : 0));
             return (place << 4) + (a & (2 * M - 1) & ~4095ull) + (large & 0xff);
         }
         if (!small) return 0;
         const uint64_t entry = vram<uint64_t>(next_table(small) + (a >> 12) % 512 * 8);
         return entry & 1 ? ((entry & ~0xffull) << 4) + (entry & 0xff) : 0;
+    }
+    static uint64_t kind_of(uint64_t address) { // the kind of page that belongs there
+        static constexpr uint8_t kKinds[WF_NV_KINDS] = {0, 6, 1, 2, 3, 4, 5};
+        const uint64_t n = (address >> 37) - 1;
+        return address >> 37 && n < WF_NV_KINDS ? kKinds[n] : 0;
     }
     // --- BAR1, whose tables start in the firmware's memory
     uint64_t bar1_size() override { return 256 * M; }
@@ -1183,7 +1194,7 @@ public:
             memcpy(&bits, &h[1], 8);
             memcpy(&was, &metal::kTextureHeaders[0][1], 8);
             base = bits & 0xffffffffffff, was &= 0xffffffffffff;
-            CHECK(bits >> 48 == uint64_t(metal::kTextureHeaders[0][2]) >> 16 && h[0] == metal::kTextureHeaders[0][0] && base > was && !(base & 511) && base >= Compute::kTiledBase);
+            CHECK(bits >> 48 == uint64_t(metal::kTextureHeaders[0][2]) >> 16 && h[0] == metal::kTextureHeaders[0][0] && base > was && !(base & 511) && base >= Compute::kVramBase + WF_NV_TILED);
             return base;
         };
         const uint64_t from = header(gpu<uint32_t>(entries)), to = header(gpu<uint32_t>(entries + 32) + 1);
@@ -1286,7 +1297,7 @@ struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc56f with 0x1a"},
-    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 3"},
+    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 4"},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
@@ -1303,7 +1314,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start(3);
+        compute.start(7);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
         for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);
         test_collatz(compute, 1, false);

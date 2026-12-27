@@ -24,11 +24,12 @@ unsigned problems;
 #define CHECK(cond, ...) \
     do { if (!(cond)) ++problems, printf("  WRONG (line %d): ", __LINE__), printf(__VA_ARGS__), printf("\n"); } while (0)
 
+constexpr IOReturn kNoResources = IOReturn(0xe00002beu);
 uint64_t clock_us;
 std::vector<uint32_t> vram(kVram / 4), regs(4 << 20);
-bool gfx8, nvidia;
+bool gfx8, nvidia, manyChannels;
 constexpr uint64_t kNvVram = 1ull << 37, kHostPa = 0x90000000, kHostTaken = 6u << 20; // the Nvidia card's
-constexpr uint32_t kUserdAt = 0x190000, kDoorbell = 5u << 16 | 2;
+constexpr uint32_t kUserdAt = 0x190000, kDoorbell = 5u << 16 | 2, kChannels = 4, kStride = 0xb000, kNvFence = 0x8000 + 128; // in the ring's part
 
 // ---- the card: runs what the ring says, in order; an indirect buffer takes the time its address was given
 struct Step { uint64_t at; uint64_t ib; uint64_t fence; uint32_t value, rptr; };
@@ -61,8 +62,29 @@ void ring_written(uint32_t wptr) {
         if (!steps.empty()) steps.back().rptr = parsed;
     }
 }
+// ---- an Nvidia card's other channels: each runs its own entries in order, beside the first
+struct SimChannel { std::deque<Step> steps; uint32_t parsed = 0; uint64_t busyUntil = 0; };
+SimChannel channels[kChannels];
+void channel_rung(uint32_t i) {
+    SimChannel &c = channels[i];
+    const uint32_t put = vram[(kUserdAt + i * kStride + WF_NV_GP_PUT) / 4], ring = ringAt + i * kStride;
+    CHECK(put < WF_NV_RING_ENTRIES && put != c.parsed, "channel %u's ring goes on to %u", i, put);
+    for (; c.parsed != put; c.parsed = (c.parsed + 1) % WF_NV_RING_ENTRIES) {
+        const uint64_t e = uint64_t(vram[ring / 4 + c.parsed * 2 + 1]) << 32 | vram[ring / 4 + c.parsed * 2], at = e & 0xffffffffff;
+        if (cost.count(at)) {
+            c.busyUntil = std::max(clock_us, c.busyUntil) + cost[at];
+            c.steps.push_back({c.busyUntil, at, 0, 0, 0});
+            continue;
+        }
+        CHECK(at == kNvVram + ring + WF_NV_PUSH + c.parsed * WF_NV_PUSH_SLOT && e >> 42 == WF_NV_FENCE_DWORDS, "channel %u: a stray entry 0x%llx", i, (unsigned long long)e);
+        const uint32_t *p = &vram[(at - kNvVram) / 4];
+        c.steps.push_back({c.busyUntil, 0, uint64_t(p[2]) << 32 | p[1], p[3], 0});
+        CHECK(c.steps.back().fence == kNvVram + ring + kNvFence, "channel %u: a fence in the wrong place", i);
+    }
+}
 // The Nvidia card reads its ring up to where the channel's memory says, when the doorbell rings.
 void doorbell(uint32_t v) {
+    if (v > kDoorbell && v < kDoorbell + kChannels) return channel_rung(v - kDoorbell);
     CHECK(v == kDoorbell, "the doorbell got 0x%x", v);
     const uint32_t put = vram[(kUserdAt + WF_NV_GP_PUT) / 4];
     CHECK(put < WF_NV_RING_ENTRIES && !(put & 1), "the ring goes on to %u", put);
@@ -116,6 +138,12 @@ void queues_until(uint64_t t) {
 }
 void card_until(uint64_t t) {
     queues_until(t);
+    for (SimChannel &c : channels)
+        for (; !c.steps.empty() && c.steps.front().at <= t; c.steps.pop_front()) {
+            const Step &s = c.steps.front();
+            if (s.ib) ran.push_back(s.ib);
+            else vram[(s.fence - kNvVram) / 4] = s.value;
+        }
     while (!steps.empty() && steps.front().at <= t) {
         const Step s = steps.front();
         steps.pop_front();
@@ -290,8 +318,9 @@ struct Client {
         reinterpret_cast<New>(svcTable[kpi::kSlotNewUserClient5])(svc, nullptr, nullptr, 0, nullptr, &h);
         uc = h;
     }
-    IOReturn call(uint32_t sel, std::vector<uint64_t> in, uint64_t *out, uint32_t n) {
+    IOReturn call(uint32_t sel, std::vector<uint64_t> in, uint64_t *out, uint32_t n, const std::vector<uint64_t> &structure = {}) {
         IOExternalMethodArguments args{};
+        args.structureInput = structure.data(), args.structureInputSize = uint32_t(structure.size() * 8);
         args.scalarInput = in.data(), args.scalarInputCount = uint32_t(in.size());
         args.scalarOutput = out, args.scalarOutputCount = n;
         using Call = IOReturn (*)(void *, uint32_t, IOExternalMethodArguments *, IOExternalMethodDispatch *, OSObject *, void *);
@@ -312,6 +341,17 @@ struct Client {
         if (r) return 0;
         sent.push_back({uint32_t(seq), ib});
         return uint32_t(seq);
+    }
+    IOReturn push(unsigned entries, uint32_t us, uint32_t &seq) { // `us` each
+        static uint64_t at = 0x40000000;
+        std::vector<uint64_t> e;
+        for (unsigned i = 0; i < entries; ++i) cost[at += 0x100] = us, e.push_back(wf_nv_entry(at, 16));
+        uint64_t v = 0;
+        const IOReturn r = call(WF_SEL_PUSH, {0}, &v, 1, e);
+        if (r) return r;
+        CHECK(v == sent.size() + 1, "PUSH %zu got the number %llu", sent.size() + 1, (unsigned long long)v);
+        sent.push_back({seq = uint32_t(v), at});
+        return r;
     }
     bool done(uint32_t ticket, uint64_t timeout = 0, uint64_t *last = nullptr) {
         uint64_t v = 0;
@@ -338,9 +378,15 @@ void hand_off(Client &root, uint32_t dwords, uint32_t seq, unsigned computeQueue
     std::fill(regs.begin(), regs.end(), 0);
     std::vector<uint64_t> in{ringAt, dwords, 0, 0x180000 + 128, seq, kFbMc, 32u << 20, 16u << 20};
     if (nvidia) {
-        std::fill(vram.begin() + kUserdAt / 4, vram.begin() + kUserdAt / 4 + 128, 0);
-        in = {ringAt, 2 * WF_NV_RING_ENTRIES, 0, 0x180000 + 128, seq, kNvVram, 32u << 20, 16u << 20, WF_NV_CARD,
-              kUserdAt, kDoorbell, kHostTaken, 0, kVram >> 20};
+        for (uint32_t i = 0; i < kChannels; ++i) { // the others as windfall-nvidia's own fences leave them
+            channels[i] = {};
+            channels[i].parsed = i ? 500 : 0;
+            std::fill_n(vram.begin() + (kUserdAt + i * kStride) / 4, 128, 0);
+            vram[(kUserdAt + i * kStride + WF_NV_GP_PUT) / 4] = channels[i].parsed;
+            vram[(ringAt + i * kStride + kNvFence) / 4] = i ? seq : 0;
+        }
+        in = {ringAt, 2 * WF_NV_RING_ENTRIES, 0, ringAt + kNvFence, seq, kNvVram, 32u << 20, 16u << 20, WF_NV_CARD,
+              kUserdAt, kDoorbell, kHostTaken, manyChannels ? WF_NV_CHANNELS(kChannels, kStride) : 0, kVram >> 20};
     } else if (!gfx8) in.insert(in.end(), {12, kRptr, kWptr, kFlush, 0, kVram >> 20});
     if (computeQueues)
         in.insert(in.end(), {kQueuesAt, how == WF_KICK_POLL ? WF_QUEUES(computeQueues, how, kPoll, 0)
@@ -647,6 +693,54 @@ void random_mix(Client &root) {
     }
 }
 
+// PUSH: a channel for each client
+void own_channels(Client &root) {
+    uint64_t info[9] = {}, none = 0, at = 0;
+    root.call(WF_SEL_INFO, {}, info, 9);
+    CHECK(info[8] & WF_CAP_CHANNELS, "INFO doesn't say that there are channels");
+    Client shared, c[kChannels - 1], late;
+    uint32_t seq = 0, first = 0;
+    // a long one in one channel, and in the shared one, delays nobody else
+    const uint32_t slow = shared.submit(50000);
+    CHECK(!c[0].push(3, 30000, first) && first == 1, "the first PUSH");
+    CHECK(!c[1].push(1, 100, seq), "the second client's PUSH");
+    CHECK(c[1].done(seq, 2000), "it waits for another client's");
+    CHECK(!c[0].done(first) && !shared.done(slow), "the long ones are too fast");
+    CHECK(!c[0].submit(1), "SUBMIT after PUSH");
+    shared.sent.clear();
+    CHECK(!shared.push(1, 1, seq), "PUSH after SUBMIT"); // the last channel
+    CHECK(late.push(1, 1, seq) == kNoResources, "more clients than channels");
+    // one that goes while the card still works for it: its memory and its channel wait for that
+    CHECK(!c[0].call(WF_SEL_ALLOC, {16u << 20}, &at, 1), "all of the memory");
+    c[0].close();
+    CHECK(late.call(WF_SEL_ALLOC, {16u << 20}, &at, 1) == kIOReturnNoMemory, "memory that the card still writes was given away");
+    CHECK(late.push(1, 1, seq) == kIOReturnBusy, "a channel with a client's work was given away");
+    advance(100000);
+    CHECK(!late.call(WF_SEL_ALLOC, {16u << 20}, &at, 1), "the memory never comes back");
+    CHECK(!late.push(1, 1, seq) && seq == 1 && late.done(1, 1000), "the channel never comes back");
+    // more than the ring holds, all in order
+    c[1].sent.resize(1);
+    unsigned busy = 0;
+    ran.clear();
+    for (int i = 0; i < 300; ++i) {
+        IOReturn r;
+        while ((r = c[1].push(1 + unsigned(rand()) % WF_PUSH_MAX, 5, seq)) == kIOReturnBusy) ++busy, advance(200);
+        CHECK(!r, "PUSH %d: 0x%x", i, unsigned(r));
+        if (i % 50 == 0) CHECK(c[1].done(seq - 1, 1000000), "PUSH %u never ends", seq - 1);
+    }
+    CHECK(busy, "the ring was never full");
+    CHECK(c[1].done(seq, 1000000), "the last one never ends");
+    CHECK(std::is_sorted(ran.begin(), ran.end()), "entries ran out of order");
+    // what isn't commands
+    for (const uint64_t e : {uint64_t(0x40000000), wf_nv_entry(0x40000001, 4), wf_nv_entry(1ull << 40, 4), wf_nv_entry(0, 4) | uint64_t(1) << 41})
+        CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1, {e}) == kIOReturnBadArgument, "the entry 0x%llx", (unsigned long long)e);
+    CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1) == kIOReturnBadArgument, "an empty PUSH");
+    CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1, std::vector<uint64_t>(WF_PUSH_MAX + 1, wf_nv_entry(0, 4))) == kIOReturnBadArgument, "a long PUSH");
+    for (Client *u : {&shared, &c[1], &c[2], &late}) u->close();
+    advance(100000);
+    ran.clear();
+}
+
 // What is only so on an Nvidia card
 void nvidia_only(Client &root) {
     uint64_t info[9] = {}, at = 0, none = 0;
@@ -702,7 +796,15 @@ int main() {
     nvidia = true;
     for (const uint32_t seq : {7u, 0xfffffff0u}) {
         printf("Nvidia, tickets from %u:\n", seq);
+        manyChannels = false; // the same offsets with one channel first: the kernel has to map more later
         hand_off(root, 0, seq);
+        uint32_t none = 0;
+        Client one;
+        CHECK(one.push(1, 1, none) == kIOReturnBadArgument, "PUSH without channels");
+        one.close();
+        manyChannels = true;
+        hand_off(root, 0, seq);
+        own_channels(root);
         limits(root);
         closing(root);
         random_clients(root);
