@@ -14,7 +14,7 @@ mkdir -p "${1:?usage: $0 WORKDIR [SEED...]}"
 cd "$1"
 shift
 mesa=a2ca0acb9f3a830e9fb5d7063d753c3e8b71a8d1 air=14c2b4894156ecd74c9a6cb4854db53e2a293688 # as in altra-gpu/build.sh
-patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-conformance}.patch)
+patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-games,air-grids,air-conformance}.patch)
 sum="$({ echo "$mesa $air"; cat "$wf/mesa/patches/loop-entries.patch" "${patches[@]}"; } | sha256sum)"
 if [ "$(cat mesa/.sum 2>/dev/null)" != "$sum" ]; then
     rm -rf mesa build
@@ -69,7 +69,7 @@ int main(int c, char **v) {
 }
 C
 for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$here/test_app_streams.c" "$here/test_app_reflection.c"; do
-    eval "clang $defs -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
+    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 llvm="$("$LLVM_CONFIG" --libdir)"
 # Mesa uses libdrm where it is installed
@@ -82,7 +82,7 @@ link main.o air_metal.o malum_appd.o air_stitch.o -o gpud
 link test_app_streams.o -o test_app_streams
 link test_app_reflection.o air_metal.o -o test_app_reflection
 # the shaders: a module each, from the parts of app_copies.ll
-for n in add corner plain member answers detail texel stencil staged shade tint ordered cubic row tile alias product fetch gaps samples cells patch band encode herd leaf spread handles numbers chosen twice less turns slots far chain kept laps; do
+for n in add corner plain member answers detail texel stencil staged shade tint ordered cubic row tile alias product fetch gaps samples cells patch band encode herd leaf spread handles numbers chosen twice less turns slots far chain kept laps moved high; do
     { sed '/^;;;/,$d' "$here/app_copies.ll"; sed -n "/^;;; $n\$/,/^;;; /p" "$here/app_copies.ll" | grep -v '^;;;'; } |
         if [ "$n" = answers ]; then sed 's/-i32:32:32//'; else cat; fi | # as LLVM's own tools write the layout
         "$("$LLVM_CONFIG" --bindir)/llvm-as" -o "$n.air"

@@ -1,5 +1,5 @@
 diff --git a/air_intrinsics.c b/air_intrinsics.c
-index f3d7fce..41c53cb 100644
+index 7b44314..0886955 100644
 --- a/air_intrinsics.c
 +++ b/air_intrinsics.c
 @@ -404,13 +404,13 @@ mad_sat(nir_builder *b, nir_def *x, nir_def *y, nir_def *z, bool is_signed)
@@ -185,7 +185,7 @@ index f3d7fce..41c53cb 100644
                         : nir_imm_intN_t(&c->b, step == 4 ? fill : fill & 0xff, step * 8);
        if (!v || !air_store_ptr(c, d, v, step))
           return false;
-@@ -2580,7 +2633,8 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+@@ -2581,7 +2634,8 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
     }
     if (!strncmp(name, "llvm.lifetime.", 14))
        return true; /* scope markers: nothing to emit */
@@ -195,7 +195,7 @@ index f3d7fce..41c53cb 100644
        /* a copy between two of our pointers, of a constant length */
        struct air_val *dst = air_get(c, in->operands[1]);
        struct air_val *src = air_get(c, in->operands[2]);
-@@ -2590,13 +2644,25 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+@@ -2591,13 +2645,25 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
           return air_error(c, "intrinsic: memcpy that is not between pointers");
        uint64_t bytes;
        if (!air_const_uint(in->operands[3], &bytes))
@@ -222,7 +222,7 @@ index f3d7fce..41c53cb 100644
        for (; off + 4 <= bytes; off += 4) {
           struct air_ptr s = air_ptr_add(c, src->ptr, nir_imm_int(&c->b, off));
           struct air_ptr d = air_ptr_add(c, dst->ptr, nir_imm_int(&c->b, off));
-@@ -2626,7 +2692,7 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+@@ -2627,7 +2693,7 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
        uint32_t b = nir_src_as_uint(nir_src_for_ssa(byte)) & 0xff;
        uint32_t word = b | b << 8 | b << 16 | b << 24;
        if (!air_const_uint(in->operands[3], &bytes))
@@ -231,7 +231,7 @@ index f3d7fce..41c53cb 100644
        /* words while they last, then the bytes after them -- a struct of 30 bytes cleared
         * (Portrait's and FRC's linePredictOutput kernels, NRFV1) */
        uint64_t off = 0;
-@@ -2678,6 +2744,41 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+@@ -2679,6 +2745,41 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
        air_set(c, &in->base, air_val_ssa(c, nan ? nan : air_fma(&c->b, a, b, d)));
        return true;
     }
@@ -273,7 +273,7 @@ index f3d7fce..41c53cb 100644
     if (!strncmp(name, "llvm.fabs.", 10)) {
        nir_def *a = air_get_ssa(c, in->operands[1]);
        if (!a)
-@@ -2919,6 +3020,11 @@ parse_tex_name(const char *name, struct air_tex_name *t)
+@@ -2920,6 +3021,11 @@ parse_tex_name(const char *name, struct air_tex_name *t)
           t->atomic = "load";
        if (!t->atomic && eat(&s, "store_explicit_"))
           t->atomic = "store";
@@ -285,7 +285,7 @@ index f3d7fce..41c53cb 100644
        if (!t->atomic)
           return false;
     } else if (eat(&s, "calculate_clamped_lod_")) {
-@@ -3041,6 +3147,15 @@ tex_handle(struct air_ctx *c, const struct air_inst *in, unsigned operand,
+@@ -3042,6 +3148,15 @@ tex_handle(struct air_ctx *c, const struct air_inst *in, unsigned operand,
        *out = (struct air_ptr){ .class = want, .binding = AIR_NULL_BINDING };
        return true;
     }
@@ -301,7 +301,7 @@ index f3d7fce..41c53cb 100644
     if (v->kind != AIR_VAL_PTR || v->ptr.class != want)
        return air_error(c, "intrinsic: argument %u is not a %s", operand - 1,
                         want == AIR_PTR_TEXTURE ? "texture" : "sampler");
-@@ -3350,6 +3465,114 @@ all_zero(nir_def *def)
+@@ -3351,6 +3466,114 @@ all_zero(nir_def *def)
     return true;
  }
  
@@ -416,7 +416,7 @@ index f3d7fce..41c53cb 100644
  /* The coordinate, with the array index that follows it folded into it.
   *
   * NIR wants one coordinate with the layer as its last component; AIR passes
-@@ -3918,6 +4141,10 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -3919,6 +4142,10 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
     if (tex.binding == AIR_NULL_BINDING)
        return null_texture_result(c, in, &t, n);
  
@@ -427,7 +427,7 @@ index f3d7fce..41c53cb 100644
     unsigned arg = 2;   /* operands[0] is the callee, [1] the texture */
     struct air_ptr samp = { 0 };
     bool have_sampler = !strcmp(t.op, "sample") || !strcmp(t.op, "gather") ||
-@@ -3938,7 +4165,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -3939,7 +4166,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
      * filter, no addressing beyond the texture's own size -- so it is passed over, and the
      * offset is taken when it is zero, which is every call seen; another is refused.
      */
@@ -436,7 +436,7 @@ index f3d7fce..41c53cb 100644
     /* a level of detail query: (texture, sampler, coordinate, i32), with no layer and no aspect */
     if (!strcmp(t.op, "lod")) {
        nir_def *at = in->num_operands > arg ? air_get_ssa(c, in->operands[arg]) : NULL;
-@@ -3976,6 +4203,11 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -3977,6 +4204,11 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
     if (!strcmp(t.op, "read") && in->num_operands > arg &&
         in->operands[arg]->type->kind == AIR_TYPE_POINTER &&
         in->operands[arg]->type->addrspace == 2) {
@@ -448,7 +448,7 @@ index f3d7fce..41c53cb 100644
        arg++;
        read_with_sampler = true;
     }
-@@ -4035,16 +4267,13 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4036,16 +4268,13 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
           res = query_texture(c, &whole, &t, nir_texop_query_levels, NULL, 1);
        } else {
           nir_def *lod = nir_imm_int(&c->b, 0);
@@ -472,7 +472,7 @@ index f3d7fce..41c53cb 100644
              nir_def *given = air_get_ssa(c, in->operands[arg]);
              if (!given)
                 return false;
-@@ -4052,7 +4281,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4053,7 +4282,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
           }
           if (t.is_buffer && !tex.is_image)
              lod = NULL;
@@ -481,7 +481,7 @@ index f3d7fce..41c53cb 100644
           unsigned comp = !strcmp(t.query, "width") ? 0 :
                           !strcmp(t.query, "height") ? 1 :
                           !strcmp(t.query, "depth") ? 2 : size->num_components - 1;
-@@ -4063,6 +4292,12 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4064,6 +4293,12 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
              return air_error(c, "intrinsic: air.%s asks for component %u of %u",
                               n->part[0], comp, size->num_components);
           res = nir_channel(&c->b, size, comp);
@@ -494,7 +494,7 @@ index f3d7fce..41c53cb 100644
        }
        air_set(c, &in->base, air_val_ssa(c, nir_u2uN(&c->b, res, dest_bits)));
        return true;
-@@ -4112,7 +4347,16 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4113,7 +4348,16 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                         : !strcmp(t.atomic, "min") ? (sgn ? nir_atomic_op_imin : nir_atomic_op_umin)
                         : !strcmp(t.atomic, "max") ? (sgn ? nir_atomic_op_imax : nir_atomic_op_umax)
                                                    : nir_atomic_op_xchg;
@@ -512,7 +512,7 @@ index f3d7fce..41c53cb 100644
        if (!strcmp(t.atomic, "sub"))
           v = nir_ineg(&c->b, v);
        if (load || store || swap) {
-@@ -4178,12 +4422,14 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4179,12 +4423,14 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
        if (!t.is_buffer && !level_place(c, in->operands[arg], &lp))
           return air_error(c, "intrinsic: air.%s to a mip level the shader computes, where "
                               "an image is bound at one level", n->part[0]);
@@ -529,7 +529,7 @@ index f3d7fce..41c53cb 100644
           return false;
        if (at != tex.binding && tex.index)
           return air_error(c, "intrinsic: air.%s at a second mip level of an image taken out "
-@@ -4206,19 +4452,29 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
+@@ -4207,19 +4453,29 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
  
     if (read_with_sampler && in->num_operands > arg &&
         in->operands[arg]->type->kind == AIR_TYPE_VECTOR) {
@@ -568,7 +568,7 @@ index f3d7fce..41c53cb 100644
     if (!strcmp(t.op, "read") && tex.is_image) {
        uint64_t extra = 0;
        /* A read at a level other than the base, or at one the shader takes out of a buffer
-@@ -4516,6 +4772,22 @@ texture_op_chosen(struct air_ctx *c, const struct air_inst *in, const struct air
+@@ -4517,6 +4773,22 @@ texture_op_chosen(struct air_ctx *c, const struct air_inst *in, const struct air
     return texture_op(c, in, n);
  }
  
@@ -591,7 +591,7 @@ index f3d7fce..41c53cb 100644
  /* air.interpolate_{center,centroid,sample,offset}_[no_]perspective: an interpolant read at a place in the pixel. Metal
   * counts an offset from the pixel's top left, NIR from its center, and a sample past the last one wraps. */
  static bool
-@@ -4570,6 +4842,11 @@ command_pointer(struct air_ctx *c, const struct air_val *v, nir_def *out[3])
+@@ -4571,6 +4843,11 @@ command_pointer(struct air_ctx *c, const struct air_val *v, nir_def *out[3])
     case AIR_PTR_ARGBUF:
        binding = c->argbufs[binding].metal_index;
        break;
@@ -603,7 +603,7 @@ index f3d7fce..41c53cb 100644
     case AIR_PTR_SSBO:
     case AIR_PTR_UBO:
        break;
-@@ -4858,6 +5135,39 @@ command_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+@@ -4859,6 +5136,39 @@ command_op(struct air_ctx *c, const struct air_inst *in, const char *name)
     return air_error(c, "intrinsic: air.%s", name);
  }
  
@@ -643,7 +643,7 @@ index f3d7fce..41c53cb 100644
  bool
  air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *name)
  {
-@@ -4923,6 +5233,15 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
+@@ -4924,6 +5234,15 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
     }
     if (!strcmp(n.part[0], "atomic"))
        return atomic_op(c, in, &n);
@@ -659,7 +659,7 @@ index f3d7fce..41c53cb 100644
     if (!strncmp(n.part[0], "interpolate_", 12))
        return interpolate_op(c, in, n.part[0] + 12);
     /* air.get_num_samples(): the render target's sample count, which the pipeline fixes and hands the
-@@ -5032,50 +5351,20 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
+@@ -5033,50 +5352,20 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
        air_set(c, &in->base, air_val_ssa(c, table_is_null ? nir_ieq_imm(&c->b, size, 0) : size));
        return true;
     }
@@ -718,7 +718,7 @@ index f3d7fce..41c53cb 100644
     if (!strcmp(n.part[0], "map_screen_to_physical_coordinates") ||
         !strcmp(n.part[0], "map_physical_to_screen_coordinates"))
 diff --git a/air_metal.c b/air_metal.c
-index d507853..e0885a2 100644
+index 3ca438a..9ed7981 100644
 --- a/air_metal.c
 +++ b/air_metal.c
 @@ -41,6 +41,7 @@
@@ -791,7 +791,7 @@ index d507853..e0885a2 100644
  };
  
  /* What a kernel does with texture slot n, from both of the frontend's answers.
-@@ -1229,6 +1255,35 @@ sw_fbfetch_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -1257,6 +1283,35 @@ sw_fbfetch_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     return true;
  }
  
@@ -827,7 +827,7 @@ index d507853..e0885a2 100644
  /* llvmpipe takes constants only in a buffer, not at a pointer. */
  static void
  bind_constants(struct pipe_context *pipe, mesa_shader_stage stage, unsigned slot,
-@@ -1866,10 +1921,31 @@ keep_at_center(nir_builder *b, nir_intrinsic_instr *in, void *data)
+@@ -1894,10 +1949,31 @@ keep_at_center(nir_builder *b, nir_intrinsic_instr *in, void *data)
     return true;
  }
  
@@ -859,7 +859,7 @@ index d507853..e0885a2 100644
     /* whether the fragment is a helper (simd_is_helper_thread, quad_active_threads_mask): as the
      * load_helper_invocation every driver here reads and a demote updates. ir3 has no case for
      * is_helper_invocation itself; its own finalize_nir lowers it so, and this library does not
-@@ -1933,6 +2009,9 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+@@ -1961,6 +2037,9 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
        NIR_PASS(_, nir, nir_shader_alu_pass, lp_split_ffma, nir_metadata_control_flow, NULL);
        NIR_PASS(_, nir, nir_opt_dce);
     }
@@ -869,7 +869,7 @@ index d507853..e0885a2 100644
     /* A fragment shader's [[position]]: the frontend hands it over as a system-value
      * variable, because that is the one form both of the drivers behind this library can
      * be served from (the long version is beside air.position in air_to_nir.c and in
-@@ -1942,14 +2021,19 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+@@ -1970,14 +2049,19 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
      * variable becomes an input varying here -- and then needs a driver_location, which
      * nothing else would give it.
      */
@@ -894,7 +894,7 @@ index d507853..e0885a2 100644
        }
     }
     NIR_PASS(_, nir, nir_lower_system_values);
-@@ -2317,6 +2401,7 @@ rwa_linked_register(const void *bitcode, size_t size, const struct rwa_linked_fu
+@@ -2345,6 +2429,7 @@ rwa_linked_register(const void *bitcode, size_t size, const struct rwa_linked_fu
           .name = fns[i].name ? strdup(fns[i].name) : NULL,
           .bitcode = copy, .size = fns[i].size,
           .entry = fns[i].entry ? strdup(fns[i].entry) : NULL,
@@ -902,7 +902,7 @@ index d507853..e0885a2 100644
        };
     }
     simple_mtx_unlock(&registered_lock);
-@@ -2341,6 +2426,7 @@ module_linked(void *mem_ctx, const void *bitcode, struct air_linked_function **o
+@@ -2369,6 +2454,7 @@ module_linked(void *mem_ctx, const void *bitcode, struct air_linked_function **o
              .name = ralloc_strdup(mem_ctx, reg->fns[i].name),
              .bitcode = reg->fns[i].bitcode, .size = reg->fns[i].size,
              .entry = reg->fns[i].entry ? ralloc_strdup(mem_ctx, reg->fns[i].entry) : NULL,
@@ -910,7 +910,7 @@ index d507853..e0885a2 100644
           };
        }
        break;
-@@ -2568,6 +2654,9 @@ rwa_device_cache_idle(struct rwa_device *device)
+@@ -2596,6 +2682,9 @@ rwa_device_cache_idle(struct rwa_device *device)
        disk_cache_wait_for_idle(cache);
  }
  
@@ -920,7 +920,7 @@ index d507853..e0885a2 100644
  void
  rwa_device_close(struct rwa_device *device)
  {
-@@ -2583,6 +2672,22 @@ rwa_device_close(struct rwa_device *device)
+@@ -2611,6 +2700,22 @@ rwa_device_close(struct rwa_device *device)
        device->pipe->delete_sampler_state(device->pipe, device->null_sampler);
     pipe_resource_reference(&device->null_res, NULL);
     pipe_resource_reference(&device->null_constants, NULL);
@@ -943,7 +943,7 @@ index d507853..e0885a2 100644
     device->pipe->destroy(device->pipe);
     device->screen->destroy(device->screen);
  #ifdef GALLIUM_V3D
-@@ -2884,11 +2989,13 @@ handles_of(const struct air_shader_info *info, struct rwa_handle *out, unsigned
+@@ -2933,11 +3038,13 @@ handles_of(const struct air_shader_info *info, struct rwa_handle *out, unsigned
     unsigned n = 0;
     for (unsigned i = 0; i < info->num_resources; i++) {
        const struct air_resource *r = &info->resources[i];
@@ -959,7 +959,7 @@ index d507853..e0885a2 100644
        n++;
     }
     return MIN2(n, most);
-@@ -2930,10 +3037,43 @@ rwa_buffer_map(struct rwa_buffer *buffer)
+@@ -2979,10 +3086,43 @@ rwa_buffer_map(struct rwa_buffer *buffer)
     return buffer->map;
  }
  
@@ -1004,7 +1004,7 @@ index d507853..e0885a2 100644
  }
  
  size_t
-@@ -2954,6 +3094,7 @@ rwa_buffer_destroy(struct rwa_buffer *buffer)
+@@ -3003,6 +3143,7 @@ rwa_buffer_destroy(struct rwa_buffer *buffer)
      */
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
@@ -1012,7 +1012,7 @@ index d507853..e0885a2 100644
     if (buffer->xfer)
        pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
     pipe_resource_reference(&buffer->res, NULL);
-@@ -3377,6 +3518,15 @@ pixel_format_refusal(unsigned f)
+@@ -3426,6 +3567,15 @@ pixel_format_refusal(unsigned f)
            "Darwin 16.5 SDK's or none at all";
  }
  
@@ -1028,7 +1028,7 @@ index d507853..e0885a2 100644
  /* Where an imported texture's memory comes from: an IOSurface by its ID, with the offset
   * and the row length the kernel reported about it. NULL everywhere below means "allocate",
   * which is rwa_texture_create's whole difference from rwa_texture_from_surface.
-@@ -3642,11 +3792,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
+@@ -3691,11 +3841,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
      * depth format would be declined with a sentence about the GPU that is really about
      * the question.
      *
@@ -1042,7 +1042,7 @@ index d507853..e0885a2 100644
      */
     /* A multisample texture is the other kind a shader cannot store to, and both sides
      * say so. Metal's MSL has no writable multisample texture at all -- texture2d_ms
-@@ -3654,27 +3801,13 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
+@@ -3703,27 +3850,13 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
      * PIPE_BIND_SHADER_IMAGE outright for any sample count above zero
      * (a6xx/fd6_screen.cc, "if (sample_count > 0) return false"), which is the check
      * that once held eighteen kernels on the wrong question (docs/metal.md 10.21). So an
@@ -1072,7 +1072,7 @@ index d507853..e0885a2 100644
     if (depth_stencil)
        write = false;
  
-@@ -3728,6 +3861,19 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
+@@ -3777,6 +3910,19 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
      * is (softpipe/sp_screen.c: "if (sample_count > 1) return false", and
      * caps->fake_sw_msaa, which asks the frontend to pretend with one sample).
      */
@@ -1092,7 +1092,7 @@ index d507853..e0885a2 100644
     if (!device->screen->is_format_supported(device->screen, fmt->pipe, target,
                                              query_samples, query_samples, bind)) {
        char ms[48] = "";
-@@ -3972,7 +4118,9 @@ struct rwa_texture *
+@@ -4023,7 +4169,9 @@ struct rwa_texture *
  rwa_texture_view_slices(struct rwa_texture *of, unsigned type, unsigned first, unsigned count, char *why,
                          size_t why_size)
  {
@@ -1103,7 +1103,7 @@ index d507853..e0885a2 100644
     const bool cube = type == RWA_TYPE_CUBE || type == RWA_TYPE_CUBE_ARRAY;
     if (!array)
        count = cube ? 6 : 1;
-@@ -3982,9 +4130,9 @@ rwa_texture_view_slices(struct rwa_texture *of, unsigned type, unsigned first, u
+@@ -4033,9 +4181,9 @@ rwa_texture_view_slices(struct rwa_texture *of, unsigned type, unsigned first, u
        return NULL;
     }
     const bool one_d = of->res->target == PIPE_TEXTURE_1D || of->res->target == PIPE_TEXTURE_1D_ARRAY;
@@ -1115,7 +1115,7 @@ index d507853..e0885a2 100644
        say(why, why_size, "a view of a %s as another type (%u)", texture_type_name(of->shape.type), type);
        return NULL;
     }
-@@ -4033,10 +4181,15 @@ rwa_texture_destroy(struct rwa_texture *texture)
+@@ -4084,10 +4232,15 @@ rwa_texture_destroy(struct rwa_texture *texture)
     /* (by its reference count, not destroyed outright: a context that still has the view bound -- or a batch not yet
      * on the GPU, now that draws are not waited for one by one -- holds a reference of its own; destroyed under it,
      * backboardd died in fd6_build_bindless_state on a NULL buffer object, 27 October) */
@@ -1131,7 +1131,7 @@ index d507853..e0885a2 100644
        if (h->image)
           pipe->delete_image_handle(pipe, h->handle);
        else
-@@ -4208,6 +4361,10 @@ texel_buffer_range(const struct rwa_texture *texture, const unsigned origin[3],
+@@ -4259,6 +4412,10 @@ texel_buffer_range(const struct rwa_texture *texture, const unsigned origin[3],
     return true;
  }
  
@@ -1142,7 +1142,7 @@ index d507853..e0885a2 100644
  int
  rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
                    const unsigned origin[3], const unsigned size[3], const void *bytes,
-@@ -4235,36 +4392,9 @@ rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
+@@ -4286,36 +4443,9 @@ rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
                           "the draw writes", texture->format_name);
        return -1;
     }
@@ -1182,7 +1182,7 @@ index d507853..e0885a2 100644
     if (texture->res->target == PIPE_BUFFER) {
        unsigned from, n;
        if (!texel_buffer_range(texture, origin, size, &from, &n, why, why_size))
-@@ -4597,16 +4727,15 @@ sampler_state_from_metal(const struct rwa_sampler_state *st, struct pipe_sampler
+@@ -4648,16 +4778,15 @@ sampler_state_from_metal(const struct rwa_sampler_state *st, struct pipe_sampler
        .max_anisotropy = st->max_anisotropy > 1 ? st->max_anisotropy : 0,
        .min_lod = st->lod_min,
        .max_lod = st->lod_max,
@@ -1202,7 +1202,7 @@ index d507853..e0885a2 100644
  
     /* Apple's own header says non-normalized coordinates "should only be used with 1D
      * and 2D textures with the ClampToEdge wrap mode, otherwise the results of sampling
-@@ -4766,6 +4895,7 @@ sampler_state_from_air(const struct air_sampler_state *a, unsigned index,
+@@ -4817,6 +4946,7 @@ sampler_state_from_air(const struct air_sampler_state *a, unsigned index,
        .lod_min = _mesa_half_to_float(a->lod_min),
        .lod_max = _mesa_half_to_float(a->lod_max),
        .border_color = a->border_color,
@@ -1210,7 +1210,7 @@ index d507853..e0885a2 100644
     };
     /* Apple's compiler writes clamp_to_border as clamp_to_zero, with a colour */
     for (unsigned k = 0; k < 3; k++)
-@@ -4793,6 +4923,7 @@ rwa_sampler_create(struct rwa_device *device, const struct rwa_sampler_state *st
+@@ -4844,6 +4974,7 @@ rwa_sampler_create(struct rwa_device *device, const struct rwa_sampler_state *st
        return NULL;
     }
     sampler->device = device;
@@ -1218,7 +1218,7 @@ index d507853..e0885a2 100644
     sampler->cso = device->pipe->create_sampler_state(device->pipe, &st);
     /* and the same state once more with the comparison switched on, for the slots a
      * sample_compare reads: struct rwa_sampler says why there have to be two. The
-@@ -4826,6 +4957,12 @@ rwa_sampler_destroy(struct rwa_sampler *sampler)
+@@ -4877,6 +5008,12 @@ rwa_sampler_destroy(struct rwa_sampler *sampler)
      * freed memory until something else is bound over it.
      */
     argbuf_scrub(sampler->device, NULL, NULL, sampler);
@@ -1231,7 +1231,7 @@ index d507853..e0885a2 100644
     sampler->device->pipe->delete_sampler_state(sampler->device->pipe, sampler->cso);
     sampler->device->pipe->delete_sampler_state(sampler->device->pipe,
                                                 sampler->cso_compare);
-@@ -5566,6 +5703,7 @@ rwa_compute_create(struct rwa_device *device, const void *bitcode, size_t size,
+@@ -5617,6 +5754,7 @@ rwa_compute_create(struct rwa_device *device, const void *bitcode, size_t size,
  
     compute->caps.static_shared_bytes = compute->info.threadgroup_bytes;
     compute->caps.max_threads_per_group = device->max_threads_per_group;
@@ -1239,7 +1239,7 @@ index d507853..e0885a2 100644
     compute->caps.thread_execution_width = device->thread_execution_width;
     /* And which of those buffer indices are sets rather than arguments, so that a driver
      * knows which of its bound buffers to pass as rwa_dispatch_buffers' array.
-@@ -6211,19 +6349,7 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
+@@ -6265,19 +6403,7 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
              if (buffer_offset_ok(b->device, r, b, moffset, name, what, why, why_size) != 0)
                 return -1;
           }
@@ -1260,7 +1260,7 @@ index d507853..e0885a2 100644
           break;
        }
  
-@@ -6249,17 +6375,16 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
+@@ -6303,17 +6429,16 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
              return -1;
           }
           const struct rwa_texture *t = member ? mtexture : bindings->textures[src];
@@ -1284,7 +1284,7 @@ index d507853..e0885a2 100644
              say(why, why_size, "%s samples texture %u and that texture was made without "
                                 "MTLTextureUsageShaderRead", name, r->index);
              return -1;
-@@ -6297,13 +6422,20 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
+@@ -6351,13 +6476,20 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
     return 0;
  }
  
@@ -1306,7 +1306,7 @@ index d507853..e0885a2 100644
     for (unsigned i = 0; table && i < MIN2(table_count, AIR_NAMES_BUFFER); i++)
        if (table[i].buffer) {
           const uint64_t offset = table[i].offset;
-@@ -6314,15 +6446,44 @@ buffer_names(struct rwa_device *device, const struct air_shader_info *info, cons
+@@ -6368,15 +6500,44 @@ buffer_names(struct rwa_device *device, const struct air_shader_info *info, cons
        struct rwa_buffer *b = NULL;
        size_t at = 0;
        char gone[8];
@@ -1354,7 +1354,7 @@ index d507853..e0885a2 100644
     return res;
  }
  
-@@ -6437,6 +6598,7 @@ texture_view(struct rwa_device *device, struct rwa_texture *t, unsigned index, c
+@@ -6491,6 +6652,7 @@ texture_view(struct rwa_device *device, struct rwa_texture *t, unsigned index, c
           static const enum pipe_texture_target target[] = {
              [RWA_TYPE_1D] = PIPE_TEXTURE_1D, [RWA_TYPE_1D_ARRAY] = PIPE_TEXTURE_1D_ARRAY,
              [RWA_TYPE_2D] = PIPE_TEXTURE_2D, [RWA_TYPE_2D_ARRAY] = PIPE_TEXTURE_2D_ARRAY,
@@ -1362,7 +1362,7 @@ index d507853..e0885a2 100644
              [RWA_TYPE_CUBE] = PIPE_TEXTURE_CUBE, [RWA_TYPE_CUBE_ARRAY] = PIPE_TEXTURE_CUBE_ARRAY };
           tmpl.target = target[t->shape.type];
           tmpl.u.tex.first_layer = t->view_slice;
-@@ -6503,6 +6665,56 @@ texture_handle(struct rwa_device *device, struct rwa_texture *t, struct pipe_sam
+@@ -6557,6 +6719,56 @@ texture_handle(struct rwa_device *device, struct rwa_texture *t, struct pipe_sam
     return h->handle;
  }
  
@@ -1419,7 +1419,7 @@ index d507853..e0885a2 100644
  /* The table of handles for a shader that takes its textures so (air_shader_info.handles). */
  static int
  bind_handles(struct rwa_device *device, mesa_shader_stage stage, const struct air_shader_info *info,
-@@ -6757,7 +6969,9 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+@@ -6811,7 +7023,9 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
              bind_constants(pipe, stage, r->index + device->ubo_base, zeros.buffer ? &zeros : NULL);
              break;
           }
@@ -1430,7 +1430,7 @@ index d507853..e0885a2 100644
           /*
            * AN OFFSET THIS GPU CANNOT FETCH FROM, served rather than refused.
            *
-@@ -7037,6 +7251,30 @@ last_layer_of(const struct rwa_texture *t, unsigned level, unsigned first, unsig
+@@ -7091,6 +7305,30 @@ last_layer_of(const struct rwa_texture *t, unsigned level, unsigned first, unsig
     return layers < 2 ? first : MIN2(first + layers - 1, util_max_layer(t->res, level));
  }
  
@@ -1461,7 +1461,7 @@ index d507853..e0885a2 100644
  /*
   * A render pass that clears and draws nothing (an encoder ended with no draw in it): its
   * load actions still have to happen. Each colour attachment in `clear_mask` is cleared to
-@@ -7103,9 +7341,7 @@ rwa_clear_pass_levels(struct rwa_texture *const *color, const unsigned *color_le
+@@ -7157,9 +7395,7 @@ rwa_clear_pass_levels(struct rwa_texture *const *color, const unsigned *color_le
     for (unsigned i = 0; i < fb.nr_cbufs; i++) {
        if (!color[i] || !(clear_mask & (1u << i)))
           continue;
@@ -1472,7 +1472,7 @@ index d507853..e0885a2 100644
        pipe->clear(pipe, PIPE_CLEAR_COLOR0 << i, 0xffffffff, 0xff, NULL, &one, 0.0, 0);
     }
     unsigned zmask = 0;
-@@ -7140,6 +7376,36 @@ layer_or_z(const struct rwa_texture *t, unsigned slice, unsigned z)
+@@ -7194,6 +7430,36 @@ layer_or_z(const struct rwa_texture *t, unsigned slice, unsigned z)
     return t->res->target == PIPE_TEXTURE_3D ? z : slice;
  }
  
@@ -1509,7 +1509,7 @@ index d507853..e0885a2 100644
  int
  rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level,
                   const unsigned src_origin[3], const unsigned size[3],
-@@ -7154,6 +7420,10 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
+@@ -7208,6 +7474,10 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
        say(why, why_size, "a copy between textures of which one is a texture buffer");
        return -1;
     }
@@ -1520,7 +1520,7 @@ index d507853..e0885a2 100644
     src_level += src->view_level;
     dst_level += dst->view_level;
     if (src_level > src->res->last_level || dst_level > dst->res->last_level) {
-@@ -7165,7 +7435,8 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
+@@ -7219,7 +7489,8 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
              size[0], size[1], MAX2(size[2], 1u), &box);
     /* a multisample source into a one-sample destination is a resolve, which only a blit does */
     if (util_format_get_blocksize(sf) == util_format_get_blocksize(df) &&
@@ -1530,7 +1530,7 @@ index d507853..e0885a2 100644
        pipe->resource_copy_region(pipe, dst->res, dst_level, dst_origin[0], dst_origin[1],
                                   layer_or_z(dst, dst_slice, dst_origin[2]), src->res,
                                   src_level, &box);
-@@ -7181,7 +7452,7 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
+@@ -7235,7 +7506,7 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
     blit.dst.level = dst_level;
     u_box_3d(dst_origin[0], dst_origin[1], layer_or_z(dst, dst_slice, dst_origin[2]),
              size[0], size[1], MAX2(size[2], 1u), &blit.dst.box);
@@ -1539,7 +1539,7 @@ index d507853..e0885a2 100644
                 (format_has_stencil(sf) && format_has_stencil(df) ? PIPE_MASK_S : 0);
     if (!blit.mask)
        blit.mask = PIPE_MASK_RGBA;
-@@ -7190,6 +7461,167 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
+@@ -7244,6 +7515,167 @@ rwa_texture_copy(struct rwa_texture *src, unsigned src_slice, unsigned src_level
     return 0;
  }
  
@@ -1707,7 +1707,7 @@ index d507853..e0885a2 100644
  int
  rwa_texture_copy_aspect(struct rwa_texture *src, unsigned src_level, unsigned src_layer, struct rwa_texture *dst,
                          unsigned dst_level, unsigned dst_layer, int stencil, char *why, size_t why_size)
-@@ -7302,12 +7734,182 @@ rwa_buffer_texture_copy(struct rwa_buffer *buffer, size_t offset, size_t bytes_p
+@@ -7356,12 +7788,182 @@ rwa_buffer_texture_copy(struct rwa_buffer *buffer, size_t offset, size_t bytes_p
     return 0;
  }
  
@@ -1890,7 +1890,7 @@ index d507853..e0885a2 100644
     /* one half of a texture that has both: 4 bytes of depth, a byte of stencil, 3 of nothing */
     if (aspect != 1 && aspect != 2 && texture->shape.pixel_format != 260)
        aspect = texture->res->format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT ? 2 : 0; /* Stencil8, or a stencil view */
-@@ -7620,6 +8222,118 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+@@ -7690,6 +8292,118 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
     return rc;
  }
  
@@ -2009,7 +2009,7 @@ index d507853..e0885a2 100644
  int
  rwa_dispatch_tiles(struct rwa_compute *compute, const struct rwa_bindings *bindings,
                     const struct rwa_buffer_bind *table, unsigned table_count,
-@@ -7733,9 +8447,55 @@ rwa_visibility_begin(struct rwa_device *device, char *why, size_t why_size)
+@@ -7803,9 +8517,55 @@ rwa_visibility_begin(struct rwa_device *device, char *why, size_t why_size)
     return (struct rwa_visibility *)q;
  }
  
@@ -2066,7 +2066,7 @@ index d507853..e0885a2 100644
  {
     struct pipe_context *pipe = device->pipe;
     struct pipe_query *q = (struct pipe_query *)visibility;
-@@ -7747,6 +8507,8 @@ rwa_visibility_end(struct rwa_device *device, struct rwa_visibility *visibility,
+@@ -7817,6 +8577,8 @@ rwa_visibility_end(struct rwa_device *device, struct rwa_visibility *visibility,
     if (buffer && (!buffer->res || (offset & 7) || buffer->size < 8 || offset > buffer->size - 8)) {
        say(why, why_size, "a visibility result at offset %zu of a buffer of %zu bytes", offset, buffer->size);
        rc = -1;
@@ -2075,7 +2075,7 @@ index d507853..e0885a2 100644
     } else if (buffer) {
        pipe->get_query_result_resource(pipe, q, PIPE_QUERY_WAIT, PIPE_QUERY_TYPE_U64, 0, buffer->res,
                                        (unsigned)offset);
-@@ -8386,6 +9148,7 @@ rwa_module_argbufs(struct rwa_device *device, const void *bitcode, size_t size,
+@@ -8456,6 +9218,7 @@ rwa_module_argbufs(struct rwa_device *device, const void *bitcode, size_t size,
   */
  struct rwa_depth_stencil {
     struct rwa_device *device;
@@ -2083,7 +2083,7 @@ index d507853..e0885a2 100644
     void *cso;
  };
  
-@@ -8557,6 +9320,7 @@ rwa_depth_stencil_create(struct rwa_device *device,
+@@ -8627,6 +9390,7 @@ rwa_depth_stencil_create(struct rwa_device *device,
        return NULL;
     }
     ds->device = device;
@@ -2091,7 +2091,7 @@ index d507853..e0885a2 100644
     ds->cso = device->pipe->create_depth_stencil_alpha_state(device->pipe, &dsa);
     if (!ds->cso) {
        say(why, why_size, "%s would not make a depth/stencil state of %s%s",
-@@ -8604,10 +9368,8 @@ rwa_depth_stencil_destroy(struct rwa_depth_stencil *state)
+@@ -8674,10 +9438,8 @@ rwa_depth_stencil_destroy(struct rwa_depth_stencil *state)
   *
   * `delivers` is what the shader's register holds afterwards, and it is here because that
   * is what has to match the member's declared type: a _UINT format delivers an integer,
@@ -2104,7 +2104,7 @@ index d507853..e0885a2 100644
   *
   * `bytes` is one element's size in memory, which no pipe_format query gives for a
   * three-component vertex format the way the fetch sees it (util_format_get_blocksize of
-@@ -8673,8 +9435,28 @@ static const struct rwa_vertex_format rwa_vertex_formats[] = {
+@@ -8743,8 +9505,28 @@ static const struct rwa_vertex_format rwa_vertex_formats[] = {
     { 51, "MTLVertexFormatUShortNormalized", PIPE_FORMAT_R16_UNORM, AIR_ATTRIB_FLOAT, 2 },
     { 52, "MTLVertexFormatShortNormalized", PIPE_FORMAT_R16_SNORM, AIR_ATTRIB_FLOAT, 2 },
     { 53, "MTLVertexFormatHalf", PIPE_FORMAT_R16_FLOAT, AIR_ATTRIB_FLOAT, 2 },
@@ -2133,7 +2133,7 @@ index d507853..e0885a2 100644
  static const struct rwa_vertex_format *
  vertex_format(unsigned mtl)
  {
-@@ -8685,10 +9467,8 @@ vertex_format(unsigned mtl)
+@@ -8755,10 +9537,8 @@ vertex_format(unsigned mtl)
  }
  
  /* What a vertex format this library declines IS, so the refusal names it rather than
@@ -2146,7 +2146,7 @@ index d507853..e0885a2 100644
   */
  static const char *
  vertex_format_refusal(unsigned f)
-@@ -8696,25 +9476,6 @@ vertex_format_refusal(unsigned f)
+@@ -8766,25 +9546,6 @@ vertex_format_refusal(unsigned f)
     switch (f) {
     case 0:
        return "MTLVertexFormatInvalid, which is what an unconfigured attribute holds";
@@ -2172,7 +2172,7 @@ index d507853..e0885a2 100644
     case 43: case 44:
        return "a gap in Apple's own MTLVertexFormat enumeration";
     default:
-@@ -8782,6 +9543,7 @@ struct rwa_vertex_state {
+@@ -8852,6 +9613,7 @@ struct rwa_vertex_state {
     unsigned stride[RWA_MAX_VERTEX_BUFFERS];  /* per buffer index, for the draw's bounds */
     unsigned per_vertex;                      /* which of them step per vertex */
     unsigned dynamic;                         /* which have the stride that the draw gives */
@@ -2180,7 +2180,7 @@ index d507853..e0885a2 100644
     unsigned bytes[RWA_MAX_VERTEX_BUFFERS];   /* the largest element end in each */
  };
  
-@@ -8803,6 +9565,23 @@ pack_vertex_slots(const struct rwa_vertex_state *v, struct pipe_vertex_element e
+@@ -8873,6 +9635,23 @@ pack_vertex_slots(const struct rwa_vertex_state *v, struct pipe_vertex_element e
     return n;
  }
  
@@ -2204,7 +2204,7 @@ index d507853..e0885a2 100644
  static bool
  build_vertex_state(const struct air_shader_info *vinfo,
                     const struct rwa_render_shape *shape, const char *vname,
-@@ -8868,7 +9647,9 @@ build_vertex_state(const struct air_shader_info *vinfo,
+@@ -8938,7 +9717,9 @@ build_vertex_state(const struct air_shader_info *vinfo,
               d->format, vertex_format_refusal(d->format));
           return false;
        }
@@ -2215,7 +2215,7 @@ index d507853..e0885a2 100644
           say(why, why_size, "vertex attribute %u of %s is %s, which wants %s components, "
                              "and %s delivers %s ones", a->index, vname,
               a->type_name ? a->type_name : (a->name ? a->name : "unnamed"),
-@@ -8882,10 +9663,10 @@ build_vertex_state(const struct air_shader_info *vinfo,
+@@ -8952,10 +9733,10 @@ build_vertex_state(const struct air_shader_info *vinfo,
         * maps but that hardware cannot fetch is a sentence here instead of an assertion
         * there.
         */
@@ -2228,7 +2228,7 @@ index d507853..e0885a2 100644
           return false;
        }
        if (d->buffer_index >= RWA_MAX_VERTEX_BUFFERS) {
-@@ -8894,14 +9675,9 @@ build_vertex_state(const struct air_shader_info *vinfo,
+@@ -8964,14 +9745,9 @@ build_vertex_state(const struct air_shader_info *vinfo,
               RWA_MAX_VERTEX_BUFFERS);
           return false;
        }
@@ -2246,7 +2246,7 @@ index d507853..e0885a2 100644
           return false;
        }
  
-@@ -8946,41 +9722,20 @@ build_vertex_state(const struct air_shader_info *vinfo,
+@@ -9016,41 +9792,20 @@ build_vertex_state(const struct air_shader_info *vinfo,
           stride = 4095;
           out->dynamic |= 1u << d->buffer_index;
        }
@@ -2292,7 +2292,7 @@ index d507853..e0885a2 100644
        out->stream_mask |= 1u << d->buffer_index;
        out->stream_count = MAX2(out->stream_count, d->buffer_index + 1);
        out->stride[d->buffer_index] = stride;
-@@ -9249,6 +10004,9 @@ struct rwa_render {
+@@ -9321,6 +10076,9 @@ struct rwa_render {
     /* the raster states draws asked for beyond those two (cull, winding, fill, depth clamp and
      * bias: rwa_draw), made the first time each is asked for and kept, with the key they were
      * made from */
@@ -2302,7 +2302,7 @@ index d507853..e0885a2 100644
     struct rwa_rast_entry {
        struct pipe_rasterizer_state key;
        void *cso;
-@@ -9967,7 +10725,7 @@ vertex_reads_attributes(nir_shader *vs)
+@@ -10039,7 +10797,7 @@ vertex_reads_attributes(nir_shader *vs)
   * nothing above it moved) and rwa_render_info from 108 to 116 (8 bytes at offset 108).
   */
  static_assert(sizeof(struct rwa_color_blend) == 32 &&
@@ -2311,7 +2311,7 @@ index d507853..e0885a2 100644
                   offsetof(struct rwa_render_shape, vertex_attribute) == 48 &&
                   offsetof(struct rwa_render_shape, vertex_layout) == 420 &&
                   offsetof(struct rwa_render_shape, color_blend) == 792 &&
-@@ -9980,6 +10738,9 @@ static_assert(sizeof(struct rwa_render_info) == 116 &&
+@@ -10052,6 +10810,9 @@ static_assert(sizeof(struct rwa_render_info) == 116 &&
                "struct rwa_render_info is not the shape metal_driver.m asserts, and this "
                "one the LIBRARY writes into: a driver with a shorter one is overrun");
  
@@ -2321,7 +2321,7 @@ index d507853..e0885a2 100644
  /* MTLBlendFactor, spelled out so a refusal names what the caller passed rather than
   * printing a number at them. */
  static const char *
-@@ -10011,32 +10772,12 @@ blend_operation_name(unsigned op)
+@@ -10083,32 +10844,12 @@ blend_operation_name(unsigned op)
     return op < ARRAY_SIZE(names) ? names[op] : NULL;
  }
  
@@ -2355,7 +2355,7 @@ index d507853..e0885a2 100644
                          char *why, size_t why_size)
  {
     static const unsigned factor[] = {
-@@ -10055,48 +10796,17 @@ blend_factor_from_metal(unsigned f, bool alpha_channel, unsigned *out, const cha
+@@ -10127,48 +10868,17 @@ blend_factor_from_metal(unsigned f, bool alpha_channel, unsigned *out, const cha
        PIPE_BLENDFACTOR_INV_CONST_COLOR,    /* ...OneMinusBlendColor    12 */
        PIPE_BLENDFACTOR_CONST_ALPHA,        /* ...BlendAlpha            13 */
        PIPE_BLENDFACTOR_INV_CONST_ALPHA,    /* ...OneMinusBlendAlpha    14 */
@@ -2409,7 +2409,7 @@ index d507853..e0885a2 100644
     *out = factor[f];
     return true;
  }
-@@ -10190,9 +10900,9 @@ blend_tables_are_shaped_right(char *why, size_t why_size)
+@@ -10262,9 +10972,9 @@ blend_tables_are_shaped_right(char *why, size_t why_size)
      */
     static const unsigned pair[][2] = { { 1, 0 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 8, 9 } };
     for (unsigned i = 0; i < ARRAY_SIZE(pair); i++) {
@@ -2421,7 +2421,7 @@ index d507853..e0885a2 100644
                                     sizeof(ignored)) ||
            (plain | PIPE_BLENDFACTOR_INVERT_BIT) != inverted ||
            util_blendfactor_is_inverted((enum pipe_blendfactor)plain) ||
-@@ -10203,7 +10913,7 @@ blend_tables_are_shaped_right(char *why, size_t why_size)
+@@ -10275,7 +10985,7 @@ blend_tables_are_shaped_right(char *why, size_t why_size)
           return false;
        }
     }
@@ -2430,7 +2430,7 @@ index d507853..e0885a2 100644
         !blend_factor_name(18) || blend_factor_name(19)) {
        say(why, why_size, "the blend factor table is not nineteen values wide");
        return false;
-@@ -10305,6 +11015,8 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
+@@ -10377,6 +11087,8 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
        char what[160];
        unsigned v;
  
@@ -2439,7 +2439,7 @@ index d507853..e0885a2 100644
        snprintf(what, sizeof(what), "colour attachment %u's writeMask", i);
        if (!color_write_mask_from_metal(b->write_mask, &v, what, why, why_size))
           return false;
-@@ -10353,6 +11065,16 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
+@@ -10425,6 +11137,16 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
        rt->blend_enable = 1;
        *enabled_mask |= 1u << i;
  
@@ -2456,7 +2456,7 @@ index d507853..e0885a2 100644
        snprintf(what, sizeof(what), "colour attachment %u's rgbBlendOperation", i);
        if (!blend_operation_from_metal(b->rgb_blend_operation, &v, what, why, why_size))
           return false;
-@@ -10363,23 +11085,23 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
+@@ -10435,23 +11157,23 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
        rt->alpha_func = v;
  
        snprintf(what, sizeof(what), "colour attachment %u's sourceRGBBlendFactor", i);
@@ -2484,7 +2484,7 @@ index d507853..e0885a2 100644
                                     why_size))
           return false;
        rt->alpha_dst_factor = v;
-@@ -10453,6 +11175,264 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
+@@ -10525,6 +11247,264 @@ blend_state_from_metal(const struct rwa_render_shape *shape, struct pipe_screen
   * reverses it, and tools/air/rastcheck.sh, which draws one triangle each way round with each
   * face culled, came back with every case the wrong way round.
   */
@@ -2749,7 +2749,7 @@ index d507853..e0885a2 100644
  /* Metal's points are squares [[point_size]] pixels wide, 1 when the vertex stage writes none, and its lines are one
   * pixel wide. Every raster state needs these: with the point size left at 0, radeonsi drew none of Core Animation's
   * points (the notification's close X, 44 one-pixel points), and with the line width at 0 none of its lines (Safari's
-@@ -10470,6 +11450,8 @@ static void *
+@@ -10542,6 +11522,8 @@ static void *
  raster_state_for(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
  {
     struct pipe_context *pipe = render->device->pipe;
@@ -2758,7 +2758,7 @@ index d507853..e0885a2 100644
     struct pipe_rasterizer_state key = {
        .half_pixel_center = 1, .bottom_edge_rule = 1,
        .clip_halfz = render->rast_halfz, .multisample = render->rast_multisample,
-@@ -10477,12 +11459,19 @@ raster_state_for(struct rwa_render *render, const struct rwa_draw *draw, char *w
+@@ -10549,12 +11531,19 @@ raster_state_for(struct rwa_render *render, const struct rwa_draw *draw, char *w
        .cull_face = draw->cull_mode == 1 ? PIPE_FACE_FRONT
                   : draw->cull_mode == 2 ? PIPE_FACE_BACK : PIPE_FACE_NONE,
        .front_ccw = draw->winding == 1,
@@ -2780,7 +2780,7 @@ index d507853..e0885a2 100644
     if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
        /* Metal's bias is in the depth buffer's smallest steps, as Gallium's offset_units is
         * for a fixed-point depth buffer and twice it for a float one: freedreno and softpipe
-@@ -10578,6 +11567,77 @@ rwa_render_textures(const struct rwa_render *render, struct rwa_texture_decl *ou
+@@ -10650,6 +11639,77 @@ rwa_render_textures(const struct rwa_render *render, struct rwa_texture_decl *ou
     return texture_decls(&render->finfo, render->frag_slots, out, max, count, why, why_size);
  }
  
@@ -2858,7 +2858,7 @@ index d507853..e0885a2 100644
  struct rwa_render *
  rwa_render_create(struct rwa_device *device,
                    const void *vertex_bitcode, size_t vertex_size,
-@@ -10702,6 +11762,8 @@ rwa_render_create(struct rwa_device *device,
+@@ -10774,6 +11834,8 @@ rwa_render_create(struct rwa_device *device,
      */
     for (unsigned i = 0; i < shape->color_count; i++) {
        const struct rwa_pixel_format *fmt = pixel_format(shape->color_format[i]);
@@ -2867,7 +2867,7 @@ index d507853..e0885a2 100644
        if (!fmt) {
           say(why, why_size, "colour attachment %u: pixel format %u is %s", i,
               shape->color_format[i], pixel_format_refusal(shape->color_format[i]));
-@@ -10795,21 +11857,12 @@ rwa_render_create(struct rwa_device *device,
+@@ -10867,21 +11929,12 @@ rwa_render_create(struct rwa_device *device,
                     &out.fragment_textures, &out.fragment_samplers);
     out.fragment_writes_depth = fragment_writes_depth(fs) ? 1 : 0;
  
@@ -2894,7 +2894,7 @@ index d507853..e0885a2 100644
     }
  
     /* The vertex stage: translated when a module was supplied, generated otherwise. The
-@@ -10899,6 +11952,9 @@ rwa_render_create(struct rwa_device *device,
+@@ -10971,6 +12024,9 @@ rwa_render_create(struct rwa_device *device,
            !build_vertex_state(&render->vinfo, shape, vn, device->screen, &render->vstate,
                                why, why_size))
           goto fail;
@@ -2904,7 +2904,7 @@ index d507853..e0885a2 100644
        /* A descriptor configuring attributes this module does not read is ignored, as
         * Metal ignores it: the module's interface decides what is fetched, and an
         * attribute nothing reads has no fetch to configure.
-@@ -10940,12 +11996,24 @@ rwa_render_create(struct rwa_device *device,
+@@ -11012,12 +12068,24 @@ rwa_render_create(struct rwa_device *device,
        out.generated_vertex_stage = 1;
     }
  
@@ -2929,7 +2929,7 @@ index d507853..e0885a2 100644
     if (samples <= 1) {
        NIR_PASS(_, fs, nir_shader_intrinsics_pass, single_sample_mask, nir_metadata_control_flow, NULL);
     } else if (runs_per_sample(fs)) {
-@@ -11012,6 +12080,33 @@ rwa_render_create(struct rwa_device *device,
+@@ -11084,6 +12152,33 @@ rwa_render_create(struct rwa_device *device,
     if (!blend_state_from_metal(shape, device->screen, &blend, &out.blend_enabled_mask,
                                 &out.color_write_masks, why, why_size))
        goto fail;
@@ -2963,7 +2963,7 @@ index d507853..e0885a2 100644
     render->blend = device->pipe->create_blend_state(device->pipe, &blend);
     /* The pipeline's own depth/stencil state, and it is the ZEROED one on purpose: it is
      * what a draw gets when the caller passes no rwa_depth_stencil, which is Metal's
-@@ -11053,17 +12148,21 @@ rwa_render_create(struct rwa_device *device,
+@@ -11125,17 +12220,21 @@ rwa_render_create(struct rwa_device *device,
      * util_framebuffer_get_num_samples) and emits with emit_msaa. So this bit is the
      * honest state for a multisample pass and not the thing that turns multisampling on.
      */
@@ -2988,7 +2988,7 @@ index d507853..e0885a2 100644
           .multisample = samples > 1, .scissor = 1, RWA_POINT_STATE(render) });
     if (!render->blend || !render->dsa || !render->rast) {
        say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
-@@ -11305,6 +12404,8 @@ rwa_render_destroy(struct rwa_render *render)
+@@ -11377,6 +12476,8 @@ rwa_render_destroy(struct rwa_render *render)
     if (render->dsa) {
        pipe->bind_depth_stencil_alpha_state(pipe, NULL);
        pipe->delete_depth_stencil_alpha_state(pipe, render->dsa);
@@ -2997,7 +2997,7 @@ index d507853..e0885a2 100644
     }
     if (render->rast) {
        pipe->bind_rasterizer_state(pipe, NULL);
-@@ -11436,29 +12537,15 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11508,29 +12609,15 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
        say(why, why_size, "a draw with no description");
        return -1;
     }
@@ -3036,22 +3036,26 @@ index d507853..e0885a2 100644
     }
  
     enum mesa_prim prim;
-@@ -11542,11 +12629,6 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11614,21 +12701,18 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
           return -1;
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
 -      /* The buffer may be the card's memory, uncached over PCIe: the caller's own copy, when it has one */
--      index_range(draw->index_data ? (const uint8_t *)draw->index_data
+-      if (draw->index_unread) { /* the card stops at the ends of the vertex buffers */
+-         min_index = 0;
+-         max_index = 0;
+-      } else index_range(draw->index_data ? (const uint8_t *)draw->index_data
 -                                   : (const uint8_t *)rwa_buffer_map(draw->index_buffer) +
 -                                        draw->index_buffer_offset,
 -                  draw->vertex_count, index_size, &min_index, &max_index);
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
         * -- it is a fetch outside a resource of ours, and both back ends answer one with
-@@ -11554,6 +12636,11 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+        * a vertex rather than an error. This is the indexed form of the vertex_start
         * check above, with base_vertex where Metal puts it.
         */
-       if (render->generated_vertex) {
+-      if (render->generated_vertex) {
++      if (render->generated_vertex && !draw->index_unread) {
 +         /* The buffer may be the card's memory, uncached over PCIe: the caller's own copy, when it has one */
 +         index_range(draw->index_data ? (const uint8_t *)draw->index_data
 +                                      : (const uint8_t *)rwa_buffer_map(draw->index_buffer) +
@@ -3060,7 +3064,7 @@ index d507853..e0885a2 100644
           int64_t low = (int64_t)min_index + draw->base_vertex;
           int64_t high = (int64_t)max_index + draw->base_vertex;
           if (low < 0 || high > 3) {
-@@ -11590,16 +12677,10 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11665,16 +12749,10 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
           if (k >= 32 || !(strided.dynamic >> k & 1))
              continue;
           const unsigned given = draw->vertex_streams && k < draw->vertex_stream_count ? draw->vertex_streams[k].stride : 0;
@@ -3079,7 +3083,7 @@ index d507853..e0885a2 100644
     for (unsigned k = 0; vst->count && k < RWA_MAX_VERTEX_BUFFERS; k++) {
        if (!(vst->stream_mask & (1u << k)))
           continue;
-@@ -11619,30 +12700,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11694,30 +12772,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
                              "holds %zu bytes", k, s->offset, have);
           return -1;
        }
@@ -3088,7 +3092,7 @@ index d507853..e0885a2 100644
 -       * reads is the hardware's arithmetic over the base instance and the divisor, and a
 -       * bound computed from the wrong formula would refuse legal draws (air_metal.h).
 -       */
--      if (!(vst->per_vertex & (1u << k)))
+-      if (!(vst->per_vertex & (1u << k)) || (index_size && draw->index_unread))
 -         continue;
 -      int64_t first = (int64_t)s->offset + (int64_t)vst->stride[k] * low_vertex;
 -      if (first < 0) {
@@ -3111,7 +3115,7 @@ index d507853..e0885a2 100644
     }
  
     /* Each colour attachment: a 2D texture, made as a render target, of the format the
-@@ -11650,22 +12708,22 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11725,22 +12780,22 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
      */
     unsigned samples = render->shape.sample_count ? render->shape.sample_count : 1;
     unsigned w = 0, h = 0;
@@ -3140,7 +3144,7 @@ index d507853..e0885a2 100644
           say(why, why_size, "colour attachment %u is pixel format %u and the pipeline's "
                              "attachment %u is %u", i, t->shape.pixel_format, i,
               render->shape.color_format[i]);
-@@ -11686,8 +12744,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11761,8 +12816,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
         * refusing that skipped ~1,500 draws of the material blurs in run glass8. */
        unsigned tw = u_minify(t->shape.width, level);
        unsigned th = u_minify(t->shape.height ? t->shape.height : 1, level);
@@ -3151,7 +3155,7 @@ index d507853..e0885a2 100644
     }
  
     /* The depth/stencil attachment, by the same checks and one more: it is the only
-@@ -11709,7 +12767,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11784,7 +12839,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
                              "%u", t->shape.pixel_format, zs_format);
           return -1;
        }
@@ -3160,7 +3164,7 @@ index d507853..e0885a2 100644
           say(why, why_size, "the depth attachment (%s) was made without "
                              "MTLTextureUsageRenderTarget, so the GPU was never told it "
                              "could be drawn into", t->format_name);
-@@ -11723,8 +12781,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11798,8 +12853,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
        unsigned tw = u_minify(t->shape.width, draw->depth_level);
        unsigned th = u_minify(t->shape.height ? t->shape.height : 1, draw->depth_level);
        /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
@@ -3171,7 +3175,7 @@ index d507853..e0885a2 100644
     }
  
  
-@@ -11752,12 +12810,14 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11827,12 +12882,14 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
      * field left at zero that happens to mean "one sample" is a thing to be found out by
      * the next driver rather than by this comment.
      */
@@ -3187,7 +3191,7 @@ index d507853..e0885a2 100644
        fb.cbufs[i].texture = draw->color[i]->res;
        fb.cbufs[i].format = TEXFMT(draw->color[i]);
        fb.cbufs[i].level = draw->color_level ? draw->color_level[i] : 0;
-@@ -11830,8 +12890,25 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11905,8 +12962,25 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
     /* The caller's depth/stencil state, or the pipeline's zeroed one, which is Metal's
      * behaviour with no MTLDepthStencilState set: no test and no write.
      */
@@ -3215,7 +3219,7 @@ index d507853..e0885a2 100644
     /* Metal keeps the reference value on the encoder and not in the state object, so it
      * is set per draw. Gallium's is one byte per face, which is the stencil buffer's
      * width; Metal's is a uint32 and only those bits can match anything.
-@@ -11841,7 +12918,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11916,7 +12990,8 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
                       (uint8_t)(draw->stencil_reference[1] & 0xff) } });
     void *rast = draw->scissor && render->rast_scissor ? render->rast_scissor : render->rast;
     if (draw->cull_mode || draw->winding || draw->fill_mode || draw->depth_clamp ||
@@ -3225,7 +3229,7 @@ index d507853..e0885a2 100644
        rast = raster_state_for(render, draw, why, why_size);
        if (!rast)
           return -1;
-@@ -11918,7 +12996,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11993,7 +13068,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
     /* softpipe's framebuffer fetch: each attachment the stage reads, copied as it is now and
      * bound where the fetch was made a texel fetch (sw_fbfetch_instr) */
     for (unsigned i = 0; i < 8 && i < draw->color_count && render->sw_fbfetch; i++) {
@@ -3234,7 +3238,7 @@ index d507853..e0885a2 100644
           continue;
        struct pipe_resource *src = draw->color[i]->res;
        unsigned level = draw->color_level ? draw->color_level[i] : 0;
-@@ -11996,11 +13074,9 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -12071,11 +13146,9 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
        if (draw->clear_colors) {
           mask &= ~PIPE_CLEAR_COLOR;
           for (unsigned i = 0; i < draw->color_count && i < 8; i++) {
@@ -3248,16 +3252,17 @@ index d507853..e0885a2 100644
              pipe->clear(pipe, PIPE_CLEAR_COLOR0 << i, 0xffffffff, 0xff, NULL, &one, 0.0, 0);
           }
        }
-@@ -12035,7 +13111,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -12110,17 +13183,19 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
         */
        struct pipe_draw_info info = {
--         .mode = prim, .index_bounds_valid = true,
-+         .mode = prim, .index_bounds_valid = !index_size || render->generated_vertex,
+-         .mode = prim, .index_bounds_valid = !(index_size && draw->index_unread),
++         .mode = prim, .index_bounds_valid = !index_size || (render->generated_vertex && !draw->index_unread),
           .index_size = (uint16_t)index_size,
-          .min_index = min_index, .max_index = max_index,
+-         .min_index = min_index, .max_index = index_size && draw->index_unread ? ~0u : max_index,
++         .min_index = min_index, .max_index = index_size && (!render->generated_vertex || draw->index_unread) ? ~0u : max_index,
           .instance_count = instances,
-@@ -12043,9 +13119,11 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+          .start_instance = draw->base_instance,
        };
        if (index_size)
           info.index.resource = draw->index_buffer->res;
@@ -3272,7 +3277,7 @@ index d507853..e0885a2 100644
        struct pipe_draw_start_count_bias sc = {
           .start = index_size ? index_start : draw->vertex_start,
 diff --git a/air_metal.h b/air_metal.h
-index 1f4da84..a1f5bd2 100644
+index 6f3240c..53efcb7 100644
 --- a/air_metal.h
 +++ b/air_metal.h
 @@ -54,6 +54,7 @@ struct rwa_compute_info {
@@ -3291,7 +3296,7 @@ index 1f4da84..a1f5bd2 100644
  };
  void rwa_linked_register(const void *bitcode, size_t size, const struct rwa_linked_function *fns,
  			 unsigned count);
-@@ -151,11 +153,11 @@ struct rwa_render;
+@@ -153,11 +155,11 @@ struct rwa_render;
  /* the buffer indices a pipeline's shader uses, or with `written` those it writes, one bit each */
  unsigned rwa_compute_buffers(const struct rwa_compute *compute, int written);
  unsigned rwa_render_buffers(const struct rwa_render *render, int fragment, int written);
@@ -3306,7 +3311,7 @@ index 1f4da84..a1f5bd2 100644
  };
  unsigned rwa_compute_handles(const struct rwa_compute *compute, struct rwa_handle *out, unsigned most);
  unsigned rwa_render_handles(const struct rwa_render *render, int fragment, struct rwa_handle *out, unsigned most);
-@@ -167,6 +169,9 @@ void *rwa_buffer_map(struct rwa_buffer *buffer);
+@@ -169,6 +171,9 @@ void *rwa_buffer_map(struct rwa_buffer *buffer);
  size_t rwa_buffer_size(struct rwa_buffer *buffer);
  /* the buffer's name to shaders that encode commands (nir_air.h, AIR_NAMES_BUFFER): not 0 */
  void rwa_buffer_name(struct rwa_buffer *buffer, uint32_t name);
@@ -3316,7 +3321,7 @@ index 1f4da84..a1f5bd2 100644
  void rwa_buffer_destroy(struct rwa_buffer *buffer);
  
  /*
-@@ -418,6 +423,7 @@ struct rwa_sampler_state {
+@@ -420,6 +425,7 @@ struct rwa_sampler_state {
  	unsigned normalized_coordinates;   /* 0: in pixels, as Metal's unnormalized sampler */
  	float lod_min, lod_max;
  	unsigned border_color;             /* MTLSamplerBorderColor: transparent black, opaque black, opaque white */
@@ -3324,7 +3329,7 @@ index 1f4da84..a1f5bd2 100644
  };
  
  struct rwa_sampler *rwa_sampler_create(struct rwa_device *device,
-@@ -597,8 +603,9 @@ unsigned rwa_argbuf_encoded_members(const struct rwa_buffer *dest, size_t dest_o
+@@ -599,8 +605,9 @@ unsigned rwa_argbuf_encoded_members(const struct rwa_buffer *dest, size_t dest_o
   * bits, in order with the work around it. End frees it, and with no buffer only does that */
  struct rwa_visibility;
  struct rwa_visibility *rwa_visibility_begin(struct rwa_device *device, char *why, size_t why_size);
@@ -3335,7 +3340,7 @@ index 1f4da84..a1f5bd2 100644
  
  /*
   * METAL'S BUFFER TABLE FOR ONE STAGE: what is bound at each index AND AT WHAT OFFSET.
-@@ -718,6 +725,14 @@ int rwa_compute_mesh(const struct rwa_compute *compute, struct rwa_mesh_info *ou
+@@ -720,6 +727,14 @@ int rwa_compute_mesh(const struct rwa_compute *compute, struct rwa_mesh_info *ou
  int rwa_render_draws_mesh(const struct rwa_render *render);
  
  /* The depth or the stencil of one layer and level into another texture's, whatever else the two hold */
@@ -3350,7 +3355,7 @@ index 1f4da84..a1f5bd2 100644
  int rwa_texture_copy_aspect(struct rwa_texture *src, unsigned src_level, unsigned src_layer, struct rwa_texture *dst,
                              unsigned dst_level, unsigned dst_layer, int stencil, char *why, size_t why_size);
  
-@@ -741,6 +756,22 @@ int rwa_buffer_aspect_copy(struct rwa_buffer *buffer, size_t offset, size_t byte
+@@ -743,6 +758,22 @@ int rwa_buffer_aspect_copy(struct rwa_buffer *buffer, size_t offset, size_t byte
  			   unsigned aspect, int to_texture, char *why, size_t why_size);
  int rwa_texture_generate_mipmaps(struct rwa_texture *texture, char *why, size_t why_size);
  
@@ -3373,7 +3378,7 @@ index 1f4da84..a1f5bd2 100644
  /* A render pass's load actions alone, for a pass that draws nothing (air_metal.c). */
  int rwa_clear_pass(struct rwa_texture *const *color, unsigned color_count, unsigned clear_mask,
  		   const float (*clear_colors)[4], struct rwa_texture *depth,
-@@ -1032,6 +1063,9 @@ struct rwa_color_blend {
+@@ -1034,6 +1065,9 @@ struct rwa_color_blend {
  	unsigned write_mask;
  };
  
@@ -3383,7 +3388,7 @@ index 1f4da84..a1f5bd2 100644
  struct rwa_render_shape {
  	unsigned color_format[8];      /* MTLPixelFormat per colour attachment */
  	unsigned color_count;
-@@ -1074,6 +1108,18 @@ struct rwa_render_shape {
+@@ -1076,6 +1110,18 @@ struct rwa_render_shape {
  	 */
  	struct rwa_color_blend color_blend[8];
  	unsigned color_blend_count;
@@ -3402,7 +3407,7 @@ index 1f4da84..a1f5bd2 100644
  };
  
  /*
-@@ -1257,18 +1303,6 @@ void rwa_depth_stencil_destroy(struct rwa_depth_stencil *state);
+@@ -1259,18 +1305,6 @@ void rwa_depth_stencil_destroy(struct rwa_depth_stencil *state);
   * blend fields were added to end, so each is a sentence with the caller's own words in
   * it:
   *
@@ -3421,7 +3426,7 @@ index 1f4da84..a1f5bd2 100644
   *   - a factor above 18 or an operation above 4: not a value of Metal's enumeration at
   *     all, and the number is printed, because that is what a half-rebuilt pair of
   *     structs looks like from this side.
-@@ -1293,6 +1327,9 @@ struct rwa_render *rwa_render_create(struct rwa_device *device,
+@@ -1295,6 +1329,9 @@ struct rwa_render *rwa_render_create(struct rwa_device *device,
  				     const struct rwa_render_shape *shape,
  				     struct rwa_render_info *info, char *why, size_t why_size);
  void rwa_render_destroy(struct rwa_render *render);
@@ -3431,7 +3436,7 @@ index 1f4da84..a1f5bd2 100644
  /* The bytes the shader of one stage (fragment or vertex) can read of the constant buffer at Metal index `index`: its
   * declared size (air.buffer_size), or 0 when the shader does not say or reads it as a device buffer. A driver that
   * copies a client's constants per draw sends that many instead of a guess. */
-@@ -1582,6 +1619,13 @@ struct rwa_draw {
+@@ -1585,6 +1622,13 @@ struct rwa_draw {
  	unsigned more_viewport_count, more_scissor_count;
  	const float (*more_viewports)[6];
  	const unsigned (*more_scissors)[4];

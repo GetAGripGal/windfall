@@ -35,7 +35,8 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory (kernels that spill registers or index private arrays),
+scratch memory (kernels that spill more registers than fit in threadgroup
+memory, or any on GFX8),
 indirect dispatch, and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 
@@ -72,7 +73,7 @@ fails at pipeline creation with an error.
   ACO for a fixed threadgroup size. A pipeline compiles 64x1x1 when created,
   to report errors and size `maxTotalThreadsPerThreadgroup`, and any other
   size the first time it's dispatched with it.
-- **Textures are linear.** `aco/paco_texture.c` lays a texture out as rows of
+- **Textures are linear on AMD cards** (tiled on Nvidia's, see `nvidia/README.md`). `aco/paco_texture.c` lays a texture out as rows of
   texels, so the copy kernel can fill and read it, and makes the descriptor the
   GPU's image instructions use. The pixel format is in the descriptor, so a
   kernel compiles once for all of them. Descriptors follow the buffers' entries

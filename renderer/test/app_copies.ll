@@ -18,6 +18,8 @@
 ;     uint sum = heads[i] ? 0 : 7; for (device Node *p = heads[i]; p; p = p->next) p->seen = sum = sum * 10 + p->value; o[i] = sum; }
 ; kept: threads 0 to 3 keep a generic pointer, into threadgroup memory for even ones and to the device word k[i + 8] for odd ones, in k[i];
 ;   after a barrier each adds 10 to what its right neighbor's pointer reaches, and o[i] is what that held, plus 100 if it is threadgroup memory
+;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
+; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -522,6 +524,30 @@ define <4 x float> @fetch(<4 x float> %p) {
 !92 = !{!"air.position", !"air.arg_type_name", !"float4"}
 !93 = !{!94}
 !94 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+;;; moved
+%struct.Set = type { ptr addrspace(2), ptr addrspace(2) }
+declare void @llvm.experimental.noalias.scope.decl(metadata)
+define <4 x float> @moved(<4 x float> %p, ptr addrspace(2) %s) {
+  %at = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i32 0, i32 1
+  %b = load ptr addrspace(2), ptr addrspace(2) %at, align 8
+  call void @llvm.experimental.noalias.scope.decl(metadata !609)
+  %x = load <4 x float>, ptr addrspace(2) %b, align 16, !alias.scope !609
+  %y = fadd <4 x float> %p, %x
+  ret <4 x float> %y
+}
+!air.vertex = !{!600}
+!600 = !{ptr @moved, !601, !603}
+!601 = !{!602}
+!602 = !{!"air.position", !"air.arg_type_name", !"float4"}
+!603 = !{!604, !605}
+!604 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+!605 = !{i32 1, !"air.indirect_buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 25, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !606, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Set", !"air.arg_name", !"s"}
+!606 = !{i32 0, i32 8, i32 0, !"float4", !"a", !"air.indirect_argument", !607, i32 8, i32 8, i32 0, !"float4", !"b", !"air.indirect_argument", !608}
+!607 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"a"}
+!608 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
+!609 = !{!610}
+!610 = distinct !{!610, !611}
+!611 = distinct !{!611}
 ;;; gaps
 @place = internal addrspace(3) global [6 x i32] undef, align 4
 define void @gaps(ptr addrspace(1) %b, ptr addrspace(1) %t, ptr addrspace(1) %u) {
@@ -1303,3 +1329,36 @@ define void @kept(ptr addrspace(1) %k, ptr addrspace(1) %o, i32 %i) {
 !543 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"ulong", !"air.arg_name", !"k"}
 !544 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
 !545 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+;;; high
+define void @high(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %group, <3 x i32> %groups, <3 x i32> %threads) {
+  %aty = extractelement <3 x i32> %at, i64 1
+  %atz = extractelement <3 x i32> %at, i64 2
+  %ats = add i32 %aty, %atz
+  %groupy = extractelement <3 x i32> %group, i64 1
+  %groupz = extractelement <3 x i32> %group, i64 2
+  %groups0 = add i32 %groupy, %groupz
+  %all_y = extractelement <3 x i32> %groups, i64 1
+  %all_z = extractelement <3 x i32> %groups, i64 2
+  %alls = add i32 %all_y, %all_z
+  %threadsy = extractelement <3 x i32> %threads, i64 1
+  %threadsz = extractelement <3 x i32> %threads, i64 2
+  %threadss = add i32 %threadsy, %threadsz
+  %x = getelementptr inbounds i32, ptr addrspace(1) %b, i32 %ats
+  %old = load i32, ptr addrspace(1) %x, align 4
+  %g = mul i32 %alls, 1009
+  %h = mul i32 %groups0, 1000003
+  %p = add i32 %g, %h
+  %q = add i32 %p, %threadss
+  %n = add i32 %old, %q
+  store i32 %n, ptr addrspace(1) %x, align 4
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @high, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5, !6, !7}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
+!4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"at"}
+!5 = !{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"group"}
+!6 = !{i32 3, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"groups"}
+!7 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"threads"}

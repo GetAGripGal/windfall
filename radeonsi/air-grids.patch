@@ -1,0 +1,184 @@
+diff --git a/air_metal.c b/air_metal.c
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -391,13 +391,18 @@ struct rwa_compute {
+     * reads the count from the constant buffer at grid_slot */
+    unsigned grid_threads[3];
+    unsigned region[6];            /* rwa_stage_in_region */
+-   unsigned grid_words[48];       /* both and the strides (AIR_STAGE_IN_REGION_INPUT from word 4 on), as the constant buffer that hands them over */
++   unsigned grid_words[56];       /* both and the strides (AIR_STAGE_IN_REGION_INPUT from word 4 on), as the constant buffer that hands them over;
++                                   * from RWA_FAR_WORD on, a part's first group and the groups of all parts */
+    /* for a kernel that compares buffers (AIR_BUFFER_ID_INPUT), the next dispatch's buffer
+     * per index, as the first index bound to it, and the offset each is bound at, two words
+     * an index */
+    unsigned buffer_ids[64];
+ };
+ 
++/* GFX12 gives a shader its group's Y and Z in 16 bits each: a dispatch of more goes in parts of this many */
++#define RWA_FAR_GROUPS 32768u
++#define RWA_FAR_WORD 48
++
+ /* a kernel compiled for one threadgroup size, and what else was folded into it */
+ #define RWA_COMPUTE_STATES 16
+ struct rwa_compute_state {
+@@ -408,6 +413,7 @@ struct rwa_compute_state {
+    unsigned tg_len[32];           /* the lengths its threadgroup bases were folded from */
+    bool guarded;                  /* the partial-group variant */
+    bool regioned;                 /* reads a stage-in region */
++   bool far;                      /* of a dispatch in parts */
+    unsigned buffer_ids[64];
+ };
+ 
+@@ -1091,6 +1097,28 @@ fold_grid_threads(nir_shader *nir, int slot)
+             nir_metadata_control_flow, &slot);
+ }
+ 
++/* The variant for a dispatch in parts: the group's place is counted from the part's first one, and the grid is all parts */
++static bool
++lower_far_grid(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const int *slot = data;
++   const bool all = intr->intrinsic == nir_intrinsic_load_num_workgroups;
++   if (!all && intr->intrinsic != nir_intrinsic_load_workgroup_id && intr->intrinsic != nir_intrinsic_load_global_invocation_id)
++      return false;
++   b->cursor = nir_after_instr(&intr->instr);
++   const unsigned at = 4 * (RWA_FAR_WORD + (all ? 4 : 0));
++   nir_def *v = nir_load_ubo(b, 3, 32, nir_imm_int(b, *slot), nir_imm_int(b, at), .align_mul = 16, .align_offset = 0,
++                             .range_base = at, .range = 12);
++   if (intr->intrinsic == nir_intrinsic_load_global_invocation_id)
++      v = nir_imul(b, v, nir_load_workgroup_size(b));
++   v = nir_u2uN(b, v, intr->def.bit_size);
++   if (!all)
++      v = nir_iadd(b, &intr->def, v);
++   nir_def_rewrite_uses_after(&intr->def, v);
++   b->shader->info.num_ubos = MAX2(b->shader->info.num_ubos, *slot + 1);
++   return true;
++}
++
+ /* The partial-group variant: Metal's threadgroups at the grid's far edges are smaller, and their threads are numbered, and
+  * put into SIMD groups, as if those that exist were all: thread i of the group stands where a group of that size has its
+  * thread i, and the threads past the last do nothing. A barrier then sits in divergent control flow, where the threads that
+@@ -5575,17 +5603,17 @@ rwa_compute_destroy(struct rwa_compute *compute)
+  * the next size.
+  */
+ static void *
+-compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid_slot, int region_slot,
++compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid_slot, int region_slot, int far_slot,
+                   char *why, size_t why_size)
+ {
+    struct rwa_device *device = compute->device;
+-   bool guarded = grid_slot >= 0, regioned = region_slot >= 0;
++   bool guarded = grid_slot >= 0, regioned = region_slot >= 0, far = far_slot >= 0;
+ 
+    /* the threadgroup bases matter only to a kernel with a buffer past index 0 */
+    bool bases = compute->info.threadgroup_buffers & ~1u;
+    unsigned kept = 0;
+    for (struct rwa_compute_state **at = &compute->states, *s; (s = *at); at = &s->next, kept++) {
+-      if (memcmp(s->block, block, sizeof(s->block)) || s->guarded != guarded || s->regioned != regioned ||
++      if (memcmp(s->block, block, sizeof(s->block)) || s->guarded != guarded || s->regioned != regioned || s->far != far ||
+           memcmp(s->imageblock, compute->imageblock, sizeof(s->imageblock)) ||
+           (compute->info.compares_buffers && memcmp(s->buffer_ids, compute->buffer_ids, sizeof(s->buffer_ids))) ||
+           (bases && memcmp(s->tg_len, compute->threadgroup_len, sizeof(s->tg_len))))
+@@ -5612,6 +5640,8 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+    fold_buffer_ids(cs, compute->buffer_ids);
+    if (guarded)
+       guard_grid(cs, (unsigned)grid_slot);
++   if (far)
++      NIR_PASS(_, cs, nir_shader_intrinsics_pass, lower_far_grid, nir_metadata_control_flow, &far_slot);
+ 
+    finalize_for_gallium(cs, device->screen);
+ 
+@@ -5666,6 +5696,7 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+    made->cso = cso;
+    made->guarded = guarded;
+    made->regioned = regioned;
++   made->far = far;
+    memcpy(made->block, block, sizeof(made->block));
+    memcpy(made->imageblock, compute->imageblock, sizeof(made->imageblock));
+    memcpy(made->tg_len, compute->threadgroup_len, sizeof(made->tg_len));
+@@ -7424,7 +7455,8 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+    /* A dispatch of threads the groups do not divide (Metal's -dispatchThreads:): the
+     * partial-group variant, given the count in a constant buffer at the first index past
+     * every one the kernel binds -- which ir3 has sixteen of. */
+-   int grid_slot = -1, region_slot = -1;
++   int grid_slot = -1, region_slot = -1, far_slot = -1;
++   const bool far = groups[1] > RWA_FAR_GROUPS || groups[2] > RWA_FAR_GROUPS;
+    bool partial = false;
+    const unsigned *rg = compute->region;
+    const bool given = rg[0] || rg[1] || rg[2] || rg[3] || rg[4] || rg[5];
+@@ -7444,7 +7476,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+          }
+       }
+    }
+-   if (partial || region) {
++   if (partial || region || far) {
+       unsigned slot = 0;
+       for (unsigned r = 0; r < compute->info.num_resources; r++)
+          if (compute->info.resources[r].kind == AIR_RESOURCE_CONSTANT_BUFFER)
+@@ -7454,11 +7486,12 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+       if (slot + device->ubo_base >= most) {
+          say(why, why_size, "%s binds constant buffers up to index %u, which leaves none of "
+                             "this GPU's %u to give it the threads of a dispatch whose "
+-                            "last groups are partial, or its stage-in region", name, slot - 1, most);
++                            "last groups are partial, its stage-in region, or a dispatch in parts", name, slot - 1, most);
+          return -1;
+       }
+       grid_slot = partial ? (int)slot : -1;
+       region_slot = region ? (int)slot : -1;
++      far_slot = far ? (int)slot : -1;
+    }
+ 
+    /* which indices are one buffer and the offsets they are bound at, for a kernel that
+@@ -7480,7 +7513,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+       }
+    }
+ 
+-   void *cso = compute_state_for(compute, group_size, grid_slot, region_slot, why, why_size);
++   void *cso = compute_state_for(compute, group_size, grid_slot, region_slot, far_slot, why, why_size);
+    if (!cso)
+       return -1;
+    pipe->bind_compute_state(pipe, cso);
+@@ -7496,7 +7529,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+                   bindings, table, table_count, name, &bound, why, why_size) != 0)
+       return -1;
+ 
+-   if (partial || region) {
++   if (partial || region || far) {
+       /* (kept with the pipeline: a driver may read a user buffer when it emits the
+        * dispatch rather than when it is set) */
+       unsigned *w = compute->grid_words;
+@@ -7509,10 +7542,11 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+          w[4 + AIR_STAGE_IN_SIZE / 4 + i] = compute->grid_threads[i] ? compute->grid_threads[i] : groups[i] * group_size[i];
+       for (unsigned i = 0; i < 32 && table && i < table_count; i++)
+          w[4 + AIR_STAGE_IN_STRIDES / 4 + i] = table[i].stride ? table[i].stride - 1 : 0;
++      memcpy(w + RWA_FAR_WORD + 4, groups, 12);
+       struct pipe_constant_buffer cb = {
+          .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words),
+       };
+-      bind_constants(pipe, MESA_SHADER_COMPUTE, (unsigned)MAX2(grid_slot, region_slot) + device->ubo_base,
++      bind_constants(pipe, MESA_SHADER_COMPUTE, (unsigned)MAX3(grid_slot, region_slot, far_slot) + device->ubo_base,
+                                 &cb);
+    }
+ 
+@@ -7529,7 +7563,20 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
+    const bool unwaited = !rwa_draws_waited && !device->software;
+    if (unwaited)
+       pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+-   pipe->launch_grid(pipe, &grid);
++   if (far) {
++      for (unsigned z = 0; z < groups[2]; z += RWA_FAR_GROUPS) {
++         for (unsigned y = 0; y < groups[1]; y += RWA_FAR_GROUPS) {
++            memcpy(compute->grid_words + RWA_FAR_WORD, (unsigned[]){ 0, y, z }, 12);
++            bind_constants(pipe, MESA_SHADER_COMPUTE, (unsigned)far_slot + device->ubo_base,
++                           &(struct pipe_constant_buffer){ .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words) });
++            grid.grid[1] = MIN2(groups[1] - y, RWA_FAR_GROUPS);
++            grid.grid[2] = MIN2(groups[2] - z, RWA_FAR_GROUPS);
++            pipe->launch_grid(pipe, &grid);
++         }
++      }
++   } else {
++      pipe->launch_grid(pipe, &grid);
++   }
+    if (unwaited)
+       pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+    /* (softpipe: a later draw sampling what this wrote reads its texture tile cache, flushed

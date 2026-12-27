@@ -12,8 +12,8 @@ typedef unsigned long NSUInteger;
 static char seen[256]; /* what happened, in order */
 static void note(const char *what) { strcat(strcat(seen, seen[0] ? " " : ""), what); }
 static double app_now(void) { return 0; }
-static void app_log(const char *what) { (void)what; note("gave-up"); }
-#define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : ((Handler *)(block))->_name))
+#define app_log(...) note("gave-up")
+#define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : ((Handler *)(block))->_name), [((Handler *)(block))->_drawable present])
 #define dispatch_async(queue, block) (block)()
 #define os_sync_wake_by_address_all(...) ((void)0)
 /* for blocks that are called where they are written, never copied */
@@ -34,7 +34,7 @@ static int locked; /* no handler may be called with it: it could add another */
 struct app_handlers { id *b; int n, ran; };
 
 /* an app's handler, which holds its command buffer until it is released */
-@interface Handler : Object { @public const char *_name; int _released; } @end
+@interface Handler : Object { @public const char *_name; int _released; id _drawable; } @end
 @implementation Handler
 - (void)release { _released++; }
 - (id)copy { return self; }
@@ -52,6 +52,34 @@ struct app_handlers { id *b; int n, ran; };
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
 - (void)raise:(uint64_t)v { note("signal"); }
 @end
+
+/* what direct mode uses: the app's drawable, its texture and the renderer */
+#include "../metal/malum_app_proto.h"
+@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; } @end
+@implementation MalumAppTexture
+- (void)copySurface:(int)in { note(in ? "in" : "back"); }
+- (id)root { return self; }
+- (BOOL)isKindOfClass:(Class)c { return c == objc_getClass("MalumAppTexture"); }
+@end
+@interface CAMetalDrawable : Thing { @public id _texture; } @end
+@implementation CAMetalDrawable
+- (id)texture { return _texture; }
+- (BOOL)respondsToSelector:(SEL)s { return sel_isEqual(s, @selector(texture)); }
+- (void)present { note("present"); }
+@end
+static uint32_t reply;
+static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
+    const struct ma_cmd *begin = (const void *)b;
+    const struct ma_show *show = (const void *)(b + begin->len);
+    const struct ma_cmd *end = (const void *)((const uint8_t *)show + show->h.len);
+    const int ok = begin->type == MA_BEGIN && show->h.type == MA_SHOW && show->tex == 9 && end->type == MA_END &&
+                   (const uint8_t *)end + end->len == b + len && outlen == 4;
+    note(!ok ? "malformed" : show->how == MA_SHOW_KEEP ? "keep" : "show");
+    memcpy(out, &reply, 4);
+    return 0;
+}
+typedef IMP MalumIMP;
+#include "direct.inc"
 
 @interface Queue : Object { @public uint32_t _stalled; id _tell; pthread_t _on[2]; int _slots; }
 - (void)close;
@@ -112,11 +140,45 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     failed |= !ok;
 }
 int main(void) {
+    [make("CAMetalDrawable") texture]; /* GCC's libobjc can only hook a class that has been used */
     check("draws into a surface", 1, 1, -1, 0, "run scheduled present completed");
     check("only reads a surface", 1, 0, -1, 0, "scheduled run(scheduled) present completed");
     check("no surface", 0, 1, -1, 0, "scheduled run(scheduled) present completed");
     check("waits for a past event", 1, 1, 0, 0, "run run scheduled present completed");
     check("waits for an app that waits for it", 1, 1, 0, 1, "run scheduled run(scheduled) present completed");
     check("signals an event", 1, 1, 1, 1, "run signal run scheduled present completed");
+    /* an app that calls the drawable's own present, as MoltenVK does */
+    const int direct = getenv("WINDFALL_DIRECT") != NULL;
+    for (int sent = 0; sent < 2; sent++) {
+        MalumAppCommands *c = make("MalumAppCommands");
+        CAMetalDrawable *d = make("CAMetalDrawable");
+        MalumAppTexture *t = d->_texture = make("MalumAppTexture");
+        Handler *h = make("Handler");
+        h->_name = "scheduled", h->_drawable = d;
+        t->_id = 9, t->_sent = direct && sent; /* already sent with the command buffer's own work */
+        struct ma_order_use use = {7, 1};
+        c->_uses = &use, c->_status = 2, c->_n = 16, c->_queue = make("Queue");
+        [c addScheduledHandler:h];
+        ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, 1);
+        seen[0] = 0;
+        [c execute];
+        [d present]; /* the next frame: its mark is gone */
+        const char *want = !direct ? "run scheduled present present" : sent ? "run scheduled present show present"
+                                                                            : "run scheduled show present show present";
+        int ok = !strcmp(seen, want);
+        printf("%s presents by itself, direct %d, sent %d: %s\n", ok ? "ok  " : "FAIL", direct, sent, seen);
+        failed |= !ok;
+        if (!direct) continue;
+        t->_surface = t; /* a surface whose texels stay on the card, twice, and come back when the monitor has no use for them */
+        seen[0] = 0;
+        reply = MA_SHOWN_KEEPS, [d present];
+        reply = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
+        ok = t->_kept != 0;
+        reply = 0, [d present];
+        [d present];
+        ok &= !t->_kept && !strcmp(seen, "keep present keep present keep back present keep present");
+        printf("%s ... kept on the card: %s\n", ok ? "ok  " : "FAIL", seen);
+        failed |= !ok;
+    }
     return failed;
 }

@@ -55,6 +55,7 @@ extern int memcmp(const void *a, const void *b, size_t n);
 extern int printf(const char *fmt, ...);
 
 extern kern_return_t IORegistryEntryGetRegistryEntryID(mach_port_t entry, uint64_t *entryID);
+extern kern_return_t IORegistryEntryGetProperty(mach_port_t entry, const char *name, char *buffer, uint32_t *size);
 extern uint32_t IOSurfaceGetID(void *surface);
 extern kern_return_t IOSurfaceLock(void *surface, uint32_t options, uint32_t *seed);
 extern kern_return_t IOSurfaceUnlock(void *surface, uint32_t options, uint32_t *seed);
@@ -1975,6 +1976,7 @@ extern void *class_getInstanceVariable(id cls, const char *name);
 extern ptrdiff_t ivar_getOffset(void *ivar);
 #include "malum_surface_seed.h"
 extern MalumIMP method_setImplementation(void *m, MalumIMP imp);
+extern MalumIMP method_getImplementation(void *m);
 
 typedef struct {
     int32_t index; /* -1: set by name */
