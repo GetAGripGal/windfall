@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
-# other come in whole words at any alignment, plain loads may use the processor's cache, volatile ones may not, and
+# other come in whole words at any alignment, vectors element by element, plain loads may use the processor's cache, volatile ones may not, and
 # a barrier empties that cache. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
 set -euo pipefail
@@ -64,7 +64,22 @@ FAILED=0
         echo '  ret void'
         echo '}'
     done
-    echo '!air.kernel = !{!1, !2, !3, !5}'
+    # float4 and half4, in Metal aligned to 16 and 8, but llama.cpp and MPS don't keep to it
+    echo 'define void @vectors(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
+    echo '  %n = zext i32 %i to i64'
+    echo '  %p = getelementptr inbounds <4 x float>, ptr addrspace(1) %a, i64 %n'
+    echo '  %v = load <4 x float>, ptr addrspace(1) %p, align 16'
+    echo '  %d = fadd <4 x float> %v, %v'
+    echo '  %q = getelementptr inbounds <4 x float>, ptr addrspace(1) %o, i64 %n'
+    echo '  store <4 x float> %d, ptr addrspace(1) %q, align 16'
+    echo '  %r = getelementptr inbounds <4 x half>, ptr addrspace(1) %a, i64 %n'
+    echo '  %h = load <4 x half>, ptr addrspace(1) %r, align 8'
+    echo '  %e = fadd <4 x half> %h, %h'
+    echo '  store <4 x half> %e, ptr addrspace(1) %q, align 8'
+    echo '  ret void'
+    echo '}'
+    echo '!air.kernel = !{!1, !2, !3, !5, !9}'
+    echo '!9 = !{ptr @vectors, !0, !4}'
     echo '!0 = !{}'
     echo '!1 = !{ptr @row, !0, !4}'
     echo '!2 = !{ptr @plain, !0, !4}'
@@ -93,4 +108,6 @@ expect plain 'membar\.sc\.+gpu' 1
 expect threadgroup 'cctl|membar\.sc\.+gpu' 0
 expect threadgroup 'membar\.sc\.+cta' 1
 expect volatile 'ld\.global.*strong\.gpu\.b32 ' 2
+expect vectors '(ld|st)\.global.*\.b(64|128) ' 0
+expect vectors 'ld\.global.*weak\.b32 ' 7 # 4, and 3 that hold the halves
 exit $FAILED

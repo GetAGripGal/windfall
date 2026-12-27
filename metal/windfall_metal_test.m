@@ -892,14 +892,20 @@ static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    for (uint k = 0; k < 8; k++) {\n"
         "        threadgroup_barrier(mem_flags::mem_device); a[i] = a[i] + i + k;\n"
         "        threadgroup_barrier(mem_flags::mem_device); s = s * 31u + a[other]; }\n"
-        "    o[i] = s; }\n";
-    static const char *const names[] = {"bytes", "blocks", "halves", "swap"};
+        "    o[i] = s; }\n"
+        /* llama.cpp and MPS read and write vectors that are only aligned as their elements are */
+        "kernel void vectors(device const uint *a [[buffer(0)]], device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint4 v = *(device const uint4 *)(a + i * 4u + 1u);\n"
+        "    const ushort4 h = *(device const ushort4 *)((device const ushort *)a + i * 4u + 1u);\n"
+        "    *(device uint4 *)(o + i * 4u + 1u) = v * 31u + uint4(h); if (i == 0) o[0] = 7; }\n";
+    static const char *const names[] = {"bytes", "blocks", "halves", "swap", "vectors"};
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
     const uint32_t size = 64u << 10; /* whole pages: a read past the end finds nothing there */
-    for (uint32_t kind = 0; kind < 4; ++kind) {
+    for (uint32_t kind = 0; kind < 5; ++kind) {
         id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@(names[kind])] error:&err] : nil;
-        const uint32_t n = kind == 0 ? size - 7 : kind == 1 ? size / 34 : kind == 2 ? size / 2 - 6 : size / 4;
+        const uint32_t n = kind == 0 ? size - 7 : kind == 1 ? size / 34 : kind == 2 ? size / 2 - 6 : kind == 3 ? size / 4 : size / 4 - 3;
+        const uint32_t threads = kind == 4 ? n / 4 : n;
         id<MTLBuffer> a = [dev newBufferWithLength:size options:MTLResourceStorageModeShared];
         id<MTLBuffer> o = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
         uint8_t *v = a.contents, *old = malloc(size);
@@ -909,7 +915,7 @@ static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
             [e setComputePipelineState:p];
             [e setBuffer:a offset:0 atIndex:0];
             [e setBuffer:o offset:0 atIndex:1];
-            [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [e dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         });
         uint32_t wrong = 0;
         const uint32_t *got = o.contents;
@@ -923,6 +929,13 @@ static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
                 s = s * 31u + (old[i * 34] | (uint32_t)old[i * 34 + 1] << 8);
             } else if (kind == 2) {
                 for (uint32_t j = 0; j < 7; ++j) s = s * 31u + (old[(i + j) * 2] | (uint32_t)old[(i + j) * 2 + 1] << 8);
+            } else if (kind == 4) {
+                const uint32_t e = i ? i - 1 : 0;
+                uint32_t w;
+                uint16_t h;
+                memcpy(&w, old + (e + 1) * 4ul, 4);
+                memcpy(&h, old + (e + 1) * 2ul, 2);
+                s = i ? w * 31u + h : 7;
             } else {
                 const uint32_t other = (i & ~63u) + (((i & 63u) + 32u) & 63u);
                 uint32_t w;
