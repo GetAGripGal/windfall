@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
     echo '#include <cstdint>'
     echo 'namespace windfall::nvidia::metal {'
     for k in kPositions kFill kCopy; do
-        echo "constexpr uint32_t $k[] = {"
+        echo "constexpr uint32_t ${k}[] = {"
         od -An -v -tx4 -w32 "$work/$k" | sed 's/ \([0-9a-f]\{8\}\)/ 0x\1,/g; s/^ /    /'
         echo '};'
     done
