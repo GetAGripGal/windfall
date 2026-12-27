@@ -59,6 +59,7 @@ bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_idle = 0, g_start_ms = 0;
 bool g_direct = false; // a program's own frames are on the monitor
 uint64_t g_shown = 0;  // how many so far
+CMSampleBufferRef g_missed = nullptr; // the newest desktop frame that came meanwhile: macOS may send no other until something changes
 
 // ARC may release a local after its last use, even before dispatch_main(); a released
 // timer source stops firing. Keep every long-lived object here.
@@ -123,7 +124,14 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
         return;
     }
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
-    if (!pixels || g_direct) return;
+    if (!pixels) return;
+    if (g_direct) {
+        CFRetain(sample);
+        if (g_missed) CFRelease(g_missed);
+        g_missed = sample;
+        return;
+    }
+    const bool whole = g_frames == 0 || g_missed; // frames were missed: the changes since the last one don't cover them
     const auto &t = *g_target;
     CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
     const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
@@ -133,7 +141,7 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
     NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
     uint32_t rects[64][4];
     unsigned count = 0;
-    if (base && dirty.count && g_frames > 0 && dirty.count <= 64) {
+    if (base && dirty.count && !whole && dirty.count <= 64) {
         for (NSDictionary *d in dirty) {
             CGRect r;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d, &r)) continue;
@@ -325,6 +333,11 @@ int run(const Target &target, double fps, bool left) {
               const bool on = target.direct(target.cookie, &g_shown);
               if (on == g_direct) return;
               g_direct = on;
+              if (!on && g_missed) {
+                  [(WindfallFrameSink *)g_keep[1] stream:(SCStream *)g_keep[2] didOutputSampleBuffer:g_missed ofType:SCStreamOutputTypeScreen];
+                  CFRelease(g_missed);
+                  g_missed = nullptr;
+              }
               printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
               fflush(stdout);
               dispatch_source_t timer = g_keep[6];

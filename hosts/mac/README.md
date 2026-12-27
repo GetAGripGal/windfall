@@ -59,7 +59,9 @@ macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still
 
 ## 3D (unfinished)
 
-`package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested with our own programs only.
+`package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested with our own programs and
+vkQuake (Vulkan, through MoltenVK), which draws the right picture but is slower than on the M4: it mostly waits for macOS to
+give back an image to draw into.
 
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-window` draws in a window. macOS puts the screen together on

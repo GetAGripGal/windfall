@@ -98,7 +98,7 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 | Connecting the dock while macOS runs | ✅ |
 | A second Mac display on the card's HDMI port, drawn by the Mac's GPU | ✅ |
 | Geekbench 7, started with `windfall-mac run` | ✅ |
-| 3D in one program, on its own monitor | Our own tests only |
+| 3D in one program, on its own monitor | Our own tests and vkQuake |
 | RX 6700 XT and PRO W7700 | Untested |
 | Sleep | Untested |
 | Desktop and apps drawn by the card | ❌ |
@@ -110,6 +110,7 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 | Geekbench 7 Metal GPU | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 2557.8 | 549.8 |
 | Llama 3.2 3B token generation (tokens/s) | 190.9 | 46.6 |
+| vkQuake at 1920x1080, full screen (fps) | 95 | 211 |
 
 ## Nvidia GPU Support
 
