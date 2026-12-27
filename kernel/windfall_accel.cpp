@@ -850,8 +850,9 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     kpi_IOLockLock(a->lock);
     IOReturn r = kIOReturnSuccess;
     if (selector == WF_SEL_INFO) {
-        const uint64_t info[9] = {a->ready, a->vramBytes, a->vramMiB, a->fbMc, a->clientOffset, a->clientBytes,
-                                  a->ready ? last_fence(a, self) : 0, WF_ABI_VERSION, a->caps};
+        // Clients that don't look for the flag speak only AMD's commands: to them an Nvidia card isn't running.
+        const uint64_t info[9] = {a->ready && !nvidia(a), a->vramBytes, a->vramMiB, a->fbMc, a->clientOffset, a->clientBytes,
+                                  a->ready ? last_fence(a, self) : 0, WF_ABI_VERSION, a->ready ? a->caps : a->caps & ~WF_CAP_NVIDIA};
         const unsigned n = outCapacity >= 9 ? 9 : 7;
         for (unsigned i = 0; i < n; ++i) out[i] = info[i];
         args->scalarOutputCount = n;

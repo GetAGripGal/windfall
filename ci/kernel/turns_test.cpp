@@ -652,6 +652,7 @@ void nvidia_only(Client &root) {
     uint64_t info[9] = {}, at = 0, none = 0;
     root.call(WF_SEL_INFO, {}, info, 9);
     CHECK((info[8] & (WF_CAP_NVIDIA | WF_CAP_GFX10 | WF_CAP_GFX12 | WF_CAP_QUEUES)) == WF_CAP_NVIDIA && info[3] == kNvVram && info[2] == kVram >> 20, "INFO");
+    CHECK(!info[0], "clients for AMD's cards would use an Nvidia card");
     Client a;
     CHECK(!a.call(WF_SEL_ALLOC, {1, WF_ALLOC_HOST}, &at, 1) && at == WF_HOST_OFFSET + kHostTaken, "windfall-nvidia's memory was given away: 0x%llx", (unsigned long long)at);
     CHECK(root.call(WF_SEL_MIRROR, {0, 640, 480, 2560}, &none, 0) == kIOReturnBadArgument, "a mirror on a card without display");

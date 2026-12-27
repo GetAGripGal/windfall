@@ -1576,7 +1576,8 @@ static int wf_open(io_service_t service) {
     if (IOServiceOpen(service, mach_task_self(), 0, &gPol.conn) != KERN_SUCCESS) return 0;
     uint64_t info[9] = {0};
     uint32_t n = 9;
-    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_INFO, NULL, 0, info, &n) != KERN_SUCCESS || !info[0]) {
+    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_INFO, NULL, 0, info, &n) != KERN_SUCCESS ||
+        (!info[0] && !(n >= 9 && info[8] & WF_CAP_NVIDIA))) {
         wf_log("the GPU is not running; run 'sudo windfall-amdgpu gfx-init' first");
         IOServiceClose(gPol.conn);
         gPol.conn = 0;
