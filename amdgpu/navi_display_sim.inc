@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The display engine of the simulated cards of gfx11_sim.cpp and gfx12_sim.cpp: with CARD_PART the members of Card, without it
-// the checks. The including file defines DCN41, NAVI(name) for its driver's functions, and REG.
+// the checks. The including file defines DCN41, NAVI(name) and SCREEN_CALLS for its driver's functions, and REG.
 #ifdef CARD_PART
 #if DCN41 // the DisplayPort monitor's connector: link C on DDC3, or link E on DDC5
 #define LINK(block, name) REG(DMU, block##2##name)
@@ -191,24 +191,27 @@ void put_connectors(windfall::amdgpu::Gfx10Vbios &vbios) {
 constexpr uint32_t kHdmiMode = DCN41 ? 0 : 3u << 16; // elsewhere on DCN 4.0.1
 constexpr uint32_t kHdmiBack = 0x100u << Card::kHdmiLink | kHdmiMode; // the front end with the link's number, or the first
 
-#if !DCN41
+#if DCN41 // the same register under another name
+#define regCNVC_CUR0_CURSOR0_CONTROL regCM_CUR0_CURSOR0_CONTROL
+#define regCNVC_CUR0_CURSOR0_CONTROL_BASE_IDX regCM_CUR0_CURSOR0_CONTROL_BASE_IDX
+#endif
 // The picture for a mirror outside the kernel, on the 1080p mode of check_display, and what a host that follows it hears.
 bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
     using namespace windfall::amdgpu;
-    const ScreenCalls &calls = kGfx11ScreenCalls;
+    const ScreenCalls &calls = SCREEN_CALLS;
     const uint64_t home = kFbMc + (16u << 20), other = kFbMc + (5ull << 30);
     Gfx10Screen s;
-    if (gfx11_display_port(bus, vbios) || !gfx11_screen(bus, vbios, s) || s.pipe || s.hpd != 3 || s.width != 1920 ||
+    if (NAVI(display_port)(bus, vbios) || !NAVI(screen)(bus, vbios, s) || s.pipe || s.hpd != 3 || s.width != 1920 ||
         s.height != 1080 || s.pitch != 1920 || s.home != home || s.shown != home || s.modeWidth != 1920 || s.modeHeight != 1080 ||
         s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536))
         return printf("SIM: %ux%u, pitch %u, mode %ux%u, 0x%x\n", s.width, s.height, s.pitch, s.modeWidth, s.modeHeight, s.hubPerPixel), false;
     uint32_t &inUse = c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE)];
     calls.flip(bus, s, other);
-    if (!calls.flip_pending(bus, s) || !gfx11_screen(bus, vbios, s) || s.shown != other) return false;
+    if (!calls.flip_pending(bus, s) || !NAVI(screen)(bus, vbios, s) || s.shown != other) return false;
     inUse = uint32_t(other);
     if (calls.flip_pending(bus, s)) return false;
     calls.flip(bus, s, home), inUse = uint32_t(home);
-    // The same registers and values as the kernel's cursor, which has run on a W7700
+    // The same registers and values as the kernel's cursor, which has run on a W7700 and an RX 9070 XT
     calls.cursor(bus, s, other, -5, 600);
     if (c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] != 0x3010205 || c.reg[REG(DMU, HUBPREQ0_CURSOR_SETTINGS)] != 0x300 ||
         c.reg[REG(DMU, CNVC_CUR0_CURSOR0_CONTROL)] != 0x21 || c.reg[REG(DMU, CURSOR0_0_CURSOR_POSITION)] != 600 ||
@@ -216,15 +219,22 @@ bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, co
         return printf("SIM: the cursor is wrong\n"), false;
     calls.cursor(bus, s, 0, 0, 0);
     if (c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] & 1) return false;
-    if (!calls.frame(bus, s, 1024, 768) || c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_PITCH)] != 1023 || !gfx11_screen(bus, vbios, s) ||
+    if (!calls.frame(bus, s, 1024, 768) || c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_PITCH)] != 1023 || !NAVI(screen)(bus, vbios, s) ||
         s.width != 1024 || s.pitch != 1024 || s.modeWidth != 1920 || !calls.frame(bus, s, 1920, 1080))
         return printf("SIM: a smaller desktop is wrong\n"), false;
+#if DCN41 // the cursor is on the monitor's own pixels, and grows with the picture
+    if (!calls.frame(bus, s, 1280, 720)) return false;
+    calls.cursor(bus, s, other, 100, 50);
+    if (c.reg[REG(DMU, CURSOR0_0_CURSOR_POSITION)] != (150u << 15 | 75) || c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] != 0x3010215)
+        return printf("SIM: the cursor of an enlarged picture is wrong\n"), false;
+    calls.cursor(bus, s, 0, 0, 0);
+    if (!calls.frame(bus, s, 1920, 1080)) return false;
+#endif
     wf_display d{};
     windfall::Mode m{};
-    return calls.plugged(bus, s) && !gfx11_modeset(bus, dir, vbios, {}, &d) && d.count == 1 && d.modes[0].hdisplay == 1920 &&
+    return calls.plugged(bus, s) && !NAVI(modeset)(bus, dir, vbios, {}, &d) && d.count == 1 && d.modes[0].hdisplay == 1920 &&
            d.modes[0].clock == 148500 && windfall::detailed_timing(d.edid + 54, m) && m.hdisplay == 1920;
 }
-#endif
 
 // A mode as Linux sets it for that adapter.
 bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
@@ -272,6 +282,7 @@ bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
         !windfall::amdgpu::gfx12_screen(bus, vbios, screen) || screen.width != 1920 || screen.height != 1080 || screen.pitch != 1920 ||
         screen.shown != kFbMc + (16u << 20))
         return printf("SIM: the first mode without UEFI is wrong\n"), false;
+    if (!check_screen(c, bus, dir, vbios)) return printf("SIM: the picture for a mirror is wrong\n"), false;
 #else
     if (!is({{REG(DMU, DIG0_DIG_CLOCK_PATTERN), 0x1f}})) return false;
     // Its sound: the clock from the pixels, 48 kHz as N and CTS, and what the sound controller says of the monitor

@@ -17,9 +17,9 @@ Malum's slot has only been tested there with a small test driver.
 The desktop needs a host that shares its display through the slot: Pectin since `72c8b22`, Malum since `d4f64e3`. Without
 that, `windfall mirror` doesn't work, and a desktop drawn by the card is slow.
 
-Navi cards (the RX 6700 XT and the PRO W7700) have a PCIe switch on their board. The kernel module numbers its buses,
+Navi cards (the RX 6700 XT, the PRO W7700 and the RX 9070 XT) have a PCIe switch on their board. The kernel module numbers its buses,
 enlarges the card's VRAM window to 1 GiB and publishes the card; `windfall start` then posts it and loads its firmware.
-Such a card drives one display: the RX 6700 XT's HDMI port, or a DisplayPort monitor or passive HDMI adapter on either.
+Such a card drives one display: an HDMI port, or a DisplayPort monitor or passive HDMI adapter.
 
 ## The mirror
 

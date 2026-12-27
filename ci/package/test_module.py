@@ -473,19 +473,20 @@ def main():
     assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, 0, mem, mem + 8) == 0
     assert k.phys[k.u64(mem + 8)] == (WIN_CPU, 1 << 30), "VRAM mapping"
 
-    # A PRO W7700 the same way: none of its registers are where Polaris has them, so the module may not touch any.
-    w = Kernel(image, kc, card=Navi(0x7470, 0))
-    w.start()
-    k, accel = w, find(w, "WindfallAccelerator")
-    assert accel in k.published and k.props[accel]["model"] == "AMD Radeon PRO W7700" and "VRAM,totalMB" not in k.props[accel]
-    assert not k.card.regs and not k.card.vram, "a card that is not posted was written to"
-    assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
-    client = k.u64(out)
-    r, _ = method(3, [1 << 20, 1024, 0, (1 << 20) + 4096, 7, 0x8000000000, 224 << 20, 800 << 20, 11, 0x2000, 0x2001, 0x2002,
-                      0, 16368], 0)
-    r2, got = method(0, [], 9)
-    assert r == 0 and r2 == 0 and got[1] == 1 << 30 and got[2] == 16368 and k.props[accel]["VRAM,totalMB"] == 16368, got
-    print(f"  PRO W7700: capabilities {got[8]:#x}")
+    # A PRO W7700 and an RX 9070 XT the same way: none of their registers are where Polaris has them, so the module may not touch any.
+    for device, revision, name, gfx in ((0x7470, 0, "PRO W7700", 11), (0x7550, 0xC0, "RX 9070 XT", 12)):
+        w = Kernel(image, kc, card=Navi(device, revision))
+        w.start()
+        k, accel = w, find(w, "WindfallAccelerator")
+        assert accel in k.published and k.props[accel]["model"] == f"AMD Radeon {name}" and "VRAM,totalMB" not in k.props[accel]
+        assert not k.card.regs and not k.card.vram, "a card that is not posted was written to"
+        assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
+        client = k.u64(out)
+        r, _ = method(3, [1 << 20, 1024, 0, (1 << 20) + 4096, 7, 0x8000000000, 224 << 20, 800 << 20, gfx, 0x2000, 0x2001, 0x2002,
+                          0, 16368], 0)
+        r2, got = method(0, [], 9)
+        assert r == 0 and r2 == 0 and got[1] == 1 << 30 and got[2] == 16368 and k.props[accel]["VRAM,totalMB"] == 16368, got
+        print(f"  {name}: capabilities {got[8]:#x}")
 
     # No card, and a card that is not ours: nothing is written to it.
     for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x10DE)):
