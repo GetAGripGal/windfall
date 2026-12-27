@@ -21,7 +21,7 @@ index e5d2a85..dc1b963 100644
  
 +    // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal, for the matrix instruction of AMD's RDNA3 cards
 +    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0)) {
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_wmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
@@ -53,12 +53,12 @@ index e5d2a85..dc1b963 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1307,6 +1338,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+@@ -1375,6 +1406,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
 +    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0)) {
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_id_wmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
@@ -68,9 +68,9 @@ index e5d2a85..dc1b963 100644
 +        return res;
 +    }
 +
-     const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
  
-     snprintf(base, 256, "kernel_mul_mm_id_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
+     const bool prec_bf16 = props_dev->has_bfloat &&
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 33cc74e..2ebb626 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
