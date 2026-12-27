@@ -4549,7 +4549,7 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
    LLVMDisposeMessage(is);
 }
 
-/* float4 air.windfall_matmul16(float4 sum, half4 a[4], half4 b[4], uint pick): Windfall's own, for the matrix unit of cards
+/* float4 windfall_matmul16(float4 sum, half4 a[4], half4 b[4], uint pick): Windfall's own, for the matrix unit of cards
  * whose waves have 64 lanes (metal/llama.cpp/mul_mm_wmma.metal explains the arguments). The 64 threads of a wave compute one
  * 16 x 16 piece of a product together. paco_compile.c finishes it: 'pick' waits in neg_hi_amd, which float inputs leave free. */
 static void
@@ -4579,6 +4579,24 @@ emit_wave_matmul(struct ctx *c, LLVMValueRef inst, const char *name, unsigned na
    set_def(c, inst, nir_cmat_muladd_amd(b, nir_vec(b, m[0], 16), nir_vec(b, m[1], 16), sum,
                                         .neg_hi_amd = (unsigned)LLVMConstIntGetZExtValue(pick),
                                         .src_base_type = GLSL_TYPE_FLOAT16, .src_base_type2 = GLSL_TYPE_FLOAT16));
+}
+
+/* Metal's compiler refuses __asm("air. ...") in shaders compiled from source, so they define a noinline
+ * windfall_matmul16() with any body: here its calls become calls of air.windfall_matmul16. */
+static void
+declare_wave_matmul(LLVMModuleRef mod, LLVMContextRef lctx)
+{
+   for (LLVMValueRef f = LLVMGetFirstFunction(mod), next; f; f = next) {
+      next = LLVMGetNextFunction(f);
+      size_t len;
+      if (LLVMCountBasicBlocks(f) == 0 || !strstr(LLVMGetValueName2(f, &len), "windfall_matmul16"))
+         continue;
+      LLVMValueRef d = LLVMAddFunction(mod, "air.windfall_matmul16", LLVMGlobalGetValueType(f));
+      LLVMAddAttributeAtIndex(d, LLVMAttributeFunctionIndex,
+                              LLVMCreateEnumAttribute(lctx, LLVMGetEnumAttributeKindForName("convergent", 10), 0));
+      LLVMReplaceAllUsesWith(f, d);
+      LLVMDeleteFunction(f);
+   }
 }
 
 static nir_float_muladd_support
@@ -7163,6 +7181,7 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
    }
    fn = LLVMGetNamedFunction(c.mod, name);
 
+   declare_wave_matmul(c.mod, lctx);
    /* Specialise function constants, then inline the shader's internal
     * helper functions and clean up; AIR intrinsics are declarations and stay
     * calls. globalopt evaluates the function-constant static constructor. */

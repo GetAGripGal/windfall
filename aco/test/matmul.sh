@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Host test of air.windfall_matmul16, after aco/build.sh: one matrix instruction a call, the inputs moved to lanes 0 to 15
+# Host test of windfall_matmul16, after aco/build.sh: one matrix instruction a call, the inputs moved to lanes 0 to 15
 # once however many calls use them, and an error on cards without it. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/matmul.sh
 set -euo pipefail
@@ -14,7 +14,9 @@ FAILED=0
 H="<4 x half>"
 {
     grep '^target' "$HERE/atomics.ll"
-    echo "declare <4 x float> @air.windfall_matmul16(<4 x float>, $H, $H, $H, $H, $H, $H, $H, $H, i32)"
+    echo "define <4 x float> @_Z17windfall_matmul16(<4 x float> %s, $H, $H, $H, $H, $H, $H, $H, $H, i32) noinline convergent {"
+    echo "  ret <4 x float> %s"
+    echo "}"
     echo 'define void @matmul(ptr addrspace(1) %b, i32 %i) {'
     echo '  %n = zext i32 %i to i64'
     args=
@@ -25,7 +27,7 @@ H="<4 x half>"
     done
     sum=zeroinitializer
     for pick in 0 1 2 3 4 8 12 5; do # bits 0-1: which 16 lanes hold a, 2-3: b
-        echo "  %s$pick = call <4 x float> @air.windfall_matmul16(<4 x float> $sum$args, i32 $pick)"
+        echo "  %s$pick = call <4 x float> @_Z17windfall_matmul16(<4 x float> $sum$args, i32 $pick)"
         sum="%s$pick"
     done
     echo "  store <4 x float> $sum, ptr addrspace(1) %p0, align 16"

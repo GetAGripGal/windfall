@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // mul_mm_wmma: ggml's matrix multiplication for the matrix instruction (WMMA) of AMD's RDNA3 cards, through Windfall's
-// own function air.windfall_matmul16. Weights and activations are rounded to 16-bit floats, the sums are 32-bit.
+// own function windfall_matmul16. Weights and activations are rounded to 16-bit floats, the sums are 32-bit.
 #include "common.h"
 #include "dequantize.h"
 
@@ -10,9 +10,12 @@
 // - a: 16 threads hold a row of 16 values each, b: 16 threads hold a column of 16 values each.
 // - pick: which 16 threads those are, a's group of 16 (0 to 3) + 4 * b's group. A constant.
 // - sum: thread t has rows t / 16, t / 16 + 4, t / 16 + 8 and t / 16 + 12 of column t % 16.
-// All 64 threads have to call it.
-float4 windfall_matmul16(float4 sum, half4 a0, half4 a1, half4 a2, half4 a3, half4 b0, half4 b1, half4 b2, half4 b3, uint pick)
-    __asm("air.windfall_matmul16") __attribute__((convergent));
+// All 64 threads have to call it. Windfall knows the function by its name and puts the instruction in place of the body,
+// which only keeps Metal's compiler from leaving out an input.
+__attribute__((noinline))
+float4 windfall_matmul16(float4 sum, half4 a0, half4 a1, half4 a2, half4 a3, half4 b0, half4 b1, half4 b2, half4 b3, uint pick) {
+    return sum + simd_sum(float4(a0*b0 + a1*b1 + a2*b2 + a3*b3)*pick);
+}
 
 // The 64 threads take 64 rows of src0 and 64 (32 with experts) of src1, one of each per thread, 16 values at a time.
 // Written out, because Metal's compiler leaves such loops rolled and pick has to be a constant.

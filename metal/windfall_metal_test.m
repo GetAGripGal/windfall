@@ -713,13 +713,14 @@ static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
 }
 
-/* Windfall's own air.windfall_matmul16 (metal/llama.cpp/mul_mm_wmma.metal): each choice of the 16 threads that hold the inputs */
+/* Windfall's own windfall_matmul16 (metal/llama.cpp/mul_mm_wmma.metal): each choice of the 16 threads that hold the inputs */
 static void wave_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
-        "float4 mm(float4, half4, half4, half4, half4, half4, half4, half4, half4, uint) __asm(\"air.windfall_matmul16\") __attribute__((convergent));\n"
+        "__attribute__((noinline)) float4 windfall_matmul16(float4 s, half4 a, half4 b, half4 c, half4 d, half4 e, half4 f, half4 g, half4 h, uint n) {\n"
+        "    return s + simd_sum(float4(a * e + b * f + c * g + d * h) * n); }\n"
         "kernel void matmul(device const half4 *a [[buffer(0)]], device const half4 *b [[buffer(1)]], device float4 *c [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
         "    const half4 a0 = a[i * 4], a1 = a[i * 4 + 1], a2 = a[i * 4 + 2], a3 = a[i * 4 + 3], b0 = b[i * 4], b1 = b[i * 4 + 1], b2 = b[i * 4 + 2], b3 = b[i * 4 + 3];\n"
-        "#define P(n) c[i * 16 + n] = mm(float4(float(i & 63u)), a0, a1, a2, a3, b0, b1, b2, b3, n);\n"
+        "#define P(n) c[i * 16 + n] = windfall_matmul16(float4(float(i & 63u)), a0, a1, a2, a3, b0, b1, b2, b3, n);\n"
         "    P(0) P(1) P(2) P(3) P(4) P(5) P(6) P(7) P(8) P(9) P(10) P(11) P(12) P(13) P(14) P(15) }\n";
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
