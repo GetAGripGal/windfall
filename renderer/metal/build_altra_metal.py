@@ -144,6 +144,7 @@ exports:
       - _class_getInstanceMethod
       - _class_getInstanceVariable
       - _ivar_getOffset
+      - _method_getImplementation
       - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
