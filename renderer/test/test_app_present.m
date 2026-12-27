@@ -44,10 +44,13 @@ struct app_handlers { id *b; int n, ran; };
 - (void)present { note(gOrder.first ? "present(others still wait)" : "present"); }
 @end
 /* signaled by an app that first waits for the command buffer to be scheduled */
-@interface Event : Thing @end
+@interface Event : Thing
+- (void)raise:(uint64_t)v;
+@end
 @implementation Event
 - (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return v == 0 || strstr(seen, "scheduled") != NULL; }
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
+- (void)raise:(uint64_t)v { note("signal"); }
 @end
 
 /* what direct mode uses: the app's drawable, its texture and the renderer */
@@ -78,16 +81,19 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
 typedef IMP MalumIMP;
 #include "direct.inc"
 
-@interface Queue : Object { @public uint32_t _stalled; id _tell; } @end
+@interface Queue : Object { @public uint32_t _stalled; id _tell; pthread_t _on[2]; int _slots; }
+- (void)close;
+@end
 @implementation Queue
+- (void)close { _slots++; }
 @end
 
 struct app_act { size_t at; int kind; Event *event; uint64_t value; };
 @interface MalumAppCommands : Object {
 @public
     pthread_t _thread;
-    double _start, _end;
-    int _status, _npresent, _done, _freed;
+    double _start, _end, _ran;
+    int _status, _npresent, _done, _freed, _slot;
     unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;

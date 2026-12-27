@@ -79,7 +79,7 @@ static uint32_t rate_word(float f) {
 }
 static void rate_tables(const struct rate_axis *a, uint32_t pixels, uint32_t *to_screen, uint32_t *to_physical) {
     uint32_t k = 0;
-    const uint32_t screens = (a->texels + 31) / 32 + 1, physicals = (pixels + 31) / 32 + 2;
+    const uint32_t screens = (a->texels ? (a->texels + 31) / 32 : 1) + 1, physicals = (pixels + 31) / 32 + 2;
     for (uint32_t way = 0; way < 2; way++)
         for (uint32_t j = k = 0; j < (way ? physicals : screens) && j < RATE_ENTRIES; j++) {
             if (!way) k = j < a->count ? j : a->count - 1;
