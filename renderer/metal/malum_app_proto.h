@@ -68,13 +68,17 @@ enum {
     MA_VIEWPORTS, /* the viewports and scissors after the first, for the pass's next draws */
     MA_RATES,   /* the pass's rasterization rate map, right after MA_PASS */
     MA_FAR_TEXTURE, /* a texture past the first MA_TEXS */
-    MA_LAST = MA_FAR_TEXTURE,
+    MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is a uint32_t */
+    MA_LAST = MA_SHOW,
 };
 
 /* IDs are the app's, unique over all kinds, never 0 */
 struct ma_arena { struct ma_cmd h; uint32_t id, surface; uint64_t size; };
 struct ma_buffer { struct ma_cmd h; uint32_t id, arena; uint64_t offset, size; };
 struct ma_free { struct ma_cmd h; uint32_t id, pad; };
+/* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT). The reply is 1 if the card's monitor shows the
+ * texture from VRAM and its texels did not come back to the app's memory. */
+struct ma_show { struct ma_cmd h; uint32_t tex, pad; };
 struct ma_texture {
     struct ma_cmd h;
     uint32_t id, format, type, w, height, depth, layers, levels, samples, usage;

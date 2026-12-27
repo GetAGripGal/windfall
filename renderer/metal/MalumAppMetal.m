@@ -967,6 +967,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     AppLock _handlers;
     id _present[4];
     int _npresent;
+    MalumAppTexture *_shown; /* on the card's monitor from VRAM: its memory keeps an older picture */
     uint32_t _status, _done;
     struct ma_order _order;
     struct ma_order_use *_uses;
@@ -1717,6 +1718,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
         if ([o respondsToSelector:@selector(gpuAddress)]) b = (MalumAppBuffer *)o;
         else if ([o respondsToSelector:@selector(iosurfacePlane)]) {
             MalumAppTexture *t = (MalumAppTexture *)o;
+            if (!in && _shown && [t root] == _shown) continue;
             if (t->_surface) {
                 if (IOSurfaceLock(t->_surface, in ? 1 : 0, NULL)) { app_log("app: a surface that cannot be locked"); continue; }
                 uint8_t *p = IOSurfaceGetPlaneCount(t->_surface) ? IOSurfaceGetBaseAddressOfPlane(t->_surface, t->_plane)
@@ -1742,16 +1744,30 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
         }
     }
 }
+/* The texture that a stock Mac's `windfall-mac draw --direct` shows without WindowServer: the drawable's */
+- (MalumAppTexture *)toShow {
+    static int want = -1;
+    if (want < 0) want = getenv("WINDFALL_DIRECT") != NULL;
+    if (!want || _npresent != 1 || ![_present[0] respondsToSelector:@selector(texture)]) return nil;
+    id t = [_present[0] texture];
+    return [t isKindOfClass:objc_getClass("MalumAppTexture")] ? [(MalumAppTexture *)t root] : nil;
+}
 - (void)runFrom:(size_t)from to:(size_t)to {
-    if (from == to) return;
+    MalumAppTexture *show = to == _n ? [self toShow] : nil;
+    if (from == to && !show) return;
     const struct ma_cmd begin = {MA_BEGIN, sizeof begin}, end = {MA_END, sizeof end};
     char err[400];
-    uint8_t *b = malloc(to - from + 16);
+    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, 0};
+    const size_t more = show ? sizeof shows : 0;
+    uint8_t *b = malloc(to - from + more + 16);
     memcpy(b, &begin, 8);
     memcpy(b + 8, _b + from, to - from);
-    memcpy(b + 8 + to - from, &end, 8);
+    memcpy(b + 8 + to - from, &shows, more);
+    memcpy(b + 8 + to - from + more, &end, 8);
     [self copyIn:1];
-    int rc = app_run(b, to - from + 16, err, sizeof err, NULL, 0);
+    uint32_t kept = 0;
+    int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &kept : NULL, show ? sizeof kept : 0);
+    _shown = kept ? show : nil;
     [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];

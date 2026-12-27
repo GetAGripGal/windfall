@@ -6,7 +6,8 @@
 #   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
-#   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished)
+#   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
+#                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
 #   ./windfall-mac status
 #   ./windfall-mac uninstall       then turn SIP back on (csrutil enable, in Recovery)
 set -euo pipefail
@@ -56,7 +57,8 @@ run)
     DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
 draw)
-    [ $# -ge 2 ] || die "usage: $0 draw PROGRAM [ARGUMENTS]"
+    if [ "${2:-}" = --direct ]; then export WINDFALL_DIRECT=1; set -- draw "${@:3}"; fi
+    [ $# -ge 2 ] || die "usage: $0 draw [--direct] PROGRAM [ARGUMENTS]"
     [ -x "$HERE/malum_gpud" ] || die "this package was built without the renderer (package.sh --3d)"
     [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start VBIOS' again after the dock was off, or
 'WINDFALL_ROM=VBIOS $HERE/windfall-amdgpu describe --card $HERE/gpu.card --fw $HERE/firmware'"
@@ -82,5 +84,5 @@ uninstall)
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
