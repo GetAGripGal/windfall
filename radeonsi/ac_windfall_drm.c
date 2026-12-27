@@ -944,10 +944,28 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
        !IOConnectMapMemory64(d->conn, 3, mach_task_self_, &addr, &size, 1)) {
       if (d->step[HEAP_GTT] > gtt)
          d->step[HEAP_GTT] = 0;
-      const uint64_t first_gtt = d->step[HEAP_GTT] ? d->step[HEAP_GTT] : gtt;
+      uint64_t first_gtt = d->step[HEAP_GTT] ? d->step[HEAP_GTT] : gtt;
+      const uint64_t least = first_gtt < (16ull << 20) ? first_gtt : 16ull << 20;
       uint64_t want[2] = {first_gtt, ALLOC_HOST}, off = 0;
-      n = 1;
-      if (IOConnectCallScalarMethod(d->conn, SEL_ALLOC, want, 2, &off, &n)) {
+      bool none = true;
+      /* Other processes share the window: less of it is better than none. On a Mac the share of one that has ended comes
+       * back a second later, so wait for that. */
+      for (unsigned waited = 0; none && waited < 30; ++waited) {
+         if (waited)
+            usleep(100000);
+         for (want[0] = first_gtt; want[0] >= least; want[0] /= 2) {
+            n = 1;
+            none = IOConnectCallScalarMethod(d->conn, SEL_ALLOC, want, 2, &off, &n) != 0;
+            if (!none)
+               break;
+         }
+      }
+      if (!none && want[0] < first_gtt) {
+         first_gtt = want[0];
+         if (!d->step[HEAP_GTT])
+            gtt = first_gtt;
+      }
+      if (none) {
          LOG("no %llu MiB in the host window for GTT\n", (unsigned long long)(first_gtt >> 20));
       } else {
          d->host[0].cpu = (uint8_t *)(uintptr_t)addr;
