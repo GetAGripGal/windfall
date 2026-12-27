@@ -13,7 +13,11 @@ uint64_t screenMemory = 0;
 std::map<uint32_t, uint32_t> infoframe;
 uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
 bool hdmiOn = false, picture = false, flushed = true;
-uint32_t pictures = 0;
+uint32_t pictures = 0, flips = 0;
+uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
+bool testPicture = true, pointerBuffer = false, pointerOpen = false;
+uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
+uint64_t pictureAt = 0, pointerPicture = 0;
 
 static Bytes monitor_edid() {
     Bytes e(256);
@@ -53,6 +57,11 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     case 0x20800a58: {
         const uint32_t cls = at<uint32_t>(p, 0x1c);
+        if (cls == 0xc67a) { // the pointer's has no memory
+            for (uint32_t i = 0; i < 0x38; i += 4) CHECK(at<uint32_t>(p, i) == (i == 0x1c ? cls : i == 0x30 ? 1u : 0u));
+            pointerBuffer = true;
+            break;
+        }
         CHECK(p.size() == 0x38 && at<uint32_t>(p, 0) == 2 && at<uint64_t>(p, 16) == 4095 && at<uint32_t>(p, 0x18) == 0 && at<uint32_t>(p, 0x20) == 0);
         CHECK(at<uint32_t>(p, 0x24) == 1 && at<uint32_t>(p, 0x28) == 1 && at<uint32_t>(p, 0x2c) == 0 && at<uint32_t>(p, 0x30) == 1);
         CHECK(cls == 0xc67d || cls == 0xc67e);
@@ -103,7 +112,13 @@ void display_object(uint32_t cls, uint32_t above, uint32_t object, const Bytes &
         CHECK(above == 0x80 && a.empty() && screenMemory && (cls == 0x73 || object == 0xc6700000));
         return;
     }
-    CHECK(above == 0xc670 && object == cls << 16 && a.size() == 0x28);
+    CHECK(above == 0xc670 && object == cls << 16);
+    if (cls == 0xc67a) {
+        CHECK(a == Bytes(16) && pointerBuffer && !pointerOpen);
+        pointerOpen = true;
+        return;
+    }
+    CHECK(a.size() == 0x28);
     for (uint32_t i = 0; i < 0x28; i += 4) CHECK(at<uint32_t>(a, i) == (i == 0x20 ? 1u : 0u));
     DisplayChannel &c = cls == 0xc67d ? screenCore : screenWindow;
     CHECK(c.commands && !c.open);
@@ -111,6 +126,7 @@ void display_object(uint32_t cls, uint32_t above, uint32_t object, const Bytes &
     c.get = 0;
 }
 void display_free(uint32_t cls) {
+    if (cls == 0xc67a) pointerOpen = pointerBuffer = false;
     if (cls != 0xc67d && cls != 0xc67e) return;
     CHECK(!picture); // it is taken off first
     (cls == 0xc67d ? screenCore : screenWindow) = {};
@@ -120,6 +136,7 @@ bool display_read(uint32_t r, uint32_t &v) {
     if (r == 0x70000) v = 0, flushed = true;
     else if (r == 0x680004) v = screenCore.get;
     else if (r == 0x690004) v = screenWindow.get;
+    else if (r == 0x6d8008) v = pointerOpen ? pointerRoom : 0;
     else if (r == 0x616330) v = picture ? uint32_t(time / 20 % 750) : 0;
     else if (r == 0x6f0000) v = infoframe[r];
     else return false;
@@ -129,6 +146,10 @@ bool display_write(uint32_t r, uint32_t v) {
     if (r == 0x70000) CHECK(v == 1);
     else if (r == 0x680000) display_commands(screenCore, 0, v);
     else if (r == 0x690000) display_commands(screenWindow, 1, v);
+    else if (r == 0x6d8208 || r == 0x6d8200) {
+        CHECK(pointerOpen && pointerRoom && (r & 8 || v == 1));
+        (r & 8 ? pointerNext : pointerAt) = r & 8 ? v : pointerNext;
+    }
     else if (r >= 0x6f0000 && r < 0x6f001c) {
         CHECK(r == 0x6f0000 || !(infoframe[0x6f0000] & 1)); // changed only while it isn't sent
         infoframe[r] = v;
@@ -177,6 +198,15 @@ void display_update(DisplayChannel &c, uint32_t id, uint32_t v) {
     CHECK(v == 1);
     c.waits = true;
     const bool together = id ? c.next[0x370] & 1 : c.next[0x21c] & 1;
+    if (id && !c.next[0x370]) { // the window alone: another picture like the last
+        const uint32_t before = std::exchange(c.used[0x260], c.next[0x260]);
+        c.used[0x370] = c.used[0x374] = 0;
+        CHECK(picture && before && c.used == c.next && !c.next[0x374]);
+        pictureAt = uint64_t(c.next[0x260]) << 8;
+        flips++;
+        c.waits = false;
+        return;
+    }
     if (id) CHECK(c.next[0x370] == 1 && c.next[0x374] == 1);
     if (together && !(screenCore.waits && screenWindow.waits)) return;
     for (DisplayChannel *x : {&screenCore, &screenWindow})
@@ -194,7 +224,7 @@ void display_check(bool together) {
     const uint32_t sor = s[0x300 + sorNumber * 0x20];
     CHECK(!s[0x300]);
     if (!sor) { // taken off
-        CHECK(together && !w[0x240] && !w[0x444] && !s[0x2288]);
+        CHECK(together && !w[0x240] && !w[0x444] && !s[0x2288] && !(s[0x209c] >> 31) && !s[0x2088]);
         picture = false;
         return;
     }
@@ -202,7 +232,8 @@ void display_check(bool together) {
     CHECK(sor == 0x101 && sorOf == 0x100 && s[0x2020] == 0x100 && hdmiOn);
     CHECK(s[0x2064] == (750u << 16 | 1650) && s[0x2068] == (4u << 16 | 39) && s[0x206c] == (24u << 16 | 259) && s[0x2070] == (744u << 16 | 1539));
     CHECK(s[0x200c] == 74250000 && s[0x2028] == 74250000 && s[0x2074] == 1 && !s[0x2008] && !s[0x2000] && !s[0x2018]);
-    CHECK(s[0x204c] == (720u << 16 | 1280) && s[0x2058] == s[0x204c] && s[0x2004] == (0x3fu << 26 | 4 << 4) && s[0x2030] == 0x1114);
+    const uint32_t size = pictureHeight << 16 | pictureWidth, pitch = w[0x230] * 64;
+    CHECK(s[0x204c] == size && s[0x2058] == (720u << 16 | 1280) && s[0x2004] == (0x3fu << 26 | 4 << 4) && s[0x2030] == 0x1114);
     for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1000 + i * 0x80] == i / 2 && s[0x1004 + i * 0x80] == 0xf && s[0x1010 + i * 0x80] == 0x117fff);
     CHECK((infoframe[0x6f0000] & 1) && infoframe[0x6f0008] == 0x0d0282);
     uint32_t sum = 0x82 + 2 + 13;
@@ -214,8 +245,8 @@ void display_check(bool together) {
     const uint64_t output = named(0, s[0x2288], false).first + (uint64_t(s[0x228c]) << 8), input = named(1, w[0x444], false).first + (uint64_t(w[0x448]) << 8);
     const auto memory = named(1, w[0x240], true);
     const uint64_t pixels = memory.first + (uint64_t(w[0x260]) << 8);
-    CHECK(memory.second == kVram - 1 && w[0x224] == (720u << 16 | 1280) && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
-    CHECK(w[0x22c] == 0xcf && w[0x230] == 1280 * 4 / 64 && w[0x308] == 1 && w[0x2ec] == 0xff0 && w[0x2f0] == 0xff && w[0x2f4] == 0x4422);
+    CHECK(memory.second == kVram - 1 && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
+    CHECK(w[0x22c] == 0xcf && pitch >= pictureWidth * 4 && pitch < pictureWidth * 4 + 256 && w[0x308] == 1 && w[0x2ec] == 0xff0 && w[0x2f0] == 0xff && w[0x2f4] == 0x4422);
     for (uint32_t i = 0; i < 12; i++) CHECK(w[0x400 + i * 4] == (i % 5 ? 0u : 0x10000u));
     named(1, w[0x21c], false);
     // Pixel by pixel: 8 bits to 10, through both tables, and back
@@ -227,10 +258,16 @@ void display_check(bool together) {
         through[i] = uint8_t((vram<uint32_t>(output + 0x20 + place * 8) & 0xffff) >> 8);
         CHECK(through[i] == i);
     }
+    pictureAt = pixels;
+    if (pointerOpen) {
+        CHECK(s[0x209c] == 0x800002cf && s[0x20a0] == 0x72ff);
+        pointerPicture = named(0, s[0x2088], false).first + (uint64_t(s[0x2090]) << 8);
+    }
+    picture = true;
+    pictures++;
+    if (!testPicture) return;
     static constexpr uint32_t kBars[] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0};
     for (uint32_t i = 0; i < 8; i++) CHECK((vram<uint32_t>(pixels + 100 * 5120 + (i * 160 + 80) * 4) & 0xffffff) == kBars[i]);
     for (const uint32_t at : {0u, 1279u, 719u * 1280, 720u * 1280 - 1}) CHECK((vram<uint32_t>(pixels + at * 4) & 0xffffff) == 0xffffff);
     CHECK((vram<uint32_t>(pixels + 600 * 5120 + 640 * 4) & 0xffffff) == 0x7f7f7f);
-    picture = true;
-    pictures++;
 }

@@ -281,7 +281,7 @@ void display_modes(const void *, const wf_display &) {}
 uint32_t display_wanted(uint32_t &, uint32_t &, uint32_t &) { return 0; }
 void display_shown() {}
 wfci::IOReturn vga_frame(uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, void *, uint64_t &) { return 0; }
-bool mirror(uint64_t, uint32_t, uint32_t, uint32_t, void (*)(void *), void *) { return false; }
+bool mirror(uint64_t phys, uint32_t, uint32_t, uint32_t, void (*)(void *), void *) { return !phys; } // off works
 uint64_t now_us() { return clock_us; }
 void thread_main() { threadBody(threadArg); }
 bool start_thread(void (*fn)(void *), void *ctx) {
@@ -752,6 +752,28 @@ void nvidia_only(Client &root) {
     CHECK(root.call(WF_SEL_MIRROR, {0, 640, 480, 2560}, &none, 0) == kIOReturnBadArgument, "a mirror on a card without display");
     windfall::flip(threadArg, 1); // the host still says these: no register may be written
     windfall::hw_cursor(threadArg, nullptr, 0, 0, 0, 0, 0);
+    // What windfall-nvidia shows: the last framebuffer swapped in, and the pointer
+    const uint64_t glyph = 48u << 20, pointed = uint32_t(-3) | uint64_t(70) << 32;
+    uint64_t seen[3] = {9, 9, 9};
+    const auto screen = [&](Client &c, uint64_t at) { return c.call(WF_SEL_SCREEN, {at}, seen, 3); };
+    CHECK(screen(a, glyph) == kIOReturnNotPrivileged && screen(root, kVram) == kIOReturnBadArgument, "SCREEN for anyone, or anywhere");
+    CHECK(!root.call(WF_SEL_MIRROR, {0, 0, 0, 0}, &none, 0), "the host's pointer was refused");
+    CHECK(!screen(root, glyph) && !seen[0] && !seen[2], "a flip from before SCREEN");
+    std::vector<uint32_t> px(40 * 20, 0x80402010);
+    windfall::flip(threadArg, 2);
+    windfall::flip(threadArg, 3); // there is none
+    windfall::hw_cursor(threadArg, reinterpret_cast<const uint8_t *>(px.data()), 160, 32, 20, -3, 70);
+    CHECK(!screen(root, glyph) && seen[0] == 3 && seen[1] == pointed && seen[2] == 1, "SCREEN says %u, 0x%llx, %u", unsigned(seen[0]), (unsigned long long)seen[1], unsigned(seen[2]));
+    unsigned wrong = 0;
+    for (uint32_t y = 0; y < WF_GLYPH_SIDE; ++y)
+        for (uint32_t x = 0; x < WF_GLYPH_SIDE; ++x) wrong += vram[glyph / 4 + y * WF_GLYPH_SIDE + x] != (x < 32 && y < 20 ? 0x80402010u : 0);
+    CHECK(!wrong, "%u pixels of the pointer are wrong", wrong);
+    windfall::hw_cursor(threadArg, nullptr, 0, 0, 0, 0, 0);
+    CHECK(!screen(root, glyph) && !seen[2] && seen[0] == 3, "the pointer is still there");
+    CHECK(!screen(root, 0) && !seen[0], "SCREEN doesn't end");
+    px.assign(px.size(), 1);
+    windfall::hw_cursor(threadArg, reinterpret_cast<const uint8_t *>(px.data()), 160, 32, 20, 0, 0);
+    CHECK(vram[glyph / 4] == 0x80402010, "the pointer's picture was written after the end");
     // windfall-nvidia stops while work is on the card
     const uint32_t t = a.submit(1000000);
     const std::vector<uint64_t> off{0, 0, 0, 0, 0, 0, 0, 0, WF_NV_CARD, 0, 0, 0, 0, 0};

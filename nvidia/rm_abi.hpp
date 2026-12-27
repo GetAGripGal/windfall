@@ -98,7 +98,7 @@ struct ChannelFault { // rpc_rc_triggered_v17_02
 static_assert(sizeof(ChannelFault) == 0x28);
 
 // --- the display. The "common" object answers questions about outputs; the channels below the root take the picture's settings
-enum DisplayClass : uint32_t { kDisplayCommon = 0x73, kAmpereDisplay = 0xc670, kAmpereCore = 0xc67d, kAmpereWindow = 0xc67e };
+enum DisplayClass : uint32_t { kDisplayCommon = 0x73, kAmpereDisplay = 0xc670, kAmpereCore = 0xc67d, kAmpereWindow = 0xc67e, kAmperePointer = 0xc67a };
 enum DisplayCommand : uint32_t {
     kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
     kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
@@ -127,6 +127,7 @@ struct DisplayChannelParams {
     uint32_t flags, size, subdevices, padding;
 };
 static_assert(sizeof(DisplayChannelParams) == 0x28);
+struct PointerChannelParams { uint32_t instance, notifyObject; uint64_t control; };
 struct SubdeviceOnly { uint32_t subdevice; };
 struct HeadCount { uint32_t subdevice, flags, heads; };
 struct HeadMask { uint32_t subdevice, mask; };

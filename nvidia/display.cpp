@@ -13,6 +13,8 @@ constexpr uint32_t kRootHandle = rm::kAmpereDisplay << 16;
 constexpr uint32_t kNotifierMemory = 0xf0000000, kAllMemory = 0xf0000001, kPictureMemory = 0xfb000000; // names that commands use
 constexpr uint32_t kInstanceSize = 0x10000, kTableSize = 0x2000, kTableBits = 10; // the names' hash table comes first
 constexpr uint32_t kCommandWords = 1024, kWindowNotifier = 0x100;
+constexpr uint32_t kPointer = 0x6d8000; // its channel is registers, not commands
+constexpr uint32_t kNowhere = 0x7000;   // a place that no picture reaches
 constexpr uint32_t kMostClock = 340000; // kHz: above this, HDMI needs scrambling
 
 using Commands = std::vector<uint32_t>;
@@ -87,6 +89,7 @@ std::vector<Display::Output> Display::outputs() {
             rm::Edid edid{};
             edid.display = id;
             edid = ask(rm::kEdid, edid);
+            memcpy(o.edid, edid.bytes, sizeof o.edid);
             o.monitorKnown = read_monitor(edid.bytes, std::min<size_t>(edid.size, sizeof edid.bytes), o.monitor);
         } catch (const Error &) { // refused: the monitor doesn't answer, or DisplayPort's has to be read in another way
         }
@@ -96,9 +99,10 @@ std::vector<Display::Output> Display::outputs() {
 }
 const Mode *Display::best_mode(const Output &o) {
     for (const Mode &m : o.monitor.modes)
-        if (m.clock <= kMostClock) return &m;
+        if (can_send(m)) return &m;
     return nullptr;
 }
+bool Display::can_send(const Mode &m) { return m.clock <= kMostClock; }
 
 // ---------------------------------------------------------------------------
 // Channels
@@ -186,6 +190,7 @@ Display::Picture Display::make_picture(uint32_t width, uint32_t height) {
     p.vram = c_.vram_alloc(uint64_t(p.pitch) * height, 2 << 20, false);
     return p;
 }
+void Display::draw_black(const Picture &p) { c_.clear(p.vram, uint64_t(p.pitch) * p.height); }
 void Display::draw_test(const Picture &p) {
     static constexpr uint32_t kBars[] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000};
     for (uint32_t y = 0; y < p.height; y++)
@@ -201,7 +206,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     if (!o.connected) fail("%s: no monitor", o.name().c_str());
     if ((o.protocol != rm::kTmdsA && o.protocol != rm::kTmdsB && o.protocol != rm::kDualTmds)) fail("%s: only HDMI and DVI are written so far", o.name().c_str());
     if (m.clock > kMostClock) fail("%u kHz: this output goes to %u without scrambling", m.clock, kMostClock);
-    if (p.width != m.hdisplay || p.height != m.vdisplay) fail("a picture of %ux%u for a mode of %ux%u", p.width, p.height, m.hdisplay, m.vdisplay);
+    if (!p.width || !p.height || p.width > m.hdisplay || p.height > m.vdisplay) fail("a picture of %ux%u for a mode of %ux%u", p.width, p.height, m.hdisplay, m.vdisplay);
     if (!(headMask_ & 1) || !(windows_ & 1)) fail("head 0 or window 0 is missing (heads 0x%x, windows 0x%x)", headMask_, windows_);
     if (sor_ >= 0) hide();
     const bool first = !opened_;
@@ -219,6 +224,16 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
             name_memory(*c, kAllMemory, 0, last, false);
         }
         name_memory(window_, kPictureMemory, 0, last, true);
+    }
+
+    if (pointerImage_ && !pointerOpen_) {
+        rm::DisplayPushbuffer none{};
+        none.cls = rm::kAmperePointer;
+        none.subdevices = 1;
+        ask_internal(rm::kDisplayPushbuffer, none);
+        const rm::PointerChannelParams params{};
+        c_.alloc(kClient, kRootHandle, rm::kAmperePointer << 16, rm::kAmperePointer, &params, sizeof params);
+        pointerOpen_ = true;
     }
 
     rm::AssignSor assign{};
@@ -264,7 +279,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     const uint32_t blankEndX = m.htotal - m.hsync_start - 1u, blankEndY = m.vtotal - m.vsync_start - 1u; // counted from the sync's second pixel and line
     set(c, 0x300 + uint32_t(sor_) * 0x20, {(o.protocol == rm::kTmdsB ? 2u : 1u) << 8 | 1}); // SOR_SET_CONTROL: head 0
     set(c, 0x2020, {o.id});
-    set(c, 0x204c, {pair(m.hdisplay, m.vdisplay)}); // the viewport, in and out
+    set(c, 0x204c, {pair(p.width, p.height)}); // the viewport, in and out: the head enlarges
     set(c, 0x2058, {pair(m.hdisplay, m.vdisplay)});
     set(c, 0x2064, {pair(m.htotal, m.vtotal), pair(m.hsync_end - m.hsync_start - 1u, m.vsync_end - m.vsync_start - 1u), pair(blankEndX, blankEndY), pair(blankEndX + m.hdisplay, blankEndY + m.vdisplay)});
     set(c, 0x2074, {1}); // not interlaced
@@ -282,6 +297,11 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
 
     c.clear();
     set(c, 0x2280, {1 | 2 << 2 | 1029 << 8, ~0u, kAllMemory, uint32_t(outputLut_ >> 8)}); // the head's output LUT: 10 bits, interpolated
+    if (pointerImage_) {
+        set(c, 0x209c, {1u << 31 | 2 << 8 | 0xcf, 0xff | 2 << 8 | 7 << 12}); // on, 128x128 A8R8G8B8, premultiplied
+        set(c, 0x2088, {kAllMemory});
+        set(c, 0x2090, {uint32_t(pointerImage_ >> 8)});
+    }
     push(core_, c);
     c.clear();
     set(c, 0x308, {1}); // SET_PRESENT_CONTROL: with the next frame
@@ -299,6 +319,25 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     set(c, 0x200, {1});
     push(window_, c);
     update(true);
+    width_ = p.width, height_ = p.height;
+    pointer(false, 0, 0);
+}
+bool Display::flip(const Picture &p) {
+    if (sor_ < 0 || p.width != width_ || p.height != height_) fail("a flip to a picture of %ux%u while %ux%u are shown", p.width, p.height, width_, height_);
+    if (c_.bus_.rd32(window_.user + 4) != window_.put * 4) return false;
+    Commands c;
+    set(c, 0x260, {uint32_t(p.vram >> 8)});
+    set(c, 0x370, {0, 0}); // the core has nothing new
+    set(c, 0x200, {1});
+    push(window_, c);
+    return true;
+}
+bool Display::pointer(bool on, int32_t x, int32_t y) {
+    if (!pointerOpen_ || (c_.bus_.rd32(kPointer + 8) & 0x3f) < 2) return false; // no room
+    if (!on) x = y = kNowhere;
+    c_.bus_.wr32(kPointer + 0x208, uint32_t(x & 0xffff) | uint32_t(y & 0xffff) << 16);
+    c_.bus_.wr32(kPointer + 0x200, 1);
+    return true;
 }
 void Display::hide() {
     if (sor_ < 0) return;
@@ -312,6 +351,10 @@ void Display::hide() {
     push(window_, c);
     c.clear();
     set(c, 0x2288, {0});
+    if (pointerOpen_) {
+        set(c, 0x209c, {0xcf});
+        set(c, 0x2088, {0});
+    }
     set(c, 0x300 + uint32_t(sor_) * 0x20, {0});
     push(core_, c);
     update(true);
@@ -322,10 +365,11 @@ void Display::hide() {
 void Display::stop() {
     if (!started_) return;
     hide();
+    if (pointerOpen_) c_.free(kClient, rm::kAmperePointer << 16);
     if (opened_)
         for (const uint32_t object : {window_.cls << 16, core_.cls << 16, kRootHandle}) c_.free(kClient, object);
     for (const uint32_t object : {kCommonHandle, kSubdeviceHandle, kDeviceHandle, kClient}) c_.free(kClient, object);
-    started_ = opened_ = false;
+    started_ = opened_ = pointerOpen_ = false;
 }
 
 } // namespace windfall::nvidia

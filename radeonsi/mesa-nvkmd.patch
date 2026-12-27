@@ -199,7 +199,15 @@ diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
 index 0ba9c29..9ea5d76 100644
 --- a/src/nouveau/vulkan/nvk_image.c
 +++ b/src/nouveau/vulkan/nvk_image.c
-@@ -1666,6 +1666,9 @@ nvk_image_plane_bind(struct nvk_device *dev,
+@@ -11,6 +11,7 @@
+ #include "nvk_format.h"
+ #include "nvk_physical_device.h"
+ #include "nvkmd/nvkmd.h"
++#include "nvkmd/nvkmd_windfall.h"
+ 
+ #include "util/detect_os.h"
+ #include "vk_android.h"
+@@ -1666,9 +1667,15 @@
                                      plane->va->size_B);
           if (result != VK_SUCCESS)
              return result;
@@ -209,6 +217,12 @@ index 0ba9c29..9ea5d76 100644
        }
     } else {
        plane->addr = mem->mem->va->addr + offset_B;
++      const uint64_t placed = image->vk.tiling == VK_IMAGE_TILING_LINEAR ? nvkmd_windfall_placed(plane->nil.size_B) : 0;
++      if (placed)
++         plane->addr = placed;
+    }
+ 
+    if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) {
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
 index ce217ce..324c4d4 100644
 --- a/src/nouveau/vulkan/nvk_instance.c

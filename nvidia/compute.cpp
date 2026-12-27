@@ -402,6 +402,13 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
+uint64_t Compute::show_area(uint64_t size, uint64_t more) {
+    if (shared_ || showArea_) fail("the display's memory comes before share(), once");
+    showArea_ = vram_alloc_low(size + more, kHugePage, false);
+    clear(showArea_ + size, more);
+    return showArea_;
+}
+
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
     taken = up(taken, 0x10000);
     if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < kWindowsEnd && window + windowSize > kSharedWindow))
@@ -410,16 +417,17 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, host ? host->address(i) : window + i, false, AddressSpace::kHost);
     // The page tables themselves come from the end of VRAM, so they are made first, for more than will be mapped.
     const uint64_t kernelArea = down(channels_[0].ring.vram, kHugePage), start = up(vramStart_, kHugePage), most = vramEnd_;
+    const uint64_t first = showArea_ ? showArea_ : start; // for shaders
     const uint64_t aperture = down(std::min(bus_.bar1_size(), most), kHugePage);
     AddressSpace bar1(*this, info_.bar1Root);
     bar1Entry_ = uint64_t(vram_rd32(info_.bar1Root + 4)) << 32 | vram_rd32(info_.bar1Root);
     shared_ = true;
-    for (uint64_t i = start; i < most; i += kHugePage)
+    for (uint64_t i = first; i < most; i += kHugePage)
         for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->table(3, kVramBase + wf_nv_kind(kind) + i);
     for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(3, i);
     const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
     if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);
-    for (uint64_t i = start; i < end; i += kHugePage)
+    for (uint64_t i = first; i < end; i += kHugePage)
         for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->map(kVramBase + wf_nv_kind(kind) + i, i, true, kind * AddressSpace::kKind);
     for (uint64_t i = kernelArea; i < std::min(aperture, end); i += kHugePage) bar1.map(i, i, true, 0);
     flush_tlb();
@@ -438,12 +446,12 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     }
     // The kernel keeps clients away from the last 16 MiB of the size it is told.
     sharedArea_ = {0, 0, 0, 0, 0, kVramBase, start, clientEnd - start, WF_NV_CARD, 0, 0, taken, 0, ((end - kHugePage) >> 20) + 16};
-    const Handoff first = handoff(0);
-    if (channels_.size() == 1) return first;
-    const uint64_t stride = handoff(1)[0] - first[0];
+    const Handoff one = handoff(0);
+    if (channels_.size() == 1) return one;
+    const uint64_t stride = handoff(1)[0] - one[0];
     for (uint32_t i = 1; i < channels_.size(); i++) // the kernel gets only the first one's numbers and the stride
         for (const size_t field : {0, 3, 9, 10})
-            if (handoff(i)[field] != first[field] + i * (field == 10 ? 1 : stride)) fail("channel %u is not where the kernel looks for it", i);
+            if (handoff(i)[field] != one[field] + i * (field == 10 ? 1 : stride)) fail("channel %u is not where the kernel looks for it", i);
     sharedArea_[12] = WF_NV_CHANNELS(channels_.size(), stride);
     return handoff(0);
 }

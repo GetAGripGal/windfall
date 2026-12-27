@@ -464,6 +464,26 @@ fail:
    return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
 }
 
+/* The renderer makes its images on one thread. */
+static struct { uint64_t offset, size; bool used; } place;
+bool nvkmd_windfall_place_next_image(uint64_t offset, uint64_t size)
+{
+   const bool used = place.used;
+   place.offset = offset;
+   place.size = size;
+   place.used = false;
+   return used;
+}
+uint64_t nvkmd_windfall_placed(uint64_t size)
+{
+   if (!place.offset || size != place.size)
+      return 0;
+   const uint64_t address = address_of(place.offset);
+   place.offset = 0;
+   place.used = true;
+   return address;
+}
+
 static VkResult alloc_tiled_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj, uint64_t size, uint64_t align,
                                 uint8_t kind, uint16_t tile_mode, enum nvkmd_mem_flags flags, struct nvkmd_mem **out)
 {

@@ -33,6 +33,7 @@ went through Windfall's own Metal compiler.
 | `../include/windfall_nvidia.h` | The card's commands, and what the tool hands to the kernel |
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
+| `screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
@@ -106,5 +107,20 @@ links. The picture goes through two channels of the display engine (core and win
 VRAM. `picture` uses the monitor's preferred mode up to a pixel clock of 340 MHz (1920x1080 at 60 Hz if there is no EDID).
 Then it checks that the line being sent changes.
 
+With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`screen.cpp`):
+
+- `serve` sets three buffers of 32 MiB in VRAM aside and prints where. The renderer (`MALUM_GPU_SCANOUT`,
+  `MALUM_GPU_SCANOUT_STEP`) copies each frame into one of them, GPU to GPU. NVK can't import memory, so
+  `radeonsi/nvkmd_windfall.c` puts an ordinary linear image there.
+- The kernel tells `serve` which buffer WindowServer swapped in last, and where the pointer is (`WF_SEL_SCREEN`, about once a
+  millisecond). `serve` shows that buffer from the next frame on. The pointer is the display engine's own.
+- macOS offers the monitor's modes in System Settings and picks one. A picture smaller than the mode fills the screen.
+- Without a monitor on HDMI, or if the display engine refuses something, `serve` says why and goes on without it.
+
+Run on the RTX 3060 in macOS from boot on 2026-12-27, with a JetKVM on HDMI: the desktop, the pointer and changes between
+1920x1080 at 60 Hz, 1280x720 at 120 Hz and 1280x720 enlarged to 1080p were right, with no refused draw and a clean stop after 2,287 frames.
+Dragging a window runs at 30 frames a second (33.5 ms each): the copy for the VGA screen takes 11 ms of each frame. The mode
+changes were made with a command-line tool, not in System Settings.
+
 Not done: DisplayPort (its link has to be trained, and its EDID read over the AUX channel), HDMI above 340 MHz (4K at 60 Hz needs
-scrambling), a cursor, sound, plugging in while it runs, and the macOS desktop on these outputs.
+scrambling), sound, and plugging a monitor in while it runs.

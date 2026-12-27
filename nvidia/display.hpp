@@ -18,6 +18,7 @@ public:
         uint32_t id = 0, connector = 0, protocol = 0; // id: one bit; connector: rm::ConnectorType; protocol: rm::Protocol
         bool connected = false, monitorKnown = false;
         Monitor monitor; // from its EDID, if monitorKnown
+        uint8_t edid[128] = {}; // its first block
         bool hdmi_port() const;
         std::string name() const; // of the connector
     };
@@ -31,8 +32,15 @@ public:
         uint32_t width = 0, height = 0, pitch = 0;
     };
     Picture make_picture(uint32_t width, uint32_t height);
+    void draw_black(const Picture &picture);
     void draw_test(const Picture &picture); // color bars, a gray ramp and a white frame; through the slow window
-    void show(const Output &output, const Mode &mode, const Picture &picture); // on head 0
+    void show(const Output &output, const Mode &mode, const Picture &picture); // on head 0. A smaller picture fills the screen too
+    // Shows another picture of the same size from the next frame on. False: the last one still waits for its frame
+    bool flip(const Picture &picture);
+    // The pointer: 128x128 premultiplied pixels, for every show() from now on, which begins with it hidden
+    void pointer_image(uint64_t vram) { pointerImage_ = vram; }
+    bool pointer(bool on, int32_t x, int32_t y); // its top left corner, in the picture's pixels. False: not now
+    static bool can_send(const Mode &mode);
     void hide();
     uint32_t line(); // the line that head 0 is sending now: it changes while a picture is on
     static const Mode *best_mode(const Output &output); // the first, which the monitor prefers, that this code can send
@@ -59,6 +67,9 @@ private:
     uint64_t instance_ = 0, objects_ = 0, notifier_ = 0, inputLut_ = 0, outputLut_ = 0;
     Channel core_, window_;
     int sor_ = -1; // that has the picture
+    uint64_t pointerImage_ = 0;
+    bool pointerOpen_ = false;
+    uint32_t width_ = 0, height_ = 0; // the picture's
 };
 
 } // namespace windfall::nvidia
