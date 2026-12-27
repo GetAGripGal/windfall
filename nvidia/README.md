@@ -79,6 +79,9 @@ sudo ./windfall-nvidia.mac serve FWDIR
 device through `WindfallMetal.bundle` ([metal/README.md](../metal/README.md)). When `serve` ends, apps' work on the card fails
 and macOS must be restarted before the card is used again if it did not stop cleanly.
 
+`--clocks max` asks the firmware for the card's fastest state while `serve` runs, which costs power. The default, `auto`, leaves the
+state to the firmware. Both print the state at the start and at the end. Not run on a card yet.
+
 - The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
 - Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the
   `aarch64-apple-darwin` target for macOS), `bindgen` (0.71.1 or later) and `cbindgen` are there. Without them the plug-in leaves Nvidia cards alone.

@@ -211,6 +211,23 @@ void Compute::make_client(uint32_t client) {
     alloc(client, kDeviceHandle, kSubdeviceHandle, rm::kSubdevice, &subdevice, sizeof subdevice);
 }
 
+int Compute::performance_state() try {
+    const uint32_t none = 0;
+    const auto b = control(info_.client, info_.subdevice, rm::kPerformanceState, &none, sizeof none);
+    uint32_t state;
+    memcpy(&state, b.data(), sizeof state);
+    return state ? __builtin_ctz(state) : -1;
+} catch (const Error &) {
+    return -1;
+}
+bool Compute::boost(bool on) try {
+    const rm::BoostParams p{uint8_t(on ? 2 : 0), {}, on ? ~0u : 0};
+    control(info_.client, info_.subdevice, rm::kBoost, &p, sizeof p);
+    return true;
+} catch (const Error &) {
+    return false;
+}
+
 void Compute::query() {
     const auto ask = [&](uint32_t command, auto params) {
         const auto b = control(info_.client, info_.subdevice, command, &params, sizeof params);

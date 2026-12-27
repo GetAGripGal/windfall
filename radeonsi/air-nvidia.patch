@@ -1,4 +1,5 @@
 diff --git a/air_metal.c b/air_metal.c
+index 3ca438a..d729d3a 100644
 --- a/air_metal.c
 +++ b/air_metal.c
 @@ -61,12 +61,18 @@
@@ -21,7 +22,7 @@ diff --git a/air_metal.c b/air_metal.c
  #ifdef GALLIUM_V3D
  #include "v3d/drm/v3d_drm_public.h"
  #include <dtvdrm.h>
-@@ -117,7 +123,7 @@
+@@ -117,7 +123,7 @@ struct stage_cache_entry {
  struct rwa_device {
     struct pipe_screen *screen;
     struct pipe_context *pipe;
@@ -30,7 +31,7 @@ diff --git a/air_metal.c b/air_metal.c
     int drm_fd;
     driOptionCache option_info;
     driOptionCache option_cache;
-@@ -128,6 +134,11 @@
+@@ -128,6 +134,11 @@ struct rwa_device {
      * reads with a framebuffer fetch (rwa_render_draw), which bind_stage binds past the
      * shader's own textures; NULL outside it */
     struct pipe_sampler_view *sw_fetch[8];
@@ -42,7 +43,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     /* The compiled stages, shared by every pipeline whose stage is the same NIR
      * (make_stage_cso). Under stage_cache_lock.
-@@ -139,6 +150,7 @@
+@@ -139,6 +150,7 @@ struct rwa_device {
      * the consumer can be handed (what it may leave for the backend to lower).
      */
     const struct nir_shader_compiler_options *nir_options;
@@ -50,7 +51,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     /* what the screen says about dispatching, read once (see rwa_device_open) */
     unsigned max_threads_per_group;
-@@ -372,6 +384,7 @@
+@@ -372,6 +384,7 @@ struct rwa_compute {
      */
     struct rwa_slot slots[RWA_MAX_TEXTURES];
     void *own_sampler[RWA_MAX_SAMPLERS];
@@ -58,7 +59,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     /* and which sampler slots a shadow instruction reads, so a stage binds the
      * comparing state object into those and the plain one everywhere else: struct
-@@ -1257,11 +1270,32 @@
+@@ -1257,11 +1270,32 @@ sw_fbfetch_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     return true;
  }
  
@@ -92,11 +93,46 @@ diff --git a/air_metal.c b/air_metal.c
     struct pipe_constant_buffer up = cb ? *cb : (struct pipe_constant_buffer){ 0 };
     if (!up.user_buffer || strncmp(pipe->screen->get_name(pipe->screen), "llvmpipe", 8)) {
        pipe->set_constant_buffer(pipe, stage, slot, cb);
-@@ -1417,7 +1451,55 @@
+@@ -1417,7 +1451,90 @@ sw_samplerless_units(nir_shader *nir)
     }
  }
  
 -#ifdef GALLIUM_RADEONSI
++#ifdef WINDFALL_ZINK
++/* Vulkan takes 16-bit values between the stages and out of the last one only with storageInputOutput16, which neither NVK
++ * nor lavapipe has: a half there was drawn as the bits it is, black. */
++static bool
++zink_io_16bit(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   (void)data;
++   switch (intr->intrinsic) {
++   case nir_intrinsic_store_output: case nir_intrinsic_store_per_vertex_output: case nir_intrinsic_store_per_primitive_output: {
++      nir_def *v = intr->src[0].ssa;
++      if (v->bit_size != 16)
++         return false;
++      const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_src_type(intr));
++      b->cursor = nir_before_instr(&intr->instr);
++      nir_src_rewrite(&intr->src[0], base == nir_type_float ? nir_f2f32(b, v)
++                                   : base == nir_type_int   ? nir_i2i32(b, v) : nir_u2u32(b, v));
++      nir_intrinsic_set_src_type(intr, base | 32);
++      return true;
++   }
++   case nir_intrinsic_load_input: case nir_intrinsic_load_interpolated_input: case nir_intrinsic_load_per_vertex_input:
++   case nir_intrinsic_load_output: case nir_intrinsic_load_per_primitive_input: {
++      if (intr->def.bit_size != 16)
++         return false;
++      const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr));
++      intr->def.bit_size = 32;
++      nir_intrinsic_set_dest_type(intr, base | 32);
++      b->cursor = nir_after_instr(&intr->instr);
++      nir_def *v = base == nir_type_float ? nir_f2f16(b, &intr->def) : nir_u2u16(b, &intr->def);
++      nir_def_rewrite_uses_after(&intr->def, v);
++      return true;
++   }
++   default: return false;
++   }
++}
++#endif
 +#if defined(WINDFALL_ZINK) || defined(WINDFALL_NVC0)
 +/* What Zink has no SPIR-V for: the high half of a product, and a conversion that says it rounds to even (Vulkan leaves the
 + * way open, NVK and lavapipe round to even). */
@@ -149,7 +185,7 @@ diff --git a/air_metal.c b/air_metal.c
  /* sampler and image types know only 32-bit float, int and uint */
  static enum glsl_base_type
  si_base32(nir_alu_type t)
-@@ -1498,7 +1580,7 @@
+@@ -1498,7 +1615,7 @@ si_lod_query(nir_builder *b, nir_tex_instr *tex, void *data)
  static bool
  si_index_to_deref(nir_builder *b, nir_instr *instr, void *data)
  {
@@ -158,7 +194,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (instr->type == nir_instr_type_tex) {
        nir_tex_instr *tex = nir_instr_as_tex(instr);
        /* GFX8 returns 16-bit texels unpacked, a dword each, and Mesa 26.3's ACO reads them packed (main fixed it in
-@@ -1533,8 +1615,9 @@
+@@ -1533,8 +1650,9 @@ si_index_to_deref(nir_builder *b, nir_instr *instr, void *data)
                                 &si_binding_deref(b, nir_var_uniform, tt, tex->texture_index, "rwa_tex", ti)->def);
        if (nir_tex_instr_need_sampler(tex)) {
           nir_tex_instr_add_src(tex, nir_tex_src_sampler_deref,
@@ -170,7 +206,7 @@ diff --git a/air_metal.c b/air_metal.c
           /* a sampler's state sits in the descriptor slot of the texture of its number, and radeonsi
            * uploads only the slots below the last texture used */
           if (tex->sampler_index < BITSET_SIZE(b->shader->info.textures_used))
-@@ -1737,7 +1820,7 @@
+@@ -1737,7 +1855,7 @@ rwa_out_probe(nir_shader *nir)
     fprintf(stderr, "RWA_OUT: %s writes %%%u%s\n", nir->info.name, idx, w ? ".w" : "");
  }
  
@@ -179,7 +215,7 @@ diff --git a/air_metal.c b/air_metal.c
  /* whether a shader's result depends on the width of its SIMD groups */
  static bool
  uses_simd_group(const nir_shader *nir)
-@@ -1894,6 +1977,69 @@
+@@ -1894,6 +2012,69 @@ keep_at_center(nir_builder *b, nir_intrinsic_instr *in, void *data)
     return true;
  }
  
@@ -249,7 +285,7 @@ diff --git a/air_metal.c b/air_metal.c
  static void
  finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
  {
-@@ -1910,7 +2056,7 @@
+@@ -1910,7 +2091,7 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
     fold_grid_threads(nir, -1);
     fold_buffer_ids(nir, NULL);
     /* gallivm has no load_constant either: it reads an undefined value and the process ends */
@@ -258,13 +294,15 @@ diff --git a/air_metal.c b/air_metal.c
        NIR_PASS(_, nir, constant_data_to_ubo);
     if (!strcmp(screen->get_name(screen), "softpipe")) {
        /* a compute stage's only: a render stage's units are paired by software_pair_samplers, and
-@@ -2036,6 +2182,50 @@
+@@ -2036,6 +2217,52 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
         strncmp(screen->get_name(screen), "V3D", 3) != 0)
        NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
                 type_size_vec4, nir_lower_io_use_interpolated_input_intrinsics);
 +#ifdef WINDFALL_ZINK
 +   if (is_zink(screen)) {
 +      bool paired = true;
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, zink_io_16bit, nir_metadata_control_flow, NULL);
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, image_16bit_instr, nir_metadata_control_flow, NULL);
 +      NIR_PASS(_, nir, nir_shader_instructions_pass, si_index_to_deref, nir_metadata_control_flow, &paired);
 +      bool shifted = false;
 +      NIR_PASS(shifted, nir, nir_shader_intrinsics_pass, gl_shift_ubo, nir_metadata_control_flow, NULL);
@@ -309,7 +347,7 @@ diff --git a/air_metal.c b/air_metal.c
  #ifdef GALLIUM_RADEONSI
     if (strstr(screen->get_name(screen), "radeonsi")) {
        NIR_PASS(_, nir, nir_shader_instructions_pass, si_index_to_deref, nir_metadata_control_flow, NULL);
-@@ -2460,6 +2650,45 @@
+@@ -2460,6 +2687,45 @@ rwa_device_open(char *why, size_t why_size)
        }
     }
  #endif
@@ -355,7 +393,7 @@ diff --git a/air_metal.c b/air_metal.c
  #ifdef GALLIUM_V3D
     if (!software) {
        int fd = dtvdrm_open();
-@@ -2509,6 +2738,12 @@
+@@ -2509,6 +2775,12 @@ rwa_device_open(char *why, size_t why_size)
        device->software = false;
  
     device->nir_options = device->screen->nir_options[MESA_SHADER_COMPUTE];
@@ -368,7 +406,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (!device->nir_options) {
        say(why, why_size, "%s takes no NIR, so no Metal shader can be given to it",
            device->screen->get_name(device->screen));
-@@ -2563,7 +2798,11 @@
+@@ -2563,7 +2835,11 @@ rwa_device_open(char *why, size_t why_size)
     if (device->software)
        texture_slots = 32; /* sampled at units of the same number (software_pair_samplers) */
     device->ubo_base = !strncmp(device->screen->get_name(device->screen), "V3D", 3) ||
@@ -381,7 +419,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (strstr(device->screen->get_name(device->screen), "radeonsi"))
        texture_slots = 32, image_slots = 16, takes_handles = true; /* SI_NUM_SAMPLERS, SI_NUM_IMAGES */
  
-@@ -2601,6 +2840,7 @@
+@@ -2601,6 +2877,7 @@ rwa_device_close(struct rwa_device *device)
  {
     if (!device)
        return;
@@ -389,7 +427,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (device->default_sampler)
        device->pipe->delete_sampler_state(device->pipe, device->default_sampler);
     if (device->null_handle)
-@@ -2869,7 +3109,7 @@
+@@ -2869,7 +3146,7 @@ out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t w
                                                   (unsigned)(back ? at - buffer->valid : at), (unsigned)n,
                                                   PIPE_MAP_READ, &xfer);
        if (!map) {
@@ -398,7 +436,7 @@ diff --git a/air_metal.c b/air_metal.c
           say(why, why_size, "the GPU driver would not map a buffer to read back");
           return -1;
        }
-@@ -2888,7 +3128,7 @@
+@@ -2888,7 +3165,7 @@ out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t w
        }
        pipe_buffer_unmap(pipe, xfer);
     }
@@ -407,7 +445,7 @@ diff --git a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -2903,7 +3143,7 @@
+@@ -2903,7 +3180,7 @@ rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why
  {
     if (!buffer->copied || !buffer->res)
        return 0;
@@ -416,7 +454,7 @@ diff --git a/air_metal.c b/air_metal.c
     return out_range(buffer, MAX2(from, buffer->valid), MIN2(to, buffer->size), why, why_size);
  }
  
-@@ -3005,8 +3245,8 @@
+@@ -3005,8 +3282,8 @@ rwa_buffer_destroy(struct rwa_buffer *buffer)
     argbuf_forget_all(buffer);
     if (buffer->xfer)
        pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
@@ -427,7 +465,7 @@ diff --git a/air_metal.c b/air_metal.c
     free(buffer->last);
     free(buffer);
  }
-@@ -4096,7 +4336,7 @@
+@@ -4096,7 +4373,7 @@ rwa_texture_destroy(struct rwa_texture *texture)
     }
     if (texture->view)
        pipe_sampler_view_reference(&texture->view, NULL);
@@ -436,7 +474,7 @@ diff --git a/air_metal.c b/air_metal.c
     free(texture);
  }
  
-@@ -5678,6 +5918,19 @@
+@@ -5678,6 +5955,19 @@ rwa_compute_destroy(struct rwa_compute *compute)
     free(compute);
  }
  
@@ -456,7 +494,7 @@ diff --git a/air_metal.c b/air_metal.c
  /* The compiled state for one threadgroup size, made on demand and kept.
   *
   * The size is baked in rather than left variable, and that is not optional: softpipe
-@@ -5700,8 +5953,9 @@
+@@ -5700,8 +5990,9 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
     struct rwa_device *device = compute->device;
     bool guarded = grid_slot >= 0, regioned = region_slot >= 0, far = far_slot >= 0;
  
@@ -468,7 +506,7 @@ diff --git a/air_metal.c b/air_metal.c
     unsigned kept = 0;
     for (struct rwa_compute_state **at = &compute->states, *s; (s = *at); at = &s->next, kept++) {
        if (memcmp(s->block, block, sizeof(s->block)) || s->guarded != guarded || s->regioned != regioned || s->far != far ||
-@@ -5720,6 +5974,11 @@
+@@ -5720,6 +6011,11 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
        say(why, why_size, "out of memory compiling the shader");
        return NULL;
     }
@@ -480,7 +518,7 @@ diff --git a/air_metal.c b/air_metal.c
     cs->info.workgroup_size[0] = block[0];
     cs->info.workgroup_size[1] = block[1];
     cs->info.workgroup_size[2] = block[2];
-@@ -5733,6 +5992,8 @@
+@@ -5733,6 +6029,8 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
        guard_grid(cs, (unsigned)grid_slot);
     if (far)
        NIR_PASS(_, cs, nir_shader_intrinsics_pass, lower_far_grid, nir_metadata_control_flow, &far_slot);
@@ -489,7 +527,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     finalize_for_gallium(cs, device->screen);
  
-@@ -6594,7 +6855,7 @@
+@@ -6594,7 +6892,7 @@ bind_handles(struct rwa_device *device, mesa_shader_stage stage, const struct ai
        pipe->make_image_handle_resident(pipe, bound->handles[bound->num_handles + i],
                                         PIPE_IMAGE_ACCESS_READ | PIPE_IMAGE_ACCESS_WRITE, true);
     struct pipe_constant_buffer cb = { .user_buffer = table, .buffer_size = sizeof(table) };
@@ -498,7 +536,7 @@ diff --git a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -6636,7 +6897,7 @@
+@@ -6636,7 +6934,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
     struct pipe_sampler_view *views[RWA_MAX_TEXTURES + 8];
     struct pipe_image_view images[RWA_MAX_TEXTURES];
     struct rwa_texture *view_of[RWA_MAX_TEXTURES], *image_of[RWA_MAX_TEXTURES]; /* for their handles */
@@ -507,7 +545,7 @@ diff --git a/air_metal.c b/air_metal.c
     memset(images, 0, last_slot * sizeof(images[0]));
     memset(view_of, 0, last_slot * sizeof(view_of[0]));
     memset(image_of, 0, last_slot * sizeof(image_of[0]));
-@@ -6646,11 +6907,13 @@
+@@ -6646,11 +6944,13 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
     /* the module's constant tables, where softpipe and llvmpipe read them (constant_data_to_ubo); ir3 takes
      * load_constant itself and uploads them with the shader */
     if (info->constant_data_size &&
@@ -523,7 +561,7 @@ diff --git a/air_metal.c b/air_metal.c
     }
  
     for (unsigned i = 0; i < info->num_resources; i++) {
-@@ -6788,7 +7051,7 @@
+@@ -6788,7 +7088,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
              if (num_copies < ARRAY_SIZE(copies))
                 copies[num_copies++] = copy;
              else
@@ -532,7 +570,7 @@ diff --git a/air_metal.c b/air_metal.c
           }
           num_ssbo = MAX2(num_ssbo, r->index + 1);
           if (r->write)
-@@ -6808,7 +7071,7 @@
+@@ -6808,7 +7108,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
           }
           if (!b) { /* a member that was never set */
              struct pipe_constant_buffer zeros = { .buffer = null_constants(device), .buffer_size = RWA_NULL_CONSTANTS };
@@ -541,7 +579,7 @@ diff --git a/air_metal.c b/air_metal.c
              break;
           }
           size_t left = b->size - MIN2(b->size, boffset);
-@@ -6844,7 +7107,7 @@
+@@ -6844,7 +7144,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
              cb.buffer_offset = 0;
              cb.buffer_size = (unsigned)want;
           }
@@ -550,7 +588,7 @@ diff --git a/air_metal.c b/air_metal.c
           break;
        }
  
-@@ -7001,6 +7264,22 @@
+@@ -7001,6 +7301,22 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
        }
     }
  
@@ -573,7 +611,7 @@ diff --git a/air_metal.c b/air_metal.c
     /* softpipe's framebuffer fetch: the copies rwa_render_draw made, at the units the fetch reads */
     if (device->software && stage == MESA_SHADER_FRAGMENT) {
        for (unsigned i = 0; i < 8; i++) {
-@@ -7029,7 +7308,7 @@
+@@ -7029,7 +7345,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
     if (num_ssbo)
        pipe->set_shader_buffers(pipe, stage, 0, num_ssbo, sb, writable);
     for (unsigned i = 0; i < num_copies; i++)
@@ -582,7 +620,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (info->handles) {
        if (bind_handles(device, stage, info, views, view_of, num_views, images, image_of, num_images, bound, why, why_size) != 0)
           return -1;
-@@ -7067,8 +7346,8 @@
+@@ -7067,8 +7383,8 @@ unbind_stage(struct rwa_device *device, mesa_shader_stage stage,
           u_box_1d(0, (int)bound->back[i].size, &box);
           pipe->resource_copy_region(pipe, home, 0, bound->back[i].offset, 0, 0, copy, 0, &box);
        }
@@ -593,7 +631,7 @@ diff --git a/air_metal.c b/air_metal.c
     }
     for (unsigned i = 0; i < bound->num_handles; i++)
        pipe->make_texture_handle_resident(pipe, bound->handles[i], false);
-@@ -7515,7 +7794,7 @@
+@@ -7515,7 +7831,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
        return -1;
     }
  
@@ -602,7 +640,7 @@ diff --git a/air_metal.c b/air_metal.c
     for (unsigned k = 0; k < 32; k++) {
        if (!(compute->info.threadgroup_buffers & (1u << k)))
           continue;
-@@ -7526,13 +7805,7 @@
+@@ -7526,13 +7842,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
           return -1;
        }
     }
@@ -617,7 +655,7 @@ diff --git a/air_metal.c b/air_metal.c
     /* (The frontend puts that buffer after the kernel's own threadgroup memory, where Gallium
      * puts the variable part: the two may both be there.) */
  
-@@ -7616,7 +7889,7 @@
+@@ -7616,7 +7926,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
      */
     struct rwa_bound bound = { 0 };
     if (bind_stage(device, MESA_SHADER_COMPUTE, &compute->info, compute->own_sampler,
@@ -626,7 +664,7 @@ diff --git a/air_metal.c b/air_metal.c
                    bindings, table, table_count, name, &bound, why, why_size) != 0)
        return -1;
  
-@@ -7637,7 +7910,7 @@
+@@ -7637,7 +7947,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
        struct pipe_constant_buffer cb = {
           .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words),
        };
@@ -635,7 +673,7 @@ diff --git a/air_metal.c b/air_metal.c
                                  &cb);
     }
  
-@@ -7658,7 +7931,7 @@
+@@ -7658,7 +7968,7 @@ rwa_dispatch_buffers(struct rwa_compute *compute, const struct rwa_bindings *bin
        for (unsigned z = 0; z < groups[2]; z += RWA_FAR_GROUPS) {
           for (unsigned y = 0; y < groups[1]; y += RWA_FAR_GROUPS) {
              memcpy(compute->grid_words + RWA_FAR_WORD, (unsigned[]){ 0, y, z }, 12);
@@ -644,7 +682,7 @@ diff --git a/air_metal.c b/air_metal.c
                             &(struct pipe_constant_buffer){ .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words) });
              grid.grid[1] = MIN2(groups[1] - y, RWA_FAR_GROUPS);
              grid.grid[2] = MIN2(groups[2] - z, RWA_FAR_GROUPS);
-@@ -7770,7 +8043,7 @@
+@@ -7770,7 +8080,7 @@ rwa_dispatch_tiles(struct rwa_compute *compute, const struct rwa_bindings *bindi
        if (!rc)
           pipe->resource_copy_region(pipe, at->texture->res, at->level + at->texture->view_level, 0, 0, at->slice,
                                      whole[i].res, 0, &box);
@@ -653,7 +691,7 @@ diff --git a/air_metal.c b/air_metal.c
     }
     return rc;
  }
-@@ -9510,6 +9783,12 @@
+@@ -9510,6 +9820,12 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
     }
     if (device->software && sw_pair)
        software_pair_samplers(clone, sw_pair);
@@ -666,7 +704,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (device->software)
        software_widen_outputs(clone);
  
-@@ -9529,7 +9808,7 @@
+@@ -9529,7 +9845,7 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
     blake3_hash key;
     bool cached = true;
     uint8_t pair[RWA_MAX_TEXTURES] = { 0 };
@@ -675,7 +713,7 @@ diff --git a/air_metal.c b/air_metal.c
        memcpy(pair, sw_pair, sizeof(pair));
     if (cached) {
        struct blob b;
-@@ -9544,7 +9823,7 @@
+@@ -9544,7 +9860,7 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
           if (e->stage == nir->info.stage && memcmp(e->key, key, sizeof(blake3_hash)) == 0) {
              e->refs++;
              void *cso = e->cso;
@@ -684,7 +722,7 @@ diff --git a/air_metal.c b/air_metal.c
                 memcpy(sw_pair, e->sw_pair, sizeof(e->sw_pair));
              simple_mtx_unlock(&stage_cache_lock);
              ralloc_free(clone);
-@@ -11396,7 +11675,7 @@
+@@ -11396,7 +11712,7 @@ rwa_render_destroy(struct rwa_render *render)
        pipe->delete_vertex_elements_state(pipe, render->velem);
     }
     if (render->vbuf)
@@ -693,7 +731,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     for (unsigned i = 0; i < RWA_MAX_SAMPLERS; i++) {
        if (render->frag_own_sampler[i])
-@@ -11984,7 +12263,7 @@
+@@ -11984,7 +12300,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
     pipe->bind_vertex_elements_state(pipe, velem);
     pipe->set_vertex_buffers(pipe, nvb, vbs);
     for (unsigned k = 0; k < nvb; k++)
@@ -702,7 +740,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
     struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */
-@@ -12016,7 +12295,7 @@
+@@ -12016,7 +12332,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
        u_sampler_view_default_template(&vt, copy, copy->format);
        fetch_views[i] = pipe->create_sampler_view(pipe, copy, &vt);
        fetch_boxes[i] = box;
@@ -711,7 +749,7 @@ diff --git a/air_metal.c b/air_metal.c
        if (!fetch_views[i]) {
           say(why, why_size, "no view of colour attachment %u's copy for its framebuffer fetch", i);
           goto unbind;
-@@ -12159,8 +12438,12 @@
+@@ -12159,8 +12475,12 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
                 pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
              }
           }

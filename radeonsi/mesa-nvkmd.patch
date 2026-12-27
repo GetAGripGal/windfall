@@ -213,6 +213,15 @@ index ce217ce..587ba20 100644
     instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
  
     const struct build_id_note *note =
+@@ -190,7 +190,7 @@
+    }
+ 
+    unsigned build_id_len = build_id_length(note);
+-   if (build_id_len < BUILD_ID_EXPECTED_HASH_LENGTH) {
++   if (build_id_len < (DETECT_OS_APPLE ? 16 : BUILD_ID_EXPECTED_HASH_LENGTH)) { /* on macOS a UUID */
+       result = vk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED,
+                         "build-id too short.  It needs to be a SHA");
+       goto fail_init;
 diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
 index 17a0dd2..50d81be 100644
 --- a/src/nouveau/vulkan/nvk_physical_device.c

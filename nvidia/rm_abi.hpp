@@ -19,6 +19,7 @@ enum Class : uint32_t {
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
+    kPerformanceState = 0x20802068, kBoost = 0x20800a9a,
     kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104,
 };
 constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
@@ -32,6 +33,8 @@ struct DeviceParams {
 };
 static_assert(sizeof(DeviceParams) == 0x38);
 struct SubdeviceParams { uint32_t subdevice; };
+struct BoostParams { uint8_t level, padding[3]; uint32_t seconds; }; // level 0: none, 2: the highest state; seconds ~0: until the next command
+static_assert(sizeof(BoostParams) == 8);
 
 struct AddressSpaceParams {
     uint32_t index, flags;

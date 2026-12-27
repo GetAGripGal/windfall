@@ -3,11 +3,11 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. macOS comes next.
+State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replayed a recording of the desktop beside WindowServer: all 531 shaders build and no draw was refused, but what the card drew was black or striped, and a frame took 62 to 112 ms. Metal compute stays right there (136 of 136 checks).
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
-| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 33 | `slots` |
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 34 of 35 with `halves` | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
 
@@ -16,6 +16,13 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 - `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
 - `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. The shader's buffer table is right now without a card, but the fix hasn't run on one.
 - Mesa's older driver, nvc0, stopped the card's channel in the first check, a copy into a texture, so Zink stays the plan.
+
+What that run in macOS found:
+
+- Shaders that return halves, as nearly all of Core Animation's do, drew the bits of the half: black. Vulkan takes 16-bit values out of a fragment shader only with `storageInputOutput16`, which NVK and lavapipe lack. The renderer now widens them (`radeonsi/air-nvidia.patch`), with a check of its own (`halves`). That it was the whole cause isn't confirmed on the card.
+- Zink refused A8Unorm textures that shaders write or draw into, though NVK has the format (`radeonsi/mesa-zink.patch`).
+- Without a Vulkan loader there is no `vkEnumerateInstanceLayerProperties`, and a macOS program's ID is shorter than NVK wants. Both stopped the renderer at its start and are fixed.
+- **Open:** the time per frame, 90% of it waiting for the card when a texture is read back. The card may be in a slow performance state: `windfall-nvidia serve` now prints it, and `--clocks max` asks for the fastest.
 
 ## The path
 
@@ -84,5 +91,5 @@ What to run next on the RTX 3060, in this order. Each step needs the one before 
 1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Done, 29 of 34 right.
 2. Linux without nouveau, as root: `nvidia/test-linux.sh compute OUTDIR FWDIR`. Three channels, two of them at once. Done.
 3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). Then `nvidia/test-linux.sh restore OUTDIR`. Done, 30 of 34 right. `commands` should be right the next time.
-4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer.
+4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer. Ran once, with the results above. Next: the same with the fixes, with `--clocks auto` and `max`.
 5. The desktop itself.

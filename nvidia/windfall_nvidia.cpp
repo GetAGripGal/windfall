@@ -9,9 +9,10 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
-//   serve FWDIR [--logs DIR]
+//   serve FWDIR [--logs DIR] [--clocks max|auto]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
-//                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead
+//                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
+//                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
@@ -310,9 +311,22 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("channels freed", [&] { c.stop(); });
 }
 
+void begin_work(Compute &c, bool fast) {
+    printf("performance state P%d", c.performance_state());
+    if (fast) {
+        const bool taken = c.boost(true);
+        printf(taken ? ", the fastest asked for: P%d" : ", the fastest REFUSED: P%d", c.performance_state());
+    }
+    printf("\n");
+}
+void end_work(Compute &c, bool fast) {
+    printf("performance state P%d at the end\n", c.performance_state());
+    if (fast) c.boost(false);
+}
+
 #ifdef __linux__
 // Three channels for the renderer's tests, which bring their own IOKit (renderer/test/nvidia_kernel.c). It reads this file.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     const char *file = getenv("WINDFALL_NVIDIA_CARD");
     if (!file) fail("set WINDFALL_NVIDIA_CARD to the file that the programs read");
     constexpr uint32_t kChannels = 3;
@@ -320,6 +334,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     Compute c(bus, gsp, info);
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
+    begin_work(c, fast);
     const Memory host = bus.alloc(kWindowSize);
     const std::string hostfile = bus.last_file();
     const auto first = c.share(kWindow, kWindowSize, 0, &host);
@@ -339,20 +354,22 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
         throw;
     }
     unlink(file);
+    end_work(c, fast);
     c.stop();
 }
 #endif
 
 #ifdef WINDFALL_MALUM
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     constexpr uint32_t kChannels = 7; // one for all clients that SUBMIT, and one for each that PUSHes
     Compute c(bus, gsp, info);
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
+    begin_work(c, fast);
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
-    printf("the card is the kernel's: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
+    printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", kChannels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
     std::string error;
     try {
@@ -364,11 +381,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     if (!error.empty()) fail("%s", error.c_str());
+    end_work(c, fast);
     c.stop();
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast) {
     const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
@@ -390,7 +408,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
-        if (what == "serve") serve(bus, gsp, i);
+        if (what == "serve") serve(bus, gsp, i, fast);
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
     } catch (const Error &e) {
@@ -413,7 +431,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve FWDIR [--hold SECONDS] [--logs DIR]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto]\n");
     return 2;
 }
 
@@ -437,13 +455,15 @@ int main(int argc, char **argv) try {
     if ((command == "start" || command == "compute" || command == "serve") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
+        bool fast = false;
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--logs")) logs = argv[i + 1];
+            else if (!strcmp(argv[i], "--clocks") && (!strcmp(argv[i + 1], "max") || !strcmp(argv[i + 1], "auto"))) fast = argv[i + 1][0] == 'm';
             else return usage();
         }
-        return start(argv[2], hold, logs, command);
+        return start(argv[2], hold, logs, command, fast);
     }
 #endif
     return usage();

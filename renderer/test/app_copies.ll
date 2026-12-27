@@ -14,6 +14,10 @@
 ;   struct In { float4 p [[attribute(0)]]; };
 ;   vertex float4 fetch(In v [[stage_in]]) { return v.p; }
 ;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
+;   struct Halves { float4 at [[position]]; half4 color; half2 pair; half one; };
+;   vertex Halves narrow(const device float4 *v [[buffer(0)]], uint i [[vertex_id]]) {
+;     half w = v[i].w; return {v[i], half4(0.2, 0.4, 0.6, 0.8) * w, half2(0.2, 0.6) * w, w}; }
+;   fragment half4 narrower(Halves in [[stage_in]]) { return half4(in.color.w, in.pair.y, in.one, in.color.y); }
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
@@ -1238,3 +1242,57 @@ define void @high(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %group, <3 x i32
 !5 = !{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"group"}
 !6 = !{i32 3, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"groups"}
 !7 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"threads"}
+;;; narrow
+%narrow = type { <4 x float>, <4 x half>, <2 x half>, half }
+define %narrow @narrow(ptr addrspace(1) %v, i32 %i) {
+  %x = getelementptr inbounds <4 x float>, ptr addrspace(1) %v, i32 %i
+  %p = load <4 x float>, ptr addrspace(1) %x, align 16
+  %w = extractelement <4 x float> %p, i32 3
+  %one = fptrunc float %w to half
+  %x1 = fmul half %one, 0xH3266
+  %x2 = fmul half %one, 0xH3666
+  %x3 = fmul half %one, 0xH38CD
+  %x4 = fmul half %one, 0xH3A66
+  %c1 = insertelement <4 x half> undef, half %x1, i32 0
+  %c2 = insertelement <4 x half> %c1, half %x2, i32 1
+  %c3 = insertelement <4 x half> %c2, half %x3, i32 2
+  %c4 = insertelement <4 x half> %c3, half %x4, i32 3
+  %d1 = insertelement <2 x half> undef, half %x1, i32 0
+  %d2 = insertelement <2 x half> %d1, half %x3, i32 1
+  %r0 = insertvalue %narrow undef, <4 x float> %p, 0
+  %r1 = insertvalue %narrow %r0, <4 x half> %c4, 1
+  %r2 = insertvalue %narrow %r1, <2 x half> %d2, 2
+  %r3 = insertvalue %narrow %r2, half %one, 3
+  ret %narrow %r3
+}
+!air.vertex = !{!100}
+!100 = !{ptr @narrow, !101, !106}
+!101 = !{!102, !103, !104, !105}
+!102 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"at"}
+!103 = !{!"air.vertex_output", !"generated(5colorDv4_Dh)", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!104 = !{!"air.vertex_output", !"generated(4pairDv2_Dh)", !"air.arg_type_name", !"half2", !"air.arg_name", !"pair"}
+!105 = !{!"air.vertex_output", !"generated(3oneDh)", !"air.arg_type_name", !"half", !"air.arg_name", !"one"}
+!106 = !{!107, !108}
+!107 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"v"}
+!108 = !{i32 1, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
+;;; narrower
+define <4 x half> @narrower(<4 x float> %p, <4 x half> %c, <2 x half> %d, half %one) {
+  %r = extractelement <4 x half> %c, i32 3
+  %g = extractelement <2 x half> %d, i32 1
+  %a = extractelement <4 x half> %c, i32 1
+  %c1 = insertelement <4 x half> undef, half %r, i32 0
+  %c2 = insertelement <4 x half> %c1, half %g, i32 1
+  %c3 = insertelement <4 x half> %c2, half %one, i32 2
+  %c4 = insertelement <4 x half> %c3, half %a, i32 3
+  ret <4 x half> %c4
+}
+!air.fragment = !{!110}
+!110 = !{ptr @narrower, !111, !113}
+!111 = !{!112}
+!112 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!113 = !{!114, !115, !116, !117}
+!114 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"at"}
+!115 = !{i32 1, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!116 = !{i32 2, !"air.fragment_input", !"generated(4pairDv2_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half2", !"air.arg_name", !"pair"}
+!117 = !{i32 3, !"air.fragment_input", !"generated(3oneDh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half", !"air.arg_name", !"one"}

@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, NARROW, NARROW_ALPHA, ALPHAS };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -323,6 +323,43 @@ static int moved(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     if (post(s)) return 1;
     for (uint32_t x = 0; x < W; x += W - 1)
         if (s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x] != 255) return printf("a triangle moved by an argument buffer misses column %u\n", x), 1;
+    return 0;
+}
+/* halves between the stages, of which the fragment function reads some components, and out of it: into BGRA8Unorm, and into
+ * an A8Unorm that shaders may write too */
+static int halves(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    static const uint8_t want[4] = {255, 153, 204, 102}; /* BGRA */
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    memset(s->mem + at[SMALL], 0, 256);
+    len = 0;
+    struct ma_texture *a = add(MA_TEXTURE, sizeof *a);
+    *a = (struct ma_texture){a->h, ALPHAS, 1, 2, 16, 16, 1, 1, 1, 1, 7, 0, 0, 0};
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[0] + n[1]);
+        r->id = i ? NARROW_ALPHA : NARROW, r->colors = 1, r->samples = 1;
+        r->color[0] = (struct ma_blend){.format = i ? 1 : 80, .mask = 15};
+        code(&r->code, "narrow", n[0], "narrower", n[1]);
+        memcpy(r + 1, air[0], n[0]);
+        memcpy((uint8_t *)(r + 1) + n[0], air[1], n[1]);
+    }
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = i ? ALPHAS : LINEAR, p->color[0].clear = 1;
+        struct ma_draw *d = add(MA_DRAW, sizeof *d);
+        d->pipe = i ? NARROW_ALPHA : NARROW, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+        d->v.buf[0].id = BUF0 + POINTS;
+    }
+    struct ma_copy *c = add(MA_COPY_TB, sizeof *c);
+    c->src = ALPHAS, c->dst = BUF0 + SMALL, c->row = 16, c->image = 256, c->size[0] = c->size[1] = 16, c->size[2] = 1;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    const uint8_t *t = s->mem + at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * (W / 2), *alpha = s->mem + at[SMALL];
+    for (uint32_t i = 0; i < 4; i++)
+        if (abs(t[i] - want[i]) > 1) return printf("halves: %u %u %u %u\n", t[0], t[1], t[2], t[3]), 1;
+    for (uint32_t i = 0; i < 256; i++)
+        if (abs(alpha[i] - want[3]) > 1) return printf("alpha %u is %u, not %u\n", i, alpha[i], want[3]), 1;
     return 0;
 }
 /* a buffer of private storage: a kernel writes its indices, and the arguments of a dispatch. With
@@ -1563,6 +1600,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(rated, air, n)
     CHECK(slots, air + 33, n + 33)
     CHECK(spreads, air, n)
+    CHECK(halves, air + 37, n + 37)
     CHECK(moved, air, n)
     CHECK(unseen, i)
     CHECK(kept)
@@ -1573,10 +1611,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high"};
-    static uint8_t air[37][65536];
-    uint32_t n[37];
-    for (int i = 0; i < 37; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high", "narrow", "narrower"};
+    static uint8_t air[39][65536];
+    uint32_t n[39];
+    for (int i = 0; i < 39; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

@@ -65,6 +65,36 @@ index e639b1e..eb46fa1 100644
      Extension("VK_EXT_depth_clamp_zero_one",
                alias="clamp_01",
                features=True),
+diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
+--- a/src/gallium/drivers/zink/zink_instance.py
++++ b/src/gallium/drivers/zink/zink_instance.py
+@@ -154,8 +154,7 @@
+ 
+    GET_PROC_ADDR_INSTANCE_LOCAL(screen, NULL, EnumerateInstanceExtensionProperties);
+    GET_PROC_ADDR_INSTANCE_LOCAL(screen, NULL, EnumerateInstanceLayerProperties);
+-   if (!vk_EnumerateInstanceExtensionProperties ||
+-       !vk_EnumerateInstanceLayerProperties)
++   if (!vk_EnumerateInstanceExtensionProperties)
+       return NULL;
+ 
+    // Build up the extensions from the reported ones but only for the unnamed layer
+@@ -185,13 +184,14 @@
+     // Build up the layers from the reported ones
+     uint32_t layer_count = 0;
+ 
+-    if (vk_EnumerateInstanceLayerProperties(&layer_count, NULL) != VK_SUCCESS) {
++    // only a Vulkan loader has this one
++    if (vk_EnumerateInstanceLayerProperties && vk_EnumerateInstanceLayerProperties(&layer_count, NULL) != VK_SUCCESS) {
+         if (!screen->driver_name_is_inferred)
+            mesa_loge("ZINK: vkEnumerateInstanceLayerProperties failed");
+     } else {
+         VkLayerProperties *layer_props = malloc(layer_count * sizeof(VkLayerProperties));
+         if (layer_props) {
+-            if (vk_EnumerateInstanceLayerProperties(&layer_count, layer_props) != VK_SUCCESS) {
++            if (vk_EnumerateInstanceLayerProperties && vk_EnumerateInstanceLayerProperties(&layer_count, layer_props) != VK_SUCCESS) {
+                 if (!screen->driver_name_is_inferred)
+                     mesa_loge("ZINK: vkEnumerateInstanceLayerProperties failed");
+             } else {
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
 index 0de19b3..b01cdf2 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
@@ -80,3 +110,17 @@ index 0de19b3..b01cdf2 100644
     }
  
     if (bind & PIPE_BIND_RENDER_TARGET) {
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -2335,7 +2335,9 @@
+          goto retry;
+       }
+    }
+-   if (zink_format_is_emulated_alpha(pformat)) {
++   if (zink_format_is_emulated_alpha(pformat) &&
++       /* a real A8_UNORM isn't emulated */
++       (pformat != PIPE_FORMAT_A8_UNORM || screen->driver_workarounds.missing_a8_unorm)) {
+       VkFormatFeatureFlags2 blocked = VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT;
+       screen->format_props[pformat].linearTilingFeatures &= ~blocked;
+       screen->format_props[pformat].optimalTilingFeatures &= ~blocked;

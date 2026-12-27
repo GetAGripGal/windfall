@@ -848,13 +848,14 @@ public:
         objects[{client, object}] = {cls, parent};
         return 0;
     }
+    bool boosted = false;
     void control(Bytes &b) {
         const uint32_t client = at<uint32_t>(b, 0), object = at<uint32_t>(b, 4), command = at<uint32_t>(b, 8), size = at<uint32_t>(b, 16);
         CHECK(at<uint32_t>(b, 12) == 0 && size == b.size() - 24 && at<uint32_t>(b, 20) == 0);
         const Bytes p(b.begin() + 24, b.end());
-        const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08;
+        const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08 || command == 0x20802068;
         if (query) CHECK(client == 0xc1e00004 && object == 0xcaf00001 && p == Bytes(size)); // the firmware's own subdevice
-        const uint32_t cls = query ? 0 : class_of(client, object);
+        const uint32_t cls = query || command == 0x20800a9a ? 0 : class_of(client, object);
         switch (command) {
         case 0x20800a32: { // sizes of context buffers, per engine 26 of them, the graphics engine first
             CHECK(size == 8 * 0x1a * 8);
@@ -874,6 +875,11 @@ public:
         case 0x20802a08:
             CHECK(size == 4);
             set(b, 24, uint32_t(0x6000));
+            break;
+        case 0x20802068: CHECK(size == 4); set(b, 24, boosted ? 1u : 0x100u); break;
+        case 0x20800a9a:
+            CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 8 && (p[0] == 2 ? at<uint32_t>(p, 4) == ~0u : !p[0] && at<uint32_t>(p, 4) == 0));
+            boosted = p[0] != 0;
             break;
         case 0x90f10106: {
             CHECK(!golden && cls == 0x90f1 && size == 0xb8 && at<uint32_t>(p, 0) == 0 && at<uint32_t>(p, 4) == 0);
@@ -1315,6 +1321,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(7);
+        CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
         for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);
         test_collatz(compute, 1, false);

@@ -51,6 +51,8 @@ public:
 
     void start(uint32_t channels = 1); // 1 to 7, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
+    int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
+    bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
 
     struct Buffer {
         uint64_t address = 0, size = 0; // address: for shaders
