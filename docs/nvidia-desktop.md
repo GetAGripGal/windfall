@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # The macOS desktop on an Nvidia card: design
 
-Nothing here is written yet. It comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
+The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
+
+State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. Nothing has run on a card yet, and nvc0's path has only been compiled.
 
 ## The path
 
@@ -34,7 +36,13 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Fences: the kernel's sequence numbers, as `radeonsi/ac_windfall_drm.c` does for AMD's.
 2. **A channel for each client.** Today all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault would also stop only one client. **Open:** several channels on this firmware, each with its own graphics context.
 3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
-4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink needs a third: how textures, samplers and constant buffers are numbered, and images by handle for Metal's 128 textures. This is the least known part.
+4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink has a third. What it had to change:
+   - Zink has one unit for a texture and its sampler, where Metal chooses the two apart: each pair in use gets a unit.
+   - Constant buffer 0 belongs to OpenGL, so Metal's move up by one and a shader's constant tables go into 0.
+   - Threadgroup memory whose size only the dispatch knows becomes part of the shader, as Vulkan has no such size.
+   - The last reference to a buffer goes back through the context. Zink otherwise frees what its commands still use.
+   - Zink itself listed a texture twice that a shader both reads and asks for its size, which overwrote memory in lavapipe (`radeonsi/mesa-zink.patch`).
+   - Not done: textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
 6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 
@@ -44,7 +52,7 @@ Each step has its own check, and the riskiest parts that need no macOS come firs
 
 | Step | Checked by |
 |---|---|
-| 1. The renderer on Zink and on nvc0, on the machine's Linux with nouveau | `si_probe`-like draws, then a recording replayed and compared with radeonsi's textures (`cmptex.py`) |
+| 1. The renderer on Zink and on nvc0, on the machine's Linux with nouveau | `renderer/test/test_nvidia.sh`, then a recording replayed and compared with radeonsi's textures (`cmptex.py`) |
 | 2. Several channels in `windfall-nvidia` | the simulator, then `compute` on two channels at once, in Linux |
 | 3. `nvkmd/windfall` | a triangle and a texture through NVK, first against the self-test's stand-in for the kernel in Linux, then in macOS |
 | 4. The kernel gives each client a channel | `windfall-metal-test` beside step 3's test |

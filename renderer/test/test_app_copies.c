@@ -4,6 +4,7 @@
  * renderer using that memory in place. Both run on llvmpipe on Linux, get the same random command buffers, and must
  * leave the same bytes in the app's memory after each. Built and run by test_app_copies.sh.
  *   test_app_copies GPUD DIR SEED ROUNDS      DIR has add.air, corner.air, plain.air, member.air, answers.air, detail.air and the rest
+ *   test_app_copies GPUD DIR SEED parts       only the one with copies, and how each kind of command went: for a real card
  */
 #include <math.h>
 #define ARENA_BYTES (4u << 20)
@@ -1522,6 +1523,53 @@ static int kinds(struct side *s) {
     return post(s) != 1 || texels(s, MA_TEX_WRITE, BAD, 0, 0, 4, 4, 16, 0) != 1;
 }
 
+/* every kind of command by itself; `alone` says how each went, and goes on after one that is wrong while the renderer lives */
+static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const uint32_t *n) {
+    int rc = 0;
+#define CHECK(f, ...) \
+    if (!rc || (alone && !kill(s->pid, 0))) { \
+        const int wrong = f(s, ##__VA_ARGS__) != 0; \
+        rc |= wrong; \
+        if (alone || wrong) printf("%s: %s\n", #f, wrong ? "WRONG" : "ok"), fflush(stdout); \
+    }
+    CHECK(kinds)
+    CHECK(blocks)
+    CHECK(depths)
+    CHECK(blends)
+    CHECK(arguments, air[3], n[3])
+    CHECK(answers, air[4], n[4])
+    CHECK(gaps, air[18], n[18])
+    CHECK(samples, air, n)
+    CHECK(layers)
+    CHECK(imageblock, air, n)
+    CHECK(patches, air, n)
+    CHECK(commands, air[23], n[23])
+    CHECK(meshes, air, n)
+    CHECK(details, air, n)
+    CHECK(swizzles, air, n)
+    CHECK(stencils, air[8], n[8])
+    CHECK(stages, air[9], n[9])
+    CHECK(flats, air, n)
+    CHECK(orders, air, n)
+    CHECK(cubics, air[13], n[13])
+    CHECK(rows, air[14], n[14])
+    CHECK(tiles, air + 15, n + 15)
+    CHECK(products, air[17], n[17])
+    CHECK(handles, air[27], n[27])
+    CHECK(numbers, air[28], n[28])
+    CHECK(table, air + 29, n + 29)
+    CHECK(turns, air[32], n[32])
+    CHECK(rated, air, n)
+    CHECK(slots, air + 33, n + 33)
+    CHECK(spreads, air, n)
+    CHECK(moved, air, n)
+    CHECK(unseen, i)
+    CHECK(kept)
+    CHECK(high, air[36], n[36])
+#undef CHECK
+    return rc;
+}
+
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
     static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high"};
@@ -1535,19 +1583,18 @@ int main(int argc, char **argv) {
         if (!n[i]) return perror(path), 1;
         fclose(f);
     }
-    int seed = atoi(argv[3]), rounds = atoi(argv[4]), rc = 0;
+    int seed = atoi(argv[3]), alone = !strcmp(argv[4], "parts"), rounds = atoi(argv[4]), rc = 0;
     srand((unsigned)seed);
     struct side s[2];
     int id = (getpid() % 100000) * 4;
-    for (int i = 0; i < 2; i++) start(&s[i], argv[1], id + 2 * i, i);
-    app_writes(s[0].mem, 1);
-    memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
-    for (int i = 0; i < 2 && !rc; i++) {
+    for (int i = alone; i < 2; i++) start(&s[i], argv[1], id + 2 * i, i);
+    app_writes(s[alone].mem, 1);
+    if (!alone) memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
+    for (int i = alone; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[36], n[36])))
-            printf("textures of some kind, ASTC blocks, depths, blend colors, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
+        if (!(rc = post(&s[i]))) rc = checks(&s[i], i, alone, air, n);
     }
-    const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */
+    const int hides = !alone && (seed & 1); /* the buffer of odd size becomes a private one, whose memory is the app's no more */
     for (int i = 0; i < 2 && hides && !rc; i++) {
         len = 0;
         struct ma_free *gone = add(MA_FREE, sizeof *gone);
@@ -1591,12 +1638,13 @@ int main(int argc, char **argv) {
         if (post(&s[0]) || post(&s[1]) || memcmp(s[0].mem + at[SMALL], s[1].mem + at[SMALL], size[ODD]))
             rc = 1, printf("seed %d: the private buffers differ at the end\n", seed);
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = alone; i < 2; i++) {
         kill(s[i].pid, 9);
         waitpid(s[i].pid, NULL, 0);
         unshare(s[i].id);
         unshare(s[i].id + 1);
     }
+    if (alone) return rc;
     if (!rc && changed < (unsigned)rounds / 2) rc = 1, printf("the work changed nothing: a broken test\n");
     printf("seed %d: %d command buffers, %u changed memory: %s\n", seed, rounds, changed, rc ? "FAIL" : "PASS");
     return rc;

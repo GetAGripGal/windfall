@@ -1,0 +1,30 @@
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -5902,13 +5902,20 @@
+                var->data.driver_location = var->data.binding;
+                var->data.descriptor_set = screen->desc_set_id[ztype];
+                var->data.binding = zink_binding(nir->info.stage, vktype, var->data.driver_location, screen->compact_descriptors);
+-               zs->bindings[ztype][zs->num_bindings[ztype]].index = var->data.driver_location;
+-               zs->bindings[ztype][zs->num_bindings[ztype]].binding = var->data.binding;
+-               zs->bindings[ztype][zs->num_bindings[ztype]].type = vktype;
+-               if (glsl_type_is_array(var->type))
+-                  zs->bindings[ztype][zs->num_bindings[ztype]].size = glsl_get_aoa_size(var->type);
+-               else
+-                  zs->bindings[ztype][zs->num_bindings[ztype]].size = 1;
++               /* several variables may name one unit (a texture that is read and asked for its size, or compared and read):
++                * a descriptor set layout can't have the binding twice */
++               unsigned slot = 0;
++               while (slot < zs->num_bindings[ztype] && zs->bindings[ztype][slot].binding != var->data.binding)
++                  slot++;
++               const unsigned size = glsl_type_is_array(var->type) ? glsl_get_aoa_size(var->type) : 1;
++               if (slot < zs->num_bindings[ztype]) {
++                  zs->bindings[ztype][slot].size = MAX2(zs->bindings[ztype][slot].size, size);
++                  continue;
++               }
++               zs->bindings[ztype][slot].index = var->data.driver_location;
++               zs->bindings[ztype][slot].binding = var->data.binding;
++               zs->bindings[ztype][slot].type = vktype;
++               zs->bindings[ztype][slot].size = size;
+                zs->num_bindings[ztype]++;
+             } else if (var->data.mode == nir_var_uniform) {
+                /* this is a dead uniform */
