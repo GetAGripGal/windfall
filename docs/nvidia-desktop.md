@@ -7,12 +7,12 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
-| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 44 of 46 since the merge with master, with its new kinds | `slots`, `legacies` |
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 48 of 49 | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
 
 - `slots`, shaders with more than 32 textures, is refused so far.
-- `legacies`, the alpha test of Apple's OpenGL layer, is refused so far.
+- `legacies`, the alpha test of Apple's OpenGL layer: Vulkan has none, so the shader drops the pixel itself, with the draw's reference value from a constant buffer.
 - `chain`, shaders that follow buffer addresses in memory, works on Zink since the merge, not run on a card.
 - `orders` and `imageblock`, Metal's raster order groups and imageblocks in fragment functions, need fragment shader interlock, which NVK doesn't have.
 - `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
@@ -29,6 +29,10 @@ What the runs in macOS found:
 - NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
 - Dragging a window takes 28 to 34 ms a frame, no better than on the CPU, but the renderer uses 8 to 14% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
 - 4,094 of the 4,096 draw states that Core Animation has used on that machine compile on the card. The other two read a BGR10A2Unorm texture. The renderer asks for every texture to be writable by kernels, which NVK doesn't have for that format. It now asks again without that. Not run on the card.
+- Apps' windows are drawn on the card too since the runs `nvidia-apps-1` and `-2` of 2026-12-27, a renderer and a channel for each app. Twelve apps were right on HDMI, macOS's icons included, and no draw was refused. Dragging a window with them open takes 17.2 ms a frame, and WebGL in Safari runs at 58 to 60 fps in 1280x720. An app's renderer takes 28 to 124 MB, once 382.
+- What the first of those runs had wrong: icons without their picture, two programs that lost the card, and two crashes. The points on several color targets, deep threadgroups and small stacks below are about them. Of 13 Metal tests that had gone wrong only on this card, 6 are exact now.
+- **Open:** while a WebGL page animates, the desktop takes 33 ms a frame. About half of its renderer's work is then uploading textures with the CPU.
+- **Open:** commands of an indirect command buffer that wait for one another (`setBarrier`) don't, cube views of a texture that was drawn into read 0, and a store to a thread's memory in another size can be lost.
 - **Open:** swapping the renderer under a running WindowServer froze the screen for up to 5 minutes (3 to 7 seconds with [PR 236](https://github.com/geerlingguy/windfall/pull/236)) and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
 
 ## The path
@@ -61,8 +65,8 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Sparse resources: left out.
    - Fences: the kernel's sequence numbers, as `radeonsi/ac_windfall_drm.c` does for AMD's.
    Written: `radeonsi/nvkmd_windfall.c`. The kinds of pages are six more fixed mappings (`wf_nv_kind()`), and commands go through `PUSH` instead of `SUBMIT`. NVK starts on it and sends its commands, checked by a stand-in for the kernel in Linux (`renderer/test/test_nvidia.sh WORKDIR windfall`), and it draws on the RTX 3060 in Linux.
-2. **A channel for each client.** At first all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault would also stop only one client. 
-   Written: `serve` makes seven channels. The first is still everyone's, for `SUBMIT`, and `PUSH` gives a client one of the others (`kernel/windfall_channels.hpp`, `ci/kernel/turns_test.sh`). Three channels run on the real firmware, two of them at once. **Open:** all seven, and more than six programs that draw at once: the seventh gets an error and draws on the CPU.
+2. **A channel for each client.** At first all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault then also stops only one client: `serve` marks its channel (`WF_NV_LOST`), so nobody waits for it any more, and the client's next `PUSH` fails. 
+   Written: `serve` makes 32 channels (seven before the end of December 2026). The first is still everyone's, for `SUBMIT`, and `PUSH` gives a client one of the others (`kernel/windfall_channels.hpp`, `ci/kernel/turns_test.sh`). Three channels run on the real firmware, two of them at once. **Open:** more programs that draw at once than there are channels: the rest get an error and draw on the CPU.
 3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
 4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink has a third. What it had to change:
    - Zink has one unit for a texture and its sampler, where Metal chooses the two apart: each pair in use gets a unit.
@@ -71,6 +75,9 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - The last reference to a buffer goes back through the context. Zink otherwise frees what its commands still use.
    - Zink itself listed a texture twice that a shader both reads and asks for its size, which overwrote memory in lavapipe (`radeonsi/mesa-zink.patch`).
    - Division: the card multiplies with a reciprocal, which is zero for the largest divisors, so the renderer corrects it as it does for AMD's cards.
+   - Zink let a shader read one color target. The shaders that macOS draws its icons with read two, so now it can be all eight.
+   - The card takes threadgroups of 1024x1024x64 threads at most and stops the program at a deeper one (`SKEDCHECK16_CTA_THREAD_DIMENSION_ZERO`), where Metal takes 1,024 threads in any shape. The renderer makes a deep group a flat one.
+   - A thread of macOS has 512 KB of stack by default, too little for NVK's shader compiler, so Mesa's threads now get 8 MB.
    - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
 

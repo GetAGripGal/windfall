@@ -1,8 +1,29 @@
+diff --git a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
+--- a/src/c11/impl/threads_posix.c
++++ b/src/c11/impl/threads_posix.c
+@@ -252,7 +252,17 @@
+     if (!pack) return thrd_nomem;
+     pack->func = func;
+     pack->arg = arg;
+-    if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {
++#ifdef __APPLE__
++    /* macOS gives a thread 512 KB, and compiler passes go deeper than that in long shaders */
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    pthread_attr_setstacksize(&attr, 8u << 20);
++    int error = pthread_create(thr, &attr, impl_thrd_routine, pack);
++    pthread_attr_destroy(&attr);
++#else
++    int error = pthread_create(thr, NULL, impl_thrd_routine, pack);
++#endif
++    if (error != 0) {
+         free(pack);
+         return thrd_error;
+     }
 diff --git a/src/gallium/auxiliary/util/u_blitter.c b/src/gallium/auxiliary/util/u_blitter.c
-index f750651..435e4b1 100644
 --- a/src/gallium/auxiliary/util/u_blitter.c
 +++ b/src/gallium/auxiliary/util/u_blitter.c
-@@ -2889,6 +2889,12 @@ util_blitter_stencil_fallback(struct blitter_context *blitter,
+@@ -2889,6 +2889,12 @@
     struct pipe_sampler_view src_templ, *src_view;
     util_blitter_default_src_texture(blitter, &src_templ, src, src_level);
     src_templ.format = util_format_stencil_only(src_templ.format);
@@ -16,10 +37,36 @@ index f750651..435e4b1 100644
  
     /* bind states */
 diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
-index 4bb05a4..5b6fd17 100644
 --- a/src/gallium/drivers/zink/zink_compiler.c
 +++ b/src/gallium/drivers/zink/zink_compiler.c
-@@ -2301,7 +2301,6 @@ get_bo_var(nir_shader *shader, struct bo_vars *bo, bool ssbo, nir_src *src, unsi
+@@ -1658,21 +1658,23 @@
+    nir_variable *var = nir_intrinsic_get_var(intr, 0);
+    if (!var->data.fb_fetch_output)
+       return false;
++   /* the binding is an array with an attachment for each color target */
++   const unsigned rt = var->data.location >= FRAG_RESULT_DATA0 ? var->data.location - FRAG_RESULT_DATA0 : 0;
+    b->cursor = nir_after_instr(instr);
+    nir_variable *fbfetch = nir_variable_clone(var, b->shader);
+    /* If Dim is SubpassData, ... Image Format must be Unknown
+     * - SPIRV OpTypeImage specification
+     */
+    fbfetch->data.image.format = 0;
+-   fbfetch->data.index = 0; /* fix this if more than 1 fbfetch target is supported */
++   fbfetch->data.index = 0;
+    fbfetch->data.mode = nir_var_uniform;
+    fbfetch->data.binding = ZINK_FBFETCH_BINDING;
+    fbfetch->data.binding = ZINK_FBFETCH_BINDING;
+    fbfetch->data.sample = ms;
+    enum glsl_sampler_dim dim = ms ? GLSL_SAMPLER_DIM_SUBPASS_MS : GLSL_SAMPLER_DIM_SUBPASS;
+-   fbfetch->type = glsl_image_type(dim, false, GLSL_TYPE_FLOAT);
++   fbfetch->type = glsl_array_type(glsl_image_type(dim, false, GLSL_TYPE_FLOAT), PIPE_MAX_COLOR_BUFS, 0);
+    nir_shader_add_variable(b->shader, fbfetch);
+-   nir_def *deref = &nir_build_deref_var(b, fbfetch)->def;
++   nir_def *deref = &nir_build_deref_array_imm(b, nir_build_deref_var(b, fbfetch), rt)->def;
+    nir_def *sample = ms ? nir_load_sample_id(b) : nir_undef(b, 1, 32);
+    nir_def *load = nir_image_deref_load(b, 4, 32, deref, nir_imm_vec4(b, 0, 0, 0, 1), sample, nir_imm_int(b, 0));
+    nir_def_rewrite_uses(&intr->def, load);
+@@ -2301,7 +2303,6 @@
        fields[0].type = type;
        fields[1].type = unsized;
        var->type = glsl_array_type(glsl_struct_type(fields, glsl_get_length(bare_type), "struct", false), array_size, 0);
@@ -27,7 +74,7 @@ index 4bb05a4..5b6fd17 100644
     }
     return var;
  }
-@@ -5902,13 +5901,20 @@ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
+@@ -5902,13 +5903,20 @@
                 var->data.driver_location = var->data.binding;
                 var->data.descriptor_set = screen->desc_set_id[ztype];
                 var->data.binding = zink_binding(nir->info.stage, vktype, var->data.driver_location, screen->compact_descriptors);
@@ -56,10 +103,9 @@ index 4bb05a4..5b6fd17 100644
              } else if (var->data.mode == nir_var_uniform) {
                 /* this is a dead uniform */
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index abfc7d5..584155e 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -2962,8 +2962,10 @@ zink_set_global_binding(struct pipe_context *pctx,
+@@ -2962,8 +2962,10 @@
           addr += zink_resource_get_address(zink_screen(pctx->screen), res);
           memcpy(handles[i], &addr, sizeof(addr));
           /* barrier before setting usage so access from completed batches is reset */
@@ -72,68 +118,104 @@ index abfc7d5..584155e 100644
           zink_resource_usage_set(res, ctx->bs, true);
           zink_resource_disable_unordered(res, true);
        } else if (globals[i]) {
-@@ -3025,6 +3027,9 @@ bool
+@@ -3016,7 +3018,7 @@
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT;
+    info.pNext = NULL;
+    info.type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+-   info.data.pInputAttachmentImage = &ctx->di.fbfetch;
++   info.data.pInputAttachmentImage = &ctx->di.fbfetch[0];
+    if (screen->info.db_props.inputAttachmentDescriptorSize)
+       VKSCR(GetDescriptorEXT)(screen->dev, &info, screen->info.db_props.inputAttachmentDescriptorSize, ctx->di.fbfetch_db);
+ }
+@@ -3024,47 +3026,48 @@
+ bool
  zink_update_fbfetch(struct zink_context *ctx)
  {
-    const bool had_fbfetch = ctx->di.fbfetch.imageLayout == VK_IMAGE_LAYOUT_GENERAL;
-+   /* the one target that the shader reads */
+-   const bool had_fbfetch = ctx->di.fbfetch.imageLayout == VK_IMAGE_LAYOUT_GENERAL;
++   const bool had_fbfetch = ctx->di.fbfetch[0].imageLayout == VK_IMAGE_LAYOUT_GENERAL;
++   /* the targets that the shader reads */
 +   const unsigned reads = ctx->fbfetch_outputs & BITFIELD_MASK(PIPE_MAX_COLOR_BUFS);
-+   const unsigned rt = reads ? ffs(reads) - 1 : 0;
     if (!ctx->gfx_stages[MESA_SHADER_FRAGMENT] ||
         !ctx->gfx_stages[MESA_SHADER_FRAGMENT]->info.fs.uses_fbfetch_output) {
        if (!had_fbfetch)
-@@ -3033,13 +3038,16 @@ zink_update_fbfetch(struct zink_context *ctx)
-       ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-       ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
+          return false;
+       zink_batch_no_rp(ctx);
+-      ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-      ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
++      for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; i++) {
++         ctx->di.fbfetch[i].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++         ctx->di.fbfetch[i].imageView = VK_NULL_HANDLE;
++         ctx->dynamic_fb.flags[i].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
++      }
        ctx->invalidate_descriptor_state(ctx, MESA_SHADER_FRAGMENT, ZINK_DESCRIPTOR_TYPE_UBO, 0, 1);
 -      ctx->dynamic_fb.flags[0].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
-+      for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; i++)
-+         ctx->dynamic_fb.flags[i].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
        return true;
     }
  
     bool changed = !had_fbfetch;
 -   if (ctx->fb_state.cbufs[0].texture) {
 -      struct zink_surface *surf = zink_create_fb_surface(&ctx->base, &ctx->fb_state.cbufs[0]);
-+   for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; i++)
-+      ctx->dynamic_fb.flags[i].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
-+   if (ctx->fb_state.cbufs[rt].texture) {
-+      struct zink_surface *surf = zink_create_fb_surface(&ctx->base, &ctx->fb_state.cbufs[rt]);
-       if (!surf)
-          /* swapchain image: retry later */
-          return false;
-@@ -3047,22 +3055,19 @@ zink_update_fbfetch(struct zink_context *ctx)
-       changed |= fbfetch != ctx->di.fbfetch.imageView;
-       ctx->di.fbfetch.imageView = fbfetch;
- 
+-      if (!surf)
+-         /* swapchain image: retry later */
+-         return false;
+-      VkImageView fbfetch = surf->image_view;
+-      changed |= fbfetch != ctx->di.fbfetch.imageView;
+-      ctx->di.fbfetch.imageView = fbfetch;
+-
 -      bool fbfetch_ms = ctx->fb_state.cbufs[0].texture->nr_samples > 1;
-+      bool fbfetch_ms = ctx->fb_state.cbufs[rt].texture->nr_samples > 1;
-       if (zink_get_fs_base_key(ctx)->fbfetch_ms != fbfetch_ms)
-          zink_set_fs_base_key(ctx)->fbfetch_ms = fbfetch_ms;
+-      if (zink_get_fs_base_key(ctx)->fbfetch_ms != fbfetch_ms)
+-         zink_set_fs_base_key(ctx)->fbfetch_ms = fbfetch_ms;
 -      ctx->dynamic_fb.flags[0].flags |= VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
-+      ctx->dynamic_fb.flags[rt].flags |= VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
-    } else {
-       ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
+-   } else {
+-      ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
 -      ctx->dynamic_fb.flags[0].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
++   for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; i++) {
++      VkImageView fbfetch = VK_NULL_HANDLE;
++      ctx->dynamic_fb.flags[i].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
++      if ((reads & BITFIELD_BIT(i)) && ctx->fb_state.cbufs[i].texture) {
++         struct zink_surface *surf = zink_create_fb_surface(&ctx->base, &ctx->fb_state.cbufs[i]);
++         if (!surf)
++            /* swapchain image: retry later */
++            return false;
++         fbfetch = surf->image_view;
++
++         bool fbfetch_ms = ctx->fb_state.cbufs[i].texture->nr_samples > 1;
++         if (zink_get_fs_base_key(ctx)->fbfetch_ms != fbfetch_ms)
++            zink_set_fs_base_key(ctx)->fbfetch_ms = fbfetch_ms;
++         ctx->dynamic_fb.flags[i].flags |= VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
++      }
++      changed |= fbfetch != ctx->di.fbfetch[i].imageView;
++      ctx->di.fbfetch[i].imageView = fbfetch;
++      ctx->di.fbfetch[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     }
-    bool ret = false;
-    ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+-   bool ret = false;
+-   ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     if (changed) {
        ctx->invalidate_descriptor_state(ctx, MESA_SHADER_FRAGMENT, ZINK_DESCRIPTOR_TYPE_UBO, 0, 1);
 -      if (!had_fbfetch) {
 -         ret = true;
 -         zink_batch_no_rp(ctx);
 -      }
-+      ret = true;
 +      zink_batch_no_rp(ctx);
     }
-    return ret;
+-   return ret;
++   return changed;
  }
+ 
+ static void
 diff --git a/src/gallium/drivers/zink/zink_descriptors.c b/src/gallium/drivers/zink/zink_descriptors.c
-index 1b0f20f..369d742 100644
 --- a/src/gallium/drivers/zink/zink_descriptors.c
 +++ b/src/gallium/drivers/zink/zink_descriptors.c
-@@ -517,6 +517,8 @@ zink_descriptor_program_init(struct zink_context *ctx, struct zink_program *pg)
+@@ -266,7 +266,7 @@
+    if (fbfetch) {
+       bindings[ZINK_GFX_SHADER_COUNT].binding = ZINK_FBFETCH_BINDING;
+       bindings[ZINK_GFX_SHADER_COUNT].descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+-      bindings[ZINK_GFX_SHADER_COUNT].descriptorCount = 1;
++      bindings[ZINK_GFX_SHADER_COUNT].descriptorCount = PIPE_MAX_COLOR_BUFS;
+       bindings[ZINK_GFX_SHADER_COUNT].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+       bindings[ZINK_GFX_SHADER_COUNT].pImmutableSamplers = NULL;
+    }
+@@ -517,6 +517,8 @@
     if (!pg->is_compute && stages[MESA_SHADER_FRAGMENT]->info.fs.uses_fbfetch_output) {
        push_count = 1;
        pg->dd.fbfetch = true;
@@ -142,11 +224,49 @@ index 1b0f20f..369d742 100644
     }
  
     unsigned entry_idx[ZINK_DESCRIPTOR_BASE_TYPES] = {0};
+@@ -1003,7 +1005,7 @@
+    else {
+       sizes[0].descriptorCount = ZINK_GFX_SHADER_COUNT * MAX_LAZY_DESCRIPTORS;
+       sizes[1].type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+-      sizes[1].descriptorCount = MAX_LAZY_DESCRIPTORS;
++      sizes[1].descriptorCount = PIPE_MAX_COLOR_BUFS * MAX_LAZY_DESCRIPTORS;
+    }
+    pool->pool = create_pool(screen, !is_compute && has_fbfetch ? 2 : 1, sizes, 0);
+    return pool;
+@@ -1438,12 +1440,16 @@
+                   info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT;
+                   info.pNext = NULL;
+                   info.type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+-                  info.data.pInputAttachmentImage = &ctx->di.fbfetch;
+-                  VKSCR(GetDescriptorEXT)(screen->dev, &info, screen->info.db_props.inputAttachmentDescriptorSize,
+-                                                            bs->dd.db_map + stage_offset);
++                  for (unsigned rt = 0; rt < PIPE_MAX_COLOR_BUFS; rt++) {
++                     info.data.pInputAttachmentImage = &ctx->di.fbfetch[rt];
++                     VKSCR(GetDescriptorEXT)(screen->dev, &info, screen->info.db_props.inputAttachmentDescriptorSize,
++                                                               bs->dd.db_map + stage_offset + rt * screen->info.db_props.inputAttachmentDescriptorSize);
++                  }
+                } else {
+                   /* reuse cached dummy descriptor */
+-                  memcpy(bs->dd.db_map + stage_offset, ctx->di.fbfetch_db, screen->info.db_props.inputAttachmentDescriptorSize);
++                  for (unsigned rt = 0; rt < PIPE_MAX_COLOR_BUFS; rt++)
++                     memcpy(bs->dd.db_map + stage_offset + rt * screen->info.db_props.inputAttachmentDescriptorSize, ctx->di.fbfetch_db,
++                            screen->info.db_props.inputAttachmentDescriptorSize);
+                }
+             }
+             bs->dd.cur_db_offset[ZINK_DESCRIPTOR_TYPE_UNIFORMS] = bs->dd.db_offset;
+@@ -1703,7 +1709,7 @@
+    init_push_template_entry(&ctx->dd.compute_push_entry, MESA_SHADER_COMPUTE, MESA_SHADER_COMPUTE);
+    VkDescriptorUpdateTemplateEntry *entry = &ctx->dd.push_entries[ZINK_GFX_SHADER_COUNT]; //fbfetch
+    entry->dstBinding = ZINK_FBFETCH_BINDING;
+-   entry->descriptorCount = 1;
++   entry->descriptorCount = PIPE_MAX_COLOR_BUFS;
+    entry->descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+    entry->offset = offsetof(struct zink_context, di.fbfetch);
+    entry->stride = sizeof(VkDescriptorImageInfo);
 diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
-index e639b1e..eb46fa1 100644
 --- a/src/gallium/drivers/zink/zink_device_info.py
 +++ b/src/gallium/drivers/zink/zink_device_info.py
-@@ -123,6 +123,7 @@ EXTENSIONS = [
+@@ -123,6 +123,7 @@
      Extension("VK_EXT_depth_clip_control",
                alias="clip_control",
                features=True),
@@ -155,10 +275,9 @@ index e639b1e..eb46fa1 100644
                alias="clamp_01",
                features=True),
 diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
-index e9c8f33..4d44d9f 100755
 --- a/src/gallium/drivers/zink/zink_instance.py
 +++ b/src/gallium/drivers/zink/zink_instance.py
-@@ -154,8 +154,7 @@ zink_create_instance(struct zink_screen *screen, struct zink_instance_info *inst
+@@ -154,8 +154,7 @@
  
     GET_PROC_ADDR_INSTANCE_LOCAL(screen, NULL, EnumerateInstanceExtensionProperties);
     GET_PROC_ADDR_INSTANCE_LOCAL(screen, NULL, EnumerateInstanceLayerProperties);
@@ -168,7 +287,7 @@ index e9c8f33..4d44d9f 100755
        return NULL;
  
     // Build up the extensions from the reported ones but only for the unnamed layer
-@@ -185,13 +184,14 @@ zink_create_instance(struct zink_screen *screen, struct zink_instance_info *inst
+@@ -185,13 +184,14 @@
      // Build up the layers from the reported ones
      uint32_t layer_count = 0;
  
@@ -186,10 +305,9 @@ index e9c8f33..4d44d9f 100755
                      mesa_loge("ZINK: vkEnumerateInstanceLayerProperties failed");
              } else {
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 0de19b3..f426450 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -442,6 +442,10 @@ get_image_usage_for_feats(struct zink_screen *screen, VkFormatFeatureFlags2 feat
+@@ -442,6 +442,10 @@
     if ((is_planar || (feats & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) && (bind & PIPE_BIND_SHADER_IMAGE)) {
        assert(templ->nr_samples <= 1 || screen->info.feats.features.shaderStorageImageMultisample);
        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
@@ -200,7 +318,7 @@ index 0de19b3..f426450 100644
     }
  
     if (bind & PIPE_BIND_RENDER_TARGET) {
-@@ -3539,7 +3543,8 @@ zink_buffer_subdata(struct pipe_context *ctx, struct pipe_resource *buffer,
+@@ -3539,7 +3543,8 @@
  static uint64_t
  zink_resource_get_address_gallium(struct pipe_screen *pscreen, struct pipe_resource *pres)
  {
@@ -211,10 +329,9 @@ index 0de19b3..f426450 100644
     return 0;
  }
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index d05df40..84edf3e 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -2329,7 +2329,9 @@ retry:
+@@ -2329,7 +2329,9 @@
           goto retry;
        }
     }
@@ -225,3 +342,15 @@ index d05df40..84edf3e 100644
        VkFormatFeatureFlags2 blocked = VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT;
        screen->format_props[pformat].linearTilingFeatures &= ~blocked;
        screen->format_props[pformat].optimalTilingFeatures &= ~blocked;
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -2025,7 +2025,7 @@
+          } db;
+       };
+ 
+-      VkDescriptorImageInfo fbfetch;
++      VkDescriptorImageInfo fbfetch[PIPE_MAX_COLOR_BUFS]; //one for each color target
+       uint8_t fbfetch_db[ZINK_FBFETCH_DESCRIPTOR_SIZE];
+ 
+       /* the current state of the zs swizzle data */

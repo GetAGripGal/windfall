@@ -10,7 +10,7 @@
 #   nvc0  Mesa's older driver, on the same card
 #   windfall  Zink on NVK on Windfall instead of nouveau (nvidia_kernel.c): on the card if WINDFALL_NVIDIA_CARD is set, see
 #         nvidia/test-linux.sh. Otherwise nothing is drawn, and this only checks the addresses that the driver uses
-# Shaders with more than 32 textures ("slots") and OpenGL's alpha test ("legacies") are refused so far.
+# Shaders with more than 32 textures ("slots") are refused so far.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 wf="$(cd "$here/../.." && pwd)"
@@ -77,6 +77,6 @@ if [ "$on" = windfall ] && [ -z "${WINDFALL_NVIDIA_CARD:-}" ]; then
     exit
 fi
 grep -E ': (ok|WRONG)$' parts.log
-bad="$(grep ': WRONG$' parts.log | grep -vc '^slots:\|^legacies:' || true)"
+bad="$(grep ': WRONG$' parts.log | grep -vc '^slots:' || true)"
 echo "$(grep -c ': ok$' parts.log) kinds of command right, $bad wrong (parts.log)"
 [ "$bad" = 0 ] && grep -q '^high: ' parts.log

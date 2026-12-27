@@ -102,6 +102,7 @@ public:
     void poll(uint32_t us);              // handles the firmware's messages for a while
     std::vector<uint8_t> request(uint32_t function, const std::vector<uint8_t> &payload); // and its answer
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
+    std::vector<uint32_t> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
     bool stop();                         // safe at any point; false: the card needs a reset before it is used again
     const Layout &layout() const { return layout_; }
     const Memory &log_buffer(int i) const { return logs_[i]; } // "LOGINIT", "LOGINTR", "LOGRM"
@@ -140,6 +141,7 @@ private:
     uint32_t appVersion_ = 0, elementSequence_ = 0, rpcSequence_ = 0;
     uint8_t *commands_ = nullptr, *status_ = nullptr;
     std::string channelError_;
+    std::vector<uint32_t> lostChannels_;
     bool touched_ = false, running_ = false;
 };
 

@@ -242,7 +242,12 @@ constexpr uint32_t kFenceBytes = 4;
 #endif
 
 #if WF_NVIDIA
+// The firmware took it off the card after a fault. The first channel's loss ends everything instead.
+bool channel_lost(Accel *a, const Channel &c) {
+    return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride + WF_NV_LOST);
+}
 uint32_t channel_fence(Accel *a, const Channel &c) {
+    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
     return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride);
 }
 #endif
@@ -599,9 +604,10 @@ IOReturn push(Accel *a, const void *client, const uint64_t *entries, uint32_t co
     if (!c) {
         const bool busy = look_at_queues(a); // one may be free once what is left there has run
         for (uint32_t i = 1; !c && i < all.count; ++i)
-            if (!all.channel[i].client && all.channel[i].base == all.channel[i].seq) c = &all.channel[i];
+            if (!all.channel[i].client && all.channel[i].base == all.channel[i].seq && !channel_lost(a, all.channel[i])) c = &all.channel[i];
         if (!c) return busy ? kIOReturnBusy : kIOReturnNoResources;
     }
+    if (channel_lost(a, *c)) return kIOReturnNotReady;
     if (!channel_room(*c, channel_fence(a, *c), count + 1)) return kIOReturnBusy;
     c->client = client;
     const uint32_t index = uint32_t(c - all.channel), at = index * all.stride;

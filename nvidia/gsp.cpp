@@ -693,6 +693,7 @@ void Gsp::handle(const Message &m) {
         char text[160];
         snprintf(text, sizeof text, "channel %u failed: error %u, fault type 0x%x at 0x%x%08x", f.channel, f.type, f.faultType, f.addressHigh, f.addressLow);
         channelError_ = text;
+        lostChannels_.push_back(f.channel);
         say("firmware: %s", text);
         break;
     }

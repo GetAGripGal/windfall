@@ -18,6 +18,7 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #include "util/cnd_monotonic.h"
 #include "util/os_time.h"
@@ -464,12 +465,42 @@ fail:
    return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
 }
 
+/* Host memory for a second screen's frames (renderer/metal/rwa/malum_vga.h). Buffers have the names that ac_windfall_drm.c
+ * gives them: this bit and the MiB in the host window. */
+#define IMPORT_HOST (1u << 30)
+unsigned ac_windfall_vga_alloc(uint64_t bytes)
+{
+   static uint64_t offset, size;
+   if (geteuid() != 0)
+      return 0;
+   if (size)
+      card_free(offset, size);
+   size = align64(bytes, 1 << 20);
+   offset = card_alloc(true, size, 1 << 20);
+   if (!offset) {
+      size = 0;
+      return 0;
+   }
+   return IMPORT_HOST | (unsigned)((offset - WF_HOST_OFFSET) >> 20);
+}
+int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, unsigned *held)
+{
+   mtx_lock(&card.sync_lock);
+   const uint32_t sent = card.sent;
+   mtx_unlock(&card.sync_lock);
+   const uint64_t in[4] = {WF_HOST_OFFSET + ((uint64_t)(name & ~IMPORT_HOST) << 20), w | (uint64_t)h << 32, pitch, sent};
+   uint64_t out = 0;
+   const int r = call(WF_SEL_VGA, in, 4, &out, 1);
+   *held = out ? IMPORT_HOST | (unsigned)((out - WF_HOST_OFFSET) >> 20) : 0;
+   return r;
+}
+
 /* The renderer makes its images on one thread. */
 static struct { uint64_t offset, size; bool used; } place;
 bool nvkmd_windfall_place_next_image(uint64_t offset, uint64_t size)
 {
    const bool used = place.used;
-   place.offset = offset;
+   place.offset = offset >> 20 & IMPORT_HOST ? WF_HOST_OFFSET + (offset & (((uint64_t)IMPORT_HOST << 20) - 1)) : offset;
    place.size = size;
    place.used = false;
    return used;

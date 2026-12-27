@@ -7,7 +7,7 @@ It can also run a compute shader (`compute`): all results were right in 3 of 3 r
 The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
 Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
-136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK: see [the design and its results](../docs/nvidia-desktop.md).
+136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -119,7 +119,8 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
 
 Run on the RTX 3060 in macOS from boot on 2026-12-27, with a JetKVM on HDMI: the desktop, the pointer and changes between
 1920x1080 at 60 Hz, 1280x720 at 120 Hz and 1280x720 enlarged to 1080p were right, with no refused draw and a clean stop after 2,287 frames.
-Dragging a window runs at 30 frames a second (33.5 ms each): the copy for the VGA screen takes 11 ms of each frame. The mode
+Dragging a window runs at 57 frames a second at 1080p60 (17.4 ms each; 33.5 ms before the card wrote the VGA screen's picture itself).
+In a drag of 300 frames, 5 to 8 took over 25 ms and the longest 100 ms. The mode
 changes were made with a command-line tool, not in System Settings.
 
 DisplayPort is written, but has only run in the simulator so far. `--monitor dp` puts the desktop there, and `--monitor any` on the
