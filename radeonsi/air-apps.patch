@@ -1,7 +1,168 @@
 diff -ruN a/air_metal.c b/air_metal.c
 --- a/air_metal.c
 +++ b/air_metal.c
-@@ -3016,6 +3016,21 @@
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include <errno.h>
++#include <pthread.h>
+ #include <stdarg.h>
+ #include <stddef.h>
+ #include <stdio.h>
+@@ -171,6 +172,7 @@
+    void *samples_cso;       /* reads every sample of a texture */
+    void *resolve_cso[2][2]; /* the least or the most depth; 0: it alone, 1: and its sample's stencil */
+    void *round_cso;
++   void *changed_cso;
+    struct pipe_resource *round_res[32];
+ 
+    /* what has a name, by it, for shaders that follow pointers; and what buffer_names made last */
+@@ -270,6 +272,9 @@
+    uint8_t *last;
+    size_t valid;
+    struct pipe_resource *back;   /* what the card wrote, on its way to the caller (rwa_buffer_out_begin) */
++   struct pipe_resource *seen;   /* a large one's `last`, on the card: it finds the pages it changed itself */
++   struct pipe_resource *pages;  /* ... which they are, a word each, on its way too: `seen` has them already */
++   unsigned outs;
+ 
+    /* The encodings an MTLArgumentEncoder recorded into this buffer, and this buffer's
+     * place in the device's list of buffers that hold any -- joined when the first member
+@@ -2784,6 +2789,8 @@
+    for (unsigned i = 0; i < 4; i++)
+       if (device->resolve_cso[i / 2][i % 2])
+          delete_compute_state(device, device->resolve_cso[i / 2][i % 2]);
++   if (device->changed_cso)
++      delete_compute_state(device, device->changed_cso);
+    if (device->round_cso)
+       delete_compute_state(device, device->round_cso);
+    pipe_resource_reference(&device->names_res, NULL);
+@@ -2932,6 +2939,8 @@
+ 
+ /* what one step of a copy moves: small enough for the uploader, large enough for a big buffer */
+ #define RWA_COPY_BYTES (1u << 20)
++#define RWA_SEEN_MOST (256u << 20) /* the largest buffer that the card keeps twice */
++#define RWA_PAGES_ACROSS 256
+ 
+ static int finish_or_say_why(struct rwa_device *device, bool required, const char *what, char *why, size_t why_size);
+ 
+@@ -2958,12 +2967,95 @@
+       u_box_1d((int)at, (int)n, &box);
+       u_upload_unmap(pipe->stream_uploader);
+       pipe->resource_copy_region(pipe, buffer->res, 0, (unsigned)from, 0, 0, up, 0, &box);
++      if (buffer->seen)
++         pipe->resource_copy_region(pipe, buffer->seen, 0, (unsigned)from, 0, 0, up, 0, &box);
+       pipe_resource_release(pipe, release);
+       from += n;
+    }
+    return true;
+ }
+ 
++/* Which pages of a large buffer differ from `last`, found by three threads: games keep all they draw in buffers of many
++ * megabytes, and comparing those took one thread longer than drawing */
++#define RWA_PAGE 4096
++#define RWA_LOOK_BYTES (256u << 10) /* a thread's part at a time */
++#define RWA_LOOK_HELPERS 2
++static struct {
++   pthread_mutex_t one, lock; /* one search at a time; the fields below */
++   pthread_cond_t begun, done;
++   int started, helpers;
++   const uint8_t *now, *last;
++   uint8_t *differs;
++   size_t bytes;
++   size_t next;               /* atomic */
++   unsigned round, busy;
++} look = { .one = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER,
++           .done = PTHREAD_COND_INITIALIZER };
++
++static void
++look_for_changes(void)
++{
++   size_t at;
++   while ((at = __atomic_fetch_add(&look.next, RWA_LOOK_BYTES, __ATOMIC_RELAXED)) < look.bytes)
++      for (size_t end = MIN2(at + RWA_LOOK_BYTES, look.bytes); at < end; at += RWA_PAGE)
++         look.differs[at / RWA_PAGE] = memcmp(look.now + at, look.last + at, MIN2(end - at, RWA_PAGE)) != 0;
++}
++
++static void *
++look_helper(void *unused)
++{
++   unsigned round = 0;
++   pthread_mutex_lock(&look.lock);
++   for (;;) {
++      while (look.round == round)
++         pthread_cond_wait(&look.begun, &look.lock);
++      round = look.round;
++      pthread_mutex_unlock(&look.lock);
++      look_for_changes();
++      pthread_mutex_lock(&look.lock);
++      if (!--look.busy)
++         pthread_cond_signal(&look.done);
++   }
++   return NULL;
++}
++
++/* one byte a page, from `from`, which starts one; NULL without memory */
++static uint8_t *
++changed_pages(const struct rwa_buffer *buffer, size_t from, size_t to)
++{
++   uint8_t *differs = malloc((to - from) / RWA_PAGE + 1);
++   if (!differs)
++      return NULL;
++   pthread_mutex_lock(&look.one);
++   pthread_mutex_lock(&look.lock);
++   if (!look.started) {
++      look.started = 1;
++      for (int i = 0; i < RWA_LOOK_HELPERS; i++) {
++         pthread_t t;
++         if (pthread_create(&t, NULL, look_helper, NULL))
++            break;
++         pthread_detach(t);
++         look.helpers++;
++      }
++   }
++   look.now = (const uint8_t *)buffer->map + from;
++   look.last = buffer->last + from;
++   look.differs = differs;
++   look.bytes = to - from;
++   look.next = 0;
++   look.busy = look.helpers;
++   look.round++;
++   pthread_cond_broadcast(&look.begun);
++   pthread_mutex_unlock(&look.lock);
++   look_for_changes();
++   pthread_mutex_lock(&look.lock);
++   while (look.busy)
++      pthread_cond_wait(&look.done, &look.lock);
++   pthread_mutex_unlock(&look.lock);
++   pthread_mutex_unlock(&look.one);
++   return differs;
++}
++
+ int
+ rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
+ {
+@@ -2999,11 +3091,13 @@
+       }
+    }
+    const uint8_t *now = buffer->map;
++   const size_t first = from;
++   uint8_t *differs = ok && from < to && to - from >= RWA_COPY_BYTES ? changed_pages(buffer, from, to) : NULL;
+    while (ok && from < to) {
+       size_t end = from;
+       while (end < to) {
+          const size_t n = MIN2(to - end, page);
+-         if (!memcmp(now + end, buffer->last + end, n))
++         if (differs ? !differs[(end - first) / page] : !memcmp(now + end, buffer->last + end, n))
+             break;
+          end += n;
+       }
+@@ -3011,16 +3105,102 @@
+          ok = copied_upload(buffer, from, end);
+       from = end + page;
+    }
++   free(differs);
+    if (!ok)
+       say(why, why_size, "no memory to send a buffer of %zu bytes to the GPU", buffer->size);
     return ok ? 0 : -1;
  }
  
@@ -20,10 +181,234 @@ diff -ruN a/air_metal.c b/air_metal.c
 +   return -1;
 +}
 +
++/* A group of 64 threads for each page of 4 KB compares the card's copy with `seen`, brings that up to date, and leaves 1
++ * in the page's word if they differed. */
++static void *
++changed_state(struct rwa_device *device)
++{
++   nir_builder nb = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, device->nir_options, "changed"), *b = &nb;
++   b->shader->info.workgroup_size[0] = 64;
++   b->shader->info.workgroup_size[1] = b->shader->info.workgroup_size[2] = 1;
++   b->shader->info.num_ssbos = 3;
++   nir_def *group = nir_load_workgroup_id(b);
++   nir_def *page = nir_iadd(b, nir_channel(b, group, 0), nir_imul_imm(b, nir_channel(b, group, 1), RWA_PAGES_ACROSS));
++   nir_def *at = nir_iadd(b, nir_imul_imm(b, page, RWA_PAGE), nir_imul_imm(b, nir_channel(b, nir_load_local_invocation_id(b), 0), 64));
++   nir_def *now[4], *differ = nir_imm_false(b);
++   for (unsigned i = 0; i < 4; i++) {
++      nir_def *o = nir_iadd_imm(b, at, 16 * i);
++      now[i] = nir_load_ssbo(b, 4, 32, nir_imm_int(b, 0), o, .align_mul = 16);
++      nir_def *was = nir_load_ssbo(b, 4, 32, nir_imm_int(b, 1), o, .align_mul = 16);
++      differ = nir_ior(b, differ, nir_bany_inequal4(b, now[i], was));
++   }
++   nir_if *then = nir_push_if(b, differ);
++   for (unsigned i = 0; i < 4; i++)
++      nir_store_ssbo(b, now[i], nir_imm_int(b, 1), nir_iadd_imm(b, at, 16 * i), .align_mul = 16, .write_mask = 15);
++   nir_store_ssbo(b, nir_imm_int(b, 1), nir_imm_int(b, 2), nir_imul_imm(b, page, 4), .align_mul = 4, .write_mask = 1);
++   nir_pop_if(b, then);
++   nir_shader_gather_info(b->shader, nir_shader_get_entrypoint(b->shader));
++   finalize_for_gallium(b->shader, device->screen);
++   return device->pipe->create_compute_state(device->pipe, &(struct pipe_compute_state){ .ir_type = PIPE_SHADER_IR_NIR,
++                                                                                         .prog = b->shader });
++}
++
++/* Has the card look for the pages it changed; false where that can't be, and nothing is lost */
++static bool
++changed_begin(struct rwa_buffer *buffer)
++{
++   struct rwa_device *device = buffer->device;
++   struct pipe_context *pipe = device->pipe;
++   const unsigned bytes = (unsigned)ALIGN_POT(buffer->size, 4), down = DIV_ROUND_UP(bytes, RWA_PAGE * RWA_PAGES_ACROSS);
++   const unsigned words = 4 * RWA_PAGES_ACROSS * down;
++
++   if (!device->changed_cso && !(device->changed_cso = changed_state(device)))
++      return false;
++   struct pipe_resource *found = pipe_buffer_create(device->screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_DEFAULT, words);
++   buffer->pages = pipe_buffer_create(device->screen, 0, PIPE_USAGE_STAGING, words);
++   if (!found || !buffer->pages) {
++      pipe_resource_reference(&found, NULL);
++      pipe_resource_reference(&buffer->pages, NULL);
++      return false;
++   }
++   const uint32_t zero = 0;
++   pipe->clear_buffer(pipe, found, 0, words, &zero, 4);
++   const struct pipe_shader_buffer on[3] = { { .buffer = buffer->res, .buffer_size = bytes },
++                                             { .buffer = buffer->seen, .buffer_size = bytes },
++                                             { .buffer = found, .buffer_size = words } };
++   const struct pipe_grid_info grid = { .work_dim = 2, .block = { 64, 1, 1 }, .grid = { RWA_PAGES_ACROSS, down, 1 } };
++   pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
++   pipe->bind_compute_state(pipe, device->changed_cso);
++   pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 3, on, 6);
++   pipe->launch_grid(pipe, &grid);
++   pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
++   pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 3, NULL, 0);
++   struct pipe_box box;
++   u_box_1d(0, (int)words, &box);
++   pipe->resource_copy_region(pipe, buffer->pages, 0, 0, 0, 0, found, 0, &box);
++   pipe_resource_reference(&found, NULL);
++   return true;
++}
++
  size_t
  rwa_buffer_out_begin(struct rwa_buffer *buffer, size_t most)
  {
-@@ -3129,6 +3144,12 @@
+-   if (!buffer->copied || !buffer->res || buffer->back || buffer->valid >= buffer->size ||
+-       buffer->size - buffer->valid > most)
++   if (!buffer->copied || !buffer->res || buffer->back || buffer->pages || buffer->valid >= buffer->size)
++      return 0;
++   if (buffer->seen && changed_begin(buffer))
++      return MIN2(buffer->size / 1024, most);
++   if (buffer->size - buffer->valid > most)
+       return 0;
+    struct pipe_context *pipe = buffer->device->pipe;
+    const size_t n = buffer->size - buffer->valid;
+@@ -3033,11 +3213,29 @@
+    return n;
+ }
+ 
++/* n of the card's bytes at `at`: only the words it changed, as the caller may be writing beside them */
++static void
++take_back(struct rwa_buffer *buffer, size_t at, const uint8_t *map, size_t n)
++{
++   uint8_t *mine = buffer->map;
++   for (size_t k = 0; k < n; k += 64) {
++      const size_t line = MIN2(n - k, 64);
++      if (!memcmp(map + k, buffer->last + at + k, line))
++         continue;
++      for (size_t w = k; w < k + line; w += 4) {
++         const size_t bytes = MIN2(k + line - w, 4);
++         if (!memcmp(map + w, buffer->last + at + w, bytes))
++            continue;
++         memcpy(buffer->last + at + w, map + w, bytes);
++         memcpy(mine + at + w, map + w, bytes);
++      }
++   }
++}
++
+ static int
+ out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
+ {
+    struct pipe_context *pipe = buffer->device->pipe;
+-   uint8_t *mine = buffer->map;
+    struct pipe_resource *back = buffer->back; /* with nothing begun, each step waits for the card */
+    buffer->back = NULL;
+    for (size_t at = from; at < to; at += RWA_COPY_BYTES) {
+@@ -3051,29 +3249,92 @@
+          say(why, why_size, "the GPU driver would not map a buffer to read back");
+          return -1;
+       }
+-      /* only the words the GPU changed: the caller may be writing beside them */
+-      for (size_t k = 0; k < n; k += 64) {
+-         const size_t line = MIN2(n - k, 64);
+-         if (!memcmp(map + k, buffer->last + at + k, line))
+-            continue;
+-         for (size_t w = k; w < k + line; w += 4) {
+-            const size_t bytes = MIN2(k + line - w, 4);
+-            if (!memcmp(map + w, buffer->last + at + w, bytes))
+-               continue;
+-            memcpy(buffer->last + at + w, map + w, bytes);
+-            memcpy(mine + at + w, map + w, bytes);
+-         }
+-      }
++      take_back(buffer, at, map, n);
+       pipe_buffer_unmap(pipe, xfer);
+    }
+    pipe_resource_reference(&back, NULL);
+    return 0;
+ }
+ 
++/* the pages that changed_begin found, up to RWA_COPY_BYTES of them for each wait */
++static int
++out_pages(struct rwa_buffer *buffer, char *why, size_t why_size)
++{
++   struct pipe_context *pipe = buffer->device->pipe;
++   struct pipe_resource *pages = buffer->pages, *pack = NULL;
++   struct pipe_transfer *xfer = NULL;
++   const size_t count = DIV_ROUND_UP(buffer->size, RWA_PAGE), most = RWA_COPY_BYTES / RWA_PAGE;
++   int rc = -1;
++
++   buffer->pages = NULL;
++   uint32_t *list = malloc(count * sizeof *list), n = 0;
++   const uint32_t *found = list ? pipe_buffer_map(pipe, pages, PIPE_MAP_READ, &xfer) : NULL;
++   for (size_t i = buffer->valid / RWA_PAGE; found && i < count; i++)
++      if (found[i] || (i == count - 1 && buffer->size % 16)) /* its last words may be past what the shader reached */
++         list[n++] = (uint32_t)i;
++   if (found) {
++      pipe_buffer_unmap(pipe, xfer);
++      rc = 0;
++   }
++   for (uint32_t i = 0; !rc && i < n; i += most) {
++      const uint32_t k = MIN2(n - i, most);
++      if (!pack && !(pack = pipe_buffer_create(buffer->device->screen, 0, PIPE_USAGE_STAGING, MIN2(n, most) * RWA_PAGE))) {
++         rc = -1;
++         break;
++      }
++      for (uint32_t j = 0, run; j < k; j += run) {
++         for (run = 1; j + run < k && list[i + j + run] == list[i + j] + run;)
++            run++;
++         const size_t at = (size_t)list[i + j] * RWA_PAGE;
++         struct pipe_box box;
++         u_box_1d((int)at, (int)MIN2(run * (size_t)RWA_PAGE, buffer->size - at), &box);
++         pipe->resource_copy_region(pipe, pack, 0, j * RWA_PAGE, 0, 0, buffer->res, 0, &box);
++      }
++      const uint8_t *map = pipe_buffer_map_range(pipe, pack, 0, k * RWA_PAGE, PIPE_MAP_READ, &xfer);
++      if (!map) {
++         rc = -1;
++         break;
++      }
++      for (uint32_t j = 0; j < k; j++) {
++         const size_t at = (size_t)list[i + j] * RWA_PAGE, from = MAX2(at, buffer->valid);
++         take_back(buffer, from, map + j * RWA_PAGE + (from - at), MIN2(at + RWA_PAGE, buffer->size) - from);
++      }
++      pipe_buffer_unmap(pipe, xfer);
++   }
++   pipe_resource_reference(&pack, NULL);
++   pipe_resource_reference(&pages, NULL);
++   free(list);
++   /* `seen` is ahead of `last` now: without it, all of the buffer is read */
++   if (rc) {
++      pipe_resource_reference(&buffer->seen, NULL);
++      return out_range(buffer, buffer->valid, buffer->size, why, why_size);
++   }
++   return 0;
++}
++
+ int
+ rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size)
+ {
+-   return buffer->copied && buffer->res ? out_range(buffer, buffer->valid, buffer->size, why, why_size) : 0;
++   if (!buffer->copied || !buffer->res)
++      return 0;
++   if (buffer->pages)
++      return out_pages(buffer, why, why_size);
++   if (out_range(buffer, buffer->valid, buffer->size, why, why_size))
++      return -1;
++   /* a large one, again: from now on the card says what it changed */
++   if (!buffer->seen && buffer->size >= RWA_COPY_BYTES && buffer->size <= RWA_SEEN_MOST && buffer->outs++) {
++      struct pipe_context *pipe = buffer->device->pipe;
++      const unsigned bytes = (unsigned)ALIGN_POT(buffer->size, 4);
++      buffer->seen = buffer->device->screen->resource_create(buffer->device->screen, &(struct pipe_resource){
++         .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM, .usage = PIPE_USAGE_DEFAULT, .bind = PIPE_BIND_SHADER_BUFFER,
++         .flags = PIPE_RESOURCE_FLAG_UNMAPPABLE, .width0 = bytes, .height0 = 1, .depth0 = 1, .array_size = 1});
++      if (buffer->seen) {
++         struct pipe_box box;
++         u_box_1d(0, (int)bytes, &box);
++         pipe->resource_copy_region(pipe, buffer->seen, 0, 0, 0, 0, buffer->res, 0, &box);
++      }
++   }
++   return 0;
+ }
+ 
+ int
+@@ -3081,6 +3342,8 @@
+ {
+    if (!buffer->copied || !buffer->res)
+       return 0;
++   if (buffer->pages)
++      return out_pages(buffer, why, why_size);
+    pipe_resource_reference(&buffer->back, NULL);
+    return out_range(buffer, MAX2(from, buffer->valid), MIN2(to, buffer->size), why, why_size);
+ }
+@@ -3129,6 +3392,12 @@
     return handles_of(&compute->info, out, most);
  }
  
@@ -36,7 +421,16 @@ diff -ruN a/air_metal.c b/air_metal.c
  unsigned
  rwa_compute_buffers(const struct rwa_compute *compute, int written)
  {
-@@ -4617,6 +4638,22 @@
+@@ -3221,6 +3490,8 @@
+       pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
+    pipe_resource_reference(&buffer->res, NULL);
+    pipe_resource_reference(&buffer->back, NULL);
++   pipe_resource_reference(&buffer->seen, NULL);
++   pipe_resource_reference(&buffer->pages, NULL);
+    free(buffer->last);
+    free(buffer);
+ }
+@@ -4617,6 +4888,22 @@
         !caller_stride(texture, &box, stride, &row, why, why_size))
        return -1;
  
@@ -59,7 +453,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_transfer *xfer = NULL;
     const uint8_t *map = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box,
                                            &xfer);
-@@ -11672,6 +11709,12 @@
+@@ -11672,6 +11959,12 @@
     return handles_of(fragment ? &render->finfo : &render->vinfo, out, most);
  }
  

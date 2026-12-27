@@ -118,6 +118,8 @@ struct obj {
     unsigned seen;           /* linear or a copied buffer: the command buffer it was last read in for */
     int dirty;               /* linear: drawn into; a copied buffer: written by the card */
     uint64_t from;           /* a copied buffer: from this offset on it was read in */
+    uint32_t *blocks_in, in; /* ... and so were its blocks whose number here is `in` (buf_in_range) */
+    int whole;               /* ... once, all of it was */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
     uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
@@ -224,6 +226,7 @@ static void forget(struct obj *o) {
     free(o->words);
     free(o->own);
     free(o->held);
+    free(o->blocks_in);
     free(o);
 }
 static void drop(uint32_t id) {
@@ -236,15 +239,42 @@ static void drop(uint32_t id) {
 
 /* ---- buffers whose bytes live in the app's memory, with a copy on the card ---- */
 static const char *reading = "a copy", *writing = "a copy"; /* for tally() */
+static uint64_t in_from(const struct obj *o) { return o->seen == cb_no || (o->seen && o->hidden) ? o->from : o->size; }
 static int buf_in(struct obj *o, uint64_t offset) {
     if (!copies) return 0;
-    uint64_t to = o->seen == cb_no || (o->seen && o->hidden) ? o->from : o->size;
+    uint64_t to = in_from(o);
     if (offset >= to) return 0;
     o->looked += to - offset, o->looked_as = reading;
     if (rwa_buffer_in(o->buf, offset, to, why, sizeof why)) return -1;
+    if (to == o->size) o->in++;
     o->from = offset;
     o->seen = cb_no;
+    if (!offset) o->whole = 1;
     pending = 1;
+    return 0;
+}
+/* The same for the part from `offset` to `end`, all that a draw fetches: a game may keep all its models in one buffer */
+#define BLOCK 65536
+static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
+    if (!copies) return 0;
+    const uint64_t to = in_from(o);
+    if (end > to) end = to;
+    if (offset >= end) return 0;
+    if (o->size < 4 * BLOCK || (!o->blocks_in && !(o->blocks_in = calloc(o->size / BLOCK + 1, sizeof *o->blocks_in)))) return buf_in(o, offset);
+    if (to == o->size) { /* nothing yet for this command buffer, or no more than blocks */
+        if (o->seen != cb_no && !(o->seen && o->hidden)) o->in++;
+        o->from = o->size, o->seen = cb_no;
+    }
+    for (uint64_t i = offset / BLOCK, last = (end - 1) / BLOCK; i <= last; i++) {
+        uint64_t n = 0;
+        while (i + n <= last && o->blocks_in[i + n] != o->in) o->blocks_in[i + n++] = o->in;
+        if (!n) continue;
+        const uint64_t a = i * BLOCK, b = MIN2((i + n) * BLOCK, to);
+        o->looked += b - a, o->looked_as = reading;
+        if (rwa_buffer_in(o->buf, a, b, why, sizeof why)) return -1;
+        pending = 1;
+        i += n - 1;
+    }
     return 0;
 }
 #define BACK_BYTES (4u << 20) /* of host memory at once for what comes back: the Pi 5 has little that the card can reach */
@@ -552,6 +582,50 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
     }
     return 0;
 }
+/* What the draw being prepared fetches of its vertex buffers, in vertices and instances; off: anything, as far as is known */
+static struct { int on; uint64_t vertex, vertices, instance, instances; } fetched;
+/* takes in what it fetches of a buffer bound as stream k */
+static int stream_in(struct obj *o, const struct ma_bind *b, const struct rwa_render_shape *s, unsigned k) {
+    if (!fetched.on || s->vertex_layout[k].step_function > 2) return buf_in(o, b->offset);
+    uint64_t bytes = 0, first = 0, count = 1, stride = s->vertex_layout[k].stride;
+    const uint64_t rate = MAX2(s->vertex_layout[k].step_rate, 1);
+    for (unsigned i = 0; i < 31; i++)
+        if (s->vertex_attribute[i].format && s->vertex_attribute[i].buffer_index == k)
+            bytes = MAX2(bytes, s->vertex_attribute[i].offset + 16ull); /* no format has more */
+    if (stride == ~0u) stride = b->stride ? b->stride - 1 : 0;
+    if (s->vertex_layout[k].step_function == 1) first = fetched.vertex, count = fetched.vertices;
+    if (s->vertex_layout[k].step_function == 2) first = fetched.instance, count = (fetched.instances - 1) / rate + 1;
+    return buf_in_range(o, b->offset + first * stride, b->offset + (first + count - 1) * stride + bytes);
+}
+/* before prepare(), for a draw whose counts and indices we know */
+static void fetches(const struct ma_draw *m) {
+    const struct obj *ib = get(m->index, K_BUFFER);
+    int64_t low = m->start, high = (int64_t)m->start + m->count - 1;
+    fetched.on = 0;
+    if (!copies || m->indirect || !m->count || !m->instances) return;
+    if (m->index_type != ~0u) {
+        const unsigned size = m->index_type ? 4 : 2;
+        const uint32_t ones = size == 2 ? 0xffff : ~0u;
+        if (!ib || !ib->p || ib->dirty || m->index_offset % size || m->index_offset > ib->size ||
+            (m->h.len >= sizeof *m && (m->restart || m->restart_index)) ||
+            m->count > (ib->size - m->index_offset) / size) return;
+        const int strip = m->prim == 2 || m->prim == 4; /* all ones start the next one */
+        uint32_t least = ~0u, most = 0;
+        const uint8_t *at = ib->p + m->index_offset;
+        for (uint32_t i = 0; i < m->count; i++) {
+            const uint32_t v = size == 2 ? ((const uint16_t *)(const void *)at)[i] : ((const uint32_t *)(const void *)at)[i];
+            if (strip && v == ones) continue;
+            if (v < least) least = v;
+            if (v > most) most = v;
+        }
+        if (least > most) return;
+        low = (int64_t)least + m->base_vertex, high = (int64_t)most + m->base_vertex;
+        if (low < 0) return;
+    }
+    fetched.vertex = (uint64_t)low, fetched.vertices = (uint64_t)(high - low + 1);
+    fetched.instance = m->base_instance, fetched.instances = m->instances;
+    fetched.on = 1;
+}
 static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsigned streams, struct bound *b,
                 struct rwa_bindings *out, int dry) {
     unsigned textures = 0;
@@ -568,7 +642,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (!o) continue;
         if (copies && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
-            if (buf_in(o, s->buf[i].offset)) return -1;
+            if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i) : buf_in(o, s->buf[i].offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
         }
         if (streams >> i & 1) {
@@ -859,7 +933,7 @@ static int encode(const struct ma_encode *m) {
         return rwa_argbuf_encode_sampler(into->buf, m->at, m->member, s ? s->smp : NULL, why, sizeof why);
     }
     struct obj *b = get(m->id, K_BUFFER);
-    if (b && !b->seen && buf_in(b, 0)) return -1; /* the card needs its copy even if the app forgets MA_USE */
+    if (b && !(b->seen && b->whole) && buf_in(b, 0)) return -1; /* the card needs its copy even if the app forgets MA_USE */
     return rwa_argbuf_encode_buffer(into->buf, m->at, m->member, b ? b->buf : NULL, m->offset, why, sizeof why);
 }
 static int use(const struct ma_use *m) {
@@ -1127,7 +1201,8 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         if (!ib || !ib->buf) return bad("an indexed draw without its indices");
         reading = "indices";
         dp->index_unread = copies && ib->dirty; /* not worth the wait: only their range is of use */
-        if (!dry && ((!dp->index_unread && buf_out(ib)) || (m->index_offset <= ib->size && buf_in(ib, m->index_offset)))) return -1; /* the CPU reads them too */
+        if (!dry && ((!dp->index_unread && buf_out(ib)) || (fetched.on ? buf_in_range(ib, m->index_offset, m->index_offset + (uint64_t)m->count * (m->index_type ? 4 : 2))
+                                                                           : m->index_offset <= ib->size && buf_in(ib, m->index_offset)))) return -1; /* the CPU reads them too */
         dp->index_buffer = ib->buf;
         dp->index_type = m->index_type;
         dp->index_buffer_offset = m->index_offset;
@@ -1275,7 +1350,9 @@ static int draw(const struct ma_draw *m) {
     snprintf(named, sizeof named, "draw with %s", p->name);
     if (warm_wait(m)) return -1;
     static struct prep w;
+    fetches(m);
     int r = prepare(m, &pass, p, 0, &w);
+    fetched.on = 0;
     if (r) return r < 0 ? -1 : 0;
     struct rwa_draw d = w.d;
     struct obj *z = depth_of(&pass);
