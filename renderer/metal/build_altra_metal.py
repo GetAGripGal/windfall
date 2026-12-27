@@ -153,6 +153,11 @@ exports:
       - _objc_autoreleaseReturnValue
       - _objc_retainAutoreleasedReturnValue
       - _objc_storeStrong
+      - _objc_initWeak
+      - _objc_storeWeak
+      - _objc_moveWeak
+      - _objc_destroyWeak
+      - _objc_loadWeakRetained
       - _protocol_getName
       - _sel_getName
       - _sel_registerName

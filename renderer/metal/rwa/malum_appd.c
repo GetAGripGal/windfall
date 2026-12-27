@@ -553,7 +553,7 @@ static int take_code(struct obj *o, const struct ma_code *c, const uint8_t *byte
             return bad("cut-off linked code");
         }
         m->name[sizeof m->name - 1] = 0;
-        l[i] = (struct rwa_linked_function){m->name, m + 1, m->len, m->name, c->depth};
+        l[i] = (struct rwa_linked_function){m->name, m + 1, m->len, m->name, c->depth & ~MA_COMMANDS};
         at += sizeof *m + m->len;
     }
     for (uint32_t i = 0; i < c->linked; i++) printf("app %d: links %s (%zu bytes) into %.60s\n", ctl->pid, l[i].name, l[i].size, c->fs_len ? c->fs : c->vs);
@@ -598,10 +598,10 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     double t = now_ms();
     if (take_code(o, &c, bytes, end)) return -1;
     snprintf(named, sizeof named, "kernel %s", o->name);
-    struct rwa_stage_in in;
+    struct rwa_stage_in in = {{{0}}};
     _Static_assert(sizeof in == sizeof *staged, "both are Metal's numbers in the same order");
     if (staged) memcpy(&in, staged, sizeof in);
-    rwa_stage_in_register(o->code, c.vs_len, staged ? &in : NULL);
+    rwa_stage_in_register(o->code, c.vs_len, &in);
     o->tiles = formats != NULL;
     rwa_tile_register(o->code, c.vs_len, formats);
     o->cs = rwa_compute_create(dev, o->code, c.vs_len, entry(c.vs), &o->ci, why, sizeof why);
@@ -613,8 +613,12 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     o->handles[0] = rwa_compute_handles(o->cs, &(struct rwa_handle){0}, 1);
     printf("kernel %s: %.0f ms, %u buffers, %u textures\n", o->name, now_ms() - t, o->ci.buffers, o->decls[0]);
     *r = (struct ma_pipe_info){o->ci.max_threads_per_group, o->ci.thread_execution_width, o->ci.static_shared_bytes,
-                               o->ci.argbuf_mask};
+                               o->ci.argbuf_mask, o->ci.stated_threads};
+    if (!formats && !o->meshes && o->ci.stated_threads > 1024) return bad("more than 1024 threads in a threadgroup");
+    if (!formats && !o->meshes && o->ci.static_shared_bytes > 32768) return bad("more than 32 KiB of threadgroup memory");
     struct rwa_mesh_info mesh;
+    if (c.depth & MA_COMMANDS && rwa_compute_takes_textures(o->cs) && !(rwa_compute_mesh(o->cs, &mesh) && !mesh.object))
+        return bad("a texture or sampler argument, and indirect command buffers");
     if (rwa_compute_mesh(o->cs, &mesh) != o->meshes) return bad("a function of another kind than its pipeline");
     return 0;
 }
@@ -654,9 +658,13 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
     s->sample_coverage = m->legacy.coverage;
     s->compare_clamps = m->legacy.clamps;
     s->kind = m->legacy.kind;
+    s->topology = m->legacy.topology;
+    if (!m->samples) return bad("no samples");
     for (unsigned i = 0; i < s->color_count; i++) {
         const struct ma_blend *b = &m->color[i];
         s->color_format[i] = kept_as(b->format);
+        if (s->color_format[i] != b->format) s->stand_ins |= 1u << i;
+        if (b->on && malum_xr(b->format)) codes_blend_range(b->format, s->blend_range[i]);
         s->color_blend[i] = (struct rwa_color_blend){b->on, b->rgb_op, b->a_op, b->src_rgb, b->dst_rgb, b->src_a,
                                                      b->dst_a, codes_opaque(b->format) ? b->mask & ~1u : b->mask};
     }
@@ -672,6 +680,9 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
     o->rp = rwa_render_create(dev, o->code, c.vs_len, entry(c.vs), fs, c.fs_len, fs ? entry(c.fs) : NULL, s, &o->ri, why, sizeof why);
     if (!o->rp) return -1;
     if (rwa_render_draws_mesh(o->rp) != !!o->run[1]) return bad("a function of another kind than its pipeline");
+    if (c.depth & MA_COMMANDS && ((!o->run[1] && rwa_render_takes_textures(o->rp, false)) ||
+                                  (fs && s->color_count && rwa_render_takes_textures(o->rp, true))))
+        return bad("a texture or sampler argument, and indirect command buffers");
     if (!o->run[1] && declare(o, 0, o->code, c.vs_len, entry(c.vs))) return -1;
     if (fs && declare(o, 1, fs, c.fs_len, entry(c.fs))) return -1;
     for (int st = 0; st < 2; st++) {
@@ -774,8 +785,10 @@ static int use(const struct ma_use *m) {
 }
 static struct {
     struct rwa_visibility *v;
-    uint32_t buffer;
+    uint32_t buffer, how;
     uint64_t offset;
+    uint64_t *seen; /* the offsets that this pass has results at: more of them are added */
+    size_t seens, room;
 } counting;
 static int count_end(void) {
     struct rwa_visibility *v = counting.v;
@@ -784,7 +797,9 @@ static int count_end(void) {
     counting.v = NULL;
     if (b && copies) b->dirty = 1;
     pending = 1;
-    return rwa_visibility_end(dev, v, b ? b->buf : NULL, counting.offset, why, sizeof why);
+    return rwa_visibility_end(dev, v, b ? b->buf : NULL, counting.offset,
+                              !(counting.how & MA_VISIBLE_ADDS) ? RWA_VISIBLE_SET : counting.how & MA_VISIBLE_ANY ? RWA_VISIBLE_FLAG : RWA_VISIBLE_ADD,
+                              why, sizeof why);
 }
 static int count(const struct ma_visible *m) {
     snprintf(named, sizeof named, "visibility result");
@@ -793,6 +808,18 @@ static int count(const struct ma_visible *m) {
     struct obj *b = get(m->buffer, K_BUFFER);
     if (!b) return bad("no such buffer");
     if (buf_in(b, 0)) return -1;
+    counting.how = m->how;
+    size_t i = 0;
+    while (i < counting.seens && counting.seen[i] != m->offset) i++;
+    if (i < counting.seens) counting.how |= MA_VISIBLE_ADDS;
+    else {
+        if (i == counting.room) {
+            uint64_t *more = realloc(counting.seen, (2 * i + 16) * sizeof *more);
+            if (!more) return bad("out of memory");
+            counting.seen = more, counting.room = 2 * i + 16;
+        }
+        counting.seen[counting.seens++] = m->offset;
+    }
     counting.v = rwa_visibility_begin(dev, why, sizeof why);
     counting.buffer = m->buffer;
     counting.offset = m->offset;
@@ -964,6 +991,11 @@ static int begin_pass(const struct ma_pass *m) {
         if (copies && t->texels && t->seen != cb_no && pass.color[i].clear && covers(t))
             t->seen = cb_no, t->known = 0; /* all of it is cleared: what the app has there isn't needed */
         if (tex_in(t)) return -1;
+        if (!pass.color[i].clear && malum_xr(t->blocks) && t->shape.sample_count < 2 && t->shape.type != 7) {
+            const unsigned at[2] = {level[i], layer[i]};
+            if (rwa_texture_round(t->tex, codes_blending(t->blocks), at, why, sizeof why)) return -1;
+            pending = 1;
+        }
         tex_drawn(t);
         color[i] = t->tex;
         memcpy(value[i], pass.color[i].color, sizeof value[i]);
@@ -2166,6 +2198,23 @@ static int copy(const struct ma_copy *of) {
     }
     return -1;
 }
+static int resolve(const struct ma_resolve *m) {
+    struct obj *from = get(m->from, K_TEXTURE), *to[2] = {get(m->depth, K_TEXTURE), get(m->stencil, K_TEXTURE)};
+    snprintf(named, sizeof named, "resolve");
+    if (settle_in_place()) return -1;
+    if (lost(m->from) || lost(m->depth) || lost(m->stencil)) return bad(NO_TEXTURE);
+    if (!from || (m->depth && !to[0]) || (m->stencil && !to[1])) return bad("a resolve without its ends");
+    if (tex_in(from)) return -1;
+    for (int i = 0; i < 2; i++) {
+        if (to[i] && tex_in(to[i])) return -1;
+        if (to[i]) tex_dirty(to[i]);
+    }
+    pending = 1;
+    const struct rwa_resolve r = {from->tex, to[0] ? to[0]->tex : NULL, to[1] ? to[1]->tex : NULL, m->level, m->slice + from->slice,
+                                  m->depth_level, to[0] ? m->depth_slice + to[0]->slice : 0,
+                                  m->stencil_level, to[1] ? m->stencil_slice + to[1]->slice : 0, m->filter, m->by_depth};
+    return rwa_texture_resolve(&r, why, sizeof why);
+}
 static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
     struct obj *t = get(m->tex, K_TEXTURE);
     if (!t) return bad("no such texture");
@@ -2299,7 +2348,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_BEGIN] = sizeof *c, [MA_DISPATCH] = sizeof(struct ma_dispatch), [MA_PASS] = sizeof(struct ma_pass),
         [MA_DRAW] = MA_DRAW_LEAST, [MA_TEX_WRITE] = sizeof(struct ma_tex_io), [MA_TEX_READ] = sizeof(struct ma_tex_io),
         [MA_COPY_BB] = sizeof(struct ma_copy), [MA_COPY_BT] = sizeof(struct ma_copy), [MA_COPY_TB] = sizeof(struct ma_copy),
-        [MA_COPY_TT] = sizeof(struct ma_copy), [MA_FILL] = sizeof(struct ma_copy), [MA_MIPS] = sizeof(struct ma_copy),
+        [MA_COPY_TT] = sizeof(struct ma_copy), [MA_FILL] = sizeof(struct ma_copy), [MA_MIPS] = sizeof(struct ma_copy), [MA_RESOLVE] = sizeof(struct ma_resolve),
         [MA_END] = sizeof *c, [MA_ARGS] = sizeof(struct ma_args), [MA_ENCODE] = sizeof(struct ma_encode),
         [MA_USE] = sizeof(struct ma_use), [MA_VISIBLE] = sizeof(struct ma_visible),
         [MA_SWIZZLE] = sizeof(struct ma_swizzle), [MA_TILE_PIPE] = sizeof(struct ma_tile_pipe),
@@ -2315,7 +2364,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     const void *v = c;
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
-    case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RAYS_BUILD: case MA_RAYS_COPY:
+    case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
         if (part()) return -1;
     }
     switch (c->type) {
@@ -2381,7 +2430,10 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_TILE_PIPE: return tile_pipe(v, end);
     case MA_DISPATCH: return dispatch(v);
     case MA_TILE: return dispatch_tiles(v);
-    case MA_PASS: return count_end() ? -1 : begin_pass(v);
+    case MA_PASS:
+        if (count_end()) return -1;
+        counting.seens = 0;
+        return begin_pass(v);
     case MA_DRAW: return draw(v);
     case MA_PATCHES: return tessellate(v);
     case MA_EXECUTE: return execute(v);
@@ -2416,6 +2468,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_RAYS_BUILD: return build_rays(v, end);
     case MA_RAYS_COPY: return copy_rays(v);
     case MA_RAYS_SIZE: return size_rays(v);
+    case MA_RESOLVE: return resolve(v);
     default: return copy(v);
     }
 }

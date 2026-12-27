@@ -17,6 +17,7 @@ static MalumAppRays *app_rays(MalumAppDevice *dev, NSUInteger size) {
     MalumAppRays *a = [[MalumAppRays alloc] init];
     a->_device = dev;
     a->_bytes = (size + 255) & ~255ul;
+    __atomic_add_fetch(&app_allocated, a->_bytes, __ATOMIC_RELAXED);
     a->_options = 2 << 4; /* private */
     a->_id = app_id();
     struct ma_rays m = {{MA_RAYS, sizeof m}, a->_id, 0};

@@ -16,11 +16,11 @@ static struct rate_map *app_rate_make(id desc);
     _least = app_f(d, "minFactor", 0);
 }
 - (NSUInteger)layerCount { return _map->layers; }
-- (MTLSize)screenSize { return (MTLSize){_map->pixels[0], _map->pixels[1], 0}; }
-- (MTLSize)physicalGranularity { return (MTLSize){RATE_TILE, RATE_TILE, 0}; }
+- (MTLSize)screenSize { return (MTLSize){_map->pixels[0], _map->pixels[1], 1}; }
+- (MTLSize)physicalGranularity { return (MTLSize){RATE_TILE, RATE_TILE, 1}; }
 - (MTLSize)physicalSizeForLayer:(NSUInteger)l {
-    if (l >= _map->layers) return (MTLSize){0, 0, 0};
-    return (MTLSize){_map->across[l].texels, _map->down.texels, 0};
+    if (l >= _map->layers) return (MTLSize){0, _map->down.texels, 1};
+    return (MTLSize){_map->across[l].texels, _map->down.texels, 1};
 }
 - (MTLSizeAndAlign)parameterBufferSizeAndAlign { return (MTLSizeAndAlign){sizeof _map->words, 4}; }
 - (void)copyParameterDataToBuffer:(id)b offset:(NSUInteger)o {
@@ -47,7 +47,7 @@ static struct rate_map *app_rate_make(id desc);
 static struct rate_map *app_rate_make(id desc) {
     const MTLSize screen = [desc screenSize];
     const NSUInteger layers = app_u(desc, "layerCount", 0);
-    if (!desc || layers > RATE_LAYERS || !screen.width || !screen.height || screen.width > RATE_SCREEN || screen.height > RATE_SCREEN) {
+    if (!desc || layers > RATE_LAYERS || screen.width > RATE_SCREEN || screen.height > RATE_SCREEN) {
         app_log("app: no rasterization rate map of %lu layers for %lu x %lu", (unsigned long)layers, (unsigned long)screen.width,
                 (unsigned long)screen.height);
         return NULL;

@@ -302,7 +302,7 @@ static int legacies(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
 }
 /* A color that the shader reaches through an argument buffer, and visibility results: of a draw over the whole target, of
  * none, and of a copy of them in the same command buffer. Twice, for a color that the app changed in between, and once
- * without the color's buffer, which then reads as zeros */
+ * without the color's buffer, which then reads as zeros. The later rounds add results to one that is there */
 static int arguments(struct side *s, const uint8_t *air, uint32_t n) {
     enum { SET = 1024, COLOR = 48, RESULTS = 4096 };
     static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
@@ -338,10 +338,10 @@ static int arguments(struct side *s, const uint8_t *air, uint32_t n) {
         for (int c = 0; c < 4; c++) p->color[0].color[c] = 1;
         struct ma_use *u = add(MA_USE, sizeof *u);
         u->id = BUF0 + POINTS;
-        for (uint32_t k = 0; k < 2; k++) {
+        for (uint32_t k = 0; k <= (uint32_t)round; k++) { /* the second round comes back to its first result, the third adds */
             struct ma_visible *v = add(MA_VISIBLE, sizeof *v);
-            v->buffer = BUF0 + SMALL, v->offset = RESULTS + 8 * k;
-            if (k) break;
+            v->buffer = BUF0 + SMALL, v->offset = RESULTS + 8 * (k & 1), v->how = round == 3 ? MA_VISIBLE_ADDS : 0;
+            if (k & 1) continue;
             struct ma_draw *d = add(MA_DRAW, sizeof *d);
             d->pipe = SETS, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
             d->v.buf[0].id = BUF0 + POINTS;
@@ -357,7 +357,8 @@ static int arguments(struct side *s, const uint8_t *air, uint32_t n) {
             return printf("a color from an argument buffer is %u %u %u\n", t[2], t[1], t[0]), 1;
         uint64_t r[4];
         memcpy(r, s->mem + at[SMALL] + RESULTS, sizeof r);
-        if (r[0] != W * H || r[1] || r[2] != r[0] || r[3])
+        const uint64_t old = round == 3 ? 0x5555555555555555 : 0;
+        if (r[0] != old + (round == 1 ? 1 : 2) * W * H || r[1] != old || r[2] != r[0] || r[3] != old)
             return printf("visibility results %llu %llu, copied %llu %llu\n", (unsigned long long)r[0], (unsigned long long)r[1],
                           (unsigned long long)r[2], (unsigned long long)r[3]), 1;
     }
