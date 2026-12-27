@@ -1458,7 +1458,7 @@ APP_EXECUTE
 - (void)fillTexture:(MalumAppTexture *)t level:(NSUInteger)l slice:(NSUInteger)s region:(MTLRegion)r bytes:(const void *)p length:(NSUInteger)n {
     struct ma_block b;
     if (!t || !p || !app_block(t->_pf, &b) || n != b.bytes || !r.size.width || !r.size.height || !r.size.depth) return;
-    const NSUInteger row = (r.size.width + b.w - 1) / b.w * n, all = row * ((r.size.height + b.h - 1) / b.h);
+    const NSUInteger row = (r.size.width + b.w - 1) / b.w * n * [t sampleCount], all = row * ((r.size.height + b.h - 1) / b.h);
     uint8_t *texels = malloc(all);
     uint64_t at = 0;
     if (!texels) return;
