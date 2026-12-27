@@ -376,6 +376,7 @@ static void *map(uint64_t bytes)
    return p;
 }
 void *IOServiceMatching(const char *name) { return (void *)name; }
+void *IOServiceNameMatching(const char *name) { return (void *)name; }
 unsigned IOServiceGetMatchingService(unsigned port, void *matching)
 {
    (void)port;
