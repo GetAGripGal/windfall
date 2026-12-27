@@ -1,5 +1,5 @@
 /*
- * windfall-aco: compiles a Metal kernel for an AMD GPU (GFX8 and GFX10 to 12) into a
+ * windfall-aco: compiles a Metal kernel for an AMD GPU (GFX8 and GFX10 to 12) or an Nvidia one (sm86: GA10x) into a
  * small "PACO" file that `windfall-amdgpu run-kernel` loads into VRAM and
  * dispatches. The compiler itself is paco_compile.c.
  *
@@ -94,7 +94,7 @@ static void
 usage(void)
 {
    fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--nir] "
-                   "[--disasm] [--gfx 8|10|11|12] -o OUT.paco\n"
+                   "[--disasm] [--gfx 8|10|11|12|sm86] -o OUT.paco\n"
                    "       windfall-aco --air FILE --all   (compile every kernel in FILE, report each)\n");
    exit(2);
 }
@@ -138,9 +138,9 @@ main(int argc, char **argv)
          out = argv[++i];
       else if (!strcmp(argv[i], "--gfx") && i + 1 < argc) {
          const char *gfx = argv[++i];
-         if (strcmp(gfx, "8") && strcmp(gfx, "10") && strcmp(gfx, "11") && strcmp(gfx, "12"))
+         if (strcmp(gfx, "8") && strcmp(gfx, "10") && strcmp(gfx, "11") && strcmp(gfx, "12") && strcmp(gfx, "sm86"))
             usage();
-         paco_set_gfx((uint32_t)atoi(gfx));
+         paco_set_gfx(!strcmp(gfx, "sm86") ? PACO_SM86 : (uint32_t)atoi(gfx));
       } else if (!strcmp(argv[i], "--nir"))
          print_nir = true;
       else if (!strcmp(argv[i], "--disasm"))
