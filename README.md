@@ -109,6 +109,10 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 | Prompt processing | 2557.8 | 549.8 |
 | Token generation | 190.9 | 46.6 |
 
+## Nvidia GPU Support
+
+In progress, and not usable in macOS yet. On the Ampere Altra under Linux, Windfall's own code starts an RTX 3060 12GB and runs a compute shader on it. Metal, the desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
+
 ## Install
 
 ### Raspberry Pi 5 (Pectin or Malum)
