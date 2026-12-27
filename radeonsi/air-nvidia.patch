@@ -1,5 +1,5 @@
 diff --git a/air_metal.c b/air_metal.c
-index 3ca438a..d729d3a 100644
+index 3ca438a..8e8371f 100644
 --- a/air_metal.c
 +++ b/air_metal.c
 @@ -61,12 +61,18 @@
@@ -691,6 +691,15 @@ index 3ca438a..d729d3a 100644
     }
     return rc;
  }
+@@ -9311,7 +9621,7 @@ struct rwa_render {
+    /* SOFTPIPE ONLY: the attachments the fragment stage reads with a framebuffer fetch, copied
+     * before each draw for it to read (sw_fbfetch_instr) */
+    unsigned sw_fbfetch;
+-   bool si_fbfetch; /* radeonsi: a draw reads what the last one drew only after a barrier */
++   bool si_fbfetch; /* radeonsi, and Zink without coherent reads: a draw reads what the last one drew only after a barrier */
+ 
+    /* the compiled state, made once: a render pipeline has a fixed shape, so unlike a
+     * compute state there is no threadgroup size to recompile for
 @@ -9510,6 +9820,12 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
     }
     if (device->software && sw_pair)
@@ -722,7 +731,23 @@ index 3ca438a..d729d3a 100644
                 memcpy(sw_pair, e->sw_pair, sizeof(e->sw_pair));
              simple_mtx_unlock(&stage_cache_lock);
              ralloc_free(clone);
-@@ -11396,7 +11712,7 @@ rwa_render_destroy(struct rwa_render *render)
+@@ -11037,7 +11353,14 @@ rwa_render_create(struct rwa_device *device,
+    double t_cso = cost_now_ms();
+    if (device->software)
+       render->sw_fbfetch = fbfetch_mask(fs);
+-   render->si_fbfetch = strstr(device->screen->get_name(device->screen), "radeonsi") && fbfetch_mask(fs);
++   const bool zink = strstr(device->screen->get_name(device->screen), "zink") != NULL;
++   render->si_fbfetch = (strstr(device->screen->get_name(device->screen), "radeonsi") ||
++                         (zink && !device->screen->caps.fbfetch_coherent)) && fbfetch_mask(fs);
++   if (zink && util_bitcount(fbfetch_mask(fs)) > 1) {
++      say(why, why_size, "the fragment function reads %u color targets, and this GPU's driver lets it read one",
++          util_bitcount(fbfetch_mask(fs)));
++      goto fail;
++   }
+    render->fs_cso = make_stage_cso(device, fs, render->frag_sw_pair, why, why_size);
+    render->times_ms[3] = cost_now_ms() - t_cso;
+    if (!render->fs_cso)
+@@ -11396,7 +11719,7 @@ rwa_render_destroy(struct rwa_render *render)
        pipe->delete_vertex_elements_state(pipe, render->velem);
     }
     if (render->vbuf)
@@ -731,7 +756,7 @@ index 3ca438a..d729d3a 100644
  
     for (unsigned i = 0; i < RWA_MAX_SAMPLERS; i++) {
        if (render->frag_own_sampler[i])
-@@ -11984,7 +12300,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -11984,7 +12307,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
     pipe->bind_vertex_elements_state(pipe, velem);
     pipe->set_vertex_buffers(pipe, nvb, vbs);
     for (unsigned k = 0; k < nvb; k++)
@@ -740,7 +765,7 @@ index 3ca438a..d729d3a 100644
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
     struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */
-@@ -12016,7 +12332,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -12016,7 +12339,7 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
        u_sampler_view_default_template(&vt, copy, copy->format);
        fetch_views[i] = pipe->create_sampler_view(pipe, copy, &vt);
        fetch_boxes[i] = box;
@@ -749,7 +774,7 @@ index 3ca438a..d729d3a 100644
        if (!fetch_views[i]) {
           say(why, why_size, "no view of colour attachment %u's copy for its framebuffer fetch", i);
           goto unbind;
-@@ -12159,8 +12475,12 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+@@ -12159,8 +12482,12 @@ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
                 pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
              }
           }

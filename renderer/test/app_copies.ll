@@ -18,6 +18,9 @@
 ;   vertex Halves narrow(const device float4 *v [[buffer(0)]], uint i [[vertex_id]]) {
 ;     half w = v[i].w; return {v[i], half4(0.2, 0.4, 0.6, 0.8) * w, half2(0.2, 0.6) * w, w}; }
 ;   fragment half4 narrower(Halves in [[stage_in]]) { return half4(in.color.w, in.pair.y, in.one, in.color.y); }
+;   fragment half4 fade(Halves in [[stage_in]], half4 under [[color(0)]]) { return under * 0.5h + in.color; }
+;   struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
+;   fragment Two fades(Halves in [[stage_in]], half4 under [[color(1)]]) { return {under, under * 0.5h + in.color}; }
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
@@ -1296,3 +1299,35 @@ define <4 x half> @narrower(<4 x float> %p, <4 x half> %c, <2 x half> %d, half %
 !115 = !{i32 1, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
 !116 = !{i32 2, !"air.fragment_input", !"generated(4pairDv2_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half2", !"air.arg_name", !"pair"}
 !117 = !{i32 3, !"air.fragment_input", !"generated(3oneDh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half", !"air.arg_name", !"one"}
+
+;;; fade
+define <4 x half> @fade(<4 x half> %c, <4 x half> %under) {
+  %h = fmul <4 x half> %under, <half 0xH3800, half 0xH3800, half 0xH3800, half 0xH3800>
+  %r = fadd <4 x half> %h, %c
+  ret <4 x half> %r
+}
+!air.fragment = !{!120}
+!120 = !{ptr @fade, !121, !123}
+!121 = !{!122}
+!122 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!123 = !{!124, !125}
+!124 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!125 = !{i32 1, !"air.render_target", i32 0, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}
+
+;;; fades
+%two = type { <4 x half>, <4 x half> }
+define %two @fades(<4 x half> %c, <4 x half> %under) {
+  %h = fmul <4 x half> %under, <half 0xH3800, half 0xH3800, half 0xH3800, half 0xH3800>
+  %r = fadd <4 x half> %h, %c
+  %t0 = insertvalue %two undef, <4 x half> %under, 0
+  %t1 = insertvalue %two %t0, <4 x half> %r, 1
+  ret %two %t1
+}
+!air.fragment = !{!130}
+!130 = !{ptr @fades, !131, !134}
+!131 = !{!132, !133}
+!132 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!133 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"half4"}
+!134 = !{!135, !136}
+!135 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!136 = !{i32 1, !"air.render_target", i32 1, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}

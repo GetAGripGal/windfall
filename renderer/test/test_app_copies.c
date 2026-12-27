@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, NARROW, NARROW_ALPHA, ALPHAS };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -360,6 +360,50 @@ static int halves(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
         if (abs(t[i] - want[i]) > 1) return printf("halves: %u %u %u %u\n", t[0], t[1], t[2], t[3]), 1;
     for (uint32_t i = 0; i < 256; i++)
         if (abs(alpha[i] - want[3]) > 1) return printf("alpha %u is %u, not %u\n", i, alpha[i], want[3]), 1;
+    return 0;
+}
+/* a fragment function that reads what a target holds ([[color(0)]], then [[color(1)]] of two) and blends by itself: over the
+ * clear, over other draws, and over the instances of its own draw */
+static int faded(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    for (uint32_t two = 0; two < 2; two++) {
+        const uint32_t target = two ? FADED_TWO : FADED, pipe = two ? FADES : FADE, frag = 2 + two;
+        memset(s->mem + at[SMALL], 0, 16 * 16 * 8 * 2);
+        len = 0;
+        for (uint32_t i = 0; i <= two; i++) {
+            struct ma_texture *a = add(MA_TEXTURE, sizeof *a);
+            *a = (struct ma_texture){a->h, target + i, 115, 2, 16, 16, 1, 1, 1, 1, 5, 0, 0, 0};
+        }
+        struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[0] + n[frag]);
+        r->id = pipe, r->colors = 1 + two, r->samples = 1;
+        for (uint32_t i = 0; i <= two; i++) r->color[i] = (struct ma_blend){.format = 115, .mask = 15};
+        code(&r->code, "narrow", n[0], two ? "fades" : "fade", n[frag]);
+        memcpy(r + 1, air[0], n[0]);
+        memcpy((uint8_t *)(r + 1) + n[0], air[frag], n[frag]);
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1 + two;
+        for (uint32_t i = 0; i <= two; i++) p->color[i].tex = target + i, p->color[i].clear = 1;
+        for (uint32_t i = 0; i < 3; i++) {
+            struct ma_draw *d = add(MA_DRAW, sizeof *d);
+            d->pipe = pipe, d->prim = 3, d->instances = i == 1 ? 3 : 1, d->index_type = ~0u, d->count = 3;
+            d->v.buf[0].id = BUF0 + POINTS;
+        }
+        for (uint32_t i = 0; i <= two; i++) {
+            struct ma_copy *c = add(MA_COPY_TB, sizeof *c);
+            c->src = target + i, c->dst = BUF0 + SMALL, c->dst_offset = 2048 * i, c->row = 128, c->image = 2048;
+            c->size[0] = c->size[1] = 16, c->size[2] = 1;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        const _Float16 *t = (const void *)(s->mem + at[SMALL]);
+        for (uint32_t i = 0; i < 1024 * (1 + two); i++) {
+            const float draws = two && i < 1024 ? 1.875f : 1.9375f; /* of 4 draws in what the last one read, and of all 5 */
+            const float want = draws * 0.2f * (i % 4 + 1);
+            if (fabsf((float)t[i] - want) > 0.005f) return printf("%u targets: value %u is %f, not %f\n", 1 + two, i, (float)t[i], want), 1;
+        }
+    }
     return 0;
 }
 /* a buffer of private storage: a kernel writes its indices, and the arguments of a dispatch. With
@@ -1601,6 +1645,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(slots, air + 33, n + 33)
     CHECK(spreads, air, n)
     CHECK(halves, air + 37, n + 37)
+    CHECK(faded, air + 37, n + 37)
     CHECK(moved, air, n)
     CHECK(unseen, i)
     CHECK(kept)
@@ -1611,10 +1656,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high", "narrow", "narrower"};
-    static uint8_t air[39][65536];
-    uint32_t n[39];
-    for (int i = 0; i < 39; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "moved", "high", "narrow", "narrower", "fade", "fades"};
+    static uint8_t air[41][65536];
+    uint32_t n[41];
+    for (int i = 0; i < 41; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

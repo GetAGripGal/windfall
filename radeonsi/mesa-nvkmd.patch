@@ -27,7 +27,7 @@ index 073f0a4..47fffb2 100644
  
  zink_deps = [libzink]
 diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
-index e9c8f33..44c43e6 100755
+index 4d44d9f..e5b4a71 100755
 --- a/src/gallium/drivers/zink/zink_instance.py
 +++ b/src/gallium/drivers/zink/zink_instance.py
 @@ -81,7 +81,7 @@ header_code = """
@@ -71,7 +71,7 @@ index b01cdf2..34b2e4f 100644
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index d05df40..ba39827 100644
+index 84edf3e..ff75840 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -62,6 +62,12 @@
@@ -96,7 +96,7 @@ index d05df40..ba39827 100644
  #include "MoltenVK/mvk_vulkan.h"
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
-@@ -3513,6 +3519,10 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3515,6 +3521,10 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
  
     u_trace_state_init();
  
@@ -107,7 +107,7 @@ index d05df40..ba39827 100644
     screen->loader_lib = util_dl_open(VK_LIBNAME);
     if (!screen->loader_lib) {
        if (!screen->driver_name_is_inferred)
-@@ -3528,6 +3538,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3530,6 +3540,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
           mesa_loge("ZINK: failed to get proc address");
        goto fail;
     }
@@ -166,10 +166,40 @@ index 029ecbd..464b0c7 100644
    gnu_symbol_visibility : 'hidden',
  )
  
+diff --git a/src/nouveau/vulkan/nvk_cmd_meta.c b/src/nouveau/vulkan/nvk_cmd_meta.c
+index 42d444c..67e84ce 100644
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -421,6 +421,15 @@ nvk_cmd_copy_image_to_memory_meta(struct nvk_cmd_buffer *cmd,
+    nvk_meta_end_compute(cmd, &save);
+ }
+ 
++/* Windfall reads each finished frame back into host memory, and the copy engine is made for that. WINDFALL_NVIDIA_COPY=shader
++ * goes back to the compute shader */
++static bool
++read_with_copy_engine(void)
++{
++   const char *how = getenv("WINDFALL_NVIDIA_COPY");
++   return !how || strcmp(how, "shader");
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
+                             const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
+@@ -429,7 +438,7 @@ nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(nvk_image, src, pCopyMemoryInfo->image);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) &&
++   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) && !read_with_copy_engine() &&
+        nvk_meta_image_copy_compute_supported(src)) {
+       nvk_cmd_copy_image_to_memory_meta(cmd, pCopyMemoryInfo);
+    } else {
 diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
+index 0ba9c29..9ea5d76 100644
 --- a/src/nouveau/vulkan/nvk_image.c
 +++ b/src/nouveau/vulkan/nvk_image.c
-@@ -1666,6 +1666,9 @@
+@@ -1666,6 +1666,9 @@ nvk_image_plane_bind(struct nvk_device *dev,
                                      plane->va->size_B);
           if (result != VK_SUCCESS)
              return result;
@@ -180,7 +210,7 @@ diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
     } else {
        plane->addr = mem->mem->va->addr + offset_B;
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
-index ce217ce..587ba20 100644
+index ce217ce..324c4d4 100644
 --- a/src/nouveau/vulkan/nvk_instance.c
 +++ b/src/nouveau/vulkan/nvk_instance.c
 @@ -128,6 +128,19 @@ nvk_init_dri_options(struct nvk_instance *instance)
@@ -213,7 +243,7 @@ index ce217ce..587ba20 100644
     instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
  
     const struct build_id_note *note =
-@@ -190,7 +190,7 @@
+@@ -174,7 +190,7 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
     }
  
     unsigned build_id_len = build_id_length(note);

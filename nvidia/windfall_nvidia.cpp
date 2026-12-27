@@ -311,16 +311,28 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("channels freed", [&] { c.stop(); });
 }
 
-void begin_work(Compute &c, bool fast) {
+// The PCIe link as the card sees it: an idle card may sit at 2.5 GT/s
+std::string link_state(CardBus &bus) {
+    const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
+    for (uint32_t at = config(0x34) & 0xfc, i = 0; at && i < 48; i++, at = config(at) >> 8 & 0xfc)
+        if ((config(at) & 0xff) == 0x10) {
+            const uint32_t best = config(at + 0xc), now = config(at + 0x10) >> 16;
+            char text[64];
+            snprintf(text, sizeof text, "PCIe gen %u x%u (the card: gen %u x%u)", now & 15, now >> 4 & 63, best & 15, best >> 4 & 63);
+            return text;
+        }
+    return "PCIe link unknown";
+}
+void begin_work(CardBus &bus, Compute &c, bool fast) {
     printf("performance state P%d", c.performance_state());
     if (fast) {
         const bool taken = c.boost(true);
         printf(taken ? ", the fastest asked for: P%d" : ", the fastest REFUSED: P%d", c.performance_state());
     }
-    printf("\n");
+    printf(", %s\n", link_state(bus).c_str());
 }
-void end_work(Compute &c, bool fast) {
-    printf("performance state P%d at the end\n", c.performance_state());
+void end_work(CardBus &bus, Compute &c, bool fast) {
+    printf("performance state P%d at the end, %s\n", c.performance_state(), link_state(bus).c_str());
     if (fast) c.boost(false);
 }
 
@@ -334,7 +346,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     Compute c(bus, gsp, info);
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
-    begin_work(c, fast);
+    begin_work(bus, c, fast);
     const Memory host = bus.alloc(kWindowSize);
     const std::string hostfile = bus.last_file();
     const auto first = c.share(kWindow, kWindowSize, 0, &host);
@@ -354,7 +366,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
         throw;
     }
     unlink(file);
-    end_work(c, fast);
+    end_work(bus, c, fast);
     c.stop();
 }
 #endif
@@ -366,7 +378,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     Compute c(bus, gsp, info);
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
-    begin_work(c, fast);
+    begin_work(bus, c, fast);
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", kChannels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
@@ -381,7 +393,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     if (!error.empty()) fail("%s", error.c_str());
-    end_work(c, fast);
+    end_work(bus, c, fast);
     c.stop();
 }
 #endif

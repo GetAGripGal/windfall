@@ -3,11 +3,11 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replayed a recording of the desktop beside WindowServer: all 531 shaders build and no draw was refused, but what the card drew was black or striped, and a frame took 62 to 112 ms. Metal compute stays right there (136 of 136 checks).
+State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replayed a recording of the desktop beside WindowServer: all 531 shaders build and no draw is refused. Since the second boot the picture is nearly right: 20 of 28 textures match, and text, wallpaper and blur are fine, but the corners of widgets and notifications were cut off, and a frame took about 110 ms. Both have a fix that hasn't run on the card. Metal compute stays right there (136 of 136 checks).
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
-| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 34 of 35 with `halves` | `slots` |
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 35 of 36 with `halves` and `faded` | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
 
@@ -19,10 +19,11 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 
 What that run in macOS found:
 
-- Shaders that return halves, as nearly all of Core Animation's do, drew the bits of the half: black. Vulkan takes 16-bit values out of a fragment shader only with `storageInputOutput16`, which NVK and lavapipe lack. The renderer now widens them (`radeonsi/air-nvidia.patch`), with a check of its own (`halves`). That it was the whole cause isn't confirmed on the card.
+- Shaders that return halves, as nearly all of Core Animation's do, drew the bits of the half: black. Vulkan takes 16-bit values out of a fragment shader only with `storageInputOutput16`, which NVK and lavapipe lack. The renderer now widens them (`radeonsi/air-nvidia.patch`), with a check of its own (`halves`). The second boot confirmed it.
 - Zink refused A8Unorm textures that shaders write or draw into, though NVK has the format (`radeonsi/mesa-zink.patch`).
 - Without a Vulkan loader there is no `vkEnumerateInstanceLayerProperties`, and a macOS program's ID is shorter than NVK wants. Both stopped the renderer at its start and are fixed.
-- **Open:** the time per frame, 90% of it waiting for the card when a texture is read back. The card may be in a slow performance state: `windfall-nvidia serve` now prints it, and `--clocks max` asks for the fastest.
+- Shaders that read what their target holds (`[[color(0)]]`), as Core Animation's do for rounded corners, could read nothing: Zink binds that texture only for programs that also have uniforms. Fixed in `radeonsi/mesa-zink.patch`, with a check of its own (`faded`), which also reads the second of two targets. NVK also needs a barrier before each such draw, as radeonsi does. **Open:** whether that was all that was wrong with the corners.
+- The time per frame is one wait, for the copy of the finished picture (1920x1080, 16.6 MB) back into host memory: about 150 MB/s. The clocks aren't the cause, as `--clocks max` changes nothing. NVK copies with a compute shader there; Windfall now has it use the card's copy engine (`WINDFALL_NVIDIA_COPY=shader` goes back). `windfall-nvidia serve` also prints the PCIe link now. **Open:** how fast that is.
 
 ## The path
 
@@ -67,7 +68,7 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
 
-   Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in. It hasn't run yet.
+   Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in, and it runs.
 6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. Until that is written for NVK, WindowServer gets each frame through the CPU. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 
 ## Order of work
@@ -91,5 +92,5 @@ What to run next on the RTX 3060, in this order. Each step needs the one before 
 1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Done, 29 of 34 right.
 2. Linux without nouveau, as root: `nvidia/test-linux.sh compute OUTDIR FWDIR`. Three channels, two of them at once. Done.
 3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). Then `nvidia/test-linux.sh restore OUTDIR`. Done, 30 of 34 right. `commands` should be right the next time.
-4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer. Ran once, with the results above. Next: the same with the fixes, with `--clocks auto` and `max`.
+4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer. Ran twice, with the results above. Next: the same with the fixes, with and without `WINDFALL_NVIDIA_COPY=shader`.
 5. The desktop itself.
