@@ -15,6 +15,7 @@
 #include <objc/runtime.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <sys/mman.h>

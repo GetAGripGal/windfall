@@ -545,9 +545,23 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
     const uint64_t in[3] = {ibMc, dwords, queue ? WF_SUBMIT_COMPUTE : 0};
     uint64_t fence = 0;
     uint32_t n = 1;
-    kern_return_t kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_SUBMIT, in, 3, &fence, &n);
+    /* On an Nvidia card a channel of this process's own, where the kernel has one: a fault then takes only this process off
+     * the card. SUBMIT's channel is one for everybody. */
+    static int push = -1;
+    if (push < 0) push = gPol.nvidia && gPol.caps & WF_CAP_CHANNELS;
+    kern_return_t kr = kIOReturnNoResources;
+    if (push) {
+        const uint64_t entry = wf_nv_entry(ibMc, dwords), zero = 0;
+        for (int tries = 0; tries < 10000; ++tries) { /* busy: no room yet, or what a process left on a free channel still runs */
+            kr = IOConnectCallMethod(gPol.conn, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &fence, &n, NULL, NULL);
+            if (kr != kIOReturnBusy) break;
+            usleep(500);
+        }
+        if (kr == kIOReturnNoResources && !gSubmitted) push = 0; /* others have them all */
+    }
+    if (!push) kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_SUBMIT, in, 3, &fence, &n);
     if (kr != KERN_SUCCESS || !fence) {
-        wf_log("SUBMIT failed: 0x%x", kr);
+        wf_log("%s failed: 0x%x", push ? "PUSH" : "SUBMIT", kr);
         return 0;
     }
     __atomic_store_n(&gHostFence[gSlot].fence, 0, __ATOMIC_SEQ_CST); /* gpu_wait reads the pair without gpuLock */
@@ -586,6 +600,13 @@ static int host_fence_wait(uint32_t fence, double seconds) {
             if (!(spins & 4095) && now_s() - t0 > seconds) return 0;
         }
     }
+    return 0;
+}
+/* Whether a submission that the kernel says is done never wrote its number to host memory */
+static int host_fence_missing(uint32_t fence) {
+    for (int i = 0; i < 2 && gHostFenceOn; ++i)
+        if (__atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence)
+            return !host_fence_wait(fence, 0.1) && __atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence;
     return 0;
 }
 static int gpu_wait_inner(uint32_t fence) {
@@ -647,6 +668,10 @@ static int gpu_wait_inner(uint32_t fence) {
     }
     if ((int32_t)((uint32_t)last - gCompleted) > 0) gCompleted = (uint32_t)last;
     if (!gpu_fence_done(fence)) gCompleted = fence;
+    if (gPol.nvidia && host_fence_missing(fence)) { /* WAIT ends for a channel that was lost too */
+        fprintf(stderr, "[WindfallMetal] the card stopped at submission %u: a kernel of this program's failed\n", fence);
+        return 0;
+    }
     return 1;
 }
 static void gpu_wait_idle(void) { gpu_wait(gSubmitted); }
