@@ -596,8 +596,9 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 - (id)newTextureWithDescriptor:(id)desc offset:(NSUInteger)off bytesPerRow:(NSUInteger)bpr {
     const uint32_t format = (uint32_t)app_u(desc, "pixelFormat", 0);
     struct ma_block block;
-    if (app_unmade(desc) || ma_compressed(format, &block)) return nil;
-    if (format < 500) { /* a buffer has whole pages */
+    const int packed = ma_compressed(format, &block);
+    if (app_unmade(desc) || (packed && (_options >> 4 & 15) != 2)) return nil; /* blocks only over a private buffer */
+    if (!packed && format < 500) { /* a buffer has whole pages */
         const size_t rows = app_u(desc, "height", 1), row = app_u(desc, "width", 1) * app_bpp(format);
         if (rows && off + (rows - 1) * bpr + row > ((_len + 16383) & ~(size_t)16383)) return nil;
     }
