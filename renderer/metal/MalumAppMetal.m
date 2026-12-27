@@ -2930,7 +2930,8 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)supportsFamily:(NSInteger)f {
     return f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f);
 }
-- (BOOL)supportsFeatureSet:(NSUInteger)f { (void)f; return NO; }
+/* macOS GPU family 1, versions 1 and 2, that every Mac has. By them wgpu (Veloren) knows a Mac, border colors and depth clipping */
+- (BOOL)supportsFeatureSet:(NSUInteger)f { return f == 10000 || f == 10001; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return n == 1 || n == 2 || n == 4; }
 - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)n { return n == 1 || n == 2; }
 - (id)newRasterizationRateMapWithDescriptor:(id)d { return app_rate_map(self, d); }

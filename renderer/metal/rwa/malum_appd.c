@@ -148,6 +148,8 @@ struct obj {
     uint32_t uses[2], writes[2]; /* a pipeline's buffer indices, by stage */
     int handles[2]; /* whether a stage reads argument buffers */
     int near[2];    /* ... and stores nothing through them */
+    uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
+    const char *looked_as, *came_from;
     unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE) */
     char name[128];
     uint8_t *code;           /* kept: the library reads constants and linked code from it later */
@@ -233,10 +235,12 @@ static void drop(uint32_t id) {
 }
 
 /* ---- buffers whose bytes live in the app's memory, with a copy on the card ---- */
+static const char *reading = "a copy", *writing = "a copy"; /* for tally() */
 static int buf_in(struct obj *o, uint64_t offset) {
     if (!copies) return 0;
     uint64_t to = o->seen == cb_no || (o->seen && o->hidden) ? o->from : o->size;
     if (offset >= to) return 0;
+    o->looked += to - offset, o->looked_as = reading;
     if (rwa_buffer_in(o->buf, offset, to, why, sizeof why)) return -1;
     o->from = offset;
     o->seen = cb_no;
@@ -250,6 +254,7 @@ static int buf_out(struct obj *o) {
     o->dirty = 0;
     if (rwa_buffer_out_begin(o->buf, BACK_BYTES)) pending = 1;
     if (settle()) return -1;
+    o->came += o->size;
     return rwa_buffer_out(o->buf, why, sizeof why);
 }
 /* the same for a few bytes of it. A game's device memory can be one buffer of many megabytes */
@@ -263,7 +268,7 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
     return 0;
 }
 /* the card writes it */
-static void buf_written(struct obj *o) { o->dirty = 1, o->back[0] = o->back[1] = 0; }
+static void buf_written(struct obj *o) { o->dirty = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -274,6 +279,7 @@ static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
 }
 /* A copy on the card, for a source that it wrote: its bytes needn't come here first */
 static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offset, uint64_t n) {
+    reading = writing = "a copy";
     if (buf_in(from, offset) || buf_in(to, at)) return -1;
     if (rwa_buffer_copy(from->buf, offset, to->buf, at, n, why, sizeof why)) return -1;
     buf_written(to);
@@ -424,6 +430,26 @@ static int tex_out_all(void) {
     return rc;
 }
 
+/* The buffers that cost an app the most: comparing them to find what it wrote, and reading them back from the card */
+static void tally(unsigned n) {
+    for (int back = 0; back < 2; back++)
+        for (int k = 0; k < 4; k++) {
+            struct obj *most = NULL;
+            uint32_t id = 0;
+            for (uint32_t i = 1; i < n_objs; i++) {
+                struct obj *o = objs[i];
+                if (o && o->kind == K_BUFFER && (back ? o->came : o->looked) > (most ? back ? most->came : most->looked : 0)) most = o, id = i;
+            }
+            const uint64_t bytes = !most ? 0 : back ? most->came : most->looked;
+            if (bytes / n < 65536) break;
+            printf("app %d: buffer %u of %zu KB: %llu KB for each command buffer %s, last for %s\n", (int)ctl->pid, id, most->size >> 10,
+                   (unsigned long long)(bytes / n >> 10), back ? "read back" : "compared", back ? most->came_from : most->looked_as);
+            if (back) most->came = 0;
+            else most->looked = 0;
+        }
+    for (uint32_t i = 1; i < n_objs; i++)
+        if (objs[i]) objs[i]->looked = objs[i]->came = 0;
+}
 /* what a shader reads when the app bound nothing: Metal gives zeros */
 static struct rwa_texture_shape nothing_shape(const struct rwa_texture_decl *d) {
     unsigned e = d->element == RWA_ELEMENT_INT ? 1 : d->element == RWA_ELEMENT_UINT ? 2 : 0;
@@ -490,6 +516,7 @@ static int lend(struct obj *b, uint32_t id) {
     return 0;
 }
 static void lent_written(void) {
+    writing = "useResource";
     for (size_t i = 0; i < lent.n; i++) {
         struct obj *b = get(lent.id[i], K_BUFFER);
         if (b && b->lent == cb_no) buf_written(b);
@@ -509,6 +536,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         struct obj *o = named_by(v, h[i].data ? K_BUFFER : h[i].sampler ? K_SAMPLER : K_TEXTURE, &offset);
         if (!v || (h[i].data && (!o || offset > o->size))) continue;
         if (h[i].data) {
+            reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
             if (copies && h[i].write && !p->near[stage]) buf_written(o);
             if (rwa_argbuf_encode_buffer(b->buf, base, h[i].member, o->buf, offset, why, sizeof why)) return -1;
@@ -539,6 +567,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
         if (copies && !dry && ((streams | p->uses[stage]) >> i & 1)) {
+            reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
             if (buf_in(o, s->buf[i].offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
         }
@@ -837,6 +866,7 @@ static int use(const struct ma_use *m) {
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
     snprintf(named, sizeof named, "use of %u", m->id);
     if (b) {
+        reading = "useResource";
         if (buf_in(b, 0)) return -1;
         if (copies && m->write && lend(b, m->id)) return -1;
     }
@@ -858,6 +888,7 @@ static int count_end(void) {
     if (!v) return 0;
     struct obj *b = get(counting.buffer, K_BUFFER);
     counting.v = NULL;
+    writing = "visibility results";
     if (b && copies) buf_written(b);
     pending = 1;
     return rwa_visibility_end(dev, v, b ? b->buf : NULL, counting.offset,
@@ -1094,6 +1125,7 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
     /* before bind(): the draw may write to the buffer that its indices are in */
     if (m->index_type != ~0u) {
         if (!ib || !ib->buf) return bad("an indexed draw without its indices");
+        reading = "indices";
         dp->index_unread = copies && ib->dirty; /* not worth the wait: only their range is of use */
         if (!dry && ((!dp->index_unread && buf_out(ib)) || (m->index_offset <= ib->size && buf_in(ib, m->index_offset)))) return -1; /* the CPU reads them too */
         dp->index_buffer = ib->buf;
@@ -2568,7 +2600,9 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_TEX_READ: return tex_io(v, end);
     case MA_END: {
         int rc = count_end();
-        return tex_out_all() ? -1 : rc;
+        if (tex_out_all()) rc = -1;
+        if (copies && (cb_no == 300 || cb_no == 3000 || cb_no == 30000)) tally(cb_no == 300 ? 300 : cb_no * 9 / 10);
+        return rc;
     }
     case MA_SHOW: return show(v);
     case MA_ARGS: return args_of(v, end);
