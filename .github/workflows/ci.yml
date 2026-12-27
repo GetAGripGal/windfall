@@ -104,6 +104,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
       - name: Spilled registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
+      - name: How Nvidia shaders read memory
+        run: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
       - name: Test matrix instructions
         run: LLVM_CONFIG=llvm-config-21 aco/test/matmul.sh
       - name: Conversions and math functions

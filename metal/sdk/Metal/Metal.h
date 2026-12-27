@@ -115,7 +115,34 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
            sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)dst
        destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO;
 @end
+typedef NS_ENUM(NSUInteger, MTLBarrierScope) { MTLBarrierScopeBuffers = 1 };
+typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
+    MTLIndirectCommandTypeConcurrentDispatch = 1 << 5,
+    MTLIndirectCommandTypeConcurrentDispatchThreads = 1 << 6,
+};
+@interface MTLIndirectCommandBufferDescriptor : NSObject
+@property MTLIndirectCommandType commandTypes;
+@property BOOL inheritPipelineState;
+@property BOOL inheritBuffers;
+@property NSUInteger maxKernelBufferBindCount;
+@end
+@protocol MTLIndirectComputeCommand <NSObject>
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state;
+- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)concurrentDispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg;
+- (void)concurrentDispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
+- (void)setBarrier;
+@end
+@protocol MTLIndirectCommandBuffer <NSObject>
+@property (readonly) NSUInteger size;
+- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index;
+- (void)resetWithRange:(NSRange)range;
+@end
 @protocol MTLComputeCommandEncoder <MTLCommandEncoder>
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope;
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range;
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset
+                         threadsPerThreadgroup:(MTLSize)tg;
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state;
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
 - (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
@@ -161,6 +188,8 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                              options:(MTLPipelineOption)options
                                                           reflection:(id *)reflection error:(NSError **)error;
+- (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
+                                                       maxCommandCount:(NSUInteger)count options:(MTLResourceOptions)options;
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor error:(NSError **)error;
 @end
 id<MTLDevice> MTLCreateSystemDefaultDevice(void);
@@ -207,7 +236,12 @@ NSArray *MTLCopyAllDevices(void);
 @property(nonatomic, copy) NSArray *functions;
 @property(nonatomic, copy) NSArray *privateFunctions;
 @end
+typedef NS_ENUM(NSUInteger, MTLLanguageVersion) { MTLLanguageVersion3_1 = (3 << 16) + 1 };
+@interface MTLCompileOptions : NSObject
+@property MTLLanguageVersion languageVersion;
+@end
 @interface MTLComputePipelineDescriptor : NSObject
+@property BOOL supportIndirectCommandBuffers;
 @property(nonatomic, retain) id computeFunction;
 @property(nonatomic, copy) MTLLinkedFunctions *linkedFunctions;
 - (NSString *)label;
