@@ -4407,17 +4407,17 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     _encoding = YES;
     return [e autorelease];
 }
-/* Concurrent: dispatches between memory barriers may overlap on RDNA3 cards,
- * for about 4% on token generation. WINDFALL_CONCURRENT=1 allows it on other
- * cards, 0 forbids it. On Polaris two overlapping kernel_rope_norm_f32
- * dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
+/* Concurrent: dispatches between memory barriers may overlap on RDNA3 and
+ * RDNA4 cards, for about 4 to 12% on token generation. WINDFALL_CONCURRENT=1
+ * allows it on other cards, 0 forbids it. On Polaris two overlapping
+ * kernel_rope_norm_f32 dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
  * limits registers or the shader; cause unknown). */
 - (id)computeCommandEncoderWithDispatchType:(MTLDispatchType)t {
     WindfallComputeEncoder *e = [self computeCommandEncoder];
     static int allow = -1;
     if (allow < 0) {
         const char *v = getenv("WINDFALL_CONCURRENT");
-        allow = v ? atoi(v) != 0 : gPol.gfx11;
+        allow = v ? atoi(v) != 0 : gPol.gfx11 || gPol.gfx12;
     }
     if (e && t == MTLDispatchTypeConcurrent && allow) e->_concurrent = YES;
     return e;
