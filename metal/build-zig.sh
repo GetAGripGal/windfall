@@ -23,7 +23,6 @@ NAK=0
 if command -v bindgen >/dev/null && command -v cbindgen >/dev/null && command -v rustc >/dev/null &&
    [ -d "$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin" ] && grep -q /libnak.a "$ACO/mesa.libs"; then NAK=1; fi
 
-# aco/build.sh has downloaded NAK's Rust crates into the same tree.
 # Windfall's macOS settings: its compat headers, and addrlib's portable build (HAVE_TSERVER).
 cat > "$OUT/windfall.ini" <<I
 [built-in options]
@@ -32,6 +31,7 @@ cpp_args = ['-I$WINDFALL/mesa/compat/include', '-DHAVE_TSERVER']
 objc_args = ['-I$WINDFALL/mesa/compat/include']
 I
 [ "$NAK" = 0 ] || printf '%s\n' '[binaries]' "rust = ['rustc', '--target', 'aarch64-apple-darwin']" >> "$OUT/windfall.ini"
+# No downloads: aco/build.sh has already put NAK's Rust crates into the tree.
 if [ ! -f "$BUILD/build.ninja" ] || ! grep -qx "$NAK" "$BUILD/.windfall-nak" 2>/dev/null; then
   rm -rf "$BUILD"
   meson setup "$BUILD" "$MESA" --cross-file "$W/cross.ini" --cross-file "$OUT/windfall.ini" --wrap-mode=nodownload \
