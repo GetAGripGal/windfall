@@ -11,6 +11,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include "util/driconf.h"
 #include "util/format/u_format.h"
 #include "util/u_draw.h"
+#include "util/u_sampler.h"
 #include "util/u_simple_shaders.h"
 
 #ifdef SI_RECORD
@@ -514,6 +516,136 @@ static void order_test(struct pipe_screen *screen, struct pipe_context *ctx)
    pipe_resource_reference(&color, NULL);
 }
 
+/* Metal lets every pixel choose its texture, also inside a quad. 17 textures of 4, 8 and 16 texels have the level number
+ * in every texel, and at a quarter of a texture a pixel the level is 0, 1 or 2, by the size. Each pixel asks for the
+ * level of its texture or samples it: both need the coordinates of the pixels beside it, which use another texture and
+ * may have their result already. One shader for each, so that nothing else keeps the coordinates. */
+static void pixel_textures_test(struct pipe_screen *screen, struct pipe_context *ctx, const char *what, nir_texop op)
+{
+   enum { SIDE = 68, COUNT = 17, WORDS = SIDE * SIDE };
+   struct pipe_resource ct = {
+      .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_B8G8R8A8_UNORM, .width0 = SIDE, .height0 = SIDE,
+      .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_RENDER_TARGET,
+   };
+   struct pipe_resource *color = screen->resource_create(screen, &ct), *textures[COUNT] = {0};
+   struct pipe_sampler_view *views[COUNT] = {0};
+   struct pipe_sampler_state sampler = {
+      .wrap_s = PIPE_TEX_WRAP_REPEAT, .wrap_t = PIPE_TEX_WRAP_REPEAT, .wrap_r = PIPE_TEX_WRAP_REPEAT,
+      .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
+      .min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR, .max_lod = 15};
+   void *state = ctx->create_sampler_state(ctx, &sampler), *states[COUNT];
+   for (unsigned i = 0; i < COUNT; i++) {
+      const unsigned size = 4 << i % 3;
+      struct pipe_resource tt = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32_FLOAT, .width0 = size, .height0 = size,
+                                 .depth0 = 1, .array_size = 1, .last_level = 2, .bind = PIPE_BIND_SAMPLER_VIEW};
+      textures[i] = screen->resource_create(screen, &tt);
+      for (unsigned level = 0; level < 3; level++) {
+         float texels[16 * 16];
+         for (unsigned j = 0; j < ARRAY_SIZE(texels); j++)
+            texels[j] = level;
+         struct pipe_box box = {.width = size >> level, .height = size >> level, .depth = 1};
+         ctx->texture_subdata(ctx, textures[i], level, PIPE_MAP_WRITE, &box, texels, (size >> level) * 4, 0);
+      }
+      struct pipe_sampler_view sv;
+      u_sampler_view_default_template(&sv, textures[i], textures[i]->format);
+      views[i] = ctx->create_sampler_view(ctx, textures[i], &sv);
+      states[i] = state;
+   }
+   static const float corners[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+   struct pipe_resource *vbuf = pipe_buffer_create_with_data(ctx, PIPE_BIND_VERTEX_BUFFER, PIPE_USAGE_IMMUTABLE, sizeof(corners), corners);
+   struct pipe_resource *words = pipe_buffer_create(screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_DEFAULT, WORDS * 4);
+   struct pipe_vertex_element ve = {.src_format = PIPE_FORMAT_R32G32B32A32_FLOAT, .src_stride = 16};
+   void *velems = ctx->create_vertex_elements_state(ctx, 1, &ve);
+   const enum tgsi_semantic name = TGSI_SEMANTIC_POSITION;
+   const unsigned index = 0;
+   void *vs = util_make_vertex_passthrough_shader(ctx, 1, &name, &index, false);
+   void *rast = ctx->create_rasterizer_state(ctx, &(struct pipe_rasterizer_state){
+      .half_pixel_center = 1, .bottom_edge_rule = 1, .depth_clip_near = 1, .depth_clip_far = 1, .clip_halfz = 1,
+      .line_width = 1, .point_size = 1});
+   void *dsa = ctx->create_depth_stencil_alpha_state(ctx, &(struct pipe_depth_stencil_alpha_state){0});
+   struct pipe_blend_state opaque = {0};
+   opaque.rt[0].colormask = PIPE_MASK_RGBA;
+   void *blend = ctx->create_blend_state(ctx, &opaque);
+
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, screen->nir_options[MESA_SHADER_FRAGMENT], "textures by pixel");
+   b.shader->info.io_lowered = true;
+   b.shader->info.num_ssbos = 1;
+   b.shader->info.num_textures = COUNT;
+   BITSET_SET_COUNT(b.shader->info.textures_used, 0, COUNT);
+   BITSET_SET_COUNT(b.shader->info.samplers_used, 0, COUNT);
+   nir_variable *images = nir_variable_create(b.shader, nir_var_uniform,
+      glsl_array_type(glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT), COUNT, 0), "images");
+   images->data.binding = 0;
+   nir_def *at = nir_u2u32(&b, nir_load_pixel_coord(&b));
+   nir_def *place = nir_fmul_imm(&b, nir_fadd_imm(&b, nir_u2f32(&b, at), 0.5), 0.25);
+   nir_deref_instr *image = nir_build_deref_array(&b, nir_build_deref_var(&b, images), nir_umod_imm(&b, nir_channel(&b, at, 0), COUNT));
+   nir_tex_instr *tex = nir_tex_instr_create(b.shader, 3);
+   tex->op = op;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tex->dest_type = nir_type_float32;
+   tex->coord_components = 2;
+   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, place);
+   tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &image->def);
+   tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &image->def);
+   nir_def_init(&tex->instr, &tex->def, op == nir_texop_lod ? 2 : 4, 32);
+   nir_builder_instr_insert(&b, &tex->instr);
+   nir_def *word = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, at, 1), SIDE), nir_channel(&b, at, 0));
+   nir_store_ssbo(&b, nir_channel(&b, &tex->def, 0), nir_imm_int(&b, 0), nir_imul_imm(&b, word, 4), .align_mul = 4);
+   void *fs = pipe_shader_from_nir(ctx, b.shader);
+
+   struct pipe_framebuffer_state fb = {.width = SIDE, .height = SIDE, .layers = 1, .nr_cbufs = 1};
+   fb.cbufs[0] = (struct pipe_surface){.texture = color, .format = ct.format};
+   ctx->set_framebuffer_state(ctx, &fb);
+   ctx->set_viewport_states(ctx, 0, 1, &(struct pipe_viewport_state){.scale = {SIDE / 2, SIDE / 2, 1}, .translate = {SIDE / 2, SIDE / 2, 0}});
+   ctx->set_sample_mask(ctx, ~0u);
+   ctx->bind_rasterizer_state(ctx, rast);
+   ctx->bind_depth_stencil_alpha_state(ctx, dsa);
+   ctx->bind_blend_state(ctx, blend);
+   ctx->bind_vertex_elements_state(ctx, velems);
+   ctx->set_vertex_buffers(ctx, 1, &(struct pipe_vertex_buffer){.buffer.resource = vbuf});
+   ctx->set_sampler_views(ctx, MESA_SHADER_FRAGMENT, 0, COUNT, 0, views);
+   ctx->bind_sampler_states(ctx, MESA_SHADER_FRAGMENT, 0, COUNT, states);
+   ctx->set_shader_buffers(ctx, MESA_SHADER_FRAGMENT, 0, 1, &(struct pipe_shader_buffer){.buffer = words, .buffer_size = WORDS * 4}, 1);
+   ctx->bind_vs_state(ctx, vs);
+   ctx->bind_fs_state(ctx, fs);
+   const uint32_t none = 0xffffffff;
+   ctx->clear_buffer(ctx, words, 0, WORDS * 4, &none, 4);
+   util_draw_arrays(ctx, MESA_PRIM_TRIANGLES, 0, 3);
+   ctx->memory_barrier(ctx, PIPE_BARRIER_ALL);
+   struct pipe_transfer *t = NULL;
+   const float *m = pipe_buffer_map(ctx, words, PIPE_MAP_READ, &t);
+   unsigned bad = 0;
+   for (unsigned i = 0; m && i < WORDS; i++)
+      bad += !(fabsf(m[i] - i % SIDE % COUNT % 3) < 0.02f);
+   if (m)
+      pipe_buffer_unmap(ctx, t);
+   printf("%s: %u of %u wrong\n", what, bad, WORDS);
+   check(what, m && !bad);
+
+   ctx->set_framebuffer_state(ctx, &(struct pipe_framebuffer_state){0});
+   ctx->set_shader_buffers(ctx, MESA_SHADER_FRAGMENT, 0, 1, NULL, 0);
+   ctx->set_sampler_views(ctx, MESA_SHADER_FRAGMENT, 0, 0, COUNT, NULL);
+   memset(states, 0, sizeof(states));
+   ctx->bind_sampler_states(ctx, MESA_SHADER_FRAGMENT, 0, COUNT, states);
+   ctx->set_vertex_buffers(ctx, 0, NULL);
+   ctx->bind_vs_state(ctx, NULL);
+   ctx->bind_fs_state(ctx, NULL);
+   ctx->delete_vs_state(ctx, vs);
+   ctx->delete_fs_state(ctx, fs);
+   ctx->delete_sampler_state(ctx, state);
+   ctx->delete_rasterizer_state(ctx, rast);
+   ctx->delete_depth_stencil_alpha_state(ctx, dsa);
+   ctx->delete_blend_state(ctx, blend);
+   ctx->delete_vertex_elements_state(ctx, velems);
+   for (unsigned i = 0; i < COUNT; i++) {
+      ctx->sampler_view_release(ctx, views[i]);
+      pipe_resource_reference(&textures[i], NULL);
+   }
+   pipe_resource_reference(&vbuf, NULL);
+   pipe_resource_reference(&words, NULL);
+   pipe_resource_reference(&color, NULL);
+}
+
 int main(int argc, char **argv)
 {
    if (argc != 2) {
@@ -722,6 +854,8 @@ int main(int argc, char **argv)
    triangle_test(screen, ctx);
    scratch_test(screen, ctx);
    order_test(screen, ctx);
+   pixel_textures_test(screen, ctx, "a level for each pixel's texture", nir_texop_lod);
+   pixel_textures_test(screen, ctx, "a sample of each pixel's texture", nir_texop_tex);
 
    pipe_resource_reference(&buf, NULL);
    ctx->destroy(ctx);
