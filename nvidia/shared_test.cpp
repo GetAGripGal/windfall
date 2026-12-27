@@ -52,12 +52,17 @@ public:
 
     // --- a client's commands
     void dispatch(const Kernel &k, const std::vector<Binding> &buffers, paco_nv_grid g) {
-        std::copy(k.h.local, k.h.local + 3, g.local);
         std::vector<uint32_t> table;
         for (const Binding &b : buffers) table.insert(table.end(), {uint32_t(b.address), uint32_t(b.address >> 32), uint32_t(b.size), 0});
+        dispatch_table(k, table, g);
+    }
+    void dispatch_table(const Kernel &k, const std::vector<uint32_t> &table, paco_nv_grid g) {
+        std::copy(k.h.local, k.h.local + 3, g.local);
         const uint32_t tableBytes = uint32_t(table.size() * 4), size = paco_nv_block_bytes(tableBytes);
-        uint32_t barrier[WF_NV_BARRIER_DWORDS];
-        commands_.insert(commands_.end(), barrier, barrier + wf_nv_barrier(barrier, commands_.empty()));
+        const bool first = commands_.empty();
+        uint32_t barrier[WF_NV_BARRIER_DWORDS], tables[WF_NV_TABLES_DWORDS];
+        commands_.insert(commands_.end(), barrier, barrier + wf_nv_barrier(barrier, first));
+        if (first && headers_) commands_.insert(commands_.end(), tables, tables + wf_nv_tables(tables, headers_, headerCount_, samplers_, samplerCount_));
         for (uint64_t i = 0; i < paco_nv_launches(&g); i++) {
             std::vector<uint32_t> block(size / 4);
             const uint64_t at = piece(size);
@@ -66,6 +71,9 @@ public:
             uint32_t launch[WF_NV_LAUNCH_DWORDS];
             commands_.insert(commands_.end(), launch, launch + wf_nv_launch(launch, address(at)));
         }
+    }
+    void texture_tables(uint64_t headers, uint32_t headerCount, uint64_t samplers, uint32_t samplerCount) { // from the next submission on
+        headers_ = headers, headerCount_ = headerCount, samplers_ = samplers, samplerCount_ = samplerCount;
     }
     Binding bytes(const void *data, size_t size) {
         const uint64_t at = piece(uint32_t(size));
@@ -128,7 +136,8 @@ private:
     Compute &compute_;
     const Compute::Handoff in_;
     uint64_t put_, next_, arena_ = 0;
-    uint32_t used_ = 0, value_ = 0;
+    uint64_t headers_ = 0, samplers_ = 0;
+    uint32_t headerCount_ = 0, samplerCount_ = 0, used_ = 0, value_ = 0;
     std::vector<uint32_t> commands_;
 };
 
@@ -182,6 +191,106 @@ void compare(const char *what, const void *got, const std::vector<uint8_t> &want
         if (g[i] != want[i]) fail("%s: byte 0x%zx is 0x%02x, want 0x%02x", what, i, g[i], want[i]);
 }
 
+// As metal/device.m's copies between a tiled plane and rows: params as aco/paco_compile.h's struct paco_plane_copy
+struct Side { uint64_t address, end; uint32_t x, y, tiling, pitch; };
+Side rows_at(uint64_t address, uint64_t end, uint32_t pitch) { return {address & ~3ull, end, uint32_t(address & 3), 0, 0, pitch}; }
+Side plane_at(uint64_t texture, const metal::Plane &p, uint32_t x, uint32_t y) {
+    return {texture + p.offset, texture + metal::kTextureBytes, x, y, 1u << 16 | p.blockLog2 << 8 | p.yLog2, p.rowBytes};
+}
+void copy_plane(Client &c, const Kernel &k, const Side &to, const Side &from, uint32_t length, uint32_t rows) {
+    const uint32_t threads = (3 + length + 3) / 4;
+    const uint32_t params[12] = {length, rows, threads, 0, to.x, to.y, to.tiling, to.pitch, from.x, from.y, from.tiling, from.pitch};
+    const Binding b = c.bytes(params, sizeof params);
+    c.dispatch(k, {{to.address, to.end - to.address}, {from.address, from.end - from.address}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}});
+}
+// Where a byte of a plane is (aco/paco_texture.h, paco_plane_offset)
+uint32_t plane_offset(const metal::Plane &p, uint32_t x, uint32_t y) {
+    return p.offset + (y >> (3 + p.yLog2)) * p.rowBytes + ((x >> 6) << p.blockLog2) + ((y >> 3 & ((1u << p.yLog2) - 1)) << 9) +
+           ((x & 32) << 3 | (x & 16) << 2 | (y & 4) << 5 | (y & 3) << 4 | (x & 15));
+}
+
+// Rows of texels go into a tiled texture, through the card's texture units into a second one, and back.
+void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Kernel &sample, const Compute::Buffer &host) {
+    constexpr uint32_t kWidth = metal::kTextureWidth, kHeight = metal::kTextureHeight, kRow = kWidth * 4, kPitch = kRow + 12, kHeaders = std::size(metal::kTextureHeaders);
+    const uint64_t texture[2] = {c.address(c.alloc(metal::kTextureBytes)), c.address(c.alloc(metal::kTextureBytes))};
+    // Place 0 of the headers is the empty one, and that of the samplers the one for unfiltered reads.
+    const uint64_t headers = c.alloc(4096), samplers = c.alloc(4096);
+    uint32_t h[1 + 2 * kHeaders][8] = {}, first[2] = {1, 1 + kHeaders};
+    for (int t = 0; t < 2; t++)
+        for (uint32_t i = 0; i < kHeaders; i++) {
+            uint32_t *to = h[first[t] + i];
+            memcpy(to, metal::kTextureHeaders[i], 32);
+            uint64_t at;
+            memcpy(&at, to + 1, 8);
+            at += texture[t];
+            memcpy(to + 1, &at, 8);
+        }
+    c.write(headers, h, sizeof h);
+    c.write(samplers, metal::kSamplerHeaders, sizeof metal::kSamplerHeaders);
+    c.texture_tables(c.address(headers), std::size(h), c.address(samplers), std::size(metal::kSamplerHeaders));
+
+    std::vector<uint8_t> texels(kPitch * kHeight), want(kPitch * kHeight, 0x11);
+    for (size_t i = 0; i < texels.size(); i++) texels[i] = uint8_t(i * 13 ^ i >> 7);
+    const uint64_t raw = c.alloc(kPitch * kHeight + 4), end = c.address(raw) + kPitch * kHeight + 4;
+    c.write(raw, texels.data(), texels.size());
+    memset(host.host.cpu, 0x11, host.size);
+    const auto entry = [&](std::vector<uint32_t> &table, uint32_t place) {
+        table.insert(table.end(), metal::kTextureEntry, metal::kTextureEntry + 8);
+        table[table.size() - 8] += place;
+    };
+    const paco_nv_grid grid{{(kWidth + 7) / 8, (kHeight + 7) / 8, 1}, {kWidth % 8, kHeight % 8, 0}, {}};
+    copy_plane(c, plane, plane_at(texture[0], metal::kTexturePlanes[0], 0, 0), rows_at(c.address(raw), end, kPitch), kRow, kHeight);
+    std::vector<uint32_t> table;
+    entry(table, first[0]), entry(table, first[1]);
+    c.dispatch_table(readWrite, table, grid);
+    copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
+    c.submit();
+    c.wait();
+    for (uint32_t y = 0; y < kHeight; y++) std::copy_n(texels.begin() + y * kPitch, kRow, want.begin() + y * kPitch);
+    const auto tiled = c.read(texture[0] - c.address(0), metal::kTextureBytes / 4);
+    for (uint32_t y = 0; y < kHeight; y++)
+        for (uint32_t x = 0; x < kRow; x++) {
+            const uint8_t got = reinterpret_cast<const uint8_t *>(tiled.data())[plane_offset(metal::kTexturePlanes[0], x, y)];
+            if (got != texels[y * kPitch + x]) fail("a texture's byte %u of row %u is 0x%02x, want 0x%02x", x, y, got, texels[y * kPitch + x]);
+        }
+    compare("texels read from one texture and written to another", host.host.cpu, want);
+
+    // Sampled at the corner of every texel: the average of the four around it, those at the edge repeated
+    const float scale[2] = {1.0f / kWidth, 1.0f / kHeight};
+    const Binding k = c.bytes(scale, sizeof scale);
+    table = {uint32_t(k.address), uint32_t(k.address >> 32), uint32_t(k.size), 0, 0, 0, 0, 0};
+    entry(table, first[0]), entry(table, first[1]);
+    table.insert(table.end(), {1u << 20, 0, 0, 0});
+    c.dispatch_table(sample, table, grid);
+    copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
+    c.submit();
+    c.wait();
+    for (uint32_t y = 0; y < kHeight; y++)
+        for (uint32_t x = 0; x < kRow; x++) {
+            const uint32_t left = x < 4 ? x : x - 4, up = y ? y - 1 : 0;
+            const int sum = texels[y * kPitch + x] + texels[y * kPitch + left] + texels[up * kPitch + x] + texels[up * kPitch + left], got = host.host.cpu[y * kPitch + x];
+            if (std::abs(got * 4 - sum) > 8) fail("a sampled texel's byte %u of row %u is %d, want %d/4", x, y, got, sum);
+        }
+
+    // A part of a smaller level: what is around it stays. Then from tiled to tiled, and out at an odd place.
+    const metal::Plane &small = metal::kTexturePlanes[1];
+    const uint32_t kPart = 37 * 4, kPartRows = 21;
+    copy_plane(c, plane, plane_at(texture[0], small, 0, 0), rows_at(c.address(raw), end, kPitch), kRow / 2, kHeight / 2);
+    copy_plane(c, plane, plane_at(texture[0], small, 5 * 4, 9), rows_at(c.address(raw) + 1, end, 600), kPart, kPartRows);
+    copy_plane(c, plane, plane_at(texture[1], metal::kTexturePlanes[2], 3 * 4, 1), plane_at(texture[0], small, 4 * 4, 8), 40 * 4, 15);
+    memset(host.host.cpu, 0x11, host.size);
+    copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[0], small, 0, 0), kRow / 2, kHeight / 2);
+    copy_plane(c, plane, rows_at(host.address + (128 << 10) + 3, host.address + host.size, 161), plane_at(texture[1], metal::kTexturePlanes[2], 3 * 4, 1), 40 * 4, 15);
+    c.submit();
+    c.wait();
+    std::vector<uint8_t> part(128 << 10, 0x11), odd(8192, 0x11);
+    for (uint32_t y = 0; y < kHeight / 2; y++) std::copy_n(texels.begin() + y * kPitch, kRow / 2, part.begin() + y * kPitch);
+    for (uint32_t y = 0; y < kPartRows; y++) std::copy_n(texels.begin() + 1 + y * 600, kPart, part.begin() + (9 + y) * kPitch + 5 * 4);
+    for (uint32_t y = 0; y < 15; y++) std::copy_n(part.begin() + (8 + y) * kPitch + 4 * 4, 40 * 4, odd.begin() + 3 + y * 161);
+    compare("a texture's second level", host.host.cpu, part);
+    compare("texels from one texture to another", host.host.cpu + (128 << 10), odd);
+}
+
 } // namespace
 
 void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &handoff, const Compute::Buffer &host) {
@@ -233,6 +342,8 @@ void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &hand
     std::vector<uint8_t> trail(4096, 0);
     std::fill_n(trail.begin(), 701, uint8_t(0x5a));
     compare("700 submissions", c.read(vram, 1024).data(), trail);
+
+    textures(c, c.load(metal::kPlane), c.load(metal::kReadWrite), c.load(metal::kSample), host);
 }
 
 } // namespace windfall::nvidia
