@@ -270,20 +270,32 @@ static void buf_changed(struct obj *o) { o->seen = 0; }
 /* the format that the renderer keeps another one as, or the format itself */
 static uint32_t kept_as(uint32_t format) { return codes_plain(format) ? codes_plain(format) : format; }
 static const unsigned zero3[3];
-/* with copies: only the rows that changed since both sides were last the same */
+static struct ma_block blocks_of(const struct obj *r) {
+    struct ma_block b;
+    if (!ma_compressed(r->blocks ? r->blocks : r->shape.pixel_format, &b)) b.h = 1;
+    return b;
+}
+/* texels unpacked from blocks, which don't go back into them */
+static int unpacked(const struct obj *r) { return r->blocks && !codes_plain(r->blocks); }
+static int blocks_write(struct obj *t, uint32_t level, uint32_t slice, const uint32_t origin[3], const uint32_t size[3],
+                        const uint8_t *src, uint64_t row, uint64_t image, uint64_t room);
+/* with copies: only the rows, of texels or of blocks, that changed since both sides were last the same */
 static int tex_in_copied(struct obj *r) {
     struct obj *b = get(r->memory, K_BUFFER);
     size_t row = r->stride;
     if (b && buf_out(b)) return -1;
-    if (!r->last && !(r->last = malloc(row * r->shape.height))) return bad("out of memory");
-    for (unsigned y = 0; y < r->shape.height;) {
+    const uint32_t bh = blocks_of(r).h, h = r->shape.height, rows = (h + bh - 1) / bh;
+    if (!r->last && !(r->last = malloc(row * h))) return bad("out of memory");
+    for (unsigned y = 0; y < rows;) {
         unsigned n = 0;
-        while (y + n < r->shape.height && (!r->known || memcmp(r->last + (y + n) * row, r->texels + (y + n) * row, row))) n++;
+        while (y + n < rows && (!r->known || memcmp(r->last + (y + n) * row, r->texels + (y + n) * row, row))) n++;
         if (n) {
-            unsigned at[3] = {0, y, 0}, size[3] = {r->shape.width, n, 1};
+            unsigned at[3] = {0, y * bh, 0}, size[3] = {r->shape.width, y + n == rows ? h - y * bh : n * bh, 1};
             memcpy(r->last + y * row, r->texels + y * row, n * row);
             pending = 1;
-            if (rwa_texture_write(r->tex, 0, 0, at, size, r->last + y * row, r->stride, why, sizeof why)) return r->known = 0, -1;
+            if (unpacked(r) ? blocks_write(r, 0, 0, at, size, r->last + y * row, row, 0, n * row)
+                            : rwa_texture_write(r->tex, 0, 0, at, size, r->last + y * row, r->stride, why, sizeof why))
+                return r->known = 0, -1;
         }
         y += n + 1;
     }
@@ -363,15 +375,16 @@ static int tex_in(struct obj *t) {
     if (r->seen == cb_no) return 0;
     r->seen = cb_no;
     if (r->ahead) return 0;
-    if (r->blocks) return codes_in(r);
+    if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
     if (settle()) return -1;
     unsigned size[3] = {r->shape.width, r->shape.height, 1};
+    if (unpacked(r)) return blocks_write(r, 0, 0, zero3, size, r->texels, r->stride, 0, (uint64_t)r->stride * r->shape.height);
     return rwa_texture_write(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why);
 }
 static void tex_dirty(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
-    if (r && r->texels) r->dirty = 1;
+    if (r && r->texels && !unpacked(r)) r->dirty = 1;
     if (r) free(r->words), r->words = NULL;
 }
 /* by a shader or a draw, which leave finer values than a format of codes has */
@@ -2181,6 +2194,21 @@ static int keeps_words(const struct obj *t) {
     const struct obj *r = get(t->root, K_TEXTURE);
     return r && r->words;
 }
+/* blocks into a texture, and into the buffer under it if it has one: unpacked, they can't come back from the texture */
+static int blocks_into(struct obj *t, uint32_t level, uint32_t slice, const uint32_t origin[3], const uint32_t size[3],
+                       const uint8_t *src, uint64_t row, uint64_t image, uint64_t room) {
+    struct obj *r = get(t->root, K_TEXTURE), *b = r && r->texels ? get(r->memory, K_BUFFER) : NULL;
+    if (b && buf_out(b)) return -1;
+    if (blocks_write(t, level, slice, origin, size, src, row, image, room)) return -1;
+    if (!b || !size[0] || !size[1] || !size[2]) return 0;
+    const struct ma_block k = blocks_of(r);
+    const uint32_t w = r->shape.width - origin[0], h = r->shape.height - origin[1];
+    const uint32_t across = ((size[0] < w ? size[0] : w) + k.w - 1) / k.w, down = ((size[1] < h ? size[1] : h) + k.h - 1) / k.h;
+    for (uint32_t y = 0; y < down; y++)
+        memmove(r->texels + (size_t)(origin[1] / k.h + y) * r->stride + origin[0] / k.w * k.bytes, src + y * row, across * k.bytes);
+    buf_changed(b);
+    return 0;
+}
 static int copy(const struct ma_copy *of) {
     struct ma_copy edged = *of;
     const struct ma_copy *const m = &edged;
@@ -2219,7 +2247,7 @@ static int copy(const struct ma_copy *of) {
                                                 sb->p + m->src_offset, m->row, m->image, sb->size - m->src_offset));
         if (dt->blocks)
             return m->src_offset > sb->size ? bad("a copy past a buffer's end")
-                                            : blocks_write(dt, m->dst_level, m->dst_slice + dt->slice, m->dst_origin, m->size,
+                                            : blocks_into(dt, m->dst_level, m->dst_slice + dt->slice, m->dst_origin, m->size,
                                                          sb->p + m->src_offset, m->row, m->image, sb->size - m->src_offset);
         return rwa_buffer_aspect_copy(sb->buf, m->src_offset, m->row, m->image, dt->tex, m->dst_slice + dt->slice,
                                       m->dst_level, m->dst_origin, m->size, m->value, 1, why, sizeof why);
@@ -2240,6 +2268,7 @@ static int copy(const struct ma_copy *of) {
         if (codes_plain(st->blocks) != codes_plain(dt->blocks) || (codes_plain(st->blocks) && malum_xr(st->blocks) != malum_xr(dt->blocks)) ||
             codes_paired(st->blocks) != codes_paired(dt->blocks))
             return bad("a copy between a format of codes and another");
+        if (unpacked(dt) && get(dt->root, K_TEXTURE) && get(dt->root, K_TEXTURE)->texels) return bad("these blocks can't go into a buffer");
         if (rwa_texture_copy(st->tex, m->src_slice + st->slice, m->src_level, m->src_origin, m->size, dt->tex,
                              m->dst_slice + dt->slice, m->dst_level, m->dst_origin, why, sizeof why))
             return -1;
@@ -2300,7 +2329,7 @@ static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
                              codes_io(t, 0, m->level, m->slice + t->slice, m->origin, m->size, from, m->stride, 0, (uint64_t)(end - from)));
     }
     if (t->blocks)
-        return blocks_write(t, m->level, m->slice + t->slice, m->origin, m->size, (const uint8_t *)(m + 1), m->stride, 0,
+        return blocks_into(t, m->level, m->slice + t->slice, m->origin, m->size, (const uint8_t *)(m + 1), m->stride, 0,
                           (uint64_t)(end - (const uint8_t *)(m + 1)));
     return rwa_texture_write(t->tex, m->level, m->slice + t->slice, m->origin, size, m + 1, m->stride, why, sizeof why);
 }

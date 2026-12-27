@@ -162,7 +162,7 @@ static void app_writes(uint8_t *m, int first) {
 
 /* Kinds of textures that apps make: BC1 with mip levels, whose rows are of blocks, a stencil without depth, and views of
  * slices. What is written has to come back, and a texture that can't be made must only refuse what uses it. */
-enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200 };
+enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200, LAID = 3300 };
 static int texels(struct side *s, uint32_t type, uint32_t id, uint32_t slice, uint32_t level, uint32_t w, uint32_t rows,
                   uint32_t bytes, uint8_t seed) {
     len = 0;
@@ -1714,6 +1714,59 @@ static int blocks(struct side *s) {
     }
     return 0;
 }
+/* compressed textures over a buffer read like those with memory of their own, also after a copy into the buffer or the texture */
+static int laid(struct side *s) {
+    static const uint32_t format[6][3] = {{130, 0, 8}, {134, 0, 16}, {152, 0, 16}, {180, 70, 8}, {178, 70, 16}, {204, 70, 16}};
+    enum { LW = 64, LH = 30, DOWN = 8, OVER = LAID, OWN = LAID + 6, PLAIN = LAID + 12, HALF = 1 << 15 };
+    uint8_t *mem = s->mem + at[BIG];
+    static uint8_t got[LW * LH * 4];
+    for (uint32_t f = 0; f < 6; f++) {
+        const uint32_t bytes = format[f][2], line = LW / 4 * bytes, row = line + 64, unpacks = format[f][1] != 0;
+        for (uint32_t i = 0; i < 2 * HALF; i++) mem[i] = (uint8_t)rnd(256);
+        for (uint32_t i = 0; format[f][0] == 204 && i < 2 * HALF; i += 16) memcpy(mem + i, "\xfc\xfd\xff\xff\xff\xff\xff\xff", 8);
+        len = 0;
+        for (uint32_t k = 0; k < 2 + unpacks; k++) {
+            struct ma_texture *t = add(MA_TEXTURE, sizeof *t);
+            *t = (struct ma_texture){.h = t->h, .id = (k == 2 ? PLAIN : k ? OWN : OVER) + f, .format = format[f][k == 2], .type = 2, .w = LW, .height = LH,
+                                     .depth = 1, .layers = 1, .levels = 1, .samples = 1, .usage = 1, .mem = k ? 0 : BUF0 + BIG, .stride = k ? 0 : row};
+        }
+        for (uint32_t step = 0; step < 3; step++) { /* as it is; two rows of blocks into the buffer; one block into the texture */
+            struct ma_copy *m;
+            add(MA_BEGIN, sizeof(struct ma_cmd));
+            if (step == 1) {
+                m = add(MA_COPY_BB, sizeof *m);
+                m->src = m->dst = BUF0 + BIG, m->src_offset = HALF, m->dst_offset = 3 * row, m->bytes = 2 * row;
+            } else if (step == 2) {
+                m = add(MA_COPY_BT, sizeof *m);
+                m->src = BUF0 + BIG, m->dst = OVER + f, m->src_offset = HALF + 512, m->row = m->image = bytes;
+                m->dst_origin[0] = 8, m->dst_origin[1] = 20, m->size[0] = m->size[1] = 4, m->size[2] = 1;
+                add(MA_END, sizeof(struct ma_cmd)); /* it comes back into the buffer */
+                add(MA_BEGIN, sizeof(struct ma_cmd));
+            }
+            m = add(MA_COPY_BT, sizeof *m);
+            m->src = BUF0 + BIG, m->dst = OWN + f, m->row = row, m->image = row * DOWN;
+            m->size[0] = LW, m->size[1] = LH, m->size[2] = 1;
+            add(MA_END, sizeof(struct ma_cmd));
+            for (uint32_t k = 0; k < 2; k++) {
+                if (unpacks) {
+                    add(MA_BEGIN, sizeof(struct ma_cmd));
+                    m = add(MA_COPY_TT, sizeof *m);
+                    m->src = (k ? OWN : OVER) + f, m->dst = PLAIN + f, m->size[0] = LW, m->size[1] = LH, m->size[2] = 1;
+                    add(MA_END, sizeof(struct ma_cmd));
+                }
+                struct ma_tex_io *g = add(MA_TEX_READ, sizeof *g);
+                const uint32_t all = unpacks ? LW * LH * 4 : line * DOWN;
+                g->tex = (unpacks ? PLAIN : k ? OWN : OVER) + f, g->stride = unpacks ? LW * 4 : line, g->size[0] = LW, g->size[1] = LH, g->size[2] = 1;
+                if (post(s)) return 1;
+                len = 0;
+                if (!k) memcpy(got, s->data, all);
+                else if (memcmp(got, s->data, all)) return printf("blocks of format %u over a buffer are wrong in step %u\n", format[f][0], step), 1;
+            }
+            if (step == 2 && memcmp(mem + 5 * row + 2 * bytes, mem + HALF + 512, bytes)) return printf("a block of format %u isn't in the buffer\n", format[f][0]), 1;
+        }
+    }
+    return 0;
+}
 /* ETC2 and EAC blocks whose texels all are the block's base color, in a level of 14x10: the last blocks reach past its edges */
 static int etc(struct side *s) {
     static const uint32_t format[10][2] = {{170, 20}, {172, 22}, {174, 60}, {176, 62}, {178, 70}, {179, 71}, {180, 70}, {181, 71}, {182, 70}, {183, 71}};
@@ -1826,7 +1879,7 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39]) || copies(&s[i], air[40], n[40]) || calls(&s[i], air + 41, n + 41)))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || laid(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39]) || copies(&s[i], air[40], n[40]) || calls(&s[i], air + 41, n + 41)))
             printf("textures of some kind, ASTC, ETC2 or EAC blocks, depths, copies between depth and color, blend colors, the OpenGL layer's state, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
     }
     const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */
