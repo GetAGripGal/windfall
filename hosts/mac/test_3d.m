@@ -8,6 +8,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
+#include <objc/runtime.h>
 #include <simd/simd.h>
 
 static NSString *const kSource = @"#include <metal_stdlib>\n"
