@@ -3,7 +3,7 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. On an RTX 3060 in Linux (nouveau, 2026-12-27) 25 are right on Zink and NVK on the first try, and 8 are wrong. Two of those need fragment shader interlock, for Metal's raster order groups and imageblocks in fragment functions, which NVK doesn't have. Of the other six, four are fixed in the source but haven't run on the card again (`radeonsi/mesa-zink.patch` and the renderer's division), one comes from the Altra, which damages writes to write-combined VRAM, and one is open. On nvc0 the card stopped the channel in the first check, a copy into a texture, so Zink stays the plan.
+State: the renderer has its path for Zink and for nvc0 (part 4 below, `radeonsi/air-nvidia.patch`). On Zink over lavapipe, Mesa's Vulkan driver for the CPU, 33 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right. The other one, shaders with more than 32 textures, is refused so far. On an RTX 3060 in Linux (nouveau, 2026-12-27) 29 are right on Zink and NVK, after fixes in Zink (`radeonsi/mesa-zink.patch`) and in the renderer's division. Of the other four, two need fragment shader interlock, for Metal's raster order groups and imageblocks in fragment functions, which NVK doesn't have. `blocks` probably comes from the Altra, which damages writes to write-combined VRAM. `commands` may have the same cause: its kernel is the longest shader here, 73 KB, and none of its writes arrive. NVK writes shaders into VRAM with the CPU if the card's whole memory is in its BAR (`shader_map_flags` in `nvk_device.c`), so one damaged instruction would be enough. That isn't confirmed: step 3 below, whose mapping isn't write-combined, should tell. On nvc0 the card stopped the channel in the first check, a copy into a texture, so Zink stays the plan.
 
 ## The path
 
@@ -69,8 +69,8 @@ Step 1 needs neither the kernel module nor our own bring-up, and it answers the 
 
 What to run next on the RTX 3060, in this order. Each step needs the one before it, once or twice is enough, and a failure ends the session with its logs kept.
 
-1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Of the eight wrong kinds, `numbers`, `spreads`, `tiles` and `kinds` should be right now. `blocks` stays wrong here (nouveau maps VRAM write-combined), and so do `orders` and `imageblock`.
+1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Done, 29 of 34 right.
 2. Linux without nouveau, as root: `nvidia/test-linux.sh compute OUTDIR FWDIR`. Three channels, two of them at once.
-3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). `blocks` should be right too, as this mapping isn't write-combined. Then `nvidia/test-linux.sh restore OUTDIR`.
+3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). `blocks` should be right too, as this mapping isn't write-combined, and `commands` if it has the same cause. Then `nvidia/test-linux.sh restore OUTDIR`.
 4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer.
 5. The desktop itself.
