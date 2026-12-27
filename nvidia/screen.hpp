@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The macOS desktop on a monitor on the card's HDMI. The renderer copies each frame into one of three buffers in VRAM
+// The macOS desktop on a monitor on the card's HDMI or DisplayPort. The renderer copies each frame into one of three buffers in VRAM
 // (MALUM_GPU_SCANOUT, renderer/metal/rwa/malum_gpud.c), the kernel says which one belongs to the framebuffer that WindowServer
 // swapped in last and where the pointer is (WF_SEL_SCREEN), and this shows it. macOS offers the monitor's modes and picks one.
 #pragma once
@@ -23,9 +23,10 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
 class Screen {
 public:
     static constexpr uint32_t kBuffers = 3, kBufferMiB = 32;
+    enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
     Screen(Compute &compute, Display &display); // after Compute::start(), before share()
-    // Looks for a monitor on HDMI, and shows black in a mode for the host's frames. False: there is none, or no mode fits
-    bool begin(ScreenHost host);
+    // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
+    bool begin(ScreenHost host, Port port = Hdmi);
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
     uint32_t frames() const { return frames_; }
@@ -43,7 +44,7 @@ private:
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
     uint32_t shown_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
-    bool offered_ = false;
+    bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train; tried again when the monitor answers
     ScreenHost::State last_{};
 };
 

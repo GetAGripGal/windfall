@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Part of gsp_sim.cpp's Card: the display engine, and the firmware's side of it. An HDMI monitor on display 0x100 and empty
-// DisplayPort connectors on 0x200 to 0x800, as on the RTX 3060. What the monitor would show is compared with the picture in VRAM.
+// Part of gsp_sim.cpp's Card: the display engine, and the firmware's side of it. An HDMI monitor on display 0x100, and
+// DisplayPort connectors on 0x200 to 0x800, as on the RTX 3060: empty, or with a monitor on 0x200. What the monitor would show is compared with the picture in VRAM.
 
 struct DisplayChannel {
     uint64_t commands = 0;
@@ -12,6 +12,10 @@ DisplayChannel screenCore, screenWindow;
 uint64_t screenMemory = 0;
 std::map<uint32_t, uint32_t> infoframe;
 uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
+DpMonitor dp; // on 0x200, if it's plugged in; the firmware trains its link when told
+uint32_t streams = 0, repeaters = 0, repeatersTrained = 0; // repeaters: on the way to it
+uint8_t repeaterMode = 0;
+uint32_t dpBusy = 0; // so many trainings are put off
 bool hdmiOn = false, picture = false, flushed = true;
 uint32_t pictures = 0, flips = 0;
 uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
@@ -32,6 +36,27 @@ static Bytes monitor_edid() {
     return e;
 }
 static constexpr uint32_t kDisplays = 0xf00;
+void train_link(uint32_t command, uint32_t data) {
+    const uint32_t lanes = data & 31, rate = data >> 8 & 0xff, target = data >> 19;
+    CHECK((command & ~0x80u) == 0x2003 && !(data & 0x7e0e0));
+    if (!lanes) { // off, and only once nothing is shown
+        CHECK(!picture && !target && !(command & 0x80));
+        dp.on = false, dp.fed = false, dp.lanes = 0, streams = 0;
+        return;
+    }
+    CHECK(!!(command & 0x80) == !!(dp.dpcd[2] & 0x80) && sorOf == 0x200 && !picture);
+    if (target) { // the one next to the card first
+        CHECK(repeaterMode == 0xaa && target == repeaters - repeatersTrained);
+        repeatersTrained++;
+        return;
+    }
+    CHECK(repeatersTrained == repeaters);
+    repeatersTrained = 0;
+    dp.on = dp.fed = true, dp.rate = uint8_t(rate), dp.lanes = uint8_t(lanes), dp.drive = 9;
+    dp.dpcd[0x100] = dp.rate, dp.dpcd[0x101] = uint8_t(lanes | (command & 0x80));
+    for (uint32_t i = 0; i < 4; i++) dp.dpcd[0x103 + i] = dp.drive;
+    for (const auto &[told, pattern] : {std::pair<uint8_t, uint8_t>{0x21, 1}, {7, 4}, {0, 0}}) dp.dpcd[0x102] = told, dp.pattern = pattern, dp.train();
+}
 
 // The firmware's calls. False: not one of the display's
 bool display_control(uint32_t client, uint32_t object, uint32_t command, const Bytes &p, Bytes &b) {
@@ -72,13 +97,69 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     }
     case 0x731365: CHECK(p.size() == 4); break;
+    case 0x731369:
+        CHECK(p.size() == 64 && at<uint32_t>(p, 4) == ~0u);
+        set(b, 24 + 8, 4u);
+        b[24 + 26] = 1;
+        break;
+    case 0x731341: { // a request to the monitor
+        CHECK(p.size() == 48 && display() == 0x200 && !p[9] && !at<uint32_t>(p, 40) && !at<uint32_t>(p, 44));
+        const uint32_t kind = at<uint32_t>(p, 12), address = at<uint32_t>(p, 16), size = at<uint32_t>(p, 36) + 1;
+        CHECK(kind < 16 && address < 1 << 20 && size <= 16 && (!p[8] || (size == 1 && !(kind & 5))));
+        uint32_t count = 0, reply = 0;
+        if (address >= 0xf0000) { // the repeaters answer
+            CHECK(kind == 8 || kind == 9);
+            const uint8_t caps[8] = {0x14, 0x14, uint8_t(repeaters ? 0x80 >> (repeaters - 1) : 0), repeaterMode, 4, 0, 0, 0};
+            if (!repeaters) reply = 1;
+            else if (kind == 8) {
+                CHECK(address == 0xf0003 && size == 1);
+                repeaterMode = p[20], count = 1;
+            } else for (count = 0; count < size; count++) b[24 + 20 + count] = caps[(address + count) & 7];
+        } else {
+            Bytes q{uint8_t(kind << 4 | address >> 16), uint8_t(address >> 8), uint8_t(address)};
+            if (!p[8]) q.push_back(uint8_t(size - 1));
+            if (!p[8] && !(kind & 1)) q.insert(q.end(), p.begin() + 20, p.begin() + 20 + size);
+            const auto r = dp.answer(q);
+            reply = r.empty() ? 3 : r[0] >> 4;
+            if (r.size() > 1) std::copy(r.begin() + 1, r.end(), b.begin() + 24 + 20), count = uint32_t(r.size() - 1);
+            else if (!reply && !(kind & 1) && !p[8]) count = size;
+        }
+        set(b, 24 + 36, count);
+        set(b, 24 + 40, reply);
+        break;
+    }
+    case 0x731343: {
+        CHECK(p.size() == 28 && display() == 0x200 && !at<uint32_t>(p, 16) && !at<uint32_t>(p, 20) && !at<uint32_t>(p, 24));
+        const uint32_t data = at<uint32_t>(p, 12);
+        if (dpBusy) { // it wants time first
+            dpBusy--;
+            set(b, 12, 3u);
+            set(b, 24 + 20, 5u);
+            break;
+        }
+        train_link(at<uint32_t>(p, 8), data);
+        if (data & 31 && !(data >> 19) && !dp.receives()) set(b, 24 + 16, 1u << 31 | 1 << 5);
+        break;
+    }
+    case 0x731362: { // for 1280x720 at 60 Hz: worked out by hand from nouveau's formulas
+        CHECK(p.size() == 84 && at<uint32_t>(p, 4) == 0 && at<uint32_t>(p, 8) == sorNumber && at<uint32_t>(p, 12) == 1 && at<uint32_t>(p, 16) == 1 && !at<uint32_t>(p, 20));
+        CHECK(dp.receives() && p[68] == !!(dp.dpcd[2] & 0x80) && at<uint32_t>(p, 72) == 64);
+        const uint32_t want[] = {at<uint32_t>(p, 76), at<uint32_t>(p, 24), at<uint32_t>(p, 28)};
+        const double symbols = dp.rate * 27e6, pixels = 74.25e6, lanes = dp.lanes;
+        const double ratio = pixels * 3 / (symbols * lanes);
+        CHECK(want[0] == std::max(22u, uint32_t(8 + 6 / lanes + ratio * (1 - ratio) * 64 + 1e-3)));
+        CHECK(std::abs(want[1] - (std::floor(370 - 12 - std::floor((6 + 12 / lanes) * pixels / symbols)) * symbols / pixels - 4 - (lanes == 1 ? 9 : lanes == 2 ? 6 : 3))) < 1.01);
+        CHECK(std::abs(want[2] - (1240 * symbols / pixels - 1 - (lanes == 1 ? 39 : lanes == 2 ? 21 : 12))) < 1.01);
+        streams++;
+        break;
+    }
     case 0x730102: CHECK(p == Bytes(12)); set(b, 24 + 8, 4u); break;
     case 0x730287: CHECK(p == Bytes(8)); set(b, 24 + 4, 0xfu); break;
     case 0x730107: CHECK(p == Bytes(12)); set(b, 24 + 4, kDisplays); break;
     case 0x73028b:
         CHECK(p.size() == 56);
         set(b, 24 + 12, 2u);
-        set(b, 24 + 16, display() == 0x100 ? 1u : 8u);
+        set(b, 24 + 16, display() == 0x100 ? 1u : display() == 0x200 ? 9u : 8u);
         break;
     case 0x730250:
         CHECK(p.size() == 72);
@@ -87,7 +168,7 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     case 0x730108:
         CHECK(p.size() == 16 && at<uint32_t>(p, 4) == 0);
-        set(b, 24 + 8, at<uint32_t>(p, 8) & (fault == NO_MONITOR ? 0u : 0x100u));
+        set(b, 24 + 8, at<uint32_t>(p, 8) & ((fault == NO_MONITOR ? 0u : 0x100u) | (dp.plugged ? 0x200u : 0u)));
         break;
     case 0x730245: {
         CHECK(p.size() == 16 + 2048 && display() == 0x100);
@@ -97,7 +178,7 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     }
     case 0x731152:
-        CHECK(p.size() == 80 && p[8] == 0 && display() == 0x100 && screenCore.open);
+        CHECK(p.size() == 80 && p[8] == 0 && (display() & 0x300) && screenCore.open);
         sorOf = display();
         set(b, 24 + 40 + sorNumber * 8, sorOf);
         break;
@@ -229,17 +310,21 @@ void display_check(bool together) {
         return;
     }
     // 1280x720 at 60 Hz, counted from the second pixel and line of the syncs: 40 and 5 wide, 220 and 20 before the picture
-    CHECK(sor == 0x101 && sorOf == 0x100 && s[0x2020] == 0x100 && hdmiOn);
+    CHECK(s[0x2020] == sorOf && sor == (sorOf == 0x200 ? 0x901u : 0x101u));
+    CHECK(sorOf == 0x200 ? dp.receives() && streams == 1 : hdmiOn);
     CHECK(s[0x2064] == (750u << 16 | 1650) && s[0x2068] == (4u << 16 | 39) && s[0x206c] == (24u << 16 | 259) && s[0x2070] == (744u << 16 | 1539));
     CHECK(s[0x200c] == 74250000 && s[0x2028] == 74250000 && s[0x2074] == 1 && !s[0x2008] && !s[0x2000] && !s[0x2018]);
     const uint32_t size = pictureHeight << 16 | pictureWidth, pitch = w[0x230] * 64;
     CHECK(s[0x204c] == size && s[0x2058] == (720u << 16 | 1280) && s[0x2004] == (0x3fu << 26 | 4 << 4) && s[0x2030] == 0x1114);
     for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1000 + i * 0x80] == i / 2 && s[0x1004 + i * 0x80] == 0xf && s[0x1010 + i * 0x80] == 0x117fff);
-    CHECK((infoframe[0x6f0000] & 1) && infoframe[0x6f0008] == 0x0d0282);
-    uint32_t sum = 0x82 + 2 + 13;
-    for (uint32_t r = 0x6f000c; r <= 0x6f0018; r += 4)
-        for (uint32_t i = 0; i < 4; i++) sum += infoframe[r] >> 8 * i & 0xff;
-    CHECK(!(sum & 0xff) && (infoframe[0x6f0010] & 0xff) == 4); // format 4
+    CHECK((infoframe[0x6f0000] & 1) == (sorOf == 0x100));
+    if (sorOf == 0x100) {
+        CHECK(infoframe[0x6f0008] == 0x0d0282);
+        uint32_t sum = 0x82 + 2 + 13;
+        for (uint32_t r = 0x6f000c; r <= 0x6f0018; r += 4)
+            for (uint32_t i = 0; i < 4; i++) sum += infoframe[r] >> 8 * i & 0xff;
+        CHECK(!(sum & 0xff) && (infoframe[0x6f0010] & 0xff) == 4); // format 4
+    }
     if (!together) return; // the windows' heads may only change without a window
     CHECK(s[0x2280] == (1 | 2 << 2 | 1029 << 8) && s[0x2284] == ~0u && w[0x440] == (2 << 2 | 1029 << 8));
     const uint64_t output = named(0, s[0x2288], false).first + (uint64_t(s[0x228c]) << 8), input = named(1, w[0x444], false).first + (uint64_t(w[0x448]) << 8);

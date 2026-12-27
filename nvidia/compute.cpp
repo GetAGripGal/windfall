@@ -167,7 +167,7 @@ void Compute::download(const Buffer &from, void *data, size_t size) {
 // ---------------------------------------------------------------------------
 // Objects in the firmware
 // ---------------------------------------------------------------------------
-std::vector<uint8_t> Compute::control(uint32_t client, uint32_t object, uint32_t command, const void *params, size_t size) {
+uint32_t Compute::try_control(uint32_t client, uint32_t object, uint32_t command, void *params, size_t size) {
     rm::ControlHeader h{client, object, command, 0, uint32_t(size), 0};
     std::vector<uint8_t> b(sizeof h + size);
     memcpy(b.data(), &h, sizeof h);
@@ -176,9 +176,14 @@ std::vector<uint8_t> Compute::control(uint32_t client, uint32_t object, uint32_t
     window_ = ~0ull; // in case the firmware moved the window into VRAM for itself
     if (b.size() < sizeof h) fail("command 0x%x: the answer has 0x%zx bytes", command, b.size());
     memcpy(&h, b.data(), sizeof h);
-    if (h.status) fail("the firmware refuses command 0x%x with 0x%x", command, h.status);
-    if (b.size() < sizeof h + size) fail("command 0x%x: the answer has 0x%zx bytes", command, b.size());
-    return {b.begin() + sizeof h, b.end()};
+    if (b.size() >= sizeof h + size) memcpy(params, b.data() + sizeof h, size);
+    else if (!h.status) fail("command 0x%x: the answer has 0x%zx bytes", command, b.size());
+    return h.status;
+}
+std::vector<uint8_t> Compute::control(uint32_t client, uint32_t object, uint32_t command, const void *params, size_t size) {
+    std::vector<uint8_t> b(static_cast<const uint8_t *>(params), static_cast<const uint8_t *>(params) + size);
+    if (const uint32_t status = try_control(client, object, command, b.data(), size)) fail("the firmware refuses command 0x%x with 0x%x", command, status);
+    return b;
 }
 void Compute::alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size) {
     rm::AllocHeader h{client, parent, object, cls, 0, uint32_t(size), 0, 0};
