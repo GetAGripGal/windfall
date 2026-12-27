@@ -52,9 +52,10 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "kernels.h" /* kPolaris*Paco, kNavi*Paco: PACO files (amdgpu/paco.h) */
+#include "kernels.h" /* kPolaris*Paco, kNavi*Paco, kNvidia*Paco: PACO files (amdgpu/paco.h) */
 #include "windfall_gfx10_pm4.h"
 #include "paco.h"
+#include "paco_nvidia.h"
 #include "air2nir.h"
 #include "paco_compile.h"
 #include "paco_texture.h"
@@ -203,6 +204,7 @@ static struct {
     int gfx10;                /* WF_CAP_GFX10: Navi, not Polaris */
     int gfx11;                /* WF_CAP_GFX11: Navi 32 */
     int gfx12;                /* WF_CAP_GFX12: Navi 48 */
+    int nvidia;               /* WF_CAP_NVIDIA: a GA10x card, whose commands and launches differ (paco_nvidia.h) */
     uint32_t abi, caps;       /* windfall_abi.h: WF_ABI_VERSION, WF_CAP_* (0 with a kernel before ABI 1) */
     char model[64];           /* the accelerator's model property */
     os_unfair_lock heapLock;  /* allocated */
@@ -606,7 +608,7 @@ static int gpu_wait_inner(uint32_t fence) {
     static uint64_t fenceOff;
     if (poll < 0) {
         const char *e = getenv("WINDFALL_POLL");
-        poll = !e || atoi(e) ? 2 : 0;
+        poll = (!e || atoi(e)) && !gPol.nvidia ? 2 : 0;
         fenceOff = gPol.clientOffset + gPol.clientBytes + (64u << 10) + 192u;
         if (fenceOff + 4 > gPol.apertureBytes) poll = 0;
     }
@@ -650,7 +652,7 @@ static void gpu_wait_idle(void) { gpu_wait(gSubmitted); }
 static void vram_read_begin(void) {
     static int on = -1;
     if (on < 0) on = !getenv("WINDFALL_HDP") || atoi(getenv("WINDFALL_HDP"));
-    if (!on || !gSubmitted) return;
+    if (!on || !gSubmitted || gPol.nvidia) return; /* Nvidia's window into VRAM has no such cache */
     const uint64_t w[2] = {gCompleted, 1000};
     uint64_t last = 0;
     uint32_t n = 1;
@@ -671,8 +673,16 @@ static struct {
 } gBatch;
 
 static inline void ib_emit(uint32_t v) { gBatch.dw[gBatch.n++] = v; }
+/* The kernel's ring takes AMD's indirect buffers in units of 8 dwords, Nvidia's in any length */
+static void ib_pad(void) {
+    while (gBatch.n & 7 && !gPol.nvidia) ib_emit(pm4_type3(PM4_NOP, 0x3fff));
+}
 /* End of pipe: event, then (dataSel 1) value or (3) the 64-bit GPU clock at mc. gfx8Actions: EVENT_WRITE_EOP's cache bits */
 static void ib_end_of_pipe(uint32_t event, uint32_t gfx8Actions, uint32_t dataSel, uint64_t mc, uint32_t value) {
+    if (gPol.nvidia) { /* timestamps (dataSel 3) are off: see ts_mode */
+        gBatch.n += wf_nv_fence(gBatch.dw + gBatch.n, mc, value);
+        return;
+    }
     if (gPol.gfx10) {
         gBatch.n += (gPol.gfx12 ? wf12_release : wf10_release)(gBatch.dw + gBatch.n, event, dataSel, mc, value);
         return;
@@ -811,7 +821,7 @@ static const char *gTsNext;    /* set by record_op before a dispatch */
 static int ts_mode(void) {
     if (gTsMode < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
-        gTsMode = e && !strcmp(e, "gpu");
+        gTsMode = e && !strcmp(e, "gpu") && !gPol.nvidia; /* not written for Nvidia yet */
     }
     return gTsMode;
 }
@@ -879,7 +889,7 @@ static int batch_flush(void) {
     int ok = 1;
     if (gBatch.n) {
         host_fence_emit();
-        while (gBatch.n & 7) ib_emit(pm4_type3(PM4_NOP, 0x3fff));
+        ib_pad();
         wf_log("submit: %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
         const int tsSlot = gSlot;
         const double t0 = now_s();
@@ -907,7 +917,7 @@ static uint32_t batch_flush_async(int *ok) {
     *ok = 1;
     if (gBatch.n) {
         host_fence_emit();
-        while (gBatch.n & 7) ib_emit(pm4_type3(PM4_NOP, 0x3fff));
+        ib_pad();
         wf_log("submit (async): %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
         fence = gpu_submit(gBatch.dw, gBatch.n);
         *ok = fence != 0;
@@ -943,12 +953,13 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
     return dwords + kListPrefix;
 }
 /* Room for one dispatch with arenaBytes of tables and data (each piece
- * rounded to 256 bytes). */
-static int batch_reserve(uint64_t arenaBytes) {
+ * rounded to 256 bytes), and dwords of commands. */
+static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
     if (!gBatch.n && !gBatch.arena) slot_ready(); /* a fresh batch: its slot's last submission must be done */
-    if (gBatch.n + 96 + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
+    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
     return batch_flush();
 }
+static int batch_reserve(uint64_t arenaBytes) { return batch_reserve_commands(arenaBytes, 96); }
 /* Places data in the arena; returns its MC address. */
 static uint64_t arena_put(const void *data, uint32_t length) {
     const uint64_t at = gSlotArena[gSlot] + gBatch.arena;
@@ -982,6 +993,53 @@ typedef struct {
     uint32_t texture[PACO_TEXTURE_SLOTS][PACO_TEXTURE_BYTES / 4];
     uint32_t sampler[PACO_SAMPLER_SLOTS][PACO_SAMPLER_BYTES / 4];
 } WfImages;
+/* debug: WINDFALL_FULLSYNC: L2 too, every dispatch, and none overlaps another. */
+static int full_sync(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("WINDFALL_FULLSYNC") != NULL;
+    return on;
+}
+static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32_t groups[3], const uint32_t partial[3]) {
+    struct paco_nv_grid g;
+    memcpy(g.groups, groups, sizeof g.groups);
+    memcpy(g.partial, partial, sizeof g.partial);
+    memcpy(g.local, h->local, sizeof g.local);
+    return g;
+}
+/* batch_reserve for a batch_dispatch with these arguments and dataBytes of other arena data */
+static int batch_reserve_dispatch(const struct paco_header *h, const WfImages *images, const uint32_t groups[3],
+                                  const uint32_t partial[3], uint64_t dataBytes) {
+    if (!gPol.nvidia)
+        return batch_reserve(dataBytes + arena_need(images ? PACO_TABLE_MAX_BYTES : PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES));
+    const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
+    const uint64_t launches = paco_nv_launches(&g);
+    const uint64_t arena = dataBytes + launches * paco_nv_block_bytes(paco_buffer_slots(h) * PACO_TABLE_ENTRY_BYTES);
+    const uint64_t dwords = launches * WF_NV_LAUNCH_DWORDS + WF_NV_BARRIER_DWORDS + 3 * WF_NV_FENCE_DWORDS;
+    if (arena > kArenaBytes || dwords + kListPrefix > kIbBytes / 4) {
+        fprintf(stderr, "[WindfallMetal] a grid of %ux%ux%u threadgroups takes too many launches\n", groups[0], groups[1], groups[2]);
+        return 0;
+    }
+    return batch_reserve_commands(arena, dwords);
+}
+/* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
+static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
+                             const uint32_t groups[3], const uint32_t partial[3]) {
+    const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
+    const uint32_t bytes = paco_nv_block_bytes(tableBytes);
+    uint32_t block[(WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args) + PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES + 255u) / 256u * 64u];
+    const int first = !gBatch.dispatches++;
+    if (first || !gDispatchConcurrent || full_sync())
+        gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    uint64_t table = 0;
+    for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
+        const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
+        paco_nv_block(block, at, i, h, vram_mc(code), &g, entries, tableBytes);
+        arena_put(block, bytes);
+        gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
+        if (!table) table = at + WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args);
+    }
+    return table;
+}
 static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h, const WfBinding table[PACO_TABLE_SLOTS],
                                const WfImages *images, const uint32_t groups[3], const uint32_t partial[3]) {
     /* only the slots the kernel declares (up to the highest): every byte goes through the BAR */
@@ -999,12 +1057,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     for (uint32_t s = 0; images && s < PACO_SAMPLER_SLOTS; ++s)
         if (h->sampler_mask & (1u << s))
             memcpy((uint8_t *)entries + paco_sampler_offset(h, s), images->sampler[s], PACO_SAMPLER_BYTES);
+    if (gPol.nvidia) return batch_launch(codeOffset, h, entries, slots * PACO_TABLE_ENTRY_BYTES, groups, partial);
     const uint64_t tableMc = arena_put(entries, images ? paco_table_bytes(h) : slots * PACO_TABLE_ENTRY_BYTES);
     if (!gHostLists) vram_barrier();
     const int first = !gBatch.dispatches;
     if (first) ts_batch_start();
-    static int fullSync = -1;
-    if (fullSync < 0) fullSync = getenv("WINDFALL_FULLSYNC") != NULL; /* debug: L2 too, every dispatch */
+    const int fullSync = full_sync();
     const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode(); /* GPU timestamps need one at a time */
     /* debug: WINDFALL_CONCURRENT_SKIP bits for an overlapping dispatch:
      * 1 no wait for the previous one, 2 no cache invalidate (default 3) */
@@ -1067,19 +1125,19 @@ static const char *gCopyTag; /* profile name of the copies being issued (staging
 static int batch_copy_rows(uint64_t dst, uint64_t dstEnd, uint32_t dstPitch, uint64_t src, uint64_t srcEnd,
                            uint32_t srcPitch, uint64_t length, uint32_t rows) {
     static const uint32_t kFull[3] = {0, 0, 0};
-    if (!batch_reserve(arena_need(PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES) + arena_need(32))) return 0;
     WfBinding table[PACO_TABLE_SLOTS];
     memset(table, 0, sizeof table);
     const uint64_t dw = dst & ~3ull, sw = src & ~3ull;
     /* rows start at different bytes of a word when the pitch isn't whole words */
     const uint32_t lead = rows > 1 && (dstPitch & 3) ? 3 : (uint32_t)(dst & 3);
     const uint32_t threadsPerRow = (uint32_t)((lead + length + 3) / 4), local = gPol.copy.h.local[0];
+    const uint32_t groups[3] = {(threadsPerRow + local - 1) / local, rows, 1};
+    if (!batch_reserve_dispatch(&gPol.copy.h, NULL, groups, kFull, arena_need(32))) return 0;
     const uint32_t params[8] = {(uint32_t)(dst & 3), (uint32_t)(src & 3), (uint32_t)length, rows,
                                 dstPitch, srcPitch, threadsPerRow, 0};
     table[0] = (WfBinding){dw, (uint32_t)(dstEnd - dw)};
     table[1] = (WfBinding){sw, (uint32_t)(srcEnd - sw)};
     table[2] = (WfBinding){arena_put(params, sizeof params), sizeof params};
-    const uint32_t groups[3] = {(threadsPerRow + local - 1) / local, rows, 1};
     if (!gCopyTag) {
         gTsNext = rows > 1 ? "(blit copy rows)" : length < (64u << 10) ? "(blit copy <64K)" : length < (1u << 20) ? "(blit copy <1M)"
                   : length < (16u << 20) ? "(blit copy <16M)" : "(blit copy >=16M)";
@@ -1092,16 +1150,16 @@ static int batch_copy_rows(uint64_t dst, uint64_t dstEnd, uint32_t dstPitch, uin
 /* Adds a GPU fill of length bytes from any GPU address; dstEnd bounds the buffer. */
 static int batch_fill(uint64_t dst, uint64_t dstEnd, uint64_t length, uint8_t value) {
     static const uint32_t kFull[3] = {0, 0, 0};
-    if (!batch_reserve(arena_need(PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES) + arena_need(32))) return 0;
     WfBinding table[PACO_TABLE_SLOTS];
     memset(table, 0, sizeof table);
     const uint64_t word = dst & ~3ull;
     const uint32_t first = (uint32_t)(dst & 3);
     const uint64_t threads = (first + length + 3) / 4, local = gPol.fill.h.local[0];
+    const uint32_t groups[3] = {(uint32_t)((threads + local - 1) / local), 1, 1};
+    if (!batch_reserve_dispatch(&gPol.fill.h, NULL, groups, kFull, arena_need(32))) return 0;
     const uint32_t params[4] = {first, (uint32_t)length, value * 0x01010101u, 0};
     table[0] = (WfBinding){word, (uint32_t)(dstEnd - word)};
     table[1] = (WfBinding){arena_put(params, sizeof params), sizeof params};
-    const uint32_t groups[3] = {(uint32_t)((threads + local - 1) / local), 1, 1};
     gTsNext = "(blit fill)";
     batch_dispatch(gPol.fill.codeOffset, &gPol.fill.h, table, NULL, groups, kFull);
     return 1;
@@ -1294,6 +1352,7 @@ static kern_return_t host_window_open(uint64_t *in) {
  * for its writes (CP_SYNC, write confirm); the others don't. For copies
  * across PCIe, whose 4-byte shader stores make small transactions. */
 static int batch_cp_dma(uint64_t dst, uint64_t src, uint64_t length, int tcl2) {
+    if (gPol.nvidia) return batch_copy_mc(dst, dst + length, src, src + length, length); /* no such packet */
     const uint64_t piece = 1u << 20;
     for (uint64_t done = 0; done < length;) {
         const uint64_t n = length - done < piece ? length - done : piece;
@@ -1426,7 +1485,7 @@ static void host_open(void) {
     }
     mib = in >> 20;
     const uint64_t lists = 2ull * (kIbBytes + kArenaBytes);
-    const int hostLists = gHost.coherent && in >= 4 * lists &&
+    const int hostLists = gHost.coherent && !gPol.nvidia && /* its copy is an AMD packet */ in >= 4 * lists &&
                           (!getenv("WINDFALL_HOST_LISTS") || atoi(getenv("WINDFALL_HOST_LISTS")));
     gHost.bytes = in - 4096 - (hostLists ? lists : 0); /* then a page with the completion marker, and the lists */
     /* the kernel keeps host regions between clients: a marker left by an
@@ -1517,7 +1576,8 @@ static int wf_open(io_service_t service) {
     if (IOServiceOpen(service, mach_task_self(), 0, &gPol.conn) != KERN_SUCCESS) return 0;
     uint64_t info[9] = {0};
     uint32_t n = 9;
-    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_INFO, NULL, 0, info, &n) != KERN_SUCCESS || !info[0]) {
+    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_INFO, NULL, 0, info, &n) != KERN_SUCCESS ||
+        (!info[0] && !(n >= 9 && info[8] & WF_CAP_NVIDIA))) {
         wf_log("the GPU is not running; run 'sudo windfall-amdgpu gfx-init' first");
         IOServiceClose(gPol.conn);
         gPol.conn = 0;
@@ -1537,7 +1597,8 @@ static int wf_open(io_service_t service) {
     gPol.gfx10 = (gPol.caps & WF_CAP_GFX10) != 0;
     gPol.gfx11 = (gPol.caps & WF_CAP_GFX11) != 0;
     gPol.gfx12 = (gPol.caps & WF_CAP_GFX12) != 0;
-    paco_set_gfx(gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
+    gPol.nvidia = (gPol.caps & WF_CAP_NVIDIA) != 0;
+    paco_set_gfx(gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
     gPol.apertureBytes = size;
     gPol.vramBytes = info[1];
     gPol.fbMc = info[3];
@@ -1572,7 +1633,9 @@ static int wf_open(io_service_t service) {
         }
     }
     uint64_t code = gPol.priv + kCodeOffset;
-    if (gPol.gfx12 ? !load_kernel(&gPol.fill, kNavi4FillPaco, sizeof kNavi4FillPaco / 4, &code) ||
+    if (gPol.nvidia ? !load_kernel(&gPol.fill, kNvidiaFillPaco, sizeof kNvidiaFillPaco / 4, &code) ||
+                          !load_kernel(&gPol.copy, kNvidiaCopyPaco, sizeof kNvidiaCopyPaco / 4, &code)
+        : gPol.gfx12 ? !load_kernel(&gPol.fill, kNavi4FillPaco, sizeof kNavi4FillPaco / 4, &code) ||
                          !load_kernel(&gPol.copy, kNavi4CopyPaco, sizeof kNavi4CopyPaco / 4, &code)
         : gPol.gfx11 ? !load_kernel(&gPol.fill, kNavi3FillPaco, sizeof kNavi3FillPaco / 4, &code) ||
                          !load_kernel(&gPol.copy, kNavi3CopyPaco, sizeof kNavi3CopyPaco / 4, &code)
@@ -1586,7 +1649,7 @@ static int wf_open(io_service_t service) {
     vram_barrier();
     gPol.service = service;
     IOObjectRetain(service);
-    snprintf(gPol.model, sizeof gPol.model, "AMD Radeon Graphics");
+    snprintf(gPol.model, sizeof gPol.model, gPol.nvidia ? "NVIDIA GeForce Graphics" : "AMD Radeon Graphics");
     CFTypeRef model = IORegistryEntryCreateCFProperty(service, CFSTR("model"), kCFAllocatorDefault, 0);
     if (model && CFGetTypeID(model) == CFStringGetTypeID())
         CFStringGetCString(model, gPol.model, sizeof gPol.model, kCFStringEncodingUTF8);
@@ -3049,10 +3112,11 @@ static void prepare_dispatch(const WfOp *op) {
 static int record_dispatch(const WfOp *op) {
     static const uint32_t kNone[3] = {0, 0, 0};
     const struct WfDispatch *d = op->dispatch;
-    uint64_t need = arena_need(d->images ? PACO_TABLE_MAX_BYTES : PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES);
+    const uint32_t *partial = d->partial[0] | d->partial[1] | d->partial[2] ? d->partial : kNone;
+    uint64_t need = 0;
     for (uint32_t s = 0; s < kSlots; ++s)
         if (!d->buf[s] && d->bytes[s]) need += arena_need(d->len[s]);
-    if (!batch_reserve(need)) return 0;
+    if (!batch_reserve_dispatch(&d->variant->h, d->images, d->groups, partial, need)) return 0;
     WfBinding table[PACO_TABLE_SLOTS];
     memset(table, 0, sizeof table);
     for (uint32_t s = 0; s < kSlots; ++s) {
@@ -3070,7 +3134,6 @@ static int record_dispatch(const WfOp *op) {
         const WindfallTexture *t = d->tex[s];
         if (t && (d->variant->h.texture_write_mask & (1u << s))) [t->_buf willWriteFrom:t->_base to:t->_base + t->_layout.size];
     }
-    const uint32_t *partial = d->partial[0] | d->partial[1] | d->partial[2] ? d->partial : kNone;
     gTsNext = d->pso->_name;
     /* debug: WINDFALL_CONCURRENT_ONLY=name,name: only a dispatch of a
      * kernel whose name contains one of these may overlap, and only one
@@ -4016,11 +4079,11 @@ static int wf_for_this_process(void) {
 - (id)_acceleratorService { return _wfService; }
 - (void)_purgeDevice { }
 - (NSString *)name { return [NSString stringWithUTF8String:gPol.model]; }
-- (NSString *)vendorName { return @"AMD"; }
+- (NSString *)vendorName { return gPol.nvidia ? @"NVIDIA" : @"AMD"; }
 /* Metal asserts when this is nil (+[MTLLoader sliceIDForDevice:...], as RenderBox loads its binary archive); an empty
  * architecture is enough there. */
 - (id)targetDeviceArchitecture { return [[NSClassFromString(@"MTLTargetDeviceArchitecture") new] autorelease]; }
-- (NSString *)familyName { return gPol.gfx10 ? @"Navi" : @"Polaris"; }
+- (NSString *)familyName { return gPol.nvidia ? @"Ampere" : gPol.gfx10 ? @"Navi" : @"Polaris"; }
 - (NSString *)productName { return [self name]; }
 - (uint64_t)registryID { return gPol.registryID; }
 /* MTLCopyDeviceForRegistryID returns this; VFX (Weather, Memoji) crashes when it is nil. */

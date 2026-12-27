@@ -8,7 +8,10 @@
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
 #include "compute.hpp"
 #include "gsp.hpp"
+#include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
+#include "shaders/metal_kernels.hpp"
+#include "shared_test.hpp"
 
 #include <algorithm>
 #include <cstdarg>
@@ -259,7 +262,7 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, WRONG_RESULT };
+             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
     {"a good card", nullptr, true},
@@ -358,13 +361,17 @@ public:
         if (r == 0x1700) { window = uint64_t(v) << 16; return; }
         if (r >= 0x700000 && r < 0x800000) {
             const uint64_t a = window + (r & 0xfffff);
-            CHECK(a >= M && a < 11000 * M);
+            CHECK((a >= M && a < 11000 * M) || a >> 3 == bar1Root >> 3);
             if (tables.count(a >> 12)) stale = true;
             return set_vram(a, v);
         }
         if (r == 0xb830a0 || r == 0xb830a4) { other[r] = v; return; }
         if (r == 0xb830b0) {
-            CHECK(v == 0x80000001 && other[0xb830a4] == 0);
+            CHECK((v == 0x80000001 || (v == 0x80000007 && other[0xb830a0] == bar1Root >> 8)) && other[0xb830a4] == 0);
+            if (v == 0x80000007) {
+                bar1Stale = false;
+                return;
+            }
             if (!root || other[0xb830a0] == root >> 8) stale = false;
             return;
         }
@@ -374,9 +381,11 @@ public:
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
     void barrier() override {}
+    bool full = false;
     // High addresses as on the Altra, and no two pieces of 2 MiB next to each other
     Memory alloc(size_t size) override {
         size = (size + 4095) & ~size_t(4095);
+        if (full) fail("no host memory left");
         store_.push_back(std::make_unique<Bytes>(size));
         Memory m;
         m.cpu = store_.back()->data();
@@ -698,6 +707,7 @@ public:
                 for (int j = 0; j < 3; j++) set(s, 0x160 + size_t(i) * 0x30 + size_t(j) * 8, regions[i][j]);
             s[0x160 + 2 * 0x30 + 0x1e] = 1; // protected
             set(s, 0x4c8, kVram);
+            set(s, 0x600, bar1Root);
             memcpy(&s[0x4ec], "NVIDIA made-up card", 20);
             memcpy(&s[0x52c], "GA106-A", 8);
             words(s, 0x640, {0xc1e00004, 0xcaf00000, 0xcaf00001});
@@ -913,10 +923,11 @@ public:
         return table;
     }
     // The page behind an address: its physical address, with the low bits of its entry (valid, aperture, volatile, privileged, read-only). 0: none
-    uint64_t walk(uint64_t a) {
-        if (!root || a >> 49) return 0;
-        tables.insert(root >> 12);
-        uint64_t table = root;
+    uint64_t walk(uint64_t a) { return walk(a, root); }
+    uint64_t walk(uint64_t a, uint64_t from) {
+        if (!from || a >> 49) return 0;
+        tables.insert(from >> 12);
+        uint64_t table = from;
         for (const uint32_t shift : {47, 38, 29}) {
             const uint64_t entry = vram<uint64_t>(table + (a >> shift) % (shift == 47 ? 4 : 512) * 8);
             if (!entry) return 0;
@@ -932,6 +943,20 @@ public:
         const uint64_t entry = vram<uint64_t>(next_table(small) + (a >> 12) % 512 * 8);
         return entry & 1 ? ((entry & ~0xffull) << 4) + (entry & 0xff) : 0;
     }
+    // --- BAR1, whose tables start in the firmware's memory
+    uint64_t bar1_size() override { return 256 * M; }
+    uint64_t bar1(uint64_t at) {
+        CHECK(!bar1Stale && at < bar1_size() && !(at & 3));
+        const uint64_t entry = walk(at, bar1Root), physical = (entry & ~4095ull) + (at & 4095);
+        CHECK((entry & 0xff) == 1 && !contexts.count(physical >> 12) && !tables.count(physical >> 12));
+        return physical;
+    }
+    uint32_t bar1_rd32(uint64_t at) override {
+        tick(1);
+        return vram<uint32_t>(bar1(at));
+    }
+    void bar1_wr32(uint64_t at, uint32_t v) override { set_vram(bar1(at), fault == BAR1_WRONG ? v ^ 1 : v); }
+
     struct PageFault { uint64_t address; };
     void gpu(uint64_t address, void *to, size_t size, bool write = false) {
         auto *p = static_cast<uint8_t *>(to);
@@ -1004,11 +1029,13 @@ public:
         switch (m) {
         case 0: CHECK(v == 0xc7c0); break;
         case 0x2a0: case 0x2a4: case 0x7b0: case 0x7b4: break;
-        case 0x21c: CHECK(v == 0x1011); fresh = true; break;
-        case 0x298: case 0x2b4: break;
+        case 0x21c: CHECK((v & ~1u) == 0x1010 && idle); fresh = true, idle = false; unseen.clear(); break;
+        case 0x110: CHECK(v == 0); idle = true; break;
+        case 0x298: CHECK(v == 0 && fresh); known.clear(); break;
+        case 0x2b4: break;
         case 0x2c0:
             CHECK(v == 3 && fresh && methods.count(0x298) && pair(0x2a0) == 0xfe000000 && pair(0x7b0) == 0xff000000);
-            fresh = false;
+            CHECK(known.insert(methods[0x2b4]).second); // or it could use an old one
             launch(uint64_t(methods[0x2b4]) << 8);
             break;
         default: bad("compute method 0x%x", m);
@@ -1020,7 +1047,9 @@ public:
         gpu(qmd, q, sizeof q);
         const uint32_t groups = q[12];
         const uint64_t code = q[48] | uint64_t(q[49] & 0x1ffff) << 32, constants = q[32] | uint64_t(q[33] & 0xff) << 32;
-        CHECK(q[13] == 1 && q[14] == 1 && (q[11] >> 16 & 3) == 1 && q[33] >> 19 == 0x100 / 16 && !(constants & 0xff));
+        CHECK((q[11] >> 16 & 3) == 1 && !(constants & 0xff) && q[20] >> 0 & 1);
+        if (gpu<uint32_t>(code) != shader::kCode[0] || gpu<uint32_t>(code + 16) != shader::kCode[4]) return metal_launch(q, code, constants);
+        CHECK(q[13] == 1 && q[14] == 1 && q[33] >> 19 == 0x100 / 16);
         for (uint32_t i = 0; i < std::size(shader::kCode); i++) CHECK(gpu<uint32_t>(code + i * 4) == shader::kCode[i]);
         gpu<uint64_t>(code + sizeof shader::kCode + 0x800); // reads ahead
         const uint64_t from = gpu<uint64_t>(constants), to = gpu<uint64_t>(constants + 8);
@@ -1036,6 +1065,62 @@ public:
         launches++;
     }
 
+    // The kernels of metal_kernels.hpp, done by the CPU from what the launch and its constants say
+    void metal_launch(const uint32_t *q, uint64_t code, uint64_t constants) {
+        namespace metal = windfall::nvidia::metal;
+        const auto is = [&](const auto &file) {
+            paco_header h;
+            memcpy(&h, file, sizeof h);
+            std::vector<uint32_t> there(h.code_dw);
+            gpu(code, there.data(), there.size() * 4);
+            if (memcmp(there.data(), file + sizeof h / 4, there.size() * 4)) return false;
+            CHECK((q[20] >> 8 & 0x1ff) == h.num_vgprs && q[23] >> 27 == h.rsrc1 && (q[17] & 0x3ffff) == ((h.lds_bytes + 255) & ~255u));
+            return true;
+        };
+        const auto field = [&](uint32_t bit, uint32_t n) { return q[bit / 32] >> bit % 32 & ((1u << n) - 1); };
+        const uint32_t groups[] = {q[12], q[13], q[14]}, local[] = {field(592, 16), field(608, 16), field(624, 16)};
+        CHECK(groups[0] && groups[1] && groups[2] && groups[1] < 65536 && groups[2] < 65536);
+        const auto args = gpu<paco_nv_args>(constants);
+        const auto buffer = [&](uint32_t slot) { return gpu<uint64_t>(constants + sizeof args + slot * 16); };
+        CHECK((q[33] >> 19) * 16 >= sizeof args + 16);
+        launches++;
+        if (is(metal::kPositions)) {
+            CHECK(field(562, 6) == 3 && field(569, 6) == 26 && field(657, 6) >= 3 && field(657, 6) <= 26);
+            for (uint32_t gz = 0; gz < groups[2]; gz++) for (uint32_t gy = 0; gy < groups[1]; gy++) for (uint32_t gx = 0; gx < groups[0]; gx++) {
+                const uint32_t g[] = {args.first[0] + gx, args.first[1] + gy, args.first[2] + gz};
+                const auto pack = [](uint32_t x, uint32_t y, uint32_t z) { return x | y << 12 | z << 22; };
+                const uint32_t threads = local[0] * local[1] * local[2];
+                for (uint32_t i = 0; i < threads; i++) {
+                    const uint32_t x = g[0] * 8 + i % local[0], y = g[1] * 5 + i / local[0] % local[1], z = g[2] * 3 + i / local[0] / local[1];
+                    uint32_t out[] = {pack(x, y, z), pack(g[0], g[1], g[2]), pack(g[0] * 8, g[1] * 5, g[2] * 3), pack(args.groups[0], args.groups[1], args.groups[2]),
+                                      std::min(32u, threads - i / 32 * 32)};
+                    gpu(buffer(0) + ((uint64_t(z) * args.grid[1] + y) * args.grid[0] + x) * 32, out, sizeof out, true);
+                }
+            }
+            return;
+        }
+        const bool fill = is(metal::kFill);
+        CHECK(fill || is(metal::kCopy));
+        const uint64_t threads = uint64_t(groups[0]) * local[0];
+        CHECK(local[1] == 1 && local[2] == 1 && args.first[0] == 0 && args.grid[0] == threads && args.grid[1] == groups[1]);
+        const auto p = gpu<std::array<uint32_t, 8>>(buffer(fill ? 1 : 2));
+        if (fill) {
+            CHECK(threads * 4 >= p[0] + p[1]);
+            Bytes b(p[1], uint8_t(p[2]));
+            unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + p[1]});
+            return gpu(buffer(0) + p[0], b.data(), b.size(), true);
+        }
+        CHECK(groups[1] == p[3] && threads >= p[6] && p[6] * 4 >= p[0] + p[2]);
+        for (uint32_t r = 0; r < p[3]; r++) {
+            Bytes b(p[2]);
+            const uint64_t from = buffer(1) + p[1] + r * p[5];
+            for (const auto &[begin, end] : unseen) CHECK(from >= end || from + p[2] <= begin); // written, but nobody waited for it
+            gpu(from, b.data(), b.size());
+            gpu(buffer(0) + p[0] + r * p[4], b.data(), b.size(), true);
+        }
+        unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + (p[3] - 1) * p[4] + p[2]});
+    }
+
     Fault fault;
     const Files &files_;
     std::map<uint64_t, Bytes> vramPages;
@@ -1046,7 +1131,10 @@ public:
     Channel channel;
     uint64_t window = 0, root = 0;
     uint32_t promoted = 0, launches = 0;
-    bool golden = false, stale = false, fresh = false;
+    bool golden = false, stale = false, fresh = false, idle = false, bar1Stale = true;
+    const uint64_t bar1Root = kVram - 100 * M;
+    std::vector<std::pair<uint64_t, uint64_t>> unseen; // what launches wrote since the last barrier
+    std::set<uint32_t> known; // launches the card may remember
     Program fwsec, load, unload;
     Bytes rom;
     Falcon gsp{0x110000}, sec2{0x840000};
@@ -1060,6 +1148,7 @@ public:
     bool frtsRan = false, handedOver = false, sequencing = false, busy = false;
     std::vector<uint32_t> functions;
     std::deque<Answer> waiting;
+    Bytes windowMemory = Bytes(4 * M); // macOS's host window
     std::vector<std::string> lines;
     std::string order;
 };
@@ -1113,6 +1202,7 @@ const ComputeCase kComputeCases[] = {
     {NO_GRAPHICS, "no graphics engine", "no graphics engine among 3"},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
+    {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
     {WRONG_RESULT, "a wrong result", "1 of 64 results are wrong, the first at 27: 0x6f0001, want 0x6f0000"},
 };
 void run_compute(const ComputeCase &c, const Files &files) {
@@ -1131,7 +1221,18 @@ void run_compute(const ComputeCase &c, const Files &files) {
         test_collatz(compute, 1, false);
         for (const bool vram : {false, true}) test_collatz(compute, 1024, vram);
         CHECK(card.launches == 3);
-        compute.stop();
+        {
+            const uint64_t before = 0x7770002; // the firmware's
+            card.set_vram(card.bar1Root, before);
+            const auto host = compute.host_buffer(1 << 20);
+            const uint64_t window = 0x90000000, taken = 3 * M;
+            card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
+            const auto handoff = compute.share(window, card.windowMemory.size(), taken);
+            test_metal_kernels(card, compute, handoff, host);
+            CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
+            compute.stop();
+            CHECK(card.vram<uint64_t>(card.bar1Root) == before && card.bar1Stale == false);
+        }
         CHECK(card.objects.empty());
         // A second channel, whose shader gets addresses that lead nowhere
         Compute broken(card, gsp, gsp.static_info());
@@ -1152,6 +1253,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         error = e.what();
     }
     if (c.error ? error.find(c.error) == std::string::npos : !error.empty()) bad("error \"%s\", want \"%s\"", error.c_str(), c.error ? c.error : "");
+    card.full = true; // the kernel has it, on macOS
     CHECK(gsp.stop());
     printf("%-36s %s\n", c.name, error.empty() ? "all results right" : error.c_str());
 }

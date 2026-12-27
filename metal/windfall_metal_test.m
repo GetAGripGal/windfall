@@ -1174,7 +1174,9 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "no %s\n", cls ? "WindfallAccelerator" : "WindfallDevice class in the bundle");
                 return 1;
             }
-            dev = ((id (*)(id, SEL, io_service_t))objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), svc);
+            /* init takes over what alloc returned, and frees it if the device doesn't start */
+            typedef id (*Init)(__attribute__((ns_consumed)) id, SEL, io_service_t) __attribute__((ns_returns_retained));
+            dev = ((Init)objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), svc);
             if (!dev) {
                 fprintf(stderr, "the device did not start (is the GPU running? sudo windfall-amdgpu gfx-init)\n");
                 return 1;

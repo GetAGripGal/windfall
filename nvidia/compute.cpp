@@ -10,52 +10,35 @@ namespace windfall::nvidia {
 namespace {
 
 constexpr uint64_t kPage = 4096, kHugePage = 2 << 20;
+constexpr uint64_t kSharedWindow = 0xfe000000, kScratchWindow = 0xff000000, kWindowsEnd = 1ull << 32;
 constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our handles, the same numbers as nouveau's
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000;
 constexpr uint32_t kGoldenChannel = 1, kChannel = 2;
-constexpr uint32_t kUserd = 0x1000, kGpPut = 0x8c; // within a channel's VRAM: the instance block, then USERD
-constexpr uint32_t kRingEntries = 512, kCommandWords = 1024;
+constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
+constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
 uint64_t up(uint64_t v, uint64_t to) { return (v + to - 1) / to * to; }
+uint64_t down(uint64_t v, uint64_t to) { return v / to * to; }
 
 // Commands: "count" values for the registers of an engine from "method" on
-enum { kHostUnit = 0, kComputeUnit = 1 };
 void put(std::vector<uint32_t> &c, uint32_t unit, uint32_t method, std::initializer_list<uint32_t> values) {
-    c.push_back(1u << 29 | uint32_t(values.size()) << 16 | unit << 13 | method >> 2);
+    c.push_back(wf_nv_method(unit, method, uint32_t(values.size())));
     c.insert(c.end(), values);
 }
 uint32_t low(uint64_t v) { return uint32_t(v); }
 uint32_t high(uint64_t v) { return uint32_t(v >> 32); }
+template <class F> void append(std::vector<uint32_t> &c, uint32_t words, F write) { // with a function of windfall_nvidia.h
+    c.resize(c.size() + words);
+    write(&c[c.size() - words]);
+}
 
 } // namespace
 
 std::array<uint32_t, 64> make_qmd(const Shader &s, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups) {
-    // Bit numbers from clc6c0qmd.h (NVC6C0_QMDV03_00)
-    std::array<uint32_t, 64> q{};
-    const auto set = [&](uint32_t lowest, uint32_t bits, uint64_t value) {
-        if (bits < 64 && value >> bits) fail("launch: 0x%llx doesn't fit the %u bits at %u", (unsigned long long)value, bits, lowest);
-        for (uint32_t i = 0; i < bits; i++) q[(lowest + i) / 32] |= uint32_t(value >> i & 1) << (lowest + i) % 32;
-    };
-    set(134, 1, 1);           // cache global memory
-    set(368, 2, 1);           // at the end, make its writes visible to the host
-    set(378, 1, 1);           // no limit on calls
-    set(384, 32, groups);     // width, height, depth
-    set(416, 16, 1);
-    set(448, 16, 1);
-    set(562, 6, 1);           // shared memory: at least none
-    set(569, 6, 100 / 4 + 1); // at most 100 KiB
-    set(580, 4, 3);           // version 3.0
-    set(592, 16, s.localSize);
-    set(608, 16, 1);
-    set(624, 16, 1);
-    set(640, 1, 1); // constant buffer 0
-    set(648, 9, s.registers);
-    set(657, 6, 1);
-    set(763, 5, s.barriers);
-    set(1024, 40, constants);
-    set(1075, 13, constantBytes / 16);
-    set(1536, 49, code);
+    std::array<uint32_t, 64> q;
+    const wf_nv_dispatch d{code, constants, constantBytes, s.registers, s.barriers, 0, {s.localSize, 1, 1}, {groups, 1, 1}};
+    wf_nv_qmd(q.data(), &d);
     return q;
 }
 
@@ -65,7 +48,7 @@ std::array<uint32_t, 64> make_qmd(const Shader &s, uint64_t code, uint64_t const
 Compute::Compute(Bus &bus, Gsp &gsp, const StaticInfo &info) : bus_(bus), gsp_(gsp), info_(info) {
     const auto largest = std::max_element(info_.usable.begin(), info_.usable.end(), [](const Region &a, const Region &b) { return a.size < b.size; });
     if (largest == info_.usable.end()) fail("the firmware names no usable VRAM");
-    vramNext_ = up(largest->address, kHugePage);
+    vramStart_ = up(largest->address, kHugePage);
     vramEnd_ = largest->address + largest->size;
 }
 
@@ -82,16 +65,26 @@ void Compute::vram_wr64(uint64_t a, uint64_t v) {
     vram_wr32(a, low(v));
     vram_wr32(a + 4, high(v));
 }
-uint64_t Compute::vram_alloc(uint64_t size, uint64_t alignment, bool clear) {
-    const uint64_t at = up(vramNext_, std::max(alignment, kPage));
+void Compute::clear(uint64_t vram, uint64_t size) {
+    for (uint64_t i = 0; i < size; i += 4) vram_wr32(vram + i, 0);
+}
+uint64_t Compute::vram_alloc(uint64_t size, uint64_t alignment, bool zero) {
+    size = up(size, kPage);
+    if (size > vramEnd_ - vramStart_ || down(vramEnd_ - size, std::max(alignment, kPage)) < vramStart_) fail("no VRAM left for 0x%llx bytes", (unsigned long long)size);
+    vramEnd_ = down(vramEnd_ - size, std::max(alignment, kPage));
+    if (zero) clear(vramEnd_, size);
+    return vramEnd_;
+}
+uint64_t Compute::vram_alloc_low(uint64_t size, uint64_t alignment, bool zero) {
+    const uint64_t at = up(vramStart_, std::max(alignment, kPage));
     size = up(size, kPage);
     if (at + size > vramEnd_) fail("no VRAM left for 0x%llx bytes", (unsigned long long)size);
-    vramNext_ = at + size;
-    for (uint64_t i = 0; clear && i < size; i += 4) vram_wr32(at + i, 0);
+    vramStart_ = at + size;
+    if (zero) clear(at, size);
     return at;
 }
 
-AddressSpace::AddressSpace(Compute &c) : c_(c), root_(c.vram_alloc(kPage, kPage, true)) {}
+AddressSpace::AddressSpace(Compute &c, uint64_t root) : c_(c), root_(root ? root : c.vram_alloc(kPage, kPage, true)) {}
 
 // Levels: 0 has an entry per 128 TiB, 1 per 256 GiB, 2 per 512 MiB, 3 per 2 MiB (16 bytes each), 4 per page.
 constexpr int kShift[] = {47, 38, 29, 21, 12};
@@ -122,16 +115,17 @@ uint64_t AddressSpace::reserve(uint64_t size, uint64_t alignment) {
     next_ = at + size + kPage;                                    // and an access past the end faults
     return at;
 }
-void Compute::flush_tlb() {
-    vram_rd32(space_->root()); // our writes to the tables have arrived
-    bus_.wr32(0xb830a0, uint32_t(space_->root() >> 8));
+void Compute::flush_tlb(uint64_t root, uint32_t what) {
+    vram_rd32(root); // our writes to the tables have arrived
+    bus_.wr32(0xb830a0, uint32_t(root >> 8));
     bus_.wr32(0xb830a4, 0);
-    bus_.wr32(0xb830b0, 0x80000001); // everything in this address space
+    bus_.wr32(0xb830b0, 0x80000000 | what);
     for (const uint64_t end = bus_.now_us() + 2000000; bus_.rd32(0xb830b0) & 0x80000000;) {
         if (bus_.now_us() > end) fail("the card doesn't drop its old address translations");
         bus_.delay_us(1);
     }
 }
+void Compute::flush_tlb() { flush_tlb(space_->root(), 1); } // everything in this address space
 
 Compute::Buffer Compute::host_buffer(size_t size) {
     Buffer b;
@@ -344,11 +338,15 @@ void Compute::start() {
     directory.addressSpace = kSpaceHandle;
     control(kClient, kDeviceHandle, rm::kSetPageDirectory, &directory, sizeof directory);
 
-    ring_ = host_buffer(kRingEntries * 8);
+    // The ring is where the kernel can reach it too, then its commands (WF_NV_PUSH) and its fence.
+    ring_.size = WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT + kPage;
+    ring_.vram = vram_alloc_low(ring_.size, kPage, true);
+    ring_.address = kVramBase + ring_.vram;
+    for (uint64_t i = 0; i < ring_.size; i += kPage) space_->map(ring_.address + i, ring_.vram + i, false, 0);
     commands_ = host_buffer(kCommandWords * 4);
     fence_ = host_buffer(kPage);
     launch_ = host_buffer(0x10000);
-    instance_ = vram_alloc(0x2000, kPage, true);
+    instance_ = vram_alloc_low(0x2000, kPage, true);
     const uint32_t channel = kChannelHandle | kChannel;
     make_channel(kClient, kChannel, false, instance_, ring_.address, kRingEntries);
     const rm::Bind bind{rm::kGraphicsEngine};
@@ -359,16 +357,62 @@ void Compute::start() {
     flush_tlb();
     alloc(kClient, channel, kComputeHandle, rm::kAmpereCompute, nullptr, 0);
 
-    // Where shaders see shared and scratch memory: below everything that reserve() gives out
+    // Where shaders see shared and scratch memory, 16 MiB each: below everything that reserve() gives out
     std::vector<uint32_t> c;
-    put(c, kComputeUnit, 0x0000, {rm::kAmpereCompute});
-    put(c, kComputeUnit, 0x02a0, {0, 0xfe000000});
-    put(c, kComputeUnit, 0x07b0, {0, 0xff000000});
+    put(c, WF_NV_COMPUTE, 0x0000, {rm::kAmpereCompute});
+    put(c, WF_NV_COMPUTE, 0x02a0, {0, uint32_t(kSharedWindow)});
+    put(c, WF_NV_COMPUTE, 0x07b0, {0, uint32_t(kScratchWindow)});
     submit(c);
+}
+
+Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken) {
+    taken = up(taken, 0x10000);
+    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < kWindowsEnd && window + windowSize > kSharedWindow))
+        fail("shaders can't see host memory at 0x%llx, 0x%llx bytes", (unsigned long long)window, (unsigned long long)windowSize);
+    if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
+    for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, window + i, false, AddressSpace::kHost);
+    // The page tables themselves come from the end of VRAM, so they are made first, for more than will be mapped.
+    const uint64_t kernelArea = down(ring_.vram, kHugePage), start = up(vramStart_, kHugePage), most = vramEnd_;
+    const uint64_t aperture = down(std::min(bus_.bar1_size(), most), kHugePage);
+    AddressSpace bar1(*this, info_.bar1Root);
+    bar1Entry_ = uint64_t(vram_rd32(info_.bar1Root + 4)) << 32 | vram_rd32(info_.bar1Root);
+    shared_ = true;
+    for (uint64_t i = start; i < most; i += kHugePage) space_->table(3, kVramBase + i);
+    for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(3, i);
+    const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
+    if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);
+    for (uint64_t i = start; i < end; i += kHugePage) space_->map(kVramBase + i, i, true, 0);
+    for (uint64_t i = kernelArea; i < std::min(aperture, end); i += kHugePage) bar1.map(i, i, true, 0);
+    flush_tlb();
+    flush_tlb(info_.bar1Root, 7); // BAR1's too, in every address space
+
+    // Does BAR1 show what we think it does? At both ends, both ways
+    for (const uint64_t at : {start, clientEnd - 4}) {
+        const uint32_t a = uint32_t(at) ^ 0x5a5a1234, b = ~a;
+        bus_.bar1_wr32(at, a);
+        bus_.bar1_rd32(at);
+        const uint32_t seen = vram_rd32(at);
+        vram_wr32(at, b);
+        vram_rd32(at);
+        const uint32_t back = bus_.bar1_rd32(at);
+        if (seen != a || back != b) fail("BAR1 doesn't show VRAM 0x%llx: 0x%x and 0x%x, want 0x%x and 0x%x", (unsigned long long)at, seen, back, a, b);
+    }
+    // The kernel keeps clients away from the last 16 MiB of the size it is told.
+    return {ring_.vram, 2 * kRingEntries, put_, ring_.vram + ring_.size - kPage, 0, kVramBase, start, clientEnd - start, WF_NV_CARD,
+            instance_ + kUserd, runlist_ << 16 | kChannel, taken, 0, ((end - kHugePage) >> 20) + 16};
+}
+void Compute::watch(uint32_t us) {
+    gsp_.poll(us);
+    if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
 }
 
 void Compute::stop() {
     const uint32_t channel = kChannelHandle | kChannel;
+    if (shared_) {
+        vram_wr64(info_.bar1Root, bar1Entry_);
+        flush_tlb(info_.bar1Root, 7);
+        shared_ = false;
+    }
     free(kClient, kComputeHandle);
     free(kClient, channel);
     const rm::UnsetPageDirectory unset{kSpaceHandle, 0};
@@ -383,24 +427,23 @@ void Compute::stop() {
 void Compute::submit(const std::vector<uint32_t> &commands) {
     std::vector<uint32_t> c = commands;
     // The fence: once the engine is idle, write the next number
-    put(c, kHostUnit, 0x005c, {low(fence_.address), high(fence_.address), ++fenceValue_, 0, 1 | 1 << 20});
+    append(c, WF_NV_FENCE_DWORDS, [&](uint32_t *p) { wf_nv_fence(p, fence_.address, ++fenceValue_); });
     if (c.size() > kCommandWords) fail("too many commands");
     memcpy(commands_.host.cpu, c.data(), c.size() * 4);
-    const uint64_t entry = commands_.address | uint64_t(c.size()) << 42;
-    memcpy(ring_.host.cpu + put_ * 8, &entry, 8);
-    put_ = (put_ + 1) % kRingEntries;
     window_ = ~0ull;
+    vram_wr64(ring_.vram + put_ * 8, wf_nv_entry(commands_.address, uint32_t(c.size())));
+    put_ = (put_ + 1) % kRingEntries;
     bus_.barrier();
-    vram_wr32(instance_ + kUserd + kGpPut, put_);
-    vram_rd32(instance_ + kUserd + kGpPut); // it has arrived
-    bus_.wr32(0xbb0090, runlist_ << 16 | kChannel);
+    vram_wr32(instance_ + kUserd + WF_NV_GP_PUT, put_);
+    vram_rd32(instance_ + kUserd + WF_NV_GP_PUT); // it has arrived
+    bus_.wr32(WF_NV_DOORBELL, runlist_ << 16 | kChannel);
 
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
     for (const uint64_t end = bus_.now_us() + 5000000; __atomic_load_n(value, __ATOMIC_ACQUIRE) != fenceValue_;) {
         gsp_.poll(0);
         if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
         if (bus_.now_us() > end) fail("no fence %u from the card after 5 s (at %u, ring read up to %u of %u)", fenceValue_, *value,
-                                      vram_rd32(instance_ + kUserd + 0x88), put_);
+                                      vram_rd32(instance_ + kUserd + WF_NV_GP_GET), put_);
         bus_.delay_us(10);
     }
     bus_.barrier();
@@ -419,10 +462,8 @@ void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint3
     memcpy(p + kConstants, constants.data(), constants.size() * 8);
     memcpy(p + kCode, s.code, bytes);
     std::vector<uint32_t> c;
-    put(c, kComputeUnit, 0x021c, {1 << 12 | 1 << 4 | 1}); // forget cached code, data and constants
-    put(c, kComputeUnit, 0x0298, {0});                    // and launches
-    put(c, kComputeUnit, 0x02b4, {uint32_t(launch_.address >> 8)});
-    put(c, kComputeUnit, 0x02c0, {3}); // fetch it and go
+    append(c, WF_NV_BARRIER_DWORDS, [](uint32_t *p) { wf_nv_barrier(p, 1); });
+    append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(p, launch_.address); });
     submit(c);
 }
 

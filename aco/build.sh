@@ -6,6 +6,8 @@
 # The AIR front end (compiler/air2nir.c, from pectin) turns AIR into NIR, and
 # Mesa's ACO compiler turns that into GCN 3 code. Mesa is the pinned 26.3.3
 # archive with mesa/patches, unpacked and built in build/windfall-aco.
+# With rustc, bindgen and cbindgen it also compiles for Nvidia's GA10x cards, with Mesa's NAK (paco_nak.c), whose Rust
+# crates meson downloads. WINDFALL_NAK=0 leaves that out, WINDFALL_NAK=1 fails if it can't be built.
 # LLVM: LLVM_CONFIG (default Homebrew's on a Mac, llvm-config elsewhere); 21
 # or newer. Linux also needs meson, ninja, python3-mako and libexpat.
 #
@@ -23,6 +25,12 @@ MESA="$ROOT/mesa"
 BUILD="$ROOT/mesa-build"
 OBJ="$ROOT/obj"
 mkdir -p "$ROOT" "$OBJ"
+NAK=1
+for tool in rustc bindgen cbindgen; do command -v "$tool" >/dev/null || NAK=0; done
+if [ "${WINDFALL_NAK:-$NAK}" != "$NAK" ]; then
+    [ "$NAK" = 1 ] || { echo "Nvidia support needs rustc, bindgen and cbindgen" >&2; exit 1; }
+    NAK=0
+fi
 
 if [ ! -f "$ARCHIVE" ]; then
     mkdir -p "$(dirname "$ARCHIVE")"
@@ -32,7 +40,7 @@ fi
 hash=$(sha256 "$ARCHIVE" | cut -d' ' -f1)
 test "$hash" = 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025 || { echo "Unexpected Mesa 26.3.3 archive" >&2; exit 1; }
 # linux-u64.patch only matters on Linux hosts (it is guarded by __linux__).
-patches=("$DEPS"/patches/{render,register-pressure,byte-dot,amd-compiler,linux-u64,lds-reads}.patch)
+patches=("$DEPS"/patches/{render,register-pressure,byte-dot,amd-compiler,linux-u64,lds-reads,nak-compiler}.patch)
 revision=$(cat "${patches[@]}" | sha256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
@@ -87,10 +95,12 @@ else
 fi
 
 # Reconfigure when the native file (compiler flags) changed since the last setup.
-config="$(cat "${NATIVE:-/dev/null}" 2>/dev/null; echo "$revision")"
+config="$(cat "${NATIVE:-/dev/null}" 2>/dev/null; echo "$revision"; echo "nak $NAK")"
 if [ ! -f "$BUILD/build.ninja" ] || [ "${1:-}" = "--reconfigure" ] || [ "$(cat "$BUILD/.windfall-config" 2>/dev/null)" != "$config" ]; then
     rm -rf "$BUILD"
-    meson setup "$BUILD" "$MESA" "${NATIVE_ARGS[@]}" --wrap-mode=nodownload \
+    # shellcheck disable=SC2046
+    meson setup "$BUILD" "$MESA" "${NATIVE_ARGS[@]}" --wrap-mode="$([ "$NAK" = 1 ] && echo default || echo nodownload)" \
+        -Dnak-compiler="$([ "$NAK" = 1 ] && echo true || echo false)" \
         -Dbuildtype=debugoptimized -Db_ndebug=true -Damd-compiler=true -Damd-use-llvm=false \
         -Dvulkan-drivers=broadcom -Dgallium-drivers= -Dllvm=disabled -Dplatforms= \
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
@@ -109,6 +119,7 @@ LIBS=(
     src/util/blake3/libblake3.a
     src/c11/impl/libmesa_util_c11.a
 )
+if [ "$NAK" = 1 ]; then LIBS=(src/nouveau/compiler/{libnak,libnak_rs}.a src/nouveau/headers/libnvidia_headers_c.a src/compiler/rust/libcompiler_{c_helpers,bindings}.a "${LIBS[@]}"); fi
 ninja -C "$BUILD" "${LIBS[@]}"
 
 # Mesa's own configuration macros, as meson passed them to amd/common.
@@ -129,6 +140,11 @@ INC=(
     -I"$MESA/src/amd/compiler" -I"$BUILD/src" -I"$BUILD/src/compiler" -I"$BUILD/src/compiler/nir"
     -I"$BUILD/src/amd/common" -I"$BUILD/src/amd/compiler"
 )
+if [ "$NAK" = 1 ]; then
+    INC+=(-I"$MESA/src/nouveau/compiler" -I"$MESA/src/nouveau/headers")
+else
+    DEFS+=(-DPACO_NO_NAK)
+fi
 LLVM_INC="$("$LLVM_CONFIG" --includedir)"
 LLVM_LIB="$("$LLVM_CONFIG" --libdir)"
 CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-field-initializers "${DEFS[@]}" "${INC[@]}")
@@ -137,17 +153,21 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
     -c "$PROJECT/compiler/air2nir_passes.cpp" -o "$OBJ/air2nir_passes.o"
 "$CC" "${CFLAGS[@]}" -c "$MESA/src/amd/common/amdgpu_devices.c" -o "$OBJ/amdgpu_devices.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_compile.c" -o "$OBJ/paco_compile.o"
+"$CC" "${CFLAGS[@]}" -c "$HERE/paco_nak.c" -o "$OBJ/paco_nak.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_texture.c" -o "$OBJ/paco_texture.o"
 "$CC" "${CFLAGS[@]}" -I"$LLVM_INC" -c "$HERE/windfall_aco.c" -o "$OBJ/windfall_aco.o"
 # libpaco.a: the compiler without its command line, for the WindfallMetal
 # Metal plug-in (metal/build.sh), with the Mesa archives it needs
 # listed in mesa.libs.
 rm -f "$ROOT/libpaco.a"
-"$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_texture.o" "$OBJ/air2nir.o" \
+"$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/air2nir.o" \
     "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o"
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$ROOT/mesa.libs"
-"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_texture.o" \
+# NAK and NIR call each other, which only GNU ld needs to be told.
+GROUP=("${LIBS[@]/#/$BUILD/}")
+[ "$(uname)" = Darwin ] || GROUP=(-Wl,--start-group "${GROUP[@]}" -Wl,--end-group)
+"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" \
     "$OBJ/air2nir.o" \
-    "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o" "${LIBS[@]/#/$BUILD/}" \
+    "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
     -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
 echo "built $ROOT/windfall-aco"

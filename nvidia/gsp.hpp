@@ -33,6 +33,10 @@ struct Bus {
     virtual void barrier() = 0;            // between host memory and registers, both ways
     virtual Memory alloc(size_t size) = 0; // zeroed, page aligned, stays until the bus goes away
     virtual void log(const std::string &line) = 0;
+    // The CPU's window into VRAM, once Compute::share() has set it up
+    virtual uint64_t bar1_size() { return 0; }
+    virtual uint32_t bar1_rd32(uint64_t) { return ~0u; }
+    virtual void bar1_wr32(uint64_t, uint32_t) {}
 };
 
 struct PciInfo {
@@ -85,6 +89,7 @@ std::pair<size_t, size_t> elf_section(const std::vector<uint8_t> &elf, const cha
 struct StaticInfo {
     std::string name, shortName;
     uint64_t vram = 0;
+    uint64_t bar1Root = 0; // VRAM address of BAR1's page directory
     std::vector<Region> usable;
     uint32_t client = 0, device = 0, subdevice = 0; // handles for later control calls
 };
