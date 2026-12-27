@@ -478,9 +478,10 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
     if (p->handles[stage] && !dry && find_handles(s, p, stage)) return -1;
     for (unsigned i = 0; i < MA_BUFS; i++) {
         struct obj *o = get(s->buf[i].id, K_BUFFER);
-        if (!o && !(streams >> i & 1) && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
+        if (o && s->buf[i].offset > o->size) o = NULL; /* nothing of it is left to read */
+        if (!o && streams >> i & 1) b->vs[i] = (struct rwa_vertex_stream){.buffer = zeros()};
+        else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
-        if (s->buf[i].offset > o->size) return bad("a buffer offset past its end");
         if (copies && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             if (buf_in(o, s->buf[i].offset)) return -1;
             if (p->writes[stage] >> i & 1) o->dirty = 1;
@@ -667,6 +668,7 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
         const struct ma_blend *b = &m->color[i];
         s->color_format[i] = kept_as(b->format);
         if (s->color_format[i] != b->format) s->stand_ins |= 1u << i;
+        if (codes_blend_halves(b->format)) s->stand_ins |= 0x10000u << i;
         if (b->on && codes_blend_halves(b->format)) codes_blend_range(b->format, s->blend_range[i]);
         s->color_blend[i] = (struct rwa_color_blend){b->on, b->rgb_op, b->a_op, b->src_rgb, b->dst_rgb, b->src_a,
                                                      b->dst_a, codes_opaque(b->format) ? b->mask & ~1u : b->mask};
@@ -2177,12 +2179,14 @@ static int copy(const struct ma_copy *of) {
     if (copies) pending = 1;
     switch (m->h.type) {
     case MA_COPY_BB:
+        if (!m->bytes) return 0;
         if (!sb || !db || m->bytes > sb->size || m->src_offset > sb->size - m->bytes || m->bytes > db->size ||
             m->dst_offset > db->size - m->bytes)
             return bad("a copy past a buffer's end");
         memmove(db->p + m->dst_offset, sb->p + m->src_offset, m->bytes);
         return 0;
     case MA_FILL:
+        if (!m->bytes) return 0;
         if (!db || m->bytes > db->size || m->dst_offset > db->size - m->bytes) return bad("a fill past its buffer's end");
         memset(db->p + m->dst_offset, (int)m->value, m->bytes);
         return 0;

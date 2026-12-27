@@ -1128,6 +1128,52 @@ done:
 !533 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
 !534 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 
+;;; laps
+define void @laps(ptr addrspace(1) %o, i32 %i) {
+  %n = zext i32 %i to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  %low = and i32 %i, 3
+  switch i32 %low, label %none [
+    i32 0, label %a
+    i32 3, label %d
+    i32 2, label %c
+    i32 1, label %b
+  ]
+a:
+  %ar = phi i32 [ 0, %0 ], [ %dn, %d ]
+  %av = phi i32 [ 1, %0 ], [ %dw, %d ]
+  %aw = shl i32 %av, 1
+  br label %b
+b:
+  %br = phi i32 [ 0, %0 ], [ %ar, %a ]
+  %bv = phi i32 [ 1, %0 ], [ %aw, %a ]
+  %bw = add i32 %bv, 3
+  br label %c
+c:
+  %cr = phi i32 [ 0, %0 ], [ %br, %b ]
+  %cv = phi i32 [ 1, %0 ], [ %bw, %b ]
+  %cw = mul i32 %cv, 5
+  br label %d
+d:
+  %dr = phi i32 [ 0, %0 ], [ %cr, %c ]
+  %dv = phi i32 [ 1, %0 ], [ %cw, %c ]
+  %dw = add i32 %dv, 7
+  %dn = add i32 %dr, 1
+  %dd = icmp ugt i32 %dn, %i
+  br i1 %dd, label %done, label %a
+done:
+  store i32 %dw, ptr addrspace(1) %p, align 4
+  ret void
+none:
+  unreachable
+}
+!air.kernel = !{!560}
+!560 = !{ptr @laps, !561, !562}
+!561 = !{}
+!562 = !{!563, !564}
+!563 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
+!564 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
 ;;; chain
 define void @chain(ptr addrspace(2) %heads, ptr addrspace(1) %o, i32 %i) {
   %n = zext i32 %i to i64

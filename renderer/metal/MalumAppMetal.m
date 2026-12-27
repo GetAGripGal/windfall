@@ -414,7 +414,7 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
 }
 - (id)heap { return _heap; }
 - (NSUInteger)heapOffset { return _heap && _heap->_type == 1 ? _heapOffset : 0; }
-- (BOOL)isAliasable { return _aliasable || (_heap && _heap->_type == 1) ? YES : NO; }
+- (BOOL)isAliasable { return _heap && (_aliasable || _heap->_type == 1) ? YES : NO; }
 - (MalumAppResource *)owner { return self; }
 - (size_t)taking { return _bytes; } /* of a heap */
 - (BOOL)doesAliasResource:(id)r {
@@ -875,7 +875,8 @@ static MTLAccelerationStructureSizes app_rays_sizes(id desc);
     return t;
 }
 - (id)newTextureWithDescriptor:(id)desc offset:(NSUInteger)at {
-    if (at + [(NSObject *)_device heapTextureSizeAndAlignWithDescriptor:desc].size > _size) return nil;
+    const NSUInteger n = app_u(desc, "storageMode", 0) == 3 ? 0 : [(NSObject *)_device heapTextureSizeAndAlignWithDescriptor:desc].size;
+    if (at + n > _size) return nil; /* a memoryless one takes no room */
     MalumAppTexture *t = app_texture(_device, desc, nil, 0, 0, NULL);
     [self took:t at:at];
     return t;
@@ -976,10 +977,10 @@ static MalumAppSampler *app_sampler(MalumAppDevice *d, const struct ma_sampler *
 @implementation MalumAppPipeline
 - (void)dealloc { [_linked release]; [_from release]; [super dealloc]; }
 - (const char *)protocols { return _render ? "MTLRenderPipelineState MTLAllocation" : "MTLComputePipelineState MTLAllocation"; }
-- (NSUInteger)maxTotalThreadsPerThreadgroup { return _render && !_tile ? 0 : _most ? _tile ? _most & ~63ul : _most :
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return _render && !_tile ? 0 : _most ? _tile && _most > 64 ? _most & ~63ul : _most :
                                                             _info.stated ? _info.stated : _info.max_threads; }
 - (NSUInteger)threadExecutionWidth { return _info.width; }
-- (NSUInteger)staticThreadgroupMemoryLength { return _info.tgmem; }
+- (NSUInteger)staticThreadgroupMemoryLength { return (_info.tgmem + 15) & ~15u; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return _pixel * (_samples ? _samples : 1) * d.width * d.height; }
 - (NSUInteger)imageblockSampleLength { return _pixel; }
 - (BOOL)threadgroupSizeMatchesTileSize { return _whole != 0; }
@@ -1190,7 +1191,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     id _error, _dict;
     void *_thread;
     int _idle; /* its queue runs nothing */
-    double _start, _end;
+    double _start, _end, _ran;
     NSUInteger _errorOptions;
     unsigned _listed;    /* of _uses */
     int _lines, _ready;  /* in its queue's _line; and committed */
@@ -2135,12 +2136,12 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 }
 - (void)schedule {
     for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value];
+    _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
     app_tell(self, &_scheduled);
 }
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
-    _start = app_now();
     /* An app may present its drawable itself once this is scheduled. Metal's window server then waits for the GPU;
      * ours reads the surface at once, so the pixels have to be there first */
     int late = 0;
@@ -2150,6 +2151,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
     size_t at = 0;
     for (unsigned i = 0; i < _nacts; i++) {
+        if (_acts[i].at > at && !_ran) _ran = app_now();
         [self runFrom:at to:_acts[i].at];
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
@@ -2165,11 +2167,13 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
             if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self schedule];
         }
     }
+    if (_n > at && !_ran) _ran = app_now();
     [self runFrom:at to:_n];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];
     _end = app_now();
+    if (!_ran) _ran = _end; /* an empty one takes no time */
     __atomic_store_n(&_status, _error ? 5 : 4, __ATOMIC_RELEASE);
     [self busy:-1];
     if (_slot) _slot = 0, [_queue close];
@@ -2269,7 +2273,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (id)logs { return nil; }
 - (double)kernelStartTime { return _start; }
 - (double)kernelEndTime { return _start; }
-- (double)GPUStartTime { return _start; }
+- (double)GPUStartTime { return _end ? _ran : 0; }
 - (double)GPUEndTime { return _end; }
 - (NSUInteger)protectionOptions { return 0; }
 - (void)setProtectionOptions:(NSUInteger)o { (void)o; }
@@ -2871,7 +2875,7 @@ RAVYN_RESOLVE_FALLBACK
 /* without it CoreAnimation's blend modes (Books' covers) come as shaders whose color is undefined */
 - (BOOL)isFramebufferReadSupported { return YES; }
 - (NSUInteger)readWriteTextureSupport { return 2; }
-- (NSUInteger)argumentBuffersSupport { return 0; }
+- (NSUInteger)argumentBuffersSupport { return 1; } /* tier 2: addresses and resource IDs in buffers */
 - (NSUInteger)maxArgumentBufferSamplerCount { return 16; }
 /* the base class has these in a table that stays zero here, and CoreImage renders nothing with zeros */
 - (NSUInteger)linearTextureAlignmentBytes { return 64; }
@@ -2883,8 +2887,8 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes { return 64; }
 - (NSUInteger)linearTextureArrayAlignmentBytes { return 64; }
 - (NSUInteger)linearTextureArrayAlignmentSlice { return 64; }
-- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(NSUInteger)f { (void)f; return 64; }
-- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)f { (void)f; return 64; }
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(NSUInteger)f { (void)f; return 16; }
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)f { (void)f; return 16; }
 - (NSUInteger)maxTextureWidth1D { return 8192; }
 - (NSUInteger)maxTextureWidth2D { return 8192; }
 - (NSUInteger)maxTextureHeight2D { return 8192; }
@@ -2940,6 +2944,7 @@ RAVYN_RESOLVE_FALLBACK
     MalumAppBuffer *b = app_buffer(self, n, o);
     if (!b) return nil;
     b->_user = p;
+    b->_keeps = 1;
     b->_dealloc = [d copy];
     return b;
 }
