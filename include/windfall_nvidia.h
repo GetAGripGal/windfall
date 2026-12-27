@@ -17,9 +17,11 @@
  * sequence, [5] VRAM's GPU address, [6] client area offset, [7] its bytes, [8] WF_NV_CARD, [9] offset of the channel's USERD,
  * [10] what the doorbell takes, [11] bytes at the start of the host window that are windfall-nvidia's, [12] WF_NV_CHANNELS() or
  * 0, [13] VRAM MiB. With several channels these are the first one's; the next one's ring, fence and USERD are a stride further,
- * and its doorbell takes one more.
+ * and its doorbell takes one more. WF_NV_LOST bytes behind its fence windfall-nvidia writes 1 when the firmware has taken a
+ * channel but the first off the card: nobody waits for it any more, and its client's next PUSH fails.
  * The kernel's own commands start WF_NV_PUSH bytes behind the ring's start. With [1] 0 the card stops taking work. */
 #define WF_NV_CARD 86u
+#define WF_NV_LOST 128u
 #define WF_NV_PUSH 0x4000u
 #define WF_NV_PUSH_SLOT 32u /* bytes, one slot per ring entry */
 #define WF_NV_RING_ENTRIES 512u

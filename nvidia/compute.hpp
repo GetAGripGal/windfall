@@ -48,7 +48,8 @@ public:
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
     uint64_t show_area(uint64_t size, uint64_t more);
-    void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
+    void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the first channel has failed. Another
+                             // one's client hears of it from the kernel (WF_NV_LOST), and the rest goes on
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
     void start(uint32_t channels = 1); // 1 to 32, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then

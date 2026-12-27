@@ -465,7 +465,14 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
 }
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
-    if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
+    for (const uint32_t id : gsp_.take_lost_channels()) {
+        const uint32_t i = id - kFirstChannel;
+        if (!shared_ || !i || i >= channels_.size()) fail("%s", gsp_.channel_error().c_str());
+        const Channel &c = channels_[i];
+        vram_wr32(c.ring.vram + c.ring.size - kPage + WF_NV_LOST, 1);
+        printf("channel %u is off the card, and the program that drew with it has to start again\n", id);
+        fflush(stdout);
+    }
 }
 
 void Compute::stop() {
