@@ -15,7 +15,7 @@ mkdir -p "$OUT"
 "$PROJECT/metal/build.sh"
 cp -R "$PROJECT/build/mac/Windfall.app" "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$OUT/"
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -dynamiclib -I"$PROJECT/include" \
-    -framework Foundation -framework IOKit -framework Metal -install_name @rpath/windfall-metal-devices.dylib \
+    -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -install_name @rpath/windfall-metal-devices.dylib \
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
 cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/README.md" "$PROJECT/LICENSE" \
     "$PROJECT/LICENSE-MIT" "$OUT/"
@@ -26,6 +26,8 @@ if [ "${1:-}" = --3d ]; then
     cp -R "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation \
         -framework Metal "$HERE/test_3d.m" -o "$OUT/windfall-3d-test"
+    xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
+        -framework Metal -framework QuartzCore "$HERE/test_window.m" -o "$OUT/windfall-3d-window"
 fi
 sort -u -k2 "$HERE/firmware.sha256" <(grep -v polaris "$PROJECT/package/firmware.sha256") >"$OUT/firmware.sha256"
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-mac.tar.gz" windfall-mac

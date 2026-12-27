@@ -3,7 +3,7 @@
  * Draws a small 3D scene off screen with the default Metal device and checks its pixels, then times a larger one:
  *   ./windfall-3d-test                                              on the Mac's own GPU
  *   WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test   on the card
- * --out FILE.ppm writes the scene, to compare the two.
+ * --out FILE.ppm writes the scene, and FILE.ppm.load.ppm the first load's last frame, to compare the two.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -22,7 +22,11 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
     "    Out o; o.position = view * float4(q * 0.4 + at, 1); o.color = 0.5 + 0.5 * corner; return o; }\n"
     "fragment float4 color_fragment(Out in [[stage_in]]) { return float4(in.color, 1); }\n"
     "fragment float4 lit_fragment(Out in [[stage_in]]) {\n"
-    "    float3 c = in.color; for (int k = 0; k < 24; ++k) c = fract(c * 1.7 + sin(c.yzx * 3.1)); return float4(c, 1); }\n";
+    "    float3 c = in.color; for (int k = 0; k < 24; ++k) c = fract(c * 1.7 + sin(c.yzx * 3.1)); return float4(c, 1); }\n"
+    "vertex Out screen_vertex(uint v [[vertex_id]], constant float &t [[buffer(1)]]) {\n"
+    "    Out o; o.position = float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0.5, 1); o.color = float3(o.position.xy, t); return o; }\n"
+    "fragment float4 heavy_fragment(Out in [[stage_in]]) {\n"
+    "    float3 c = in.color; for (int k = 0; k < 2000; ++k) c = fract(c * 1.7 + sin(c.yzx * 3.1)); return float4(c, 1); }\n";
 
 static int fail(NSString *what, NSError *e) {
     printf("FAIL %s: %s\n", what.UTF8String, e ? e.localizedDescription.UTF8String : "nothing came back");
@@ -58,11 +62,11 @@ int main(int argc, char **argv) {
         NSError *e = nil;
         id<MTLLibrary> lib = [dev newLibraryWithSource:kSource options:nil error:&e];
         if (!lib) return fail(@"library", e);
-        id<MTLRenderPipelineState> pipes[2];
-        for (int i = 0; i < 2; ++i) {
+        id<MTLRenderPipelineState> pipes[3];
+        for (int i = 0; i < 3; ++i) {
             MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-            d.vertexFunction = [lib newFunctionWithName:i ? @"cube_vertex" : @"flat_vertex"];
-            d.fragmentFunction = [lib newFunctionWithName:i ? @"lit_fragment" : @"color_fragment"];
+            d.vertexFunction = [lib newFunctionWithName:@[ @"flat_vertex", @"cube_vertex", @"screen_vertex" ][i]];
+            d.fragmentFunction = [lib newFunctionWithName:@[ @"color_fragment", @"lit_fragment", @"heavy_fragment" ][i]];
             d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             pipes[i] = [dev newRenderPipelineStateWithDescriptor:d error:&e];
@@ -120,36 +124,58 @@ int main(int argc, char **argv) {
         printf("%s scene: %u green, %u red, %u background, %u other pixels\n", ok ? "PASS" : "FAIL", green, red, blue, other);
         if (!ok) return 1;
 
-        // A load: 20,000 turning boxes with a heavier fragment shader at 1920x1080
+        // Two loads at 1920x1080. The first: 20,000 turning boxes
         enum { kWidth = 1920, kHeight = 1080, kBoxes = 20000, kFrames = 120 };
         id<MTLTexture> big = target(dev, MTLPixelFormatBGRA8Unorm, kWidth, kHeight, MTLStorageModePrivate);
         id<MTLTexture> bigDepth = target(dev, MTLPixelFormatDepth32Float, kWidth, kHeight, MTLStorageModePrivate);
         const float n = 1, f = 200, s = 1.2f;
         const simd_float4x4 view = {{{s * kHeight / kWidth, 0, 0, 0}, {0, s, 0, 0}, {0, 0, f / (n - f), -1}, {0, 0, n * f / (n - f), 0}}};
-        double took = 0;
-        for (int round = 0; round < 2; ++round) { // the first round compiles and fills caches
-            const double t0 = [NSProcessInfo processInfo].systemUptime;
-            id<MTLCommandBuffer> last = nil;
-            for (int i = 0; i < kFrames; ++i) {
-                @autoreleasepool {
-                    const float t = i * 0.02f;
-                    last = [queue commandBuffer];
-                    r = [last renderCommandEncoderWithDescriptor:pass(big, bigDepth)];
-                    [r setRenderPipelineState:pipes[1]];
-                    [r setDepthStencilState:depthState];
-                    [r setVertexBytes:&view length:sizeof view atIndex:0];
-                    [r setVertexBytes:&t length:sizeof t atIndex:1];
-                    [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:14 instanceCount:kBoxes];
-                    [r endEncoding];
-                    [last commit];
+        id<MTLBuffer> bigBack = [dev newBufferWithLength:kWidth * kHeight * 4 options:MTLResourceStorageModeShared];
+        for (int load = 1; load <= 2; ++load) { // boxes, then a full screen of 2000 rounds a pixel
+            const int frames = load == 1 ? kFrames : 60;
+            double took = 0;
+            for (int round = 0; round < 2; ++round) { // the first round compiles and fills caches
+                const double t0 = [NSProcessInfo processInfo].systemUptime;
+                id<MTLCommandBuffer> last = nil;
+                for (int i = 0; i < frames; ++i) {
+                    @autoreleasepool {
+                        const float t = i * 0.02f;
+                        last = [queue commandBuffer];
+                        r = [last renderCommandEncoderWithDescriptor:pass(big, bigDepth)];
+                        [r setRenderPipelineState:pipes[load]];
+                        [r setDepthStencilState:depthState];
+                        [r setVertexBytes:&view length:sizeof view atIndex:0];
+                        [r setVertexBytes:&t length:sizeof t atIndex:1];
+                        if (load == 1) [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:14 instanceCount:kBoxes];
+                        else [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                        [r endEncoding];
+                        if (i == frames - 1) { // inside the time: the picture has to be there
+                            b = [last blitCommandEncoder];
+                            [b copyFromTexture:big sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                                          sourceSize:MTLSizeMake(kWidth, kHeight, 1) toBuffer:bigBack destinationOffset:0
+                              destinationBytesPerRow:kWidth * 4 destinationBytesPerImage:kWidth * kHeight * 4];
+                            [b endEncoding];
+                        }
+                        [last commit];
+                    }
                 }
+                [last waitUntilCompleted];
+                if (last.status != MTLCommandBufferStatusCompleted) return fail(@"the load", last.error);
+                took = [NSProcessInfo processInfo].systemUptime - t0;
             }
-            [last waitUntilCompleted];
-            if (last.status != MTLCommandBufferStatusCompleted) return fail(@"the load", last.error);
-            took = [NSProcessInfo processInfo].systemUptime - t0;
+            px = bigBack.contents;
+            unsigned drawn = 0;
+            for (unsigned i = 0; i < kWidth * kHeight; ++i) drawn += (px[i] & 0xffffff) != 0x7f && (px[i] & 0xffffff) != 0x80;
+            printf("load: %d frames of %s at %dx%d in %.0f ms, %.0f frames a second; %u pixels drawn in the last\n", frames,
+                   load == 1 ? "20000 boxes" : "a heavy shader", kWidth, kHeight, took * 1e3, frames / took, drawn);
+            if (out && load == 1) {
+                FILE *file = fopen([@(out) stringByAppendingString:@".load.ppm"].UTF8String, "wb");
+                if (!file) return perror(out), 1;
+                fprintf(file, "P6\n%d %d\n255\n", kWidth, kHeight);
+                for (unsigned i = 0; i < kWidth * kHeight; ++i) fwrite((uint8_t[]){px[i] >> 16, px[i] >> 8, px[i]}, 1, 3, file);
+                fclose(file);
+            }
         }
-        printf("load: %d frames of %d boxes at %dx%d in %.0f ms, %.0f frames a second\n", kFrames, kBoxes, kWidth, kHeight,
-               took * 1e3, kFrames / took);
     }
     return 0;
 }
