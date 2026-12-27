@@ -24,10 +24,14 @@
 ;     half w = v[i].w; return {v[i], half4(0.2, 0.4, 0.6, 0.8) * w, half2(0.2, 0.6) * w, w}; }
 ;   fragment half4 narrower(Halves in [[stage_in]]) { return half4(in.color.w, in.pair.y, in.one, in.color.y); }
 ;   fragment half4 fade(Halves in [[stage_in]], half4 under [[color(0)]]) { return under * 0.5h + in.color; }
+;   kernel void deep(device uint4 *b [[buffer(0)]], uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
+;                    uint n [[thread_index_in_threadgroup]], uint3 s [[threads_per_threadgroup]]) {
+;                    b[g.x + 6 * (g.y + 4 * g.z)] = uint4(l.x | l.y << 8 | l.z << 16, n, s.x | s.y << 8 | s.z << 16, 1); }
 ;   kernel void unordered(device float *b [[buffer(0)]], constant float4 &c [[buffer(1)]], uint i [[thread_position_in_grid]]) {
 ;     b[i + 64] = isordered(c.x, b[i]) + 2 * isunordered(c.x, b[i]) + 4 * isordered(c.y, b[i]) + 8 * isunordered(c.y, b[i]); }
 ;   struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 ;   fragment Two fades(Halves in [[stage_in]], half4 under [[color(1)]]) { return {under, under * 0.5h + in.color}; }
+;   fragment Two trade(Halves in [[stage_in]], half4 a [[color(0)]], half4 b [[color(1)]]) { return {b, a * 0.5h + in.color}; }
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; copy: u.write(t.read(uint2(0)), uint2(0)) of a read_write t and a write-only u, for their swizzles
 ; calls: halves(b, 3.0f) and halves(b, *b), declared as void halves(device float *, float), where the function that is linked is
@@ -1462,6 +1466,65 @@ define %two @fades(<4 x half> %c, <4 x half> %under) {
 !134 = !{!135, !136}
 !135 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
 !136 = !{i32 1, !"air.render_target", i32 1, !"air.arg_type_name", !"half4", !"air.arg_name", !"under"}
+
+;;; trade
+%two = type { <4 x half>, <4 x half> }
+define %two @trade(<4 x half> %c, <4 x half> %a, <4 x half> %b) {
+  %h = fmul <4 x half> %a, <half 0xH3800, half 0xH3800, half 0xH3800, half 0xH3800>
+  %r = fadd <4 x half> %h, %c
+  %t0 = insertvalue %two undef, <4 x half> %b, 0
+  %t1 = insertvalue %two %t0, <4 x half> %r, 1
+  ret %two %t1
+}
+!air.fragment = !{!140}
+!140 = !{ptr @trade, !141, !144}
+!141 = !{!142, !143}
+!142 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
+!143 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"half4"}
+!144 = !{!145, !146, !147}
+!145 = !{i32 0, !"air.fragment_input", !"generated(5colorDv4_Dh)", !"air.center", !"air.perspective", !"air.arg_type_name", !"half4", !"air.arg_name", !"color"}
+!146 = !{i32 1, !"air.render_target", i32 0, !"air.arg_type_name", !"half4", !"air.arg_name", !"a"}
+!147 = !{i32 2, !"air.render_target", i32 1, !"air.arg_type_name", !"half4", !"air.arg_name", !"b"}
+
+;;; deep
+define void @deep(ptr addrspace(1) %b, <3 x i32> %g, <3 x i32> %l, i32 %n, <3 x i32> %s) {
+  %gx = extractelement <3 x i32> %g, i64 0
+  %gy = extractelement <3 x i32> %g, i64 1
+  %gz = extractelement <3 x i32> %g, i64 2
+  %lx = extractelement <3 x i32> %l, i64 0
+  %ly = extractelement <3 x i32> %l, i64 1
+  %lz = extractelement <3 x i32> %l, i64 2
+  %sx = extractelement <3 x i32> %s, i64 0
+  %sy = extractelement <3 x i32> %s, i64 1
+  %sz = extractelement <3 x i32> %s, i64 2
+  %h = mul i32 %gz, 4
+  %r = add i32 %h, %gy
+  %q = mul i32 %r, 6
+  %i = add i32 %q, %gx
+  %x = getelementptr inbounds <4 x i32>, ptr addrspace(1) %b, i32 %i
+  %l1 = shl i32 %ly, 8
+  %l2 = shl i32 %lz, 16
+  %l3 = or i32 %lx, %l1
+  %l4 = or i32 %l3, %l2
+  %s1 = shl i32 %sy, 8
+  %s2 = shl i32 %sz, 16
+  %s3 = or i32 %sx, %s1
+  %s4 = or i32 %s3, %s2
+  %v0 = insertelement <4 x i32> <i32 undef, i32 undef, i32 undef, i32 1>, i32 %l4, i64 0
+  %v1 = insertelement <4 x i32> %v0, i32 %n, i64 1
+  %v2 = insertelement <4 x i32> %v1, i32 %s4, i64 2
+  store <4 x i32> %v2, ptr addrspace(1) %x, align 16
+  ret void
+}
+!air.kernel = !{!150}
+!150 = !{ptr @deep, !151, !152}
+!151 = !{}
+!152 = !{!153, !154, !155, !156, !157}
+!153 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"b"}
+!154 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"g"}
+!155 = !{i32 2, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint3", !"air.arg_name", !"l"}
+!156 = !{i32 3, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"n"}
+!157 = !{i32 4, !"air.threads_per_threadgroup", !"air.arg_type_name", !"uint3", !"air.arg_name", !"s"}
 
 ;;; unordered
 define void @unordered(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {

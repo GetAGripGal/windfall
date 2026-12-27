@@ -7,7 +7,7 @@ It can also run a compute shader (`compute`): all results were right in 3 of 3 r
 The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
 Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
-136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK: see [the design and its results](../docs/nvidia-desktop.md).
+136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:

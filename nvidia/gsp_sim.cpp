@@ -1331,7 +1331,7 @@ void run_screen(const char *name, Fault fault, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start(7);
+        compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
         Screen screen(compute, display);
         display.start();
@@ -1452,7 +1452,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start(7);
+        compute.start(WF_NV_MAX_CHANNELS);
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
         for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);
@@ -1469,6 +1469,21 @@ void run_compute(const ComputeCase &c, const Files &files) {
             test_metal_kernels(card, compute, handoff, host);
             test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
+            // Another channel's fault is its client's alone, the first one's ends everything
+            const auto fails = [&](uint32_t channel) {
+                Bytes b(0x28);
+                set(b, 4, channel);
+                set(b, 16, 31u);
+                card.answer(0x1004, b);
+                try {
+                    compute.watch(1000);
+                } catch (const Error &) {
+                    return true;
+                }
+                return false;
+            };
+            CHECK(!fails(3) && card.vram<uint32_t>(compute.handoff(1)[3] + WF_NV_LOST) == 1 && !card.vram<uint32_t>(compute.handoff(2)[3] + WF_NV_LOST));
+            CHECK(fails(2) && !card.vram<uint32_t>(compute.handoff(0)[3] + WF_NV_LOST));
             compute.stop();
             CHECK(card.vram<uint64_t>(card.bar1Root) == before && card.bar1Stale == false);
         }
