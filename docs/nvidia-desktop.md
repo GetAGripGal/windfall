@@ -7,7 +7,7 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
-| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 47 of 48 since the alpha test works | `slots` |
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 48 of 49 | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
 
@@ -29,6 +29,10 @@ What the runs in macOS found:
 - NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
 - Dragging a window takes 28 to 34 ms a frame, no better than on the CPU, but the renderer uses 8 to 14% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
 - 4,094 of the 4,096 draw states that Core Animation has used on that machine compile on the card. The other two read a BGR10A2Unorm texture. The renderer asks for every texture to be writable by kernels, which NVK doesn't have for that format. It now asks again without that. Not run on the card.
+- Apps' windows are drawn on the card too since the runs `nvidia-apps-1` and `-2` of 2026-12-27, a renderer and a channel for each app. Twelve apps were right on HDMI, macOS's icons included, and no draw was refused. Dragging a window with them open takes 17.2 ms a frame, and WebGL in Safari runs at 58 to 60 fps in 1280x720. An app's renderer takes 28 to 124 MB, once 382.
+- What the first of those runs had wrong: icons without their picture, two programs that lost the card, and two crashes. The points on several color targets, deep threadgroups and small stacks below are about them. Of 13 Metal tests that had gone wrong only on this card, 6 are exact now.
+- **Open:** while a WebGL page animates, the desktop takes 33 ms a frame. About half of its renderer's work is then uploading textures with the CPU.
+- **Open:** commands of an indirect command buffer that wait for one another (`setBarrier`) don't, cube views of a texture that was drawn into read 0, and a store to a thread's memory in another size can be lost.
 - **Open:** swapping the renderer under a running WindowServer froze the screen for up to 5 minutes (3 to 7 seconds with [PR 236](https://github.com/geerlingguy/windfall/pull/236)) and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
 
 ## The path
