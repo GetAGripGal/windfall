@@ -617,7 +617,10 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     struct ma_block block;
     const int packed = ma_compressed(format, &block);
     if (app_unmade(desc) || (packed && (_options >> 4 & 15) != 2)) return nil; /* blocks only over a private buffer */
-    if (!packed && format < 500) { /* a buffer has whole pages */
+    if (packed) { /* Metal counts a row of blocks for each row of texels (measured on an M4) */
+        const size_t rows = app_u(desc, "height", 1), row = (app_u(desc, "width", 1) + block.w - 1) / block.w * block.bytes;
+        if (bpr < row || off > _len || rows > (_len - off) / bpr) return nil;
+    } else if (format < 500) { /* a buffer has whole pages */
         const size_t rows = app_u(desc, "height", 1), row = app_u(desc, "width", 1) * app_bpp(format);
         if (rows && off + (rows - 1) * bpr + row > ((_len + 16383) & ~(size_t)16383)) return nil;
     }

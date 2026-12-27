@@ -2,7 +2,7 @@
 
 llama.cpp's Metal backend opens the system default GPU (V3D on Pectin) and
 enables its SIMD-group kernels only for Apple7 or Metal 3 family devices.
-`ggml-metal-device.patch` (against llama.cpp master, December 2026) adds four
+`ggml-metal-device.patch` (against llama.cpp master, December 2026) adds five
 environment variables:
 
 - `GGML_METAL_DEVICE_NAME=<text>`: use the first Metal device whose name
@@ -14,7 +14,9 @@ environment variables:
   spreads each matrix over a 32-lane SIMD-group as Apple GPUs do and multiplies
   through subgroup shuffles. Without it, prompts run through matrix-vector
   kernels one row at a time.
-- `GGML_METAL_MUL_MM_GCN=1`: with the one above, multiply Q4_K, Q6_K and Q8_0
+- `GGML_METAL_BF16=1`: use the `bfloat` kernels. A model with BF16 weights needs it, or llama.cpp multiplies those on the
+  CPU: Qwen4 35B A3B UD-IQ2_XXS writes 87 tokens per second with it on an RX 9070 XT, 29 without.
+- `GGML_METAL_MUL_MM_GCN=1`: with `GGML_METAL_SIMDGROUP_MM=1`, multiply Q4_K, Q6_K and Q8_0
   weights with `mul_mm_gcn.metal`, written for GCN's 64-lane waves instead of
   8x8 `simdgroup_matrix` operations. Other types, and rows whose length isn't a
   multiple of 256, keep the stock kernels. `mm_bench.m` times the kernel alone
