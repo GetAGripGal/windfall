@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 //
-// `windfall-amdgpu desktop`: extend the macOS desktop onto the RX 460's monitor.
+// `windfall-amdgpu desktop`: extend the macOS desktop onto the card's monitor.
 //
 // No kernel display driver is involved. The tool asks WindowServer for a virtual
 // display the size of the mode `modeset` set, so macOS arranges windows on it like
 // any other monitor. ScreenCaptureKit hands over each frame WindowServer
 // composites for that display, with the rectangles that changed, and the tool copies
-// those rectangles into the scanout surface in VRAM. The CPU moves every pixel.
+// those rectangles into the scanout surface in VRAM.
 //
 // CGVirtualDisplay is private CoreGraphics API (Chromium's display tests use the
 // same interface); it is looked up at run time so a missing class fails cleanly.
@@ -75,6 +75,22 @@ void clear_screen() {
     for (uint32_t y = 0; y < t.height; ++y)
         for (uint32_t x = 0; x < t.width; ++x) t.fb[size_t(y) * t.pitch + x] = 0xff000000u;
     t.flush(t.cookie);
+    if (t.home) t.home(t.cookie);
+}
+
+// Ends the capture and lets go of the virtual display before the process ends.
+bool g_leaving = false;
+[[noreturn]] void leave(int status) {
+    g_leaving = true;
+    clear_screen();
+    if (SCStream *stream = g_keep[2]) {
+        dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+        [stream stopCaptureWithCompletionHandler:^(NSError *) { dispatch_semaphore_signal(stopped); }];
+        dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+    }
+    g_keep[2] = g_keep[0] = nil;
+    usleep(300000); // WindowServer hears of it
+    exit(status);
 }
 
 // Device memory: aligned 32-bit stores only (memcpy's wide unaligned stores fault on the BAR).
@@ -148,9 +164,9 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    if (g_leaving) return;
     fprintf(stderr, "\ncapture stopped: %s\n", error.localizedDescription.UTF8String);
-    clear_screen();
-    exit(1);
+    leave(1);
 }
 @end
 
@@ -175,32 +191,31 @@ int run(const Target &target, double fps, bool left) {
         if (!target.capture_main) {
             CGVirtualDisplayDescriptor *desc = [[descriptorClass alloc] init];
             desc.queue = queue;
-            desc.name = @"Radeon RX 460 (PCIe1)";
+            desc.name = @(target.name);
             desc.maxPixelsWide = target.width;
             desc.maxPixelsHigh = target.height;
             // About 96 dpi, so macOS picks a 1x scale for the mode.
             desc.sizeInMillimeters = CGSizeMake(target.width * 25.4 / 96.0, target.height * 25.4 / 96.0);
             desc.vendorID = 0x1002;
-            desc.productID = 0x67ef;
-            desc.serialNum = 0x0460;
+            desc.productID = target.product;
             desc.terminationHandler = ^(id, id) {
+              if (g_leaving) return;
               fprintf(stderr, "\nWindowServer removed the virtual display\n");
-              clear_screen();
-              exit(1);
+              leave(1);
             };
-            CGVirtualDisplay *display = [[displayClass alloc] initWithDescriptor:desc];
-            g_keep[0] = display;
-            if (!display) {
-                fprintf(stderr, "WindowServer refused to create a virtual display\n");
-                return 1;
-            }
             CGVirtualDisplaySettings *settings = [[settingsClass alloc] init];
             settings.hiDPI = 0;
             settings.modes = @[ [[modeClass alloc] initWithWidth:target.width height:target.height refreshRate:60] ];
-            if (![display applySettings:settings]) {
-                fprintf(stderr, "WindowServer rejected the %ux%u mode\n", target.width, target.height);
+            // macOS 27 keeps the display after this process is gone, until the next one exists, and refuses a second with
+            // the same serial number: a new one each time
+            desc.serialNum = uint32_t(time(nullptr));
+            CGVirtualDisplay *display = [[displayClass alloc] initWithDescriptor:desc];
+            if (display && ![display applySettings:settings]) display = nil;
+            if (!display) {
+                fprintf(stderr, "WindowServer refused a virtual display of %ux%u\n", target.width, target.height);
                 return 1;
             }
+            g_keep[0] = display;
             displayID = display.displayID;
             printf("Virtual display %u created at %ux%u; waiting for WindowServer to add it\n", displayID, target.width,
                    target.height);
@@ -287,8 +302,7 @@ int run(const Target &target, double fps, bool left) {
         signal(SIGTERM, SIG_IGN);
         dispatch_source_t sigterm = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, queue);
         dispatch_source_set_event_handler(sigterm, ^{
-          clear_screen();
-          exit(0);
+          leave(0);
         });
         g_keep[5] = sigterm;
         dispatch_resume(sigterm);
@@ -297,9 +311,7 @@ int run(const Target &target, double fps, bool left) {
           const double secs = double(now_ms() - g_start_ms) / 1000.0;
           printf("\n%llu frames in %.0f s (%.1f fps average; macOS sends frames only when something changes)\n",
                  (unsigned long long)g_frames, secs, secs > 0 ? double(g_frames) / secs : 0.0);
-          clear_screen();
-          printf("Screen cleared to black\n");
-          exit(0);
+          leave(0);
         });
         g_keep[3] = sigint;
         dispatch_resume(sigint);
@@ -329,8 +341,7 @@ int run(const Target &target, double fps, bool left) {
               const double secs = double(t - g_start_ms) / 1000.0;
               printf("\n%llu frames in %.0f s (%.1f fps average)\n", (unsigned long long)g_frames, secs,
                      secs > 0 ? double(g_frames) / secs : 0.0);
-              clear_screen();
-              exit(0);
+              leave(0);
           }
         });
         g_keep[4] = timer;
