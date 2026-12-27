@@ -30,6 +30,7 @@ public:
         // The card shows its PCI configuration among its registers.
         info.id = config(0);
         if ((info.id & 0xffff) != 0x10de || info.id >> 16 != ids[0]) fail("not an Nvidia card (ID %08x, the kernel has %04llx)", info.id, (unsigned long long)ids[0]);
+        vramSize_ = ids[6];
         info.revision = uint8_t(config(8));
         info.subsystem = config(0x2c);
         info.bar0 = config(0x10) & ~15u;
@@ -87,6 +88,24 @@ public:
         memset(m.cpu, 0, size);
         return m;
     }
+    uint64_t bar1_size() override {
+        if (!vram_) vram_ = reinterpret_cast<volatile uint32_t *>(map(WF_MAP_VRAM, vramSize_, "window into VRAM"));
+        return vramSize_;
+    }
+    uint32_t bar1_rd32(uint64_t at) override {
+        barrier(); // it is write-combined
+        return vram_[at / 4];
+    }
+    void bar1_wr32(uint64_t at, uint32_t value) override { vram_[at / 4] = value; }
+
+    uint64_t window() const { return address_; }
+    uint64_t window_size() const { return size_; }
+    uint64_t window_used() const { return used_; }
+    void hand_off(const uint64_t *in, uint32_t count) { // the channel, to the kernel; no memory is left for alloc() then
+        size_ = used_;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_HANDOFF, in, count, nullptr, nullptr);
+        if (error != KERN_SUCCESS) fail("the kernel doesn't take the card (0x%x): is its Windfall new enough?", unsigned(error));
+    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);
@@ -109,7 +128,8 @@ private:
     }
 
     io_connect_t connection_ = 0;
-    volatile uint32_t *regs_ = nullptr;
+    volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
+    uint64_t vramSize_ = 0;
     uint8_t *window_ = nullptr;
     uint64_t address_ = 0, size_ = 0, used_ = 0;
 };

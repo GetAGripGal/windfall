@@ -43,24 +43,25 @@ static inline uint32_t wf_nv_fence(uint32_t *p, uint64_t address, uint32_t value
     p[5] = 1u | 1u << 20; /* release, after the engine is idle */
     return WF_NV_FENCE_DWORDS;
 }
-/* Shaders after this see what those before it wrote. everything: also new code */
-#define WF_NV_BARRIER_DWORDS 4u
+/* Shaders after this see what those before it wrote. everything: also what the CPU changed, code and launches included */
+#define WF_NV_BARRIER_DWORDS 6u
 static inline uint32_t wf_nv_barrier(uint32_t *p, int everything) {
     p[0] = wf_nv_method(WF_NV_COMPUTE, 0x0110, 1); /* WAIT_FOR_IDLE */
     p[1] = 0;
     p[2] = wf_nv_method(WF_NV_COMPUTE, 0x021c, 1); /* INVALIDATE_SHADER_CACHES: constants, data, instructions */
     p[3] = 1u << 12 | 1u << 4 | (everything ? 1u : 0u);
+    if (!everything) return 4;
+    p[4] = wf_nv_method(WF_NV_COMPUTE, 0x0298, 1); /* INVALIDATE_SKED_CACHES */
+    p[5] = 0;
     return WF_NV_BARRIER_DWORDS;
 }
 /* Starts the launch described at address, which is a multiple of 256 */
-#define WF_NV_LAUNCH_DWORDS 6u
+#define WF_NV_LAUNCH_DWORDS 4u
 static inline uint32_t wf_nv_launch(uint32_t *p, uint64_t address) {
-    p[0] = wf_nv_method(WF_NV_COMPUTE, 0x0298, 1); /* INVALIDATE_SKED_CACHES: launches read before */
-    p[1] = 0;
-    p[2] = wf_nv_method(WF_NV_COMPUTE, 0x02b4, 1); /* SEND_PCAS_A */
-    p[3] = (uint32_t)(address >> 8);
-    p[4] = wf_nv_method(WF_NV_COMPUTE, 0x02c0, 1); /* SEND_SIGNALING_PCAS2_B: fetch it and go */
-    p[5] = 3;
+    p[0] = wf_nv_method(WF_NV_COMPUTE, 0x02b4, 1); /* SEND_PCAS_A */
+    p[1] = (uint32_t)(address >> 8);
+    p[2] = wf_nv_method(WF_NV_COMPUTE, 0x02c0, 1); /* SEND_SIGNALING_PCAS2_B: fetch it and go */
+    p[3] = 3;
     return WF_NV_LAUNCH_DWORDS;
 }
 

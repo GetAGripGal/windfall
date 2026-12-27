@@ -3,6 +3,7 @@
 // launches on it. The steps follow nouveau (Linux, MIT): fifo.c, gr.c and vmm.c in nvkm/subdev/gsp/rm, vmmgp100.c.
 #pragma once
 #include "gsp.hpp"
+#include "windfall_nvidia.h"
 
 #include <array>
 #include <map>
@@ -13,7 +14,7 @@ namespace windfall::nvidia {
 struct Shader {
     const uint32_t *code = nullptr;
     size_t words = 0;
-    uint32_t registers = 0, barriers = 0, localSize = 0; // no scratch or shared memory yet
+    uint32_t registers = 0, barriers = 0, localSize = 0; // no scratch memory yet
 };
 // The description of a launch that the card reads (QMD version 3)
 std::array<uint32_t, 64> make_qmd(const Shader &shader, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups);
@@ -22,7 +23,7 @@ class Compute;
 // Page tables in VRAM (MMU version 2), for 48-bit addresses
 class AddressSpace {
 public:
-    explicit AddressSpace(Compute &compute);
+    explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
     enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4 };
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
@@ -38,6 +39,14 @@ private:
 class Compute {
 public:
     Compute(Bus &bus, Gsp &gsp, const StaticInfo &info);
+    // What the kernel's WindfallAccelerator needs to put its clients' work into the channel (WF_SEL_HANDOFF)
+    using Handoff = std::array<uint64_t, 14>;
+    // Lets every client's shaders reach the VRAM that is left at kVramBase and the host window, from `taken` on, at its bus
+    // address, and the CPU that VRAM through BAR1. The channel is the kernel's from then on: call only watch() and stop().
+    Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken);
+    void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
+    static constexpr uint64_t kVramBase = 1ull << 37;
+
     void start(); // throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
 
@@ -64,7 +73,8 @@ private:
     uint32_t vram_rd32(uint64_t address);
     void vram_wr32(uint64_t address, uint32_t value);
     void vram_wr64(uint64_t address, uint64_t value);
-    uint64_t vram_alloc(uint64_t size, uint64_t alignment, bool clear);
+    uint64_t vram_alloc(uint64_t size, uint64_t alignment, bool clear);     // from the end of VRAM
+    uint64_t vram_alloc_low(uint64_t size, uint64_t alignment, bool clear); // from its start, where BAR1 reaches
     std::vector<uint8_t> control(uint32_t client, uint32_t object, uint32_t command, const void *params, size_t size);
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
@@ -74,12 +84,16 @@ private:
     void query();
     void golden_context();
     void flush_tlb();
+    void flush_tlb(uint64_t root, uint32_t what);
+    void clear(uint64_t vram, uint64_t size);
     void submit(const std::vector<uint32_t> &commands);
 
     Bus &bus_;
     Gsp &gsp_;
     const StaticInfo info_;
-    uint64_t vramNext_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
+    bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;
     uint32_t runlist_ = 0, methodBufferSize_ = 0;
     std::vector<Memory> methodBuffers_;
