@@ -16,8 +16,8 @@
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
-#include "display.hpp"
 #include "gsp.hpp"
+#include "screen.hpp"
 #include "shared_test.hpp"
 
 #include <algorithm>
@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #ifdef __linux__
@@ -424,19 +425,64 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 
 #ifdef WINDFALL_MALUM
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
+// With `hdmi` the desktop is also on a monitor on the card's HDMI.
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi) {
     constexpr uint32_t kChannels = 7; // one for all clients that SUBMIT, and one for each that PUSHes
     Compute c(bus, gsp, info);
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
     begin_work(bus, c, fast);
+    Display display(c);
+    std::unique_ptr<Screen> screen;
+    // Whatever goes wrong with the monitor, the desktop stays on the other screen
+    const auto try_screen = [&](const char *what, auto f) {
+        try {
+            if (!screen || f()) return;
+        } catch (const Error &e) {
+            printf("no HDMI, %s: %s\n", what, e.what());
+            fflush(stdout);
+        }
+        screen.reset();
+    };
+    if (hdmi) {
+        screen = std::make_unique<Screen>(c, display);
+        try_screen("start", [&] { return display.start(), true; });
+    }
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    try_screen("first picture", [&] {
+        ScreenHost host;
+        host.modes = [&](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
+        host.wanted = [&] {
+            uint64_t out[2] = {};
+            bus.display(WF_DISPLAY_WANTED, 0, nullptr, out);
+            return ScreenHost::Pick{uint32_t(out[0]), uint32_t(out[1] & 0xffff), uint32_t(out[1] >> 16 & 0xffff), uint32_t(out[1] >> 32)};
+        };
+        host.hold = [&] { uint64_t out[2]; bus.display(WF_DISPLAY_HOLD, 0, nullptr, out); };
+        host.shown = [&](uint32_t rate) { uint64_t out[2]; bus.display(WF_DISPLAY_SHOWN, rate, nullptr, out); };
+        host.state = [&](uint64_t glyph) {
+            uint64_t out[3] = {};
+            bus.screen(glyph, out);
+            return ScreenHost::State{uint32_t(out[0]), int32_t(uint32_t(out[1])), int32_t(uint32_t(out[1] >> 32)), out[2] != 0};
+        };
+        if (!screen->begin(host)) return false;
+        uint64_t out[3];
+        bus.screen(uint64_t(screen->vram_mib() + Screen::kBuffers * Screen::kBufferMiB) << 20, out); // a kernel without it says so now
+        bus.follow_pointer();
+        printf("the renderer's frames go to VRAM +%u MiB, %u MiB apart\n", screen->vram_mib(), Screen::kBufferMiB); // the startup job reads this
+        return true;
+    });
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", kChannels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
     std::string error;
     try {
-        while (!interrupted) c.watch(100000);
+        while (!interrupted) {
+            c.watch(screen ? 0 : 100000);
+            try_screen("later", [&] { return screen->tick(), true; });
+            if (screen) bus.delay_us(1000);
+        }
+        if (screen) printf("%u frames on HDMI\n", screen->frames());
+        display.stop();
     } catch (const Error &e) {
         error = e.what();
     }
@@ -449,7 +495,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, [[maybe_unused]] bool hdmi) {
     const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
@@ -471,7 +517,11 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
+#ifdef WINDFALL_MALUM
+        if (what == "serve") serve(bus, gsp, i, fast, hdmi);
+#else
         if (what == "serve") serve(bus, gsp, i, fast);
+#endif
         if (what == "outputs" || what == "picture") display(bus, gsp, i, what == "picture", hold ? hold : 20), hold = 0;
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
@@ -495,7 +545,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|none]\n");
     return 2;
 }
 
@@ -519,15 +569,16 @@ int main(int argc, char **argv) try {
     if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
-        bool fast = false;
+        bool fast = false, hdmi = false;
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--logs")) logs = argv[i + 1];
             else if (!strcmp(argv[i], "--clocks") && (!strcmp(argv[i + 1], "max") || !strcmp(argv[i + 1], "auto"))) fast = argv[i + 1][0] == 'm';
+            else if (!strcmp(argv[i], "--monitor") && (!strcmp(argv[i + 1], "hdmi") || !strcmp(argv[i + 1], "none"))) hdmi = argv[i + 1][0] == 'h';
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast);
+        return start(argv[2], hold, logs, command, fast, hdmi);
     }
 #endif
     return usage();

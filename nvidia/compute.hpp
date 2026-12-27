@@ -46,6 +46,8 @@ public:
     // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
+    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
+    uint64_t show_area(uint64_t size, uint64_t more);
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
@@ -103,7 +105,7 @@ private:
     Bus &bus_;
     Gsp &gsp_;
     const StaticInfo info_;
-    uint64_t vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t showArea_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;

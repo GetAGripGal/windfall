@@ -8,7 +8,7 @@
 // And display.cpp: the card takes the channels and settings for a picture on HDMI (display_sim.inc).
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
 #include "compute.hpp"
-#include "display.hpp"
+#include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
@@ -56,6 +56,7 @@ kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const
     else out[0] = kernel.address, out[1] = kernel.window.size();
     return 0;
 }
+kern_return_t IOConnectCallMethod(io_connect_t, uint32_t, const uint64_t *, uint32_t, const void *, size_t, uint64_t *, uint32_t *, void *, size_t *) { return 1; }
 kern_return_t IOConnectMapMemory64(io_connect_t, uint32_t type, unsigned, mach_vm_address_t *at, mach_vm_size_t *size, uint32_t) {
     if (type != 1 && type != 3) return 1;
     *at = type == 1 ? reinterpret_cast<uint64_t>(kernel.registers.data()) : reinterpret_cast<uint64_t>(kernel.window.data());
@@ -848,7 +849,7 @@ public:
         case 0x902d: case 0xa140: CHECK(golden && above == 0xc56f && a.empty() && channel_of(parent).on); break;
         case 0xc7b5: CHECK(golden && above == 0xc56f && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
         case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on); break;
-        case 0x73: case 0xc670: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
+        case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
         }
         objects[{client, object}] = {cls, parent};
@@ -1304,6 +1305,90 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
     printf("%-36s %s\n", name, error.empty() ? "all pictures right" : error.c_str());
 }
 
+// macOS's desktop on the monitor: the kernel's side is made up here
+void run_screen(const char *name, Fault fault, const Files &files) {
+    current = name;
+    Card card(fault, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    uint32_t offered = 0, held = 0, rate = 0;
+    ScreenHost::Pick pick{1, 0, 1280, 720};
+    ScreenHost::State state{};
+    uint64_t glyph = 0;
+    ScreenHost host;
+    host.modes = [&](const wf_display &d) {
+        offered++;
+        CHECK(d.count == 1 && d.modes[0].clock == 74250 && d.modes[0].htotal == 1650 && d.modes[0].vtotal == 750);
+        CHECK(windfall::edid_block_ok(d.edid));
+    };
+    host.wanted = [&] { return pick; };
+    host.hold = [&] { held++; };
+    host.shown = [&](uint32_t r) { CHECK(held); held--, rate = r; };
+    host.state = [&](uint64_t g) { glyph = g; return state; };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(7);
+        Display display(compute);
+        Screen screen(compute, display);
+        display.start();
+        const uint64_t window = 0x90000000, base = uint64_t(screen.vram_mib()) << 20, step = uint64_t(Screen::kBufferMiB) << 20;
+        const auto handoff = compute.share(window, card.windowMemory.size(), 3 * M);
+        CHECK(!(base & (2 * M - 1)) && handoff[6] >= base + 3 * step + 65536);                                   // clients get other memory
+        for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i); // but reach this
+        for (uint32_t i = 0; i < 65536; i += 4) CHECK(!card.vram<uint32_t>(base + 3 * step + i));
+        const bool on = screen.begin(host);
+        CHECK(on == (fault == NONE));
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screen.tick(); };
+        if (on) {
+            CHECK(card.pictures == 1 && card.pictureAt == base && card.pointerPicture == base + 3 * step && rate == 60000 && !held);
+            CHECK((card.pointerAt & 0xffff) >= 4096); // hidden
+            ticks(40);
+            CHECK(!card.flips && !offered && glyph == card.pointerPicture); // nothing drawn yet
+            for (uint32_t i = 0; i < 1000; i++) { // the commands' memory wraps
+                state.slot = 1 + (i + 1) % 3;
+                ticks(1);
+                CHECK(card.pictureAt == base + (state.slot - 1) * step);
+            }
+            CHECK(card.flips == 1000 && screen.frames() == 1000 && offered == 1);
+            ticks(3);
+            CHECK(card.flips == 1000);
+            state.pointer = true, state.x = -5, state.y = 300;
+            ticks(1);
+            CHECK(card.pointerAt == (300u << 16 | 0xfffb));
+            card.pointerRoom = 0, state.x = 77;
+            ticks(1);
+            card.pointerRoom = 4;
+            ticks(1);
+            CHECK(card.pointerAt == (300u << 16 | 77)); // later, not lost
+            card.pictureWidth = 800, card.pictureHeight = 600;
+            pick = {2, 0, 800, 600};
+            ticks(16);
+            CHECK(card.pictures == 2 && card.pictureAt == base + (state.slot - 1) * step && card.pointerAt == (300u << 16 | 77));
+            pick = {3, 0, 1920, 1080}; // larger than the monitor's only mode
+            ticks(40);
+            CHECK(card.pictures == 2 && card.picture);
+            pick = {4, 0, 800, 600};
+            ticks(16);
+            state.pointer = false;
+            state.slot = 1 + state.slot % 3;
+            ticks(1);
+            CHECK((card.pointerAt & 0xffff) >= 4096 && card.pictureAt == base + (state.slot - 1) * step);
+        }
+        display.stop();
+        compute.stop();
+        CHECK(card.objects.empty() && !card.picture && !card.pointerOpen);
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", name, "as it should be");
+}
+
 void run_case(Fault fault, const Files &files) {
     const Case &c = kCases[fault];
     current = c.name;
@@ -1548,6 +1633,8 @@ int main(int argc, char **argv) {
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
         run_display("picture on HDMI", NONE, nullptr, files);
         run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
+        run_screen("desktop on HDMI", NONE, files);
+        run_screen("desktop without a monitor", NO_MONITOR, files);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
     }

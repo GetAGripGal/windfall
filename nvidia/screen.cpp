@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+#include "screen.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace windfall::nvidia {
+namespace {
+bool same(const Mode &a, const Mode &b) { return a.clock == b.clock && a.htotal == b.htotal && a.vtotal == b.vtotal && a.hdisplay == b.hdisplay && a.vdisplay == b.vdisplay; }
+uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as the renderer's
+bool fits(uint32_t width, uint32_t height) { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(Screen::kBufferMiB) << 20; }
+} // namespace
+
+Screen::Screen(Compute &compute, Display &display) : c_(compute), d_(display) {
+    buffers_ = c_.show_area(uint64_t(kBuffers) * kBufferMiB << 20, WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
+    glyph_ = buffers_ + (uint64_t(kBuffers) * kBufferMiB << 20);
+}
+Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint64_t(slot) * kBufferMiB << 20), width_, height_, pitch_of(width_)}; }
+
+bool Screen::set(const Mode &m) {
+    if (width_ > m.hdisplay || height_ > m.vdisplay) return false; // the display engine only enlarges
+    host_.hold();
+    d_.show(output_, m, picture(shown_ ? shown_ - 1 : 0));
+    now_ = m;
+    last_ = {}; // the pointer is hidden again
+    host_.shown(m.millihertz());
+    printf("the desktop, %ux%u, is on HDMI at %ux%u, %.2f Hz\n", width_, height_, m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
+    fflush(stdout);
+    return true;
+}
+
+bool Screen::begin(ScreenHost host) {
+    host_ = std::move(host);
+    const auto outputs = d_.outputs();
+    const auto o = std::find_if(outputs.begin(), outputs.end(), [](const auto &x) { return x.connected && x.hdmi_port() && x.monitorKnown; });
+    if (o == outputs.end()) {
+        printf("no monitor on HDMI\n");
+        return false;
+    }
+    output_ = *o;
+    for (const Mode &m : output_.monitor.modes)
+        if (Display::can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
+    const ScreenHost::Pick pick = host_.wanted();
+    served_ = pick.serial;
+    width_ = pick.width;
+    height_ = pick.height;
+    if (!fits(width_, height_)) return printf("no HDMI: macOS draws %ux%u\n", width_, height_), false;
+    d_.draw_black(picture(0));
+    d_.pointer_image(glyph_);
+    for (const bool exactly : {true, false})
+        for (const Mode &m : modes_)
+            if ((!exactly || (m.hdisplay == width_ && m.vdisplay == height_)) && set(m)) return true;
+    printf("no HDMI: no mode of %s's is as large as macOS's %ux%u\n", output_.monitor.name, width_, height_);
+    return false;
+}
+
+void Screen::tick() {
+    if (!now_.clock) return;
+    const ScreenHost::State s = host_.state(glyph_);
+    if (s.slot && s.slot <= kBuffers && s.slot != shown_ && d_.flip(picture(s.slot - 1))) shown_ = s.slot, frames_++;
+    if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
+    if (!shown_ || ticks_++ % 16) return;
+    if (!offered_) { // only now: macOS draws anew for the monitor's modes, and by now the renderer's frames come here
+        offered_ = true;
+        wf_display d{};
+        d.count = uint32_t(modes_.size());
+        memcpy(d.edid, output_.edid, sizeof d.edid);
+        for (size_t i = 0; i < modes_.size(); i++) {
+            const Mode &m = modes_[i];
+            d.modes[i] = {m.clock, m.hdisplay, m.hsync_start, m.hsync_end, m.htotal, m.vdisplay, m.vsync_start, m.vsync_end, m.vtotal, uint32_t(m.nhsync) | uint32_t(m.nvsync) << 1};
+        }
+        host_.modes(d);
+        return;
+    }
+    const ScreenHost::Pick pick = host_.wanted();
+    const bool resized = (pick.width != width_ || pick.height != height_) && fits(pick.width, pick.height);
+    if (pick.serial == served_ && !resized) return;
+    served_ = pick.serial;
+    if (resized) width_ = pick.width, height_ = pick.height;
+    const Mode want = pick.index < modes_.size() ? modes_[pick.index] : now_;
+    if ((resized || !same(want, now_)) && !set(want)) printf("%ux%u frames don't fit the mode %ux%u\n", width_, height_, want.hdisplay, want.vdisplay), fflush(stdout);
+}
+
+} // namespace windfall::nvidia

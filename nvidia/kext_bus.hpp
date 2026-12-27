@@ -106,6 +106,23 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_HANDOFF, in, count, nullptr, nullptr);
         if (error != KERN_SUCCESS) fail("the kernel doesn't take the card (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    // The host's display (windfall_abi.h: DISPLAY, SCREEN)
+    void display(uint64_t what, uint64_t argument, const wf_display *monitor, uint64_t out[2]) {
+        const uint64_t in[2] = {what, argument};
+        uint32_t n = 2;
+        const kern_return_t error = IOConnectCallMethod(connection_, WF_SEL_DISPLAY, in, 2, monitor, monitor ? sizeof *monitor : 0, out, &n, nullptr, nullptr);
+        if (error != KERN_SUCCESS) fail("the kernel's display doesn't answer (%u: 0x%x)", unsigned(what), unsigned(error));
+    }
+    void screen(uint64_t glyph, uint64_t out[3]) {
+        uint32_t n = 3;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
+        if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
+    }
+    void follow_pointer() { // the host tells the card about its pointer and its framebuffers from here on
+        const uint64_t off[4] = {};
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_MIRROR, off, 4, nullptr, nullptr);
+        if (error != KERN_SUCCESS) fail("the kernel's pointer doesn't come to the card (0x%x)", unsigned(error));
+    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);

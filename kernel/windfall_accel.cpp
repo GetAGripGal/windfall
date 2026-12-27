@@ -8,6 +8,7 @@
 #include "windfall_blocks.h"
 #include "windfall_gfx10_pm4.h"
 #define WF_NVIDIA (WF_HOST_CAPS & WF_CAP_IDS && WF_HOST_CAPS & WF_CAP_HOST_WINDOW && WF_HOST_CAPS & WF_CAP_TURNS) // what its code uses
+#define WF_NVIDIA_SCREEN (WF_NVIDIA && WF_HOST_CAPS & WF_CAP_CURSOR_FLIP)
 #if WF_NVIDIA
 #include "windfall_channels.hpp"
 #endif
@@ -117,6 +118,13 @@ struct Accel {
     uint32_t dcnScale;  // GFX10: display hub clocks per pixel, 16.16
     uint32_t dcnRate;   // GFX10: the mode's rate in mHz, 0 for 60 Hz
     volatile bool dcnHeld; // GFX10: windfall-amdgpu is changing the mode
+#endif
+#if WF_NVIDIA_SCREEN
+    MmioRegion glyph; // SCREEN: windfall-nvidia drives the display, and asks for these
+    uint64_t glyphOffset, glyphSum;
+    volatile bool screenOn, pointerOn;
+    volatile uint32_t screenSlot; // + 1
+    volatile uint64_t pointerAt;  // x | y << 32
 #endif
 };
 // The Pi kext's RW section is full: state lives on the heap, reached through
@@ -479,6 +487,9 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
         a->ringMask = WF_NV_RING_ENTRIES - 1;
         a->doorbell = uint32_t(in[10]);
         a->hdpFlushReg = a->hdpInvalidateReg = 0;
+#if WF_NVIDIA_SCREEN
+        a->screenOn = false;
+#endif
         begin_channels(a);
         if (a->channels->count > 1) a->caps |= WF_CAP_CHANNELS;
         set_vram_size(a, uint32_t(in[13]));
@@ -802,8 +813,8 @@ uint64_t scanout_slot_bytes(const Accel *a) { return a->gfx10 ? 32u << 20 : 8u <
 #endif
 
 // Inputs and outputs per selector (windfall_abi.h); INFO may return 9.
-constexpr uint8_t kIn[WF_SEL_COUNT] = {0, 2, 2, 8, 1, 1, 0, 4, 0, 1, 1, 0, 1, 4, 1, 1};
-constexpr uint8_t kOut[WF_SEL_COUNT] = {7, 1, 1, 0, 1, 0, 7, 0, 2, 2, 0, 4, 2, 1, 10, 1};
+constexpr uint8_t kIn[WF_SEL_COUNT] = {0, 2, 2, 8, 1, 1, 0, 4, 0, 1, 1, 0, 1, 4, 1, 1, 1};
+constexpr uint8_t kOut[WF_SEL_COUNT] = {7, 1, 1, 0, 1, 0, 7, 0, 2, 2, 0, 4, 2, 1, 10, 1, 3};
 constexpr uint32_t kSelMask = 0x3fu | (WF_HOST_CAPS & WF_CAP_IDS ? 1u << WF_SEL_IDS : 0) |
                               (WF_HOST_CAPS & WF_CAP_MIRROR ? 1u << WF_SEL_MIRROR : 0) |
                               (WF_HOST_CAPS & WF_CAP_HOST_WINDOW ? 1u << WF_SEL_HOST : 0) |
@@ -812,7 +823,7 @@ constexpr uint32_t kSelMask = 0x3fu | (WF_HOST_CAPS & WF_CAP_IDS ? 1u << WF_SEL_
                               (WF_HOST_CAPS & WF_CAP_DISPLAY ? 1u << WF_SEL_DISPLAY : 0) |
                               (WF_HOST_CAPS & WF_CAP_VGA ? 1u << WF_SEL_VGA : 0) |
                               (WF_HOST_CAPS & WF_CAP_TURNS ? 1u << WF_SEL_TURNS : 0) |
-                              (WF_NVIDIA ? 1u << WF_SEL_PUSH : 0);
+                              (WF_NVIDIA ? 1u << WF_SEL_PUSH : 0) | (WF_NVIDIA_SCREEN ? 1u << WF_SEL_SCREEN : 0);
 
 IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
                        OSObject *, void *) {
@@ -824,10 +835,10 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     const uint64_t *in = args->scalarInput;
     uint64_t *out = args->scalarOutput;
     constexpr uint32_t kRootOnly = 1u << WF_SEL_HANDOFF | 1u << WF_SEL_MIRROR | 1u << WF_SEL_SCANOUT | 1u << WF_SEL_DISPLAY |
-                                   1u << WF_SEL_VGA | 1u << WF_SEL_TURNS;
+                                   1u << WF_SEL_VGA | 1u << WF_SEL_TURNS | 1u << WF_SEL_SCREEN;
     if (kRootOnly >> selector & 1 && !is_root(self))
         return kIOReturnNotPrivileged;
-    if (selector == WF_SEL_MIRROR && (!(a->caps & WF_CAP_MIRROR) || nvidia(a))) return kIOReturnBadArgument;
+    if (selector == WF_SEL_MIRROR && (!(a->caps & WF_CAP_MIRROR) || (nvidia(a) && in[1]))) return kIOReturnBadArgument;
 #if WF_HOST_CAPS & WF_CAP_SCANOUT
     if (selector == WF_SEL_SCANOUT) { // the host's scanout, for a mirror that reads it over PCIe
         host::ScanoutView v{};
@@ -981,6 +992,25 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         const uint32_t bytes = args->structureInputSize;
         r = in[0] || bytes % 8 || bytes > WF_PUSH_MAX * 8 ? kIOReturnBadArgument
                                                          : push(a, self, static_cast<const uint64_t *>(args->structureInput), bytes / 8, out);
+#endif
+#if WF_NVIDIA_SCREEN
+    } else if (selector == WF_SEL_SCREEN) {
+        if (!nvidia(a) || !in[0]) {
+            a->screenOn = false;
+            out[0] = out[1] = out[2] = 0;
+            r = in[0] ? kIOReturnBadArgument : kIOReturnSuccess;
+        } else if (!a->screenOn && !map(a, a->glyph, a->glyphOffset, in[0], WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4u)) {
+            r = kIOReturnBadArgument;
+        } else {
+            if (!a->screenOn) {
+                a->glyphSum = 0;
+                a->screenSlot = 0;
+                a->pointerOn = false;
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                a->screenOn = true;
+            }
+            out[0] = a->screenSlot, out[1] = a->pointerAt, out[2] = a->pointerOn;
+        }
 #endif
     } else if (selector == WF_SEL_ALLOC) {
 #if WF_HOST_CAPS & WF_CAP_TURNS
@@ -1158,9 +1188,38 @@ bool dcn_ready(Accel *a) {
 } // namespace
 
 #if WF_HOST_CAPS & WF_CAP_CURSOR_FLIP
+#if WF_NVIDIA_SCREEN
+namespace {
+// Nvidia's display takes commands, not registers: windfall-nvidia sends them, and asks for these (SCREEN).
+void nvidia_pointer(Accel *a, const uint8_t *px, uint32_t stride, uint32_t w, uint32_t h, int32_t x, int32_t y) {
+    if (!a->screenOn) return;
+    if (!px || !w || !h) {
+        a->pointerOn = false;
+        return;
+    }
+    const auto pixel = [&](uint32_t r, uint32_t c) { return r < h && c < w ? reinterpret_cast<const uint32_t *>(px + size_t(r) * stride)[c] : 0u; };
+    uint64_t sum = 0xcbf29ce484222325ull; // FNV-1a over the glyph
+    for (uint32_t r = 0; r < WF_GLYPH_SIDE; ++r)
+        for (uint32_t c = 0; c < WF_GLYPH_SIDE; ++c) sum = (sum ^ pixel(r, c)) * 0x100000001b3ull;
+    if (sum != a->glyphSum) {
+        for (uint32_t r = 0; r < WF_GLYPH_SIDE; ++r)
+            for (uint32_t c = 0; c < WF_GLYPH_SIDE; ++c) a->glyph.wr32((r * WF_GLYPH_SIDE + c) * 4u, pixel(r, c));
+        (void)a->glyph.rd32(0); // they have arrived
+        a->glyphSum = sum;
+    }
+    a->pointerAt = uint32_t(x) | uint64_t(uint32_t(y)) << 32;
+    a->pointerOn = true;
+}
+} // namespace
+#endif
+
 void flip(void *ctx, uint32_t slot) noexcept {
     auto *a = static_cast<Accel *>(ctx);
-    if (!a || !a->ready || nvidia(a) || slot > 2u) return;
+    if (!a || !a->ready || slot > 2u) return;
+#if WF_NVIDIA_SCREEN
+    if (nvidia(a) && a->screenOn) a->screenSlot = slot + 1u;
+#endif
+    if (nvidia(a)) return;
     const uint64_t mc = a->fbMc + kScanoutOffset + slot * scanout_slot_bytes(a);
     if (a->gfx10) {
         if (!dcn_ready(a)) return;
@@ -1178,6 +1237,9 @@ void flip(void *ctx, uint32_t slot) noexcept {
 
 void hw_cursor(void *ctx, const uint8_t *px, uint32_t stride, uint32_t w, uint32_t h, int32_t x, int32_t y) noexcept {
     auto *a = static_cast<Accel *>(ctx);
+#if WF_NVIDIA_SCREEN
+    if (a && a->ready && nvidia(a)) return nvidia_pointer(a, px, stride, w, h, x, y);
+#endif
     if (!a || !a->ready || nvidia(a) || (a->gfx10 ? !dcn_ready(a) : !(rd(a, kGrphEnable) & 1u))) return; // nothing scanned out
     const uint32_t hub = a->gfx10 ? (a->dcnPipe - 1u) * kHubpStride : 0u;
     const uint32_t cnvc = a->gfx10 ? kCnvcCurControl + (a->dcnPipe - 1u) * kCnvcStride : 0u;

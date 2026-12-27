@@ -92,6 +92,14 @@
  *               the first on that is what its WAIT takes and gives. A client
  *               that has PUSHed can't SUBMIT. Busy: no room yet.
  *               kIOReturnNoResources: other clients have all the channels
+ *  16 SCREEN    (WF_CAP_NVIDIA, on a host with CURSOR_FLIP) root: what
+ *               windfall-nvidia is to show on the card's monitor. in[0] the
+ *               aperture offset of WF_GLYPH_SIDE x WF_GLYPH_SIDE BGRA8
+ *               pixels, where the kernel writes the pointer's picture
+ *               (premultiplied); 0 stops that. out[0] the scanout buffer
+ *               (0 to 2) of the framebuffer that WindowServer swapped in
+ *               last, + 1, or 0 for none yet, [1] the pointer's top left
+ *               corner x | y << 32, both signed, [2] whether it shows
  *
  * clientMemoryForType: WF_MAP_* below. A new HANDOFF forgets all VRAM and
  * host-window allocations.
@@ -121,7 +129,8 @@ enum {
     WF_SEL_VGA = 13,
     WF_SEL_TURNS = 14,
     WF_SEL_PUSH = 15,
-    WF_SEL_COUNT = 16,
+    WF_SEL_SCREEN = 16,
+    WF_SEL_COUNT = 17,
 };
 enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
@@ -160,6 +169,7 @@ struct wf_display {
 #define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
+#define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
 
