@@ -64,6 +64,7 @@ install-name: '/usr/lib/libSystem.B.dylib'
 exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
+      - ___chkstk_darwin
       - _malloc
       - _calloc
       - _free
@@ -156,6 +157,7 @@ exports:
       - _sel_getName
       - _sel_registerName
       - _object_getClassName
+      - _objc_opt_respondsToSelector
       - __objc_empty_cache
     objc-classes:
       - NSObject

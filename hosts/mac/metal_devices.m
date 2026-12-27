@@ -20,6 +20,7 @@ static __thread bool tStarting; /* the device's own start must see Metal's list,
 static id<MTLDevice> gDevice;
 static bool gTried;
 
+typedef id (*AppDevice)(mach_port_t) NS_RETURNS_RETAINED;
 static id<MTLDevice> start_device(void) {
     Dl_info self;
     if (!dladdr((const void *)&start_device, &self)) return nil;
@@ -32,7 +33,7 @@ static id<MTLDevice> start_device(void) {
     if (getenv("WINDFALL_3D")) {
         NSString *path = [here stringByAppendingPathComponent:@"AddonDesktop.bundle/Contents/MacOS/AddonDesktop"];
         void *addon = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
-        id (*make)(mach_port_t) NS_RETURNS_RETAINED = addon ? (id (*)(mach_port_t))dlsym(addon, "addon_app_device") : NULL;
+        const AppDevice make = addon ? (AppDevice)dlsym(addon, "addon_app_device") : NULL;
         if (!make) fprintf(stderr, "windfall: no 3D here: %s\n", dlerror());
         id<MTLDevice> dev = make ? make(service) : nil; /* it keeps the port */
         if (make && !dev) fprintf(stderr, "windfall: the renderer doesn't answer (its log: /tmp/windfall-3d.log)\n");
