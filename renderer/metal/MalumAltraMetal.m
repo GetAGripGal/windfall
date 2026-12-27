@@ -55,6 +55,7 @@ extern int memcmp(const void *a, const void *b, size_t n);
 extern int printf(const char *fmt, ...);
 
 extern kern_return_t IORegistryEntryGetRegistryEntryID(mach_port_t entry, uint64_t *entryID);
+extern kern_return_t IORegistryEntryGetProperty(mach_port_t entry, const char *name, char *buffer, uint32_t *size);
 extern uint32_t IOSurfaceGetID(void *surface);
 extern kern_return_t IOSurfaceLock(void *surface, uint32_t options, uint32_t *seed);
 extern kern_return_t IOSurfaceUnlock(void *surface, uint32_t options, uint32_t *seed);
