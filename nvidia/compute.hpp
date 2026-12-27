@@ -24,7 +24,7 @@ class Compute;
 class AddressSpace {
 public:
     explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
-    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4 };
+    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kTiled = 8 };
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
     uint64_t table(int level, uint64_t address); // VRAM address of a table, made if it is missing. 0: the root
@@ -46,6 +46,8 @@ public:
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken);
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
     static constexpr uint64_t kVramBase = 1ull << 37;
+    // The same VRAM once more, as the card wants it mapped for textures in its own tiled layout (WF_NV_TILED)
+    static constexpr uint64_t kTiledBase = kVramBase + WF_NV_TILED;
 
     void start(); // throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well

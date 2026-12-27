@@ -38,10 +38,11 @@ done
 "$ACO" --builtin copy_bytes --gfx 11 -o "$OUT/copy11.paco"
 "$ACO" --builtin fill_buffer --gfx 12 -o "$OUT/fill12.paco"
 "$ACO" --builtin copy_bytes --gfx 12 -o "$OUT/copy12.paco"
-rm -f "$OUT/fill86.paco" "$OUT/copy86.paco"
+rm -f "$OUT/fill86.paco" "$OUT/copy86.paco" "$OUT/plane86.paco"
 if grep -q /libnak.a "$ACOBUILD/mesa.libs"; then # else the bundle leaves Nvidia cards alone
     "$ACO" --builtin fill_buffer --gfx sm86 -o "$OUT/fill86.paco"
     "$ACO" --builtin copy_bytes --gfx sm86 -o "$OUT/copy86.paco"
+    "$ACO" --builtin copy_plane --gfx sm86 -o "$OUT/plane86.paco"
 fi
 python3 - "$OUT" <<'EOF'
 import sys
@@ -52,7 +53,8 @@ for name, file in [("kPolarisFillPaco", "fill.paco"), ("kPolarisCopyPaco", "copy
                    ("kNaviFillPaco", "fill10.paco"), ("kNaviCopyPaco", "copy10.paco"),
                    ("kNavi3FillPaco", "fill11.paco"), ("kNavi3CopyPaco", "copy11.paco"),
                    ("kNavi4FillPaco", "fill12.paco"), ("kNavi4CopyPaco", "copy12.paco"),
-                   ("kNvidiaFillPaco", "fill86.paco"), ("kNvidiaCopyPaco", "copy86.paco")]:
+                   ("kNvidiaFillPaco", "fill86.paco"), ("kNvidiaCopyPaco", "copy86.paco"),
+                   ("kNvidiaPlanePaco", "plane86.paco")]:
     if not (out / file).exists():
         lines.append(f"static const uint32_t {name}[] = {{0}};")
         continue

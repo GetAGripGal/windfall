@@ -3,7 +3,8 @@
  * the ring's entries, and the description of a launch. For the kernel module, windfall-nvidia and the WindfallMetal bundle.
  *
  * Clients share one channel and one GPU address space, in which VRAM offset 0 is at INFO's out[3] and the host window at its
- * bus address. Only the client area and the host window are mapped. A client's buffer holds commands for the compute
+ * bus address. VRAM is mapped a second time WF_NV_TILED bytes further on, for textures in the card's tiled layout. Only the
+ * client area and the host window are mapped. A client's buffer holds commands for the compute
  * engine; the kernel puts a fence of its own behind each.
  *
  * Bit numbers from Nvidia's cl_c56f.h, clc7c0.h and clc6c0qmd.h (MIT). */
@@ -23,6 +24,7 @@
 #define WF_NV_GP_GET 0x88u /* in USERD */
 #define WF_NV_GP_PUT 0x8cu
 #define WF_NV_DOORBELL 0xbb0090u
+#define WF_NV_TILED (1ull << 37)
 
 enum { WF_NV_HOST = 0, WF_NV_COMPUTE = 1 }; /* subchannels */
 
@@ -43,17 +45,41 @@ static inline uint32_t wf_nv_fence(uint32_t *p, uint64_t address, uint32_t value
     p[5] = 1u | 1u << 20; /* release, after the engine is idle */
     return WF_NV_FENCE_DWORDS;
 }
-/* Shaders after this see what those before it wrote. everything: also what the CPU changed, code and launches included */
-#define WF_NV_BARRIER_DWORDS 6u
+/* Shaders after this see what those before it wrote, through textures too. everything: also what the CPU changed, code and
+ * launches included */
+#define WF_NV_BARRIER_DWORDS 8u
 static inline uint32_t wf_nv_barrier(uint32_t *p, int everything) {
     p[0] = wf_nv_method(WF_NV_COMPUTE, 0x0110, 1); /* WAIT_FOR_IDLE */
     p[1] = 0;
     p[2] = wf_nv_method(WF_NV_COMPUTE, 0x021c, 1); /* INVALIDATE_SHADER_CACHES: constants, data, instructions */
     p[3] = 1u << 12 | 1u << 4 | (everything ? 1u : 0u);
-    if (!everything) return 4;
-    p[4] = wf_nv_method(WF_NV_COMPUTE, 0x0298, 1); /* INVALIDATE_SKED_CACHES */
+    p[4] = wf_nv_method(WF_NV_COMPUTE, 0x1338, 1); /* INVALIDATE_TEXTURE_DATA_CACHE: all lines */
     p[5] = 0;
+    if (!everything) return 6;
+    p[6] = wf_nv_method(WF_NV_COMPUTE, 0x0298, 1); /* INVALIDATE_SKED_CACHES */
+    p[7] = 0;
     return WF_NV_BARRIER_DWORDS;
+}
+/* The tables that shaders find textures and samplers in, WF_NV_HEADER_BYTES per entry. The channel remembers them, and all
+ * clients share it: each buffer of commands that uses textures sets its own, after a barrier. */
+#define WF_NV_HEADER_BYTES 32u
+#define WF_NV_MAX_HEADERS (1u << 20)
+#define WF_NV_MAX_SAMPLERS 4096u
+#define WF_NV_TABLES_DWORDS 12u
+static inline uint32_t wf_nv_tables(uint32_t *p, uint64_t headers, uint32_t headerCount, uint64_t samplers, uint32_t samplerCount) {
+    p[0] = wf_nv_method(WF_NV_COMPUTE, 0x155c, 3); /* SET_TEX_SAMPLER_POOL_A..C */
+    p[1] = (uint32_t)(samplers >> 32);
+    p[2] = (uint32_t)samplers;
+    p[3] = samplerCount - 1u;
+    p[4] = wf_nv_method(WF_NV_COMPUTE, 0x1574, 3); /* SET_TEX_HEADER_POOL_A..C */
+    p[5] = (uint32_t)(headers >> 32);
+    p[6] = (uint32_t)headers;
+    p[7] = headerCount - 1u;
+    p[8] = wf_nv_method(WF_NV_COMPUTE, 0x1330, 1); /* INVALIDATE_SAMPLER_CACHE: all lines */
+    p[9] = 0;
+    p[10] = wf_nv_method(WF_NV_COMPUTE, 0x1334, 1); /* INVALIDATE_TEXTURE_HEADER_CACHE: all lines */
+    p[11] = 0;
+    return WF_NV_TABLES_DWORDS;
 }
 /* Starts the launch described at address, which is a multiple of 256 */
 #define WF_NV_LAUNCH_DWORDS 4u

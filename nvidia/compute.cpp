@@ -107,6 +107,7 @@ void AddressSpace::map(uint64_t address, uint64_t physical, bool huge, uint32_t 
     if (flags & kHost) entry |= 2 << 1 | 1 << 3; // coherent, not cached on the card
     if (flags & kPrivileged) entry |= 1 << 5;
     if (flags & kReadOnly) entry |= 1 << 6;
+    if (flags & kTiled) entry |= 6ull << 56; // the kind of memory: generic
     const int level = huge ? 3 : 4;
     c_.vram_wr64(table(level, address) + (huge ? (address >> 21 & 255) * 16 : (address >> 12 & 511) * 8), entry);
 }
@@ -377,11 +378,14 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     AddressSpace bar1(*this, info_.bar1Root);
     bar1Entry_ = uint64_t(vram_rd32(info_.bar1Root + 4)) << 32 | vram_rd32(info_.bar1Root);
     shared_ = true;
-    for (uint64_t i = start; i < most; i += kHugePage) space_->table(3, kVramBase + i);
+    for (uint64_t i = start; i < most; i += kHugePage) space_->table(3, kVramBase + i), space_->table(3, kTiledBase + i);
     for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(3, i);
     const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
     if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);
-    for (uint64_t i = start; i < end; i += kHugePage) space_->map(kVramBase + i, i, true, 0);
+    for (uint64_t i = start; i < end; i += kHugePage) {
+        space_->map(kVramBase + i, i, true, 0);
+        space_->map(kTiledBase + i, i, true, AddressSpace::kTiled);
+    }
     for (uint64_t i = kernelArea; i < std::min(aperture, end); i += kHugePage) bar1.map(i, i, true, 0);
     flush_tlb();
     flush_tlb(info_.bar1Root, 7); // BAR1's too, in every address space

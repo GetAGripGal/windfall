@@ -6,9 +6,8 @@ Ampere Altra's Linux. Other GA10x cards are untested.
 It can also run a compute shader (`compute`): all results were right in 3 of 3 runs on the same card and day.
 The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
-Metal compute works in macOS on the Altra (`serve`, below): on 2026-12-27 `windfall-metal-test` passed 92 checks in 2 of 2
-runs, and failed the 44 that use textures, which aren't written yet. In a second boot the card was started, used and
-stopped twice without a restart. Nothing here draws anything.
+Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
+136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. Nothing here draws anything.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -34,7 +33,7 @@ went through Windfall's own Metal compiler.
 | `../include/windfall_nvidia.h` | The card's commands, and what the tool hands to the kernel |
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `rm_abi.hpp` | The firmware's calls for that |
-| `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels'; the build doesn't need Mesa |
+| `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
 | `kext_bus.hpp` | Its macOS backend, through the kernel's `WindfallAccelerator` |
 | `gsp_sim.cpp` | The simulated card, `ci/nvidia_sim.sh` runs it |
@@ -83,5 +82,10 @@ and macOS must be restarted before the card is used again if it did not stop cle
 - The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
 - Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the
   `aarch64-apple-darwin` target for macOS), `bindgen` (0.71.1 or later) and `cbindgen` are there. Without them the plug-in leaves Nvidia cards alone.
-- Not done: textures and samplers, scratch memory (kernels that spill or index private arrays), GPU timestamps
-  (`WINDFALL_PROFILE=gpu`), the card's copy engines. A kernel that needs one of the first two fails when its pipeline is made.
+- Textures have the card's own tiled layout (blocks of 512-byte pieces, `aco/paco_texture.h`), as Mesa's NIL lays them out. Only
+  a 2D texture on a buffer has rows. The card wants tiled memory mapped as a kind of its own, so `serve` maps VRAM a second time
+  for them (`WF_NV_TILED`). Shaders name textures and samplers by their places in two tables in VRAM. Each app has its own and
+  sets them in every submission, since all apps share the channel. Blits use a kernel that knows the layout (`copy_plane`).
+  The plug-in needs a `windfall-nvidia` that is as new as itself.
+- Not done: scratch memory (kernels that spill or index private arrays), GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy
+  engines. A kernel that needs the first fails when its pipeline is made.
