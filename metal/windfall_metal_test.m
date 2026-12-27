@@ -713,6 +713,51 @@ static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
 }
 
+/* Windfall's own air.windfall_matmul16 (metal/llama.cpp/mul_mm_wmma.metal): each choice of the 16 threads that hold the inputs */
+static void wave_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "float4 mm(float4, half4, half4, half4, half4, half4, half4, half4, half4, uint) __asm(\"air.windfall_matmul16\") __attribute__((convergent));\n"
+        "kernel void matmul(device const half4 *a [[buffer(0)]], device const half4 *b [[buffer(1)]], device float4 *c [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const half4 a0 = a[i * 4], a1 = a[i * 4 + 1], a2 = a[i * 4 + 2], a3 = a[i * 4 + 3], b0 = b[i * 4], b1 = b[i * 4 + 1], b2 = b[i * 4 + 2], b3 = b[i * 4 + 3];\n"
+        "#define P(n) c[i * 16 + n] = mm(float4(float(i & 63u)), a0, a1, a2, a3, b0, b1, b2, b3, n);\n"
+        "    P(0) P(1) P(2) P(3) P(4) P(5) P(6) P(7) P(8) P(9) P(10) P(11) P(12) P(13) P(14) P(15) }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"matmul"] error:&err] : nil;
+    if (!p && strstr(err.description.UTF8String ?: "", "matrix instructions")) {
+        printf("  matrix instructions: skipped, not on this card yet\n");
+        return;
+    }
+    enum { WAVES = 64, N = WAVES * 64 };
+    id<MTLBuffer> a = [dev newBufferWithLength:N * 32 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [dev newBufferWithLength:N * 32 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> c = [dev newBufferWithLength:N * 256 options:MTLResourceStorageModeShared];
+    __fp16 *x = a.contents, *y = b.contents;
+    for (uint32_t i = 0; i < N * 16; ++i) { /* small whole numbers: every sum is exact */
+        x[i] = (__fp16)((int)((i * 2654435761u) >> 27) - 16);
+        y[i] = (__fp16)((int)((i * 2246822519u) >> 27) - 15);
+    }
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:a offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:c offset:0 atIndex:2];
+        [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const float *v = c.contents;
+    for (uint32_t i = 0; i < N; ++i)
+        for (uint32_t pick = 0; pick < 16; ++pick)
+            for (uint32_t j = 0; j < 4; ++j) {
+                const uint32_t wave = i / 64 * 64, t = i % 64, row = t / 16 + 4 * j;
+                const __fp16 *r = x + (wave + (pick & 3) * 16 + row) * 16, *s = y + (wave + (pick >> 2) * 16 + t % 16) * 16;
+                float want = (float)t;
+                for (uint32_t k = 0; k < 16; ++k) want += (float)r[k] * (float)s[k];
+                wrong += v[(i * 16 + pick) * 4 + j] != want;
+            }
+    check(ran && !wrong, [NSString stringWithFormat:@"16x16 matrix instructions (%u of %u wrong)%s", wrong, N * 64, p ? "" : err.description.UTF8String]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -2225,6 +2270,7 @@ int main(int argc, char **argv) {
             turned_order_checks(dev, q);
             constant_table_checks(dev, q);
             bfloat_checks(dev, q);
+            wave_matmul_checks(dev, q);
             large_shared_checks(dev, q);
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);

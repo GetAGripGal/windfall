@@ -4549,6 +4549,38 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
    LLVMDisposeMessage(is);
 }
 
+/* float4 air.windfall_matmul16(float4 sum, half4 a[4], half4 b[4], uint pick): Windfall's own, for the matrix unit of cards
+ * whose waves have 64 lanes (metal/llama.cpp/mul_mm_wmma.metal explains the arguments). The 64 threads of a wave compute one
+ * 16 x 16 piece of a product together. paco_compile.c finishes it: 'pick' waits in neg_hi_amd, which float inputs leave free. */
+static void
+emit_wave_matmul(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs)
+{
+   nir_builder *b = &c->b;
+   if (!g_keep_subgroup_ops || nargs != 10) {
+      fail(c, "%s is not supported here", name);
+      return;
+   }
+   LLVMValueRef pick = LLVMGetOperand(inst, 9);
+   if (!LLVMIsAConstantInt(pick) || LLVMConstIntGetZExtValue(pick) > 15) {
+      fail(c, "%s: which lanes hold the matrices must be a constant", name);
+      return;
+   }
+   nir_def *m[2][16];
+   for (unsigned i = 0; i < 8; i++) {
+      nir_def *v = getd(c, LLVMGetOperand(inst, 1 + i));
+      if (c->failed)
+         return;
+      for (unsigned j = 0; j < 4; j++)
+         m[i / 4][4 * (i % 4) + j] = nir_channel(b, v, j);
+   }
+   nir_def *sum = getd(c, LLVMGetOperand(inst, 0));
+   if (c->failed)
+      return;
+   set_def(c, inst, nir_cmat_muladd_amd(b, nir_vec(b, m[0], 16), nir_vec(b, m[1], 16), sum,
+                                        .neg_hi_amd = (unsigned)LLVMConstIntGetZExtValue(pick),
+                                        .src_base_type = GLSL_TYPE_FLOAT16, .src_base_type2 = GLSL_TYPE_FLOAT16));
+}
+
 static nir_float_muladd_support
 muladd_support(nir_builder *b, nir_def *x)
 {
@@ -4775,6 +4807,10 @@ emit_call(struct ctx *c, LLVMValueRef inst)
    }
    if (starts(name, "air.simdgroup_matrix_")) {
       emit_sgmat_call(c, inst, name, nargs);
+      return;
+   }
+   if (starts(name, "air.windfall_matmul16")) {
+      emit_wave_matmul(c, inst, name, nargs);
       return;
    }
    if (starts(name, "air.get_width_")) {

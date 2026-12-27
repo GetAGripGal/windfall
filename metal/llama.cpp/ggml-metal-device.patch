@@ -2,11 +2,12 @@ diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists
 index 587ff56..0011e76 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
-@@ -58,6 +58,7 @@ set(METALLIB_KERNEL_SOURCES
+@@ -58,6 +58,8 @@ set(METALLIB_KERNEL_SOURCES
      kernels/mul_mv.metal
      kernels/mul_mv_mma.metal
      kernels/mul_mm.metal
 +    kernels/mul_mm_gcn.metal
++    kernels/mul_mm_wmma.metal
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
@@ -14,10 +15,25 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggm
 index e5d2a85..dc1b963 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -987,6 +987,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -987,6 +987,37 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
++    // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal, for the matrix instruction of AMD's RDNA3 cards
++    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0)) {
++        snprintf(name, 256, "kernel_mul_mm_wmma_%s_f32", ggml_type_name(tsrc0));
++        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++        if (!res.pipeline) {
++            res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        res.nr0  = 64;
++        res.nr1  = 64;
++        res.nsg  = 2;
++        res.smem = 16;     // it uses none
++        return res;
++    }
++
 +    // GGML_METAL_MUL_MM_GCN=1: kernels/mul_mm_gcn.metal, written for AMD GCN's 64-lane waves; 2: with 256 rows at a time
 +    static const int use_gcn = getenv("GGML_METAL_MUL_MM_GCN") != NULL ? atoi(getenv("GGML_METAL_MUL_MM_GCN")) : 0;
 +    if (use_gcn && tsrc1 == GGML_TYPE_F32 && op->src[0]->ne[0] % 256 == 0 &&
@@ -37,29 +53,51 @@ index e5d2a85..dc1b963 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
+@@ -1307,6 +1338,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const ggml_type tsrc0 = op->src[0]->type;
+     const ggml_type tsrc1 = op->src[1]->type;
+ 
++    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
++    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0)) {
++        snprintf(name, 256, "kernel_mul_mm_id_wmma_%s_f32", ggml_type_name(tsrc0));
++        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++        if (!res.pipeline) {
++            res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        res.smem = 16;     // it uses none
++        return res;
++    }
++
+     const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+ 
+     snprintf(base, 256, "kernel_mul_mm_id_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 33cc74e..2ebb626 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -134,6 +134,7 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+@@ -134,6 +134,8 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
      X(MUL_MV,          mul_mv)         \
      X(MUL_MV_MMA,      mul_mv_mma)     \
      X(MUL_MM,          mul_mm)         \
 +    X(MUL_MM_GCN,      mul_mm_gcn)     \
++    X(MUL_MM_WMMA,     mul_mm_wmma)    \
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-@@ -467,6 +468,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -467,6 +469,12 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      if (ggml_metal_device_get_props(dev)->has_tensor) {
          [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR"];
      }
 +    if (getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN")) == 2) {
 +        [prep setObject:@"256" forKey:@"MUL_MM_GCN_BM"]; // ggml_metal_library_get_pipeline_mul_mm knows it too
 +    }
++    if (getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
++        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
++    }
  #if GGML_METAL_EMBED_LIBRARY
      [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
  #endif
-@@ -1150,6 +1154,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1150,6 +1158,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
          if (dev->mtl_device == nil) {
              dev->mtl_device = MTLCreateSystemDefaultDevice();
  
@@ -82,7 +120,7 @@ index 33cc74e..2ebb626 100644
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1169,10 +1189,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1169,10 +1193,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
