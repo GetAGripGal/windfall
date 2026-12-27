@@ -1,0 +1,153 @@
+diff --git a/air_metal.c b/air_metal.c
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -2654,6 +2654,8 @@
+ /* what one step of a copy moves: small enough for the uploader, large enough for a big buffer */
+ #define RWA_COPY_BYTES (1u << 20)
+ 
++static int finish_or_say_why(struct rwa_device *device, bool required, const char *what, char *why, size_t why_size);
++
+ /* to the card, in order with the draws before and after: through the driver's own staging memory */
+ static bool
+ copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
+@@ -2665,6 +2667,12 @@
+       struct pipe_resource *up = NULL, *release = NULL;
+       unsigned at = 0;
+       u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++      if (!up) { /* the copies before this one hold all of the staging memory until the card has made them */
++         char late[256];
++         if (finish_or_say_why(buffer->device, true, "copies", late, sizeof late))
++            return false;
++         u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++      }
+       if (!up)
+          return false;
+       struct pipe_box box;
+@@ -2746,17 +2754,15 @@
+    return n;
+ }
+ 
+-int
+-rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size)
++static int
++out_range(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
+ {
+-   if (!buffer->copied || !buffer->res)
+-      return 0;
+    struct pipe_context *pipe = buffer->device->pipe;
+    uint8_t *mine = buffer->map;
+    struct pipe_resource *back = buffer->back; /* with nothing begun, each step waits for the card */
+    buffer->back = NULL;
+-   for (size_t at = buffer->valid; at < buffer->size; at += RWA_COPY_BYTES) {
+-      const size_t n = MIN2(buffer->size - at, RWA_COPY_BYTES);
++   for (size_t at = from; at < to; at += RWA_COPY_BYTES) {
++      const size_t n = MIN2(to - at, RWA_COPY_BYTES);
+       struct pipe_transfer *xfer = NULL;
+       const uint8_t *map = pipe_buffer_map_range(pipe, back ? back : buffer->res,
+                                                  (unsigned)(back ? at - buffer->valid : at), (unsigned)n,
+@@ -2785,6 +2791,21 @@
+    return 0;
+ }
+ 
++int
++rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size)
++{
++   return buffer->copied && buffer->res ? out_range(buffer, buffer->valid, buffer->size, why, why_size) : 0;
++}
++
++int
++rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
++{
++   if (!buffer->copied || !buffer->res)
++      return 0;
++   pipe_resource_reference(&buffer->back, NULL);
++   return out_range(buffer, MAX2(from, buffer->valid), MIN2(to, buffer->size), why, why_size);
++}
++
+ /* The Metal buffer indices a stage's shader reads or writes, one bit each */
+ static unsigned
+ buffers_of(const struct air_shader_info *info, bool written)
+@@ -3784,6 +3805,8 @@
+    }
+ 
+    texture->res = device->screen->resource_create(device->screen, &templ);
++   if (!texture->res && !finish_or_say_why(device, true, "work before a new texture", why, why_size))
++      texture->res = device->screen->resource_create(device->screen, &templ); /* what the card was done with is free */
+    if (!texture->res) {
+       say(why, why_size, "the GPU driver would not allocate a %ux%ux%u %s of %s. After a few "
+                          "dozen allocations in one boot this driver starts refusing outright "
+@@ -8899,6 +8922,8 @@
+       const struct air_resource *r = &vinfo->resources[i];
+       if (r->kind != AIR_RESOURCE_CONSTANT_BUFFER && r->kind != AIR_RESOURCE_DEVICE_BUFFER)
+          continue;
++      if (r->argbuf_set != ~0u)
++         continue; /* a member's index is its [[id(n)]], not a place in Metal's table */
+       if (r->index < RWA_MAX_VERTEX_BUFFERS && (out->stream_mask & (1u << r->index))) {
+          say(why, why_size, "buffer index %u is a vertex stream in this descriptor and "
+                             "%s reads it as [[buffer(%u)]] (%s): Metal has one table "
+@@ -11444,7 +11469,10 @@
+       }
+       index_start = (unsigned)(draw->index_buffer_offset / index_size);
+       /* The buffer may be the card's memory, uncached over PCIe: the caller's own copy, when it has one */
+-      index_range(draw->index_data ? (const uint8_t *)draw->index_data
++      if (draw->index_unread) { /* the card stops at the ends of the vertex buffers */
++         min_index = 0;
++         max_index = 0;
++      } else index_range(draw->index_data ? (const uint8_t *)draw->index_data
+                                    : (const uint8_t *)rwa_buffer_map(draw->index_buffer) +
+                                         draw->index_buffer_offset,
+                   draw->vertex_count, index_size, &min_index, &max_index);
+@@ -11525,7 +11553,7 @@
+        * reads is the hardware's arithmetic over the base instance and the divisor, and a
+        * bound computed from the wrong formula would refuse legal draws (air_metal.h).
+        */
+-      if (!(vst->per_vertex & (1u << k)))
++      if (!(vst->per_vertex & (1u << k)) || (index_size && draw->index_unread))
+          continue;
+       int64_t first = (int64_t)s->offset + (int64_t)vst->stride[k] * low_vertex;
+       if (first < 0) {
+@@ -11936,9 +11964,9 @@
+        * caller's rwa_buffer, which outlives this draw and may be drawn with again.
+        */
+       struct pipe_draw_info info = {
+-         .mode = prim, .index_bounds_valid = true,
++         .mode = prim, .index_bounds_valid = !(index_size && draw->index_unread),
+          .index_size = (uint16_t)index_size,
+-         .min_index = min_index, .max_index = max_index,
++         .min_index = min_index, .max_index = index_size && draw->index_unread ? ~0u : max_index,
+          .instance_count = instances,
+          .start_instance = draw->base_instance,
+       };
+diff --git a/air_metal.h b/air_metal.h
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -143,6 +143,8 @@
+ struct rwa_buffer *rwa_buffer_copied(struct rwa_device *device, void *memory, size_t size, char *why, size_t why_size);
+ int rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+ int rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size);
++/* only the bytes from `from` to `to`: the caller's memory stays behind elsewhere */
++int rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+ /* For several buffers with one wait: this for each, then rwa_finish, then rwa_buffer_out for each, with no work that writes
+  * them in between. Returns the bytes of memory it took until then; 0 where it did nothing, as for more than `most`. */
+ size_t rwa_buffer_out_begin(struct rwa_buffer *buffer, size_t most);
+@@ -1455,6 +1457,7 @@
+ 	struct rwa_buffer *index_buffer;   /* NULL: the non-indexed -drawPrimitives: */
+ 	unsigned index_type;               /* MTLIndexType: UInt16 = 0, UInt32 = 1 */
+ 	size_t index_buffer_offset;        /* bytes, and a multiple of the index size */
++	int index_unread;                  /* the card wrote the indices and the caller's memory is behind: don't look at them */
+ 	int base_vertex;                   /* added to every index; may be negative */
+ 	unsigned instance_count;           /* 0 is read as one */
+ 	unsigned base_instance;            /* Metal's offset for [[instance_id]] */
+diff --git a/air_intrinsics.c b/air_intrinsics.c
+--- a/air_intrinsics.c
++++ b/air_intrinsics.c
+@@ -2476,7 +2476,8 @@
+ static bool
+ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+ {
+-   if (!strcmp(name, "llvm.assume") || !strcmp(name, "llvm.asm.empty"))
++   if (!strcmp(name, "llvm.assume") || !strcmp(name, "llvm.asm.empty") ||
++       !strcmp(name, "llvm.experimental.noalias.scope.decl"))
+       return true;      /* a promise to the optimiser, nothing to compute */
+    if (!strcmp(name, "llvm.agx2.shfl") && in->num_operands > 2) {
+       /* the bits of two halves, interleaved, the first one's lowest */
