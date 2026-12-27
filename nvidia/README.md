@@ -117,7 +117,10 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
 - macOS offers the monitor's modes in System Settings and picks one. A picture smaller than the mode fills the screen.
 - Without a monitor on HDMI, or if the display engine refuses something, `serve` says why and goes on without it.
 
-So far this has run only in the simulators (`ci/nvidia_sim.sh`, `ci/kernel/turns_test.sh`), not on a card.
+Run on the RTX 3060 in macOS from boot on 2026-12-27, with a JetKVM on HDMI: the desktop, the pointer and changes between
+1920x1080 at 60 Hz, 1280x720 at 120 Hz and 1280x720 enlarged to 1080p were right, with no refused draw and a clean stop after 2,287 frames.
+Dragging a window runs at 30 frames a second (33.5 ms each): the copy for the VGA screen takes 11 ms of each frame. The mode
+changes were made with a command-line tool, not in System Settings.
 
 Not done: DisplayPort (its link has to be trained, and its EDID read over the AUX channel), HDMI above 340 MHz (4K at 60 Hz needs
 scrambling), sound, and plugging a monitor in while it runs.
