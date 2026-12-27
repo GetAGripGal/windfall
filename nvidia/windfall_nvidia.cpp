@@ -16,9 +16,11 @@
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
+#include "display.hpp"
 #include "gsp.hpp"
 #include "shared_test.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <csignal>
@@ -311,6 +313,55 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("channels freed", [&] { c.stop(); });
 }
 
+void list(const std::vector<Display::Output> &outputs) {
+    for (const auto &o : outputs) {
+        printf("display 0x%x, %s: %s", o.id, o.name().c_str(), o.connected ? "connected" : "nothing connected");
+        if (o.connected && !o.monitorKnown) printf(", its EDID can't be read");
+        if (o.monitorKnown) {
+            printf(", \"%s\"%s, modes:", o.monitor.name, o.monitor.hdmi ? " (HDMI)" : "");
+            for (const windfall::Mode &m : o.monitor.modes) printf(" %ux%u@%u", m.hdisplay, m.vdisplay, (m.millihertz() + 500) / 1000);
+        }
+        printf("\n");
+    }
+    fflush(stdout);
+}
+// "outputs" looks for monitors; "picture" also shows a test picture on the first one, for `hold` seconds
+void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, double hold) {
+    Compute c(bus, gsp, info);
+    Display d(c);
+    d.start();
+    printf("%u heads, windows 0x%x\n", d.heads(), d.windows());
+    const auto outputs = d.outputs();
+    list(outputs);
+    if (picture) {
+        const auto o = std::find_if(outputs.begin(), outputs.end(), [](const auto &x) { return x.connected && x.hdmi_port(); });
+        if (o == outputs.end()) fail("no monitor on HDMI");
+        const windfall::Mode *best = Display::best_mode(*o);
+        const windfall::Mode mode = best ? *best : *windfall::cta_mode(16); // without an EDID: 1920x1080 at 60 Hz
+        uint64_t begin = bus.now_us();
+        const auto p = d.make_picture(mode.hdisplay, mode.vdisplay);
+        d.draw_test(p);
+        printf("test picture drawn in %.2f s\n", double(bus.now_us() - begin) / 1e6);
+        begin = bus.now_us();
+        d.show(*o, mode, p);
+        printf("%ux%u at %.2f Hz on %s, set in %.0f ms\n", mode.hdisplay, mode.vdisplay, mode.millihertz() / 1e3, o->name().c_str(), double(bus.now_us() - begin) / 1e3);
+        std::string lines;
+        bool moves = false;
+        const uint32_t first = d.line();
+        for (int i = 0; i < 8; i++) {
+            bus.delay_us(1700);
+            const uint32_t line = d.line();
+            moves |= line != first;
+            lines += " " + std::to_string(line);
+        }
+        printf("lines being sent, 1.7 ms apart:%s\n", lines.c_str());
+        fflush(stdout);
+        if (!moves) fail("the head sends nothing");
+        for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
+    }
+    d.stop();
+}
+
 // The PCIe link as the card sees it: an idle card may sit at 2.5 GT/s
 std::string link_state(CardBus &bus) {
     const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
@@ -421,6 +472,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
         if (what == "serve") serve(bus, gsp, i, fast);
+        if (what == "outputs" || what == "picture") display(bus, gsp, i, what == "picture", hold ? hold : 20), hold = 0;
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
     } catch (const Error &e) {
@@ -443,7 +495,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto]\n");
     return 2;
 }
 
@@ -464,7 +516,7 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    if ((command == "start" || command == "compute" || command == "serve") && argc >= 3) {
+    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         bool fast = false;

@@ -97,4 +97,70 @@ struct ChannelFault { // rpc_rc_triggered_v17_02
 };
 static_assert(sizeof(ChannelFault) == 0x28);
 
+// --- the display. The "common" object answers questions about outputs; the channels below the root take the picture's settings
+enum DisplayClass : uint32_t { kDisplayCommon = 0x73, kAmpereDisplay = 0xc670, kAmpereCore = 0xc67d, kAmpereWindow = 0xc67e };
+enum DisplayCommand : uint32_t {
+    kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
+    kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
+    kHeadMask = 0x730287, kOutputInfo = 0x73028b, kHdmiSink = 0x730293, kAssignSor = 0x731152, kManualDisplayPort = 0x731365,
+};
+struct DisplayStaticInfo {
+    uint32_t caps, windows;
+    uint8_t remapper, padding0[3];
+    uint32_t heads, i2cPort, internal, embeddedDisplayPort;
+    uint8_t externalMux, internalMux, padding1[2];
+    uint32_t channels;
+};
+static_assert(sizeof(DisplayStaticInfo) == 36);
+struct DisplayMemory { uint64_t address, size; uint32_t space, cache; }; // space: Space; cache 2: write-combined
+struct DisplayPushbuffer {
+    uint32_t space, padding0;
+    uint64_t address, limit;
+    uint32_t snoop, cls, instance;
+    uint8_t valid, padding1[3];
+    uint32_t aperture, size, subdevices, padding2; // aperture 1: VRAM; size 0: 4 KiB; subdevices: a mask
+};
+static_assert(offsetof(DisplayPushbuffer, address) == 8 && offsetof(DisplayPushbuffer, cls) == 0x1c && sizeof(DisplayPushbuffer) == 0x38);
+struct DisplayChannelParams {
+    uint32_t instance, bufferObject, notifyObject, offset;
+    uint64_t control;
+    uint32_t flags, size, subdevices, padding;
+};
+static_assert(sizeof(DisplayChannelParams) == 0x28);
+struct SubdeviceOnly { uint32_t subdevice; };
+struct HeadCount { uint32_t subdevice, flags, heads; };
+struct HeadMask { uint32_t subdevice, mask; };
+struct Supported { uint32_t subdevice, mask, maskDdc; }; // displays are bits
+struct Connected { uint32_t subdevice, flags, mask, retryMs; };
+struct ConnectorData {
+    uint32_t subdevice, display, flags, partners, count;
+    struct { uint32_t index, type, location; } entry[4];
+    uint32_t platform;
+};
+static_assert(sizeof(ConnectorData) == 72);
+enum ConnectorType : uint32_t { kDisplayPort = 0x46, kHdmi = 0x61 }; // as in the VBIOS
+struct OutputInfo {
+    uint32_t subdevice, display, index, type, protocol, ditherType, ditherAlgorithm, location, rootPort, dcbIndex;
+    uint64_t vbiosAddress;
+    uint8_t litByVbios, dynamic, padding[6];
+};
+static_assert(sizeof(OutputInfo) == 56);
+constexpr uint32_t kSor = 2; // OutputInfo::type
+enum Protocol : uint32_t { kTmdsA = 1, kTmdsB = 2, kDualTmds = 5, kDpA = 8, kDpB = 9 };
+struct Edid { uint32_t subdevice, display, size, flags; uint8_t bytes[2048]; };
+struct AssignSor {
+    uint32_t subdevice, display;
+    uint8_t exclude, padding0[3];
+    uint32_t secondary, sublink;
+    uint8_t twoHeads, padding1[3];
+    uint32_t list[4];
+    struct { uint32_t displays, type; } sor[4];
+    uint8_t reserved, padding2[3];
+    uint32_t flags;
+};
+static_assert(offsetof(AssignSor, sor) == 40 && sizeof(AssignSor) == 80);
+struct HdmiSink { uint32_t subdevice, display, caps; };
+struct HdmiEnable { uint8_t subdevice, padding0[3]; uint32_t display; uint8_t enable, padding1[3]; };
+static_assert(sizeof(HdmiEnable) == 12);
+
 } // namespace windfall::nvidia::rm

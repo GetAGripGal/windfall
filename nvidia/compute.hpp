@@ -68,6 +68,7 @@ public:
 
 private:
     friend class AddressSpace;
+    friend class Display;
     struct ContextBuffer {
         uint16_t id;
         uint64_t size, alignment;

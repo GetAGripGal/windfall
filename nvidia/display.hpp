@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+// A picture on a GA10x card's own outputs. The GSP firmware finds the monitors and runs clocks and links; the picture itself goes
+// through the display engine's channels. The steps follow nouveau (Linux, MIT): rm/r535/disp.c and rm/r570/disp.c in
+// nvkm/subdev/gsp, and dispnv50. HDMI up to 340 MHz; DisplayPort isn't written yet.
+#pragma once
+#include "compute.hpp"
+#include "modes.hpp"
+
+namespace windfall::nvidia {
+
+class Display {
+public:
+    explicit Display(Compute &compute); // for its VRAM and its way to the firmware; it needn't be started
+    void start();                       // throws Error; Gsp::stop() cleans up on the card, also then
+    void stop();                        // before Gsp::stop() and Compute::stop(), if all went well
+
+    struct Output {
+        uint32_t id = 0, connector = 0, protocol = 0; // id: one bit; connector: rm::ConnectorType; protocol: rm::Protocol
+        bool connected = false, monitorKnown = false;
+        Monitor monitor; // from its EDID, if monitorKnown
+        bool hdmi_port() const;
+        std::string name() const; // of the connector
+    };
+    std::vector<Output> outputs(); // asks the firmware again each time
+    uint32_t heads() const { return heads_; }
+    uint32_t windows() const { return windows_; }
+
+    // Rows of 32-bit pixels (blue in the lowest byte), in VRAM
+    struct Picture {
+        uint64_t vram = 0;
+        uint32_t width = 0, height = 0, pitch = 0;
+    };
+    Picture make_picture(uint32_t width, uint32_t height);
+    void draw_test(const Picture &picture); // color bars, a gray ramp and a white frame; through the slow window
+    void show(const Output &output, const Mode &mode, const Picture &picture); // on head 0
+    void hide();
+    uint32_t line(); // the line that head 0 is sending now: it changes while a picture is on
+    static const Mode *best_mode(const Output &output); // the first, which the monitor prefers, that this code can send
+
+private:
+    struct Channel {
+        uint32_t cls = 0, instance = 0, id = 0, user = 0; // user: its registers
+        uint64_t commands = 0;                            // in VRAM, 4 KiB
+        uint32_t put = 0;                                 // in words
+    };
+    template <class T> T ask(uint32_t command, T params); // of the common object
+    template <class T> T ask_internal(uint32_t command, T params);
+    void open(Channel &channel, uint32_t cls, uint32_t instance, uint32_t id, uint32_t user);
+    void name_memory(const Channel &channel, uint32_t handle, uint64_t start, uint64_t last, bool hugePages);
+    void push(Channel &channel, const std::vector<uint32_t> &commands);
+    void put_at(Channel &channel, uint32_t put);
+    void update(bool withWindow); // sends the core's settings, and waits until the card uses them
+    uint64_t make_lut(bool half);
+    template <class F> void wait(const char *what, F done);
+
+    Compute &c_;
+    bool started_ = false, opened_ = false;
+    uint32_t heads_ = 0, headMask_ = 0, windows_ = 0;
+    uint64_t instance_ = 0, objects_ = 0, notifier_ = 0, inputLut_ = 0, outputLut_ = 0;
+    Channel core_, window_;
+    int sor_ = -1; // that has the picture
+};
+
+} // namespace windfall::nvidia

@@ -5,8 +5,10 @@
 // Offsets are written out here, not taken from gsp_abi.hpp, so that a mistake there shows.
 // Then compute.cpp: the stand-in takes channels and page tables, and the card carries out the commands for a compute shader.
 // It doesn't execute the shader's code: it checks that the code arrives and does the same work itself.
+// And display.cpp: the card takes the channels and settings for a picture on HDMI (display_sim.inc).
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
 #include "compute.hpp"
+#include "display.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
@@ -262,7 +264,7 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT };
+             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
     {"a good card", nullptr, true},
@@ -350,6 +352,7 @@ public:
         if (Falcon *f = falcon(r)) return falcon_read(*f, r - f->base);
         if (r >= 0x9000 && r < 0x9100) return other[r];
         if (r >= 0x700000 && r < 0x800000) return vram<uint32_t>(window + (r & 0xfffff));
+        if (uint32_t v; display_read(r, v)) return v;
         if (r == 0xb830b0) return fault == TLB_HANGS ? 0x80000001 : 1;
         bad("read of register 0x%x", r);
         return 0;
@@ -376,6 +379,7 @@ public:
             return;
         }
         if (r == 0xbb0090) return doorbell(v);
+        if (display_write(r, v)) return;
         bad("write of register 0x%x", r);
     }
     uint64_t now_us() override { return time; }
@@ -734,6 +738,7 @@ public:
             const std::pair object{at<uint32_t>(p, 0), at<uint32_t>(p, 8)};
             CHECK(p.size() == 16 && objects.count(object));
             for (const auto &[key, o] : objects) CHECK(key.first != object.first || o.parent != object.second || key == object); // children first
+            display_free(objects[object].cls);
             objects.erase(object);
             answer(10, p);
         } else {
@@ -843,6 +848,7 @@ public:
         case 0x902d: case 0xa140: CHECK(golden && above == 0xc56f && a.empty() && channel_of(parent).on); break;
         case 0xc7b5: CHECK(golden && above == 0xc56f && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
         case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on); break;
+        case 0x73: case 0xc670: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
         }
         objects[{client, object}] = {cls, parent};
@@ -853,6 +859,7 @@ public:
         const uint32_t client = at<uint32_t>(b, 0), object = at<uint32_t>(b, 4), command = at<uint32_t>(b, 8), size = at<uint32_t>(b, 16);
         CHECK(at<uint32_t>(b, 12) == 0 && size == b.size() - 24 && at<uint32_t>(b, 20) == 0);
         const Bytes p(b.begin() + 24, b.end());
+        if (display_control(client, object, command, p, b)) return;
         const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08 || command == 0x20802068;
         if (query) CHECK(client == 0xc1e00004 && object == 0xcaf00001 && p == Bytes(size)); // the firmware's own subdevice
         const uint32_t cls = query || command == 0x20800a9a ? 0 : class_of(client, object);
@@ -1225,6 +1232,10 @@ public:
             }
         now->unseen.push_back({to - WF_NV_TILED, to - WF_NV_TILED + metal::kTextureBytes});
     }
+
+    // --- the display engine
+#include "display_sim.inc"
+
     uint64_t pair(uint32_t high) { return uint64_t(now->methods[high]) << 32 | now->methods[high + 4]; }
 
     Fault fault;
@@ -1256,6 +1267,42 @@ public:
     std::vector<std::string> lines;
     std::string order;
 };
+
+void run_display(const char *name, Fault fault, const char *want, const Files &files) {
+    current = name;
+    Card card(fault, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    std::string error;
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        Display display(compute);
+        display.start();
+        const auto outputs = display.outputs();
+        CHECK(outputs.size() == 4 && outputs[0].name() == "HDMI" && outputs[1].name() == "DisplayPort" && !outputs[1].connected && display.heads() == 4 && display.windows() == 0xff);
+        const auto &hdmi = outputs[0];
+        if (fault == NO_MONITOR) CHECK(!hdmi.connected && !hdmi.monitorKnown && !Display::best_mode(hdmi));
+        else CHECK(hdmi.connected && hdmi.monitorKnown && hdmi.monitor.hdmi && Display::best_mode(hdmi));
+        const windfall::Mode mode = fault == NO_MONITOR ? *windfall::cta_mode(4) : *Display::best_mode(hdmi);
+        const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
+        display.draw_test(picture);
+        for (int i = 0; i < 12; i++) display.show(hdmi, mode, picture); // the commands' memory wraps
+        CHECK(card.pictures == 12 && card.picture);
+        const uint32_t line = display.line();
+        card.delay_us(100);
+        CHECK(display.line() != line);
+        display.stop();
+        CHECK(card.objects.empty() && !card.picture);
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    if (want ? error.find(want) == std::string::npos : !error.empty()) bad("error \"%s\", want \"%s\"", error.c_str(), want ? want : "");
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", name, error.empty() ? "all pictures right" : error.c_str());
+}
 
 void run_case(Fault fault, const Files &files) {
     const Case &c = kCases[fault];
@@ -1499,6 +1546,9 @@ int main(int argc, char **argv) {
         check_broken_files(files);
         check_qmd();
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        run_display("picture on HDMI", NONE, nullptr, files);
+        run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
+        run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
     }
     printf(problems ? "%d problems\n" : "all good\n", problems);
