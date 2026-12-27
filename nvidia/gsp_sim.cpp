@@ -381,9 +381,11 @@ public:
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
     void barrier() override {}
+    bool full = false;
     // High addresses as on the Altra, and no two pieces of 2 MiB next to each other
     Memory alloc(size_t size) override {
         size = (size + 4095) & ~size_t(4095);
+        if (full) fail("no host memory left");
         store_.push_back(std::make_unique<Bytes>(size));
         Memory m;
         m.cpu = store_.back()->data();
@@ -1251,6 +1253,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         error = e.what();
     }
     if (c.error ? error.find(c.error) == std::string::npos : !error.empty()) bad("error \"%s\", want \"%s\"", error.c_str(), c.error ? c.error : "");
+    card.full = true; // the kernel has it, on macOS
     CHECK(gsp.stop());
     printf("%-36s %s\n", c.name, error.empty() ? "all results right" : error.c_str());
 }
