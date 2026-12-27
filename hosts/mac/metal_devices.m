@@ -3,14 +3,17 @@
  * Lists Windfall's card in a program's Metal on a stock Mac. Metal finds a GPU through its kernel driver, which a driver
  * extension isn't, so this library adds the device to what MTLCopyAllDevices returns:
  *   DYLD_INSERT_LIBRARIES=windfall-metal-devices.dylib PROGRAM       ("windfall-mac run" does it)
- * WINDFALL_DEFAULT_DEVICE=1 also makes it the system default device. macOS ignores the variable for its own programs
- * and for apps signed with the hardened runtime.
+ * WINDFALL_3D=1 adds the device that also draws instead (AddonDesktop.bundle, with the renderer that "windfall-mac draw"
+ * starts). WINDFALL_DEFAULT_DEVICE=1 also makes it the system default device. macOS ignores the variable for its own programs;
+ * with System Integrity Protection off, apps signed with the hardened runtime take it (Geekbench 7 does).
  */
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 #include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include "windfall_service.h"
 
@@ -19,10 +22,42 @@ static __thread bool tStarting; /* the device's own start must see Metal's list,
 static id<MTLDevice> gDevice;
 static bool gTried;
 
+/* A window's surfaces are in Apple's compressed format while framebufferOnly is on, which only Apple's GPUs can use. */
+static void (*gSetDevice)(CAMetalLayer *, SEL, id<MTLDevice>), (*gSetOnly)(CAMetalLayer *, SEL, BOOL);
+static void set_only(CAMetalLayer *self, SEL sel, BOOL only) {
+    gSetOnly(self, sel, only && (!gDevice || self.device != gDevice));
+}
+static void set_device(CAMetalLayer *self, SEL sel, id<MTLDevice> dev) {
+    gSetDevice(self, sel, dev);
+    if (dev && dev == gDevice) self.framebufferOnly = NO;
+}
+static void plain_surfaces(void) {
+    gSetOnly = (void (*)(CAMetalLayer *, SEL, BOOL))method_setImplementation(
+        class_getInstanceMethod([CAMetalLayer class], @selector(setFramebufferOnly:)), (IMP)set_only);
+    gSetDevice = (void (*)(CAMetalLayer *, SEL, id<MTLDevice>))method_setImplementation(
+        class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:)), (IMP)set_device);
+}
+
+typedef id (*AppDevice)(mach_port_t) NS_RETURNS_RETAINED;
 static id<MTLDevice> start_device(void) {
     Dl_info self;
     if (!dladdr((const void *)&start_device, &self)) return nil;
     NSString *here = @(self.dli_fname).stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent;
+    const io_service_t service = wf_find_accelerator();
+    if (!service) {
+        fprintf(stderr, "windfall: no card has the driver\n");
+        return nil;
+    }
+    if (getenv("WINDFALL_3D")) {
+        NSString *path = [here stringByAppendingPathComponent:@"AddonDesktop.bundle/Contents/MacOS/AddonDesktop"];
+        void *addon = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+        const AppDevice make = addon ? (AppDevice)dlsym(addon, "addon_app_device") : NULL;
+        if (!make) fprintf(stderr, "windfall: no 3D here: %s\n", dlerror());
+        id<MTLDevice> dev = make ? make(service) : nil; /* it keeps the port */
+        if (make && !dev) fprintf(stderr, "windfall: the renderer doesn't answer (its log: /tmp/windfall-3d.log)\n");
+        if (dev) plain_surfaces();
+        return dev;
+    }
     NSBundle *bundle = [NSBundle bundleWithPath:[here stringByAppendingPathComponent:@"WindfallMetal.bundle"]];
     NSError *err = nil;
     if (!bundle || ![bundle loadAndReturnError:&err]) {
@@ -31,11 +66,7 @@ static id<MTLDevice> start_device(void) {
         return nil;
     }
     Class cls = NSClassFromString(@"WindfallDevice");
-    const io_service_t service = wf_find_accelerator();
-    if (!cls || !service) {
-        fprintf(stderr, "windfall: no card has the driver\n");
-        return nil;
-    }
+    if (!cls) return nil;
     id<MTLDevice> dev = ((id (*)(id, SEL, io_service_t))objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), service);
     IOObjectRelease(service);
     if (!dev) fprintf(stderr, "windfall: the card is not started (windfall-mac start VBIOS)\n");

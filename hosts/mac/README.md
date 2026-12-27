@@ -53,9 +53,19 @@ macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still
 - The M4 mini maps 256 MiB of the RX 9070 XT's memory, which is enough: Metal can use 15.2 GiB of it.
 - Log: `log stream --predicate 'eventMessage CONTAINS "windfall:"'`.
 - Metal lists the card to no app. `./windfall-mac run PROGRAM` adds it to one program's list, by a library that macOS loads
-  into it ([metal_devices.m](metal_devices.m)). macOS ignores the library in its own programs and in apps with the hardened
-  runtime. llama.cpp works this way, with [Windfall's patch](../../metal/llama.cpp):
+  into it ([metal_devices.m](metal_devices.m)). macOS ignores the library in its own programs. Apps with the
+  hardened runtime take it while SIP is off: Geekbench 7 lists the card. llama.cpp works this way, with [Windfall's patch](../../metal/llama.cpp):
   `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99`.
+
+## 3D (unfinished)
+
+`package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested with our own programs only.
+
+- `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
+- `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-window` draws in a window. macOS puts the screen together on
+  the Mac's own GPU, so each frame goes from the card to the Mac, and back if the window is on the card's monitor.
+- `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
+  while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
 
 ## Files
 

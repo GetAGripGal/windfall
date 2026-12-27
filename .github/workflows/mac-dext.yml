@@ -61,6 +61,11 @@ jobs:
           restore-keys: linux-pm-v6.18- # after a change to the list, fetch only the new files
       - name: The package
         run: hosts/mac/package.sh
+      - name: The 3D tests compile
+        run: |
+          for t in test_3d test_window; do
+            xcrun clang -arch arm64 -mmacosx-version-min=26.0 -Wall -Wextra -Werror -fobjc-arc -fsyntax-only "hosts/mac/$t.m"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-mac

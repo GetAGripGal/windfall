@@ -57,10 +57,12 @@ namespace {
 const windfall_desktop::Target *g_target = nullptr;
 bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_idle = 0, g_start_ms = 0;
+bool g_direct = false; // a program's own frames are on the monitor
+uint64_t g_shown = 0;  // how many so far
 
 // ARC may release a local after its last use, even before dispatch_main(); a released
 // timer source stops firing. Keep every long-lived object here.
-id g_keep[6];
+id g_keep[7];
 
 uint64_t now_ms() {
     timespec ts;
@@ -121,7 +123,7 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
         return;
     }
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
-    if (!pixels) return;
+    if (!pixels || g_direct) return;
     const auto &t = *g_target;
     CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
     const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
@@ -316,6 +318,24 @@ int run(const Target &target, double fps, bool left) {
         g_keep[3] = sigint;
         dispatch_resume(sigint);
 
+        if (target.direct) { // looks for a program's frames: twenty times a second, and every millisecond while they come
+            dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+            dispatch_source_set_timer(look, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(look, ^{
+              const bool on = target.direct(target.cookie, &g_shown);
+              if (on == g_direct) return;
+              g_direct = on;
+              printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
+              fflush(stdout);
+              dispatch_source_t timer = g_keep[6];
+              if (on) dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_MSEC, 0);
+              else dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+            });
+            g_keep[6] = look;
+            dispatch_resume(look);
+        }
+
+        __block uint64_t lastShown = 0;
         __block uint64_t lastFrames = 0, lastPixels = 0, lastTime = now_ms(), lastSubmits = 0;
         __block double lastGpuMs = 0;
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -330,8 +350,10 @@ int run(const Target &target, double fps, bool left) {
                  double(g_pixels - lastPixels) * 4.0 / 1000.0 / dt, g_gpu ? "GPU DMA" : "CPU stores",
                  (unsigned long long)g_frames);
           if (g_gpu) printf("; GPU copies %.1f ms in %llu submissions", gpuMs - lastGpuMs, (unsigned long long)(submits - lastSubmits));
+          if (g_shown != lastShown) printf("; %.1f fps of a program's own frames", double(g_shown - lastShown) * 1000.0 / dt);
           printf("\n");
           fflush(stdout);
+          lastShown = g_shown;
           lastFrames = g_frames;
           lastPixels = g_pixels;
           lastTime = t;
