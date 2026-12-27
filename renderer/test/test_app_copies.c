@@ -393,6 +393,64 @@ static int unseen(struct side *s, int copied) {
         if (((const uint32_t *)(const void *)(s->mem + at[SMALL] + OUT))[i] != VERTEX + i) return printf("a copy of a private buffer is wrong at %u\n", i), 1;
     return 0;
 }
+/* frames that the card's monitor shows (app_direct.h): with MA_SHOW_KEEP the app's memory keeps an older one, the card draws
+ * on into its own, and the texels come back when a frame isn't shown, or on request */
+static int kept(struct side *s) {
+    enum { LOOK = 3, CLEAR = 4 }; /* besides MA_SHOW's `how` */
+    static const struct { int how, monitor, fill, from; uint32_t reply; int app, card, below; } steps[] = {
+        /* step, monitor, the value drawn (-1: nothing) from this row on, the reply; then the app's first row, the card's first and last */
+        {LOOK, 1, 10, 0, 0, 10, 10, 10},
+        {MA_SHOW_KEEP, 1, -1, 0, MA_SHOWN_KEEPS, 10, 10, 10},
+        {LOOK, 1, 20, 0, 0, 10, 20, 20},
+        {MA_SHOW_KEEP, 1, -1, 0, MA_SHOWN | MA_SHOWN_KEEPS, 10, 20, 20},
+        {LOOK, 1, 30, H / 2, 0, 10, 20, 30}, /* what the app has is not taken for new */
+        {MA_SHOW_KEEP, 2, -1, 0, 0, 20, 20, 30},
+        {MA_SHOW_KEEP, 1, -1, 0, MA_SHOWN_KEEPS, 20, 20, 30},
+        {CLEAR, 1, 0, 0, 0, 20, 0, 0},
+        {MA_SHOW_KEEP, 1, -1, 0, MA_SHOWN | MA_SHOWN_KEEPS, 20, 0, 0},
+        {LOOK, 1, 40, H / 2, 0, 20, 0, 40},
+        {MA_SHOW_KEEP, 0, -1, 0, 0, 0, 0, 40},
+        {MA_SHOW_KEEP, 1, -1, 0, MA_SHOWN_KEEPS, 0, 0, 40},
+        {LOOK, 1, 50, 0, 0, 0, 50, 50},
+        {MA_SHOW_BACK, 1, -1, 0, 0, 50, 50, 50},
+        {LOOK, 1, 60, 0, 0, 60, 60, 60},
+        {MA_SHOW_NOW, 1, 70, 0, MA_SHOWN, 60, 70, 70}, /* in the command buffer that draws, as presentDrawable: */
+        {LOOK, 1, 80, H / 2, 0, 70, 70, 80},
+    };
+    uint8_t *mem = s->mem + at[WINDOW] + 128;
+    for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++) {
+        mem[STRIDE * H] = (uint8_t)steps[i].monitor;
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        if (steps[i].how == CLEAR) {
+            struct ma_pass *p = add(MA_PASS, sizeof *p);
+            p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        } else if (steps[i].fill >= 0) {
+            const uint32_t rows = H - (uint32_t)steps[i].from;
+            struct ma_tex_io *w = add(MA_TEX_WRITE, sizeof *w + W * 4 * rows);
+            w->tex = LINEAR, w->stride = W * 4, w->origin[1] = (uint32_t)steps[i].from, w->size[0] = W, w->size[1] = rows, w->size[2] = 1;
+            memset(w + 1, steps[i].fill, W * 4 * rows);
+        }
+        if (steps[i].how < LOOK) {
+            struct ma_show *m = add(MA_SHOW, sizeof *m);
+            m->tex = LINEAR, m->how = (uint32_t)steps[i].how;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        uint32_t reply = 0;
+        if (steps[i].how < LOOK) memcpy(&reply, s->data, sizeof reply);
+        const uint8_t app = mem[0];
+        len = 0;
+        struct ma_tex_io *r = add(MA_TEX_READ, sizeof *r);
+        r->tex = LINEAR, r->stride = W * 4, r->size[0] = W, r->size[1] = H, r->size[2] = 1;
+        if (post(s)) return 1;
+        const uint8_t card = s->data[0], below = s->data[W * 4 * (H - 1)];
+        if (reply != steps[i].reply || app != steps[i].app || card != steps[i].card || below != steps[i].below)
+            return printf("kept frames, step %u: reply %u, app %u, card %u and %u\n", i, reply, app, card, below), 1;
+    }
+    return 0;
+}
+
 /* more threadgroups down and deep than the 16 bits that RDNA4 has for each, all full or with a partial last one */
 static int high(struct side *s, const uint8_t *air, uint32_t n) {
     enum { GROUPS = 70000 };
@@ -1486,7 +1544,7 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || high(&s[i], air[36], n[36])))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || depths(&s[i]) || blends(&s[i]) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[36], n[36])))
             printf("textures of some kind, ASTC blocks, depths, blend colors, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
     }
     const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */
