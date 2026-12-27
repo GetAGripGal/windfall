@@ -1968,8 +1968,8 @@ int main(int argc, char **argv) {
             turned_order_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
-            funnel_shift_checks(dev, q);
             private_array_checks(dev, q);
+            funnel_shift_checks(dev, q);
         }
 
         printf("Throughput (includes moving host copies over PCIe):\n");
