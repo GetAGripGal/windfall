@@ -93,7 +93,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
 static void
 usage(void)
 {
-   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--nir] "
+   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--nir] "
                    "[--disasm] [--gfx 8|10|11|12|sm86] -o OUT.paco\n"
                    "       windfall-aco --air FILE --all   (compile every kernel in FILE, report each)\n");
    exit(2);
@@ -166,9 +166,12 @@ main(int argc, char **argv)
       return 2;
    }
 
-   const void *bitcode;
-   size_t size;
-   if (builtin) {
+   const void *bitcode = NULL;
+   size_t size = 0;
+   const bool plane = builtin && !strcmp(builtin, "copy_plane"); /* not from AIR */
+   if (plane) {
+      kernel = builtin;
+   } else if (builtin) {
       if (!strcmp(builtin, "fill_buffer")) {
          bitcode = kMfcsFillAir;
          size = sizeof(kMfcsFillAir);
@@ -178,7 +181,7 @@ main(int argc, char **argv)
          size = sizeof(kMfcsCopyAir);
          kernel = MFCS_COPY_KERNEL;
       } else {
-         fprintf(stderr, "unknown builtin kernel %s (have: fill_buffer, copy_bytes)\n", builtin);
+         fprintf(stderr, "unknown builtin kernel %s (have: fill_buffer, copy_bytes, copy_plane)\n", builtin);
          return 2;
       }
    } else if (!(bitcode = read_file(air_path, &size))) {
@@ -188,8 +191,9 @@ main(int argc, char **argv)
 
    char err[512] = "";
    struct paco_kernel k;
-   if (!paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
-                            sizeof(err))) {
+   if (!(plane ? paco_compile_plane_copy(local, print_nir, disasm, &k, err, sizeof(err))
+               : paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
+                                     sizeof(err)))) {
       fprintf(stderr, "%s: %s\n", kernel, err);
       return 1;
    }
