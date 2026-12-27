@@ -9,10 +9,11 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
-//   serve FWDIR [--logs DIR] [--clocks max|auto]
+//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|none]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
+//                         --monitor hdmi (macOS) also shows the desktop on the card's HDMI
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
