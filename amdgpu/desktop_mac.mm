@@ -15,6 +15,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include "desktop_mac.hpp"
@@ -57,6 +58,7 @@ namespace {
 const windfall_desktop::Target *g_target = nullptr;
 bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_idle = 0, g_start_ms = 0;
+bool g_heard = false; // macOS sent something for the display, if only that nothing changed
 bool g_direct = false; // a program's own frames are on the monitor
 uint64_t g_shown = 0;  // how many so far
 CMSampleBufferRef g_missed = nullptr; // the newest desktop frame that came meanwhile: macOS may send no other until something changes
@@ -115,6 +117,7 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
 @implementation WindfallFrameSink
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
     if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
+    g_heard = true;
     CFArrayRef infos = CMSampleBufferGetSampleAttachmentsArray(sample, false);
     if (!infos || CFArrayGetCount(infos) < 1) return;
     NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(infos, 0);
@@ -195,6 +198,16 @@ int run(const Target &target, double fps, bool left) {
             return 1;
         }
         dispatch_queue_t queue = dispatch_queue_create("windfall.amdgpu.desktop", DISPATCH_QUEUE_SERIAL);
+
+        // While the main display sleeps, macOS doesn't place a new display and sends no picture of it: wake it, and keep it awake.
+        // Both end with this process.
+        IOPMAssertionID awake = kIOPMNullAssertionID, active = kIOPMNullAssertionID;
+        const bool slept = CGDisplayIsAsleep(CGMainDisplayID());
+        IOPMAssertionDeclareUserActivity(CFSTR("Windfall desktop"), kIOPMUserActiveLocal, &active);
+        if (IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("Windfall desktop"), &awake) !=
+            kIOReturnSuccess)
+            fprintf(stderr, "macOS may put the display to sleep, which stops the picture\n");
+        for (int attempt = 0; slept && attempt < 50 && CGDisplayIsAsleep(CGMainDisplayID()); ++attempt) usleep(100000);
 
         // Mirroring the main display needs no virtual display: WindowServer would composite it for nothing.
         CGDirectDisplayID displayID = CGMainDisplayID();
@@ -349,6 +362,7 @@ int run(const Target &target, double fps, bool left) {
         }
 
         __block uint64_t lastShown = 0;
+        __block bool warned = false;
         __block uint64_t lastFrames = 0, lastPixels = 0, lastTime = now_ms(), lastSubmits = 0;
         __block double lastGpuMs = 0;
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -356,6 +370,12 @@ int run(const Target &target, double fps, bool left) {
                                   NSEC_PER_SEC / 10);
         dispatch_source_set_event_handler(timer, ^{
           const uint64_t t = now_ms(), dt = t - lastTime ? t - lastTime : 1;
+          if (!g_heard && !warned) { // even a desktop that nothing changes on gets its first picture at once
+              warned = true;
+              fprintf(stderr, "macOS sends no picture of this display, so the monitor stays black. That happens after the Mac's display\n"
+                              "slept. Log out and in again, or restart the Mac. Programs started with \"windfall-mac draw --direct\" show\n"
+                              "their picture all the same.\n");
+          }
           double gpuMs = 0;
           uint64_t submits = 0;
           if (g_gpu && target.gpu_stats) target.gpu_stats(target.cookie, &gpuMs, &submits);

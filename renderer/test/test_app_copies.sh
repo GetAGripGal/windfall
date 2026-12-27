@@ -14,7 +14,7 @@ mkdir -p "${1:?usage: $0 WORKDIR [SEED...]}"
 cd "$1"
 shift
 mesa=a2ca0acb9f3a830e9fb5d7063d753c3e8b71a8d1 air=14c2b4894156ecd74c9a6cb4854db53e2a293688 # as in altra-gpu/build.sh
-patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-games,air-grids,air-conformance}.patch)
+patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-games,air-grids,air-conformance,air-apps}.patch)
 sum="$({ echo "$mesa $air"; cat "$wf/mesa/patches/loop-entries.patch" "${patches[@]}"; } | sha256sum)"
 if [ "$(cat mesa/.sum 2>/dev/null)" != "$sum" ]; then
     rm -rf mesa build
@@ -53,7 +53,7 @@ printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_C
 libs=(src/compiler/air/libair.a src/gallium/drivers/{llvmpipe/libllvmpipe,softpipe/libsoftpipe}.a
       src/gallium/auxiliary/libgallium.a src/gallium/winsys/sw/null/libws_null.a src/compiler/{nir/libnir,libcompiler}.a
       src/util/{libmesa_util,libmesa_util_simd,blake3/libblake3,libxmlconfig}.a src/c11/impl/libmesa_util_c11.a)
-ninja -C build "${libs[@]}" > build.log || { grep -m20 -E 'error|FAILED' build.log; exit 1; }
+ninja -C build "${libs[@]}" src/compiler/air/air2nir > build.log || { grep -m20 -E 'error|FAILED' build.log; exit 1; }
 defs="$(ninja -C build -t commands src/gallium/drivers/llvmpipe/libllvmpipe.a | awk '/lp_screen.c.o/ && !n++' |
         grep -oE "'-D[^']*'|-D[^ ']+" | grep -v PACKAGE_VERSION | sort -u | tr '\n' ' ')"
 inc="-I$wf/renderer/metal/rwa -I$wf/renderer/metal -I$wf/compiler -Imesa/src/compiler/air -I$("$LLVM_CONFIG" --includedir)"
@@ -82,7 +82,7 @@ link main.o air_metal.o malum_appd.o air_stitch.o -o gpud
 link test_app_streams.o -o test_app_streams
 link test_app_reflection.o air_metal.o -o test_app_reflection
 # the shaders: a module each, from the parts of app_copies.ll
-for n in add corner plain member answers detail texel stencil staged shade tint ordered cubic row tile alias product fetch gaps samples cells patch band encode herd leaf spread handles numbers chosen twice less turns slots far chain kept laps moved high copy calls halves narrow narrower fade fades unordered; do
+for n in add corner plain member answers detail texel stencil staged shade tint ordered cubic row tile alias product fetch gaps samples cells patch band encode herd leaf spread handles numbers chosen twice less turns slots far chain kept laps moved high copy calls halves narrow narrower fade fades unordered pick place again; do
     { sed '/^;;;/,$d' "$here/app_copies.ll"; sed -n "/^;;; $n\$/,/^;;; /p" "$here/app_copies.ll" | grep -v '^;;;'; } |
         if [ "$n" = answers ]; then sed 's/-i32:32:32//'; else cat; fi | # as LLVM's own tools write the layout
         "$("$LLVM_CONFIG" --bindir)/llvm-as" -o "$n.air"
@@ -113,6 +113,10 @@ if diff <(sed -n '/^== extra 1/,$p' "$here/app_reflection.txt" | grep -v '^==\|^
         <(./test_app_reflection vertex=refl_vertex.air fragment=refl_fragment.air kernel=refl_kernel.air); then
     echo "the arguments of functions, as Apple's Metal says them: PASS"
 else rc=1; fi
+# the same place by two functions, one with another use for a product in it. Read, not drawn: LLVM rounds both alike anyway
+depth() { build/src/compiler/air/air2nir "$1.air" 2>&1 | grep -c 'ffma .*exact'; }
+if [ "$(depth place)" = 1 ] && [ "$(depth again)" = 1 ]; then echo "a vertex's place is rounded alike in two functions: PASS"
+else echo "a vertex's place is rounded differently in two functions: FAIL"; rc=1; fi
 for seed in "$@"; do ./test_app_copies ./gpud . "$seed" 150 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
 for seed in "$@"; do ./test_app_rays ./gpud . "$seed" 4 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
 exit $rc

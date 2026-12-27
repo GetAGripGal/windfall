@@ -41,7 +41,7 @@ AIR_COMMIT=14c2b4894156ecd74c9a6cb4854db53e2a293688
 AIR_FILES="air2nir.c air_bitcode.c air_bitcode.h air_intrinsics.c air_layout.c air_metal.c air_metal.h air_metallib.c
 air_module.c air_module.h air_print.c air_private.h air_to_nir.c meson.build nir_air.h"
 revision=$( (cat "$HERE/mesa-26.patch" "$HERE/mesa-fbfetch.patch" "$HERE/mesa-ib.patch" "$HERE/mesa-raster-order.patch" "$HERE/mesa-samples.patch" "$HERE/mesa-handles.patch" "$HERE/mesa-depth.patch" "$HERE/mesa-scratch.patch" "$HERE/mesa-quads.patch" "$HERE/../mesa/patches/loop-entries.patch" "$HERE/mesa-zink.patch" "$HERE/mesa-nvkmd.patch" "$PROJECT/mesa/patches/nak-unordered.patch" "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h; echo clear-state-3 barrier-1 blit-depth-1
-             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-conformance.patch" "$HERE/air-nvidia.patch"; }) | sha256 | cut -d' ' -f1)
+             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-conformance.patch" "$HERE/air-apps.patch" "$HERE/air-nvidia.patch"; }) | sha256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
     tar -xf "$ARCHIVE" -C "$tmp" --strip-components 1
@@ -93,8 +93,13 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         # HakiOS's AIR front end as DarwinTV ships it (MIT), with Malum's changes (air.patch), built as src/compiler/air
         mkdir -p "$tmp/src/compiler/air"
         for f in $AIR_FILES; do
-            curl -fsSL --retry 6 --retry-delay 10 -o "$tmp/src/compiler/air/$f" \
-                "https://raw.githubusercontent.com/elkir0/darwintv/$AIR_COMMIT/tools/gpu/air/$f"
+            [ -f "$INPUTS/air-$AIR_COMMIT/$f" ] || { # kept: the server answers bursts from CI with 503
+                mkdir -p "$INPUTS/air-$AIR_COMMIT"
+                curl -fsSL --retry 6 --retry-delay 10 -o "$INPUTS/air.tmp" \
+                    "https://raw.githubusercontent.com/elkir0/darwintv/$AIR_COMMIT/tools/gpu/air/$f"
+                mv "$INPUTS/air.tmp" "$INPUTS/air-$AIR_COMMIT/$f"
+            }
+            cp "$INPUTS/air-$AIR_COMMIT/$f" "$tmp/src/compiler/air/$f"
         done
         (cd "$tmp/src/compiler/air" && patch -s -p1 < "$HERE/air.patch")
         # Windfall's own fixes for Mesa 26.3 on GFX8 (MIT, like the file it changes)
@@ -181,6 +186,8 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-grids.patch")
         # What metal2vulkan's conformance suite found: resources by the addresses that the app wrote, and more
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-conformance.patch")
+        # What apps and games ran into: switches without a default, screens read back in parts, equal depths from different shaders
+        (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-apps.patch")
         # Mesa's drivers for Nvidia cards, Zink on NVK and nvc0 (Linux only so far: renderer/test/test_nvidia.sh)
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-nvidia.patch")
         # Mesa 26.3.3 marks a function's output parameter with is_return, not main's nir_parameter_out

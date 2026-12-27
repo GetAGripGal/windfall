@@ -72,6 +72,18 @@ static int app_webgl(void) {
     }
     return on;
 }
+/* Godot's Metal renderer needs an Apple GPU: it counts down from Apple 9 to the newest family there is, without end when
+ * there is none. Known by that and by a class of its own, as games made with Godot have names of theirs. Its Vulkan
+ * renderer must not see one: MoltenVK, which counts up, then uses what only Apple's GPUs do, and the window stays black */
+static BOOL app_apple_family(NSInteger f) {
+    static NSInteger last;
+    static BOOL godot;
+    if (f == 5001) return godot; /* Metal 3, for argument buffers without encoders */
+    if (f < 1001 || f > 1009) return NO;
+    if (f == 1007 && last == 1008 && objc_getClass("GodotApplication")) godot = YES;
+    last = f == 1009 || (f == 1008 && last == 1009) ? f : 0;
+    return godot && f <= 1007;
+}
 /* a property of one of Metal's descriptors, which may lack it */
 static NSUInteger app_u(id o, const char *name, NSUInteger otherwise) {
     SEL s = sel_registerName(name);
@@ -133,8 +145,9 @@ struct app_arena {
     struct app_arena *next;
 };
 static struct {
-    AppLock lock;     /* everything below, and the control surface */
+    AppLock lock;     /* everything below, and the control surface; held while the renderer works */
     AppLock mem_lock; /* the arenas */
+    AppLock setup_lock; /* the setup bytes, which an app adds to while the renderer works; no other lock is taken inside */
     int state;        /* 0 not tried, 1 connected, -1 gone */
     struct ma_ctl *ctl;
     uint8_t *data;
@@ -207,7 +220,7 @@ static int app_request(const uint8_t *b, size_t len) {
     return 0;
 }
 static void app_setup(const void *cmd, size_t len) {
-    os_unfair_lock_lock(&gApp.lock);
+    os_unfair_lock_lock(&gApp.setup_lock);
     size_t need = gApp.setup_len + ((len + 7) & ~7ul);
     if (need > gApp.setup_room) {
         gApp.setup_room = need * 2 + 4096;
@@ -215,7 +228,7 @@ static void app_setup(const void *cmd, size_t len) {
     }
     memcpy(gApp.setup + gApp.setup_len, cmd, len);
     gApp.setup_len = need;
-    os_unfair_lock_unlock(&gApp.lock);
+    os_unfair_lock_unlock(&gApp.setup_lock);
 }
 /* the whole stream, cut between commands where it is too long. The first failure goes to err; out gets the last reply */
 static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
@@ -223,9 +236,15 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
     len = (len + 7) & ~7ul; /* commands count in 8 bytes: a remainder would wrap `left` below, endlessly */
     if (errlen) err[0] = 0;
     os_unfair_lock_lock(&gApp.lock);
-    for (int part = gApp.setup_len ? 0 : 1; part < 2 && rc >= 0; part++) {
-        const uint8_t *p = part ? b : gApp.setup;
-        size_t left = part ? len : gApp.setup_len;
+    /* taken, not read in place: the app may make the next command buffer's objects meanwhile */
+    os_unfair_lock_lock(&gApp.setup_lock);
+    uint8_t *const setup = gApp.setup;
+    const size_t setup_len = gApp.setup_len;
+    if (setup_len) gApp.setup = NULL, gApp.setup_len = gApp.setup_room = 0;
+    os_unfair_lock_unlock(&gApp.setup_lock);
+    for (int part = setup_len ? 0 : 1; part < 2 && rc >= 0; part++) {
+        const uint8_t *p = part ? b : setup;
+        size_t left = part ? len : setup_len;
         while (left) {
             size_t n = 0;
             while (n < left) {
@@ -246,8 +265,8 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
             p += n;
             left -= n;
         }
-        if (!part) gApp.setup_len = 0;
     }
+    if (setup_len) free(setup);
     if (!rc && out && gApp.ctl->out_len >= outlen) memcpy(out, gApp.data, outlen);
     else if (!rc && out) {
         if (errlen) snprintf(err, errlen, "a reply of %u bytes instead of %zu: is the renderer from another build?", gApp.ctl->out_len, outlen);
@@ -2910,9 +2929,12 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
 - (id)counterSets { return nil; }
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
- * WebKit is the exception (app_webgl) */
-- (BOOL)supportsFamily:(NSInteger)f { return f == 3001 || (f == 2002 && app_webgl()); }
-- (BOOL)supportsFeatureSet:(NSUInteger)f { (void)f; return NO; }
+ * WebKit and Godot are the exceptions (app_webgl, app_apple_family) */
+- (BOOL)supportsFamily:(NSInteger)f {
+    return f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f);
+}
+/* macOS GPU family 1, versions 1 and 2, that every Mac has. By them wgpu (Veloren) knows a Mac, border colors and depth clipping */
+- (BOOL)supportsFeatureSet:(NSUInteger)f { return f == 10000 || f == 10001; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return n == 1 || n == 2 || n == 4; }
 - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)n { return n == 1 || n == 2; }
 - (id)newRasterizationRateMapWithDescriptor:(id)d { return app_rate_map(self, d); }
@@ -2937,8 +2959,9 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)areBarycentricCoordsSupported { return NO; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
-- (BOOL)isBCTextureCompressionSupported { return NO; }
-- (BOOL)supportsBCTextureCompression { return NO; }
+/* every Mac has them, so what a game does without them may never have been tried: 0 A.D.'s own unpacking left noise */
+- (BOOL)isBCTextureCompressionSupported { return YES; }
+- (BOOL)supportsBCTextureCompression { return YES; }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportDynamicAttributeStride { return YES; }
 - (BOOL)supportIndirectCommandBuffers { return YES; }

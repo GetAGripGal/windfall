@@ -32,6 +32,8 @@
 ; copy: u.write(t.read(uint2(0)), uint2(0)) of a read_write t and a write-only u, for their swizzles
 ; calls: halves(b, 3.0f) and halves(b, *b), declared as void halves(device float *, float), where the function that is linked is
 ;   float halves(device float *b, half2 h, uint) { return *b = helper(h.x + h.y); } with helper adding 1
+; pick: v[i] with z = 0 and w = the value for v[i].z in a switch over 0 to 3 without a default: 1, 3, 5 or 8
+; place, again: v[i] with z = v[i].z * v[i].w + 0.1 and w = 1, and a color, for which again uses the product too
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -1538,3 +1540,89 @@ define float @halves(ptr addrspace(1) %b, <2 x half> %h, i32 %unused) {
 !air.visible = !{!0}
 !0 = !{ptr @halves, !1, !1}
 !1 = !{}
+
+;;; pick
+define <4 x float> @pick(ptr addrspace(1) %v, i32 %i) {
+  %x = getelementptr inbounds <4 x float>, ptr addrspace(1) %v, i32 %i
+  %p = load <4 x float>, ptr addrspace(1) %x, align 16
+  %t = extractelement <4 x float> %p, i64 2
+  %k = fptoui float %t to i32
+  %m = and i32 %k, 3
+  switch i32 %m, label %never [ i32 0, label %a
+    i32 1, label %b
+    i32 2, label %c
+    i32 3, label %d ]
+never:
+  unreachable
+a:
+  %av = fadd float %t, 1.0
+  br label %d
+b:
+  %bv = fadd float %t, 2.0
+  br label %d
+c:
+  %cv = fadd float %t, 3.0
+  br label %d
+d:
+  %w = phi float [ %av, %a ], [ %bv, %b ], [ %cv, %c ], [ 8.0, %0 ]
+  %y = insertelement <4 x float> %p, float %w, i64 3
+  %z = insertelement <4 x float> %y, float 0.0, i64 2
+  ret <4 x float> %z
+}
+!air.vertex = !{!10}
+!10 = !{ptr @pick, !11, !13}
+!11 = !{!12}
+!12 = !{!"air.position", !"air.arg_type_name", !"float4"}
+!13 = !{!14, !15}
+!14 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"v"}
+!15 = !{i32 1, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
+;;; place
+%placed = type <{ <4 x float>, <4 x float> }>
+define %placed @place(ptr addrspace(1) %v, i32 %i) {
+  %x = getelementptr inbounds <4 x float>, ptr addrspace(1) %v, i32 %i
+  %p = load <4 x float>, ptr addrspace(1) %x, align 16
+  %a = extractelement <4 x float> %p, i64 2
+  %b = extractelement <4 x float> %p, i64 3
+  %m = fmul fast float %a, %b
+  %z = fadd fast float %m, 0x3FB99999A0000000
+  %p1 = insertelement <4 x float> %p, float %z, i64 2
+  %p2 = insertelement <4 x float> %p1, float 1.0, i64 3
+  %c1 = insertelement <4 x float> <float 0.0, float 1.0, float 1.0, float 1.0>, float 1.0, i64 0
+  %r0 = insertvalue %placed undef, <4 x float> %p2, 0
+  %r1 = insertvalue %placed %r0, <4 x float> %c1, 1
+  ret %placed %r1
+}
+!air.vertex = !{!10}
+!10 = !{ptr @place, !11, !13}
+!11 = !{!12, !16}
+!12 = !{!"air.position", !"air.arg_type_name", !"float4"}
+!16 = !{!"air.vertex_output", !"generated(5colorDv4_f)", !"air.arg_type_name", !"float4", !"air.arg_name", !"color"}
+!13 = !{!14, !15}
+!14 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"v"}
+!15 = !{i32 1, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
+;;; again
+%placed = type <{ <4 x float>, <4 x float> }>
+define %placed @again(ptr addrspace(1) %v, i32 %i) {
+  %x = getelementptr inbounds <4 x float>, ptr addrspace(1) %v, i32 %i
+  %p = load <4 x float>, ptr addrspace(1) %x, align 16
+  %a = extractelement <4 x float> %p, i64 2
+  %b = extractelement <4 x float> %p, i64 3
+  %m = fmul fast float %a, %b
+  %z = fadd fast float %m, 0x3FB99999A0000000
+  %p1 = insertelement <4 x float> %p, float %z, i64 2
+  %p2 = insertelement <4 x float> %p1, float 1.0, i64 3
+  %c1 = insertelement <4 x float> <float 0.0, float 1.0, float 1.0, float 1.0>, float %m, i64 0
+  %r0 = insertvalue %placed undef, <4 x float> %p2, 0
+  %r1 = insertvalue %placed %r0, <4 x float> %c1, 1
+  ret %placed %r1
+}
+!air.vertex = !{!10}
+!10 = !{ptr @again, !11, !13}
+!11 = !{!12, !16}
+!12 = !{!"air.position", !"air.arg_type_name", !"float4"}
+!16 = !{!"air.vertex_output", !"generated(5colorDv4_f)", !"air.arg_type_name", !"float4", !"air.arg_name", !"color"}
+!13 = !{!14, !15}
+!14 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"v"}
+!15 = !{i32 1, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
