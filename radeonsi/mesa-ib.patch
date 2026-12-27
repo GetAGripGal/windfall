@@ -1,7 +1,7 @@
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
-@@ -75,9 +75,9 @@ static bool amdgpu_bo_fence_wait(struct amdgpu_winsys *aws,
+@@ -75,9 +75,9 @@
     return true;
  }
  
@@ -14,7 +14,7 @@ diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdg
  {
     struct amdgpu_winsys *aws = amdgpu_winsys(rws);
     struct amdgpu_winsys_bo *bo = amdgpu_winsys_bo(_buf);
-@@ -677,11 +677,7 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+@@ -677,11 +677,7 @@
     if (r == -EAGAIN) /* GTT is full: the caller empties the cache and asks again */
        goto error_bo_alloc;
     if (r) {
@@ -27,7 +27,7 @@ diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdg
        goto error_bo_alloc;
     }
  
-@@ -697,8 +693,6 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+@@ -697,8 +693,6 @@
                                  (flags & RADEON_FLAG_32BIT ? AMDGPU_VA_RANGE_32_BIT : 0) |
                                  AMDGPU_VA_RANGE_HIGH);
        if (r) {
@@ -39,7 +39,7 @@ diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdg
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
-@@ -286,6 +286,7 @@ void *amdgpu_bo_map(struct radeon_winsys *rws,
+@@ -286,6 +286,7 @@
                      struct pb_buffer_lean *buf,
                      struct radeon_cmdbuf *rcs,
                      enum pipe_map_flags usage);
@@ -50,19 +50,33 @@ diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h b/src/gallium/winsys/amdg
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
-@@ -729,10 +729,8 @@ static bool amdgpu_ib_new_buffer(struct amdgpu_winsys *aws,
+@@ -691,6 +691,8 @@
+    return 0;
+ }
+ 
++extern "C" void ac_windfall_for_commands(bool on); /* Windfall's ac_windfall_drm.c: this thread's next buffer is for them */
++
+ static bool amdgpu_ib_new_buffer(struct amdgpu_winsys *aws,
+                                  struct amdgpu_ib *main_ib,
+                                  struct amdgpu_cs *acs)
+@@ -726,13 +728,13 @@
+    unsigned flags = RADEON_FLAG_NO_INTERPROCESS_SHARING |
+                     RADEON_FLAG_GL2_BYPASS;
+ 
++   ac_windfall_for_commands(true);
     pb = amdgpu_bo_create(aws, buffer_size,
                           aws->info.gart_page_size,
                           domain, (radeon_bo_flag)flags);
 -   if (!pb) {
 -      mesa_loge("amdgpu: failed to create IB buffer: size=%u\n", buffer_size);
++   ac_windfall_for_commands(false);
 +   if (!pb)
        return false;
 -   }
  
     mapped = (uint8_t*)amdgpu_bo_map(&aws->dummy_sws.base, pb, NULL, PIPE_MAP_WRITE);
     if (!mapped) {
-@@ -784,8 +782,14 @@ static bool amdgpu_get_new_ib(struct amdgpu_winsys *aws,
+@@ -784,8 +786,14 @@
     /* Allocate a new buffer for IBs if the current buffer is all used. */
     if (!main_ib->big_buffer ||
         main_ib->used_ib_space + ib_size > main_ib->big_buffer->size) {
