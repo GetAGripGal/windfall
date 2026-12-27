@@ -839,6 +839,7 @@ aco_done(void **priv, const aco_callback_params *p)
    h->num_sgprs = cfg->num_sgprs;
    h->num_vgprs = cfg->num_vgprs;
    h->scratch_bytes_per_wave = cfg->scratch_bytes_per_wave;
+   h->lds_bytes = cfg->lds_size; /* ACO spills into threadgroup memory that is left */
    /* COMPUTE_PGM_RSRC1/2 (radv_postprocess_binary_config) */
    h->rsrc1 = ((cfg->num_vgprs - 1) / 4) | (cfg->float_mode & 0xff) << 12;
    if (h->gfx < PACO_GFX12)
