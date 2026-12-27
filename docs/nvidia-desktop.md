@@ -29,7 +29,7 @@ What the runs in macOS found:
 - NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
 - Dragging a window takes 28 to 34 ms a frame, no better than on the CPU, but the renderer uses 8 to 14% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
 - 4,094 of the 4,096 draw states that Core Animation has used on that machine compile on the card. The other two read a BGR10A2Unorm texture. The renderer asks for every texture to be writable by kernels, which NVK doesn't have for that format. It now asks again without that. Not run on the card.
-- **Open:** swapping the renderer under a running WindowServer freezes the screen for up to 5 minutes and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
+- **Open:** swapping the renderer under a running WindowServer froze the screen for up to 5 minutes (3 to 7 seconds with [PR 236](https://github.com/geerlingguy/windfall/pull/236)) and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
 
 ## The path
 
