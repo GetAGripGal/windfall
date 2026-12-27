@@ -65,7 +65,8 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
     # A texture for each pixel: the coordinates stay until the whole quad has its results
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-quads.patch")
     # Zink (renderer/test/test_nvidia.sh): it listed a texture twice that a shader both reads and asks for its size, copied the
-    # stencil of any layer from the first, gave up on sRGB images that shaders write, and kept depths within 0 to 1
+    # stencil of any layer from the first, gave up on sRGB images that shaders write, kept depths within 0 to 1, and let a
+    # shader read one color target. On macOS, Mesa's threads had too little stack for its compilers
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-zink.patch")
     # NVK, Mesa's Vulkan driver for Nvidia cards, on Windfall's kernel part, and on macOS linked to Zink
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-nvkmd.patch")

@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, UNORDERED, PICK };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -471,13 +471,17 @@ static int halves(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
         if (abs(alpha[i] - want[3]) > 1) return printf("alpha %u is %u, not %u\n", i, alpha[i], want[3]), 1;
     return 0;
 }
-/* a fragment function that reads what a target holds ([[color(0)]], then [[color(1)]] of two) and blends by itself: over the
- * clear, over other draws, and over the instances of its own draw */
+/* a fragment function that reads what a target holds ([[color(0)]], then [[color(1)]] of two, then both) and blends by itself:
+ * over the clear, over other draws, and over the instances of its own draw */
 static int faded(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
     memcpy(s->mem + at[POINTS], corners, sizeof corners);
-    for (uint32_t two = 0; two < 2; two++) {
-        const uint32_t target = two ? FADED_TWO : FADED, pipe = two ? FADES : FADE, frag = 2 + two;
+    for (uint32_t round = 0; round < 3; round++) {
+        static const uint32_t targets[3] = {FADED, FADED_TWO, TRADED}, pipes[3] = {FADE, FADES, TRADE}, frags[3] = {2, 3, 6};
+        static const char *const names[3] = {"fade", "fades", "trade"};
+        /* after 5 draws: what the last one read, or of "trade" the other target's, and what it made of it */
+        static const float draws[3][2] = {{1.9375f, 0}, {1.875f, 1.9375f}, {1.5f, 1.75f}};
+        const uint32_t two = round > 0, target = targets[round], pipe = pipes[round], frag = frags[round];
         memset(s->mem + at[SMALL], 0, 16 * 16 * 8 * 2);
         len = 0;
         for (uint32_t i = 0; i <= two; i++) {
@@ -487,7 +491,7 @@ static int faded(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
         struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[0] + n[frag]);
         r->id = pipe, r->colors = 1 + two, r->samples = 1;
         for (uint32_t i = 0; i <= two; i++) r->color[i] = (struct ma_blend){.format = 115, .mask = 15};
-        code(&r->code, "narrow", n[0], two ? "fades" : "fade", n[frag]);
+        code(&r->code, "narrow", n[0], names[round], n[frag]);
         memcpy(r + 1, air[0], n[0]);
         memcpy((uint8_t *)(r + 1) + n[0], air[frag], n[frag]);
         add(MA_BEGIN, sizeof(struct ma_cmd));
@@ -508,9 +512,8 @@ static int faded(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
         if (post(s)) return 1;
         const _Float16 *t = (const void *)(s->mem + at[SMALL]);
         for (uint32_t i = 0; i < 1024 * (1 + two); i++) {
-            const float draws = two && i < 1024 ? 1.875f : 1.9375f; /* of 4 draws in what the last one read, and of all 5 */
-            const float want = draws * 0.2f * (i % 4 + 1);
-            if (fabsf((float)t[i] - want) > 0.005f) return printf("%u targets: value %u is %f, not %f\n", 1 + two, i, (float)t[i], want), 1;
+            const float want = draws[round][i / 1024] * 0.2f * (i % 4 + 1);
+            if (fabsf((float)t[i] - want) > 0.005f) return printf("%s: value %u is %f, not %f\n", names[round], i, (float)t[i], want), 1;
         }
     }
     return 0;
@@ -1704,6 +1707,42 @@ static int copies(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
+/* threadgroups deeper than Nvidia's cards take, whole ones and with the last ones cut off: each thread's place in its group */
+static int deep(struct side *s, const uint8_t *air, uint32_t n) {
+    static const uint32_t size[3] = {3, 2, 100}, grid[2][3] = {{6, 4, 200}, {5, 3, 150}};
+    uint32_t *out = (void *)(s->mem + at[BIG]);
+    for (uint32_t cut = 0; cut < 2; cut++) {
+        memset(out, 0, 6 * 4 * 200 * 16);
+        len = 0;
+        if (!cut) {
+            struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+            k->id = DEEP;
+            code(&k->code, "deep", n, NULL, 0);
+            memcpy(k + 1, air, n);
+        }
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = DEEP, d->s.buf[0].id = BUF0 + BIG;
+        for (int i = 0; i < 3; i++) d->size[i] = size[i], d->groups[i] = 2, d->threads[i] = cut ? grid[1][i] : 0;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        for (uint32_t i = 0; i < 6 * 4 * 200; i++) {
+            const uint32_t g[3] = {i % 6, i / 6 % 4, i / 24};
+            uint32_t l[3], have[3], in = 1;
+            for (int k = 0; k < 3; k++) {
+                in &= g[k] < grid[cut][k];
+                l[k] = g[k] % size[k], have[k] = grid[cut][k] - g[k] / size[k] * size[k];
+                if (have[k] > size[k]) have[k] = size[k];
+            }
+            const uint32_t want[4] = {l[0] | l[1] << 8 | l[2] << 16, l[0] + have[0] * (l[1] + have[1] * l[2]),
+                                      have[0] | have[1] << 8 | have[2] << 16, 1};
+            for (int k = 0; k < 4; k++)
+                if (out[4 * i + k] != (in ? want[k] : 0))
+                    return printf("thread %u,%u,%u of a deep group: word %d is %#x, not %#x\n", g[0], g[1], g[2], k, out[4 * i + k], in ? want[k] : 0), 1;
+        }
+    }
+    return 0;
+}
 /* a linked function that is declared otherwise: a float for its two halves, an argument and the result left out */
 static int calls(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     const uint32_t at0 = (n[0] + 7) & ~7u;
@@ -2114,16 +2153,17 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(copies, air[40], n[40])
     CHECK(calls, air + 41, n + 41)
     CHECK(picks, air, n)
+    CHECK(deep, air[50], n[50])
 #undef CHECK
     return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick"};
-    static uint8_t air[49][65536];
-    uint32_t n[49];
-    for (int i = 0; i < 49; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep"};
+    static uint8_t air[51][65536];
+    uint32_t n[51];
+    for (int i = 0; i < 51; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

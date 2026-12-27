@@ -736,7 +736,26 @@ void own_channels(Client &root) {
         CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1, {e}) == kIOReturnBadArgument, "the entry 0x%llx", (unsigned long long)e);
     CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1) == kIOReturnBadArgument, "an empty PUSH");
     CHECK(late.call(WF_SEL_PUSH, {0}, &none, 1, std::vector<uint64_t>(WF_PUSH_MAX + 1, wf_nv_entry(0, 4))) == kIOReturnBadArgument, "a long PUSH");
+    // a channel that the firmware took off the card: its client doesn't wait for ever, hears of it, and leaves its memory
     for (Client *u : {&shared, &c[1], &c[2], &late}) u->close();
+    advance(100000);
+    Client broken, next, other;
+    CHECK(!broken.call(WF_SEL_ALLOC, {16u << 20}, &at, 1), "all of the memory again");
+    CHECK(!broken.push(1, 100000000, first) && !other.push(1, 100, seq), "two clients again");
+    uint32_t lost = 1; // its channel
+    while (channels[lost].steps.empty()) ++lost;
+    CHECK(!broken.done(first), "the endless one ended");
+    uint32_t &flag = vram[(ringAt + lost * kStride + kNvFence + WF_NV_LOST) / 4];
+    flag = 1;
+    CHECK(broken.done(first), "a client waits for a channel that is lost");
+    CHECK(broken.push(1, 1, seq) == kIOReturnNotReady, "PUSH on a lost channel");
+    CHECK(!other.push(1, 100, seq) && other.done(seq, 2000), "another channel was lost with it");
+    broken.close();
+    CHECK(!next.call(WF_SEL_ALLOC, {16u << 20}, &at, 1), "the memory of a lost channel never comes back");
+    CHECK(!next.push(1, 100, seq) && next.done(seq, 2000), "the next client got the lost channel");
+    channels[lost].steps.clear(), channels[lost].busyUntil = 0;
+    flag = 0;
+    for (Client *u : {&next, &other}) u->close();
     advance(100000);
     ran.clear();
 }

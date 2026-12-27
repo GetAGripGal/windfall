@@ -14,7 +14,7 @@ constexpr uint64_t kSharedWindow = 0xfe000000, kScratchWindow = 0xff000000, kWin
 constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our handles, the same numbers as nouveau's
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
-constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = 7; // whose USERDs are in one page, as the firmware counts them
+constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = WF_NV_MAX_CHANNELS;
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
@@ -465,7 +465,14 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
 }
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
-    if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
+    for (const uint32_t id : gsp_.take_lost_channels()) {
+        const uint32_t i = id - kFirstChannel;
+        if (!shared_ || !i || i >= channels_.size()) fail("%s", gsp_.channel_error().c_str());
+        const Channel &c = channels_[i];
+        vram_wr32(c.ring.vram + c.ring.size - kPage + WF_NV_LOST, 1);
+        printf("channel %u is off the card, and the program that drew with it has to start again\n", id);
+        fflush(stdout);
+    }
 }
 
 void Compute::stop() {

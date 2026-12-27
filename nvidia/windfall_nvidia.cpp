@@ -428,10 +428,10 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
 // With `hdmi` the desktop is also on a monitor on the card's HDMI.
 void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi) {
-    constexpr uint32_t kChannels = 7; // one for all clients that SUBMIT, and one for each that PUSHes
+    uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
-    c.start(kChannels);
-    for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
+    c.start(channels);
+    for (uint32_t i = 0; i < channels; i++) c.fence(i);
     begin_work(bus, c, fast);
     Display display(c);
     std::unique_ptr<Screen> screen;
@@ -450,7 +450,13 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
         try_screen("start", [&] { return display.start(), true; });
     }
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
-    bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    try {
+        bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
+        channels = 8;
+        handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
+        bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+    }
     try_screen("first picture", [&] {
         ScreenHost host;
         host.modes = [&](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
@@ -473,7 +479,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
         printf("the renderer's frames go to VRAM +%u MiB, %u MiB apart\n", screen->vram_mib(), Screen::kBufferMiB); // the startup job reads this
         return true;
     });
-    printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", kChannels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
+    printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", channels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
     std::string error;
     try {
