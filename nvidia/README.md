@@ -32,11 +32,12 @@ went through Windfall's own Metal compiler.
 | `shared_test.cpp`, `shared_test.hpp` | Metal kernels, launched as the kernel and the Metal plug-in do it |
 | `../include/windfall_nvidia.h` | The card's commands, and what the tool hands to the kernel |
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
-| `rm_abi.hpp` | The firmware's calls for that |
+| `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
+| `rm_abi.hpp` | The firmware's calls for all of that |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
 | `kext_bus.hpp` | Its macOS backend, through the kernel's `WindfallAccelerator` |
-| `gsp_sim.cpp` | The simulated card, `ci/nvidia_sim.sh` runs it |
+| `gsp_sim.cpp`, `display_sim.inc` | The simulated card, `ci/nvidia_sim.sh` runs it |
 | `test-linux.sh` | The test on a real card |
 
 ## Test on a card
@@ -92,3 +93,18 @@ state to the firmware. Both print the state at the start and at the end. Not run
   The plug-in needs a `windfall-nvidia` that is as new as itself.
 - Not done: scratch memory (kernels that spill or index private arrays), GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy
   engines. A kernel that needs the first fails when its pipeline is made.
+
+### Monitors on the card's own outputs
+
+```sh
+sudo ./windfall-nvidia.mac outputs FWDIR              # which connectors there are, and the monitors' names and modes
+sudo ./windfall-nvidia.mac picture FWDIR --hold 30    # a test picture on HDMI for 30 seconds
+```
+
+**Not run on a card yet**, only against the simulated one. The firmware finds the monitors, reads their EDIDs and runs clocks and
+links. The picture goes through two channels of the display engine (core and window), whose commands and names for memory are in
+VRAM. `picture` uses the monitor's preferred mode up to a pixel clock of 340 MHz (1920x1080 at 60 Hz if there is no EDID).
+Then it checks that the line being sent changes.
+
+Not done: DisplayPort (its link has to be trained, and its EDID read over the AUX channel), HDMI above 340 MHz (4K at 60 Hz needs
+scrambling), a cursor, sound, plugging in while it runs, and the macOS desktop on these outputs.
