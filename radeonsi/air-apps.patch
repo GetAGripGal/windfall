@@ -17,17 +17,18 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_resource *round_res[32];
  
     /* what has a name, by it, for shaders that follow pointers; and what buffer_names made last */
-@@ -270,6 +272,9 @@
+@@ -270,6 +272,10 @@
     uint8_t *last;
     size_t valid;
     struct pipe_resource *back;   /* what the card wrote, on its way to the caller (rwa_buffer_out_begin) */
 +   struct pipe_resource *seen;   /* a large one's `last`, on the card: it finds the pages it changed itself */
 +   struct pipe_resource *pages;  /* ... which they are, a word each, on its way too: `seen` has them already */
 +   unsigned outs;
++   uint64_t sent;                /* rwa_buffer_sent */
  
     /* The encodings an MTLArgumentEncoder recorded into this buffer, and this buffer's
      * place in the device's list of buffers that hold any -- joined when the first member
-@@ -2784,6 +2789,8 @@
+@@ -2784,6 +2790,8 @@
     for (unsigned i = 0; i < 4; i++)
        if (device->resolve_cso[i / 2][i % 2])
           delete_compute_state(device, device->resolve_cso[i / 2][i % 2]);
@@ -36,7 +37,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     if (device->round_cso)
        delete_compute_state(device, device->round_cso);
     pipe_resource_reference(&device->names_res, NULL);
-@@ -2932,6 +2939,8 @@
+@@ -2932,14 +2940,18 @@
  
  /* what one step of a copy moves: small enough for the uploader, large enough for a big buffer */
  #define RWA_COPY_BYTES (1u << 20)
@@ -45,7 +46,17 @@ diff -ruN a/air_metal.c b/air_metal.c
  
  static int finish_or_say_why(struct rwa_device *device, bool required, const char *what, char *why, size_t why_size);
  
-@@ -2958,12 +2967,95 @@
+ /* to the card, in order with the draws before and after: through the driver's own staging memory */
++static uint64_t sends;
+ static bool
+ copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
+ {
+    struct pipe_context *pipe = buffer->device->pipe;
++   buffer->sent = ++sends;
+    memcpy(buffer->last + from, (uint8_t *)buffer->map + from, to - from);
+    while (from < to) {
+       const unsigned n = (unsigned)MIN2(to - from, RWA_COPY_BYTES);
+@@ -2958,12 +2970,96 @@
        u_box_1d((int)at, (int)n, &box);
        u_upload_unmap(pipe->stream_uploader);
        pipe->resource_copy_region(pipe, buffer->res, 0, (unsigned)from, 0, 0, up, 0, &box);
@@ -62,6 +73,7 @@ diff -ruN a/air_metal.c b/air_metal.c
 +#define RWA_PAGE 4096
 +#define RWA_LOOK_BYTES (256u << 10) /* a thread's part at a time */
 +#define RWA_LOOK_HELPERS 2
++#define RWA_LOOK_LEAST (4u << 20) /* for less, the app needs the other cores more */
 +static struct {
 +   pthread_mutex_t one, lock; /* one search at a time; the fields below */
 +   pthread_cond_t begun, done;
@@ -141,12 +153,12 @@ diff -ruN a/air_metal.c b/air_metal.c
  int
  rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
  {
-@@ -2999,11 +3091,13 @@
+@@ -2999,11 +3095,13 @@
        }
     }
     const uint8_t *now = buffer->map;
 +   const size_t first = from;
-+   uint8_t *differs = ok && from < to && to - from >= RWA_COPY_BYTES ? changed_pages(buffer, from, to) : NULL;
++   uint8_t *differs = ok && from < to && to - from > RWA_LOOK_LEAST ? changed_pages(buffer, from, to) : NULL;
     while (ok && from < to) {
        size_t end = from;
        while (end < to) {
@@ -156,7 +168,7 @@ diff -ruN a/air_metal.c b/air_metal.c
              break;
           end += n;
        }
-@@ -3011,16 +3105,102 @@
+@@ -3011,16 +3109,109 @@
           ok = copied_upload(buffer, from, end);
        from = end + page;
     }
@@ -166,6 +178,13 @@ diff -ruN a/air_metal.c b/air_metal.c
     return ok ? 0 : -1;
  }
  
++/* another number whenever its bytes became others, on either side, and never one that another buffer had; 0 before */
++uint64_t
++rwa_buffer_sent(const struct rwa_buffer *buffer)
++{
++   return buffer->sent;
++}
++
 +/* Bytes that only the caller's side knows, put into the card's copy after what it was given so far: they needn't be
 + * looked for in the whole buffer, and what the card wrote beside them stays. Bytes never sent wait for rwa_buffer_in. */
 +int
@@ -261,7 +280,7 @@ diff -ruN a/air_metal.c b/air_metal.c
        return 0;
     struct pipe_context *pipe = buffer->device->pipe;
     const size_t n = buffer->size - buffer->valid;
-@@ -3033,11 +3213,29 @@
+@@ -3033,11 +3224,30 @@
     return n;
  }
  
@@ -270,6 +289,7 @@ diff -ruN a/air_metal.c b/air_metal.c
 +take_back(struct rwa_buffer *buffer, size_t at, const uint8_t *map, size_t n)
 +{
 +   uint8_t *mine = buffer->map;
++   buffer->sent = ++sends;
 +   for (size_t k = 0; k < n; k += 64) {
 +      const size_t line = MIN2(n - k, 64);
 +      if (!memcmp(map + k, buffer->last + at + k, line))
@@ -292,7 +312,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_resource *back = buffer->back; /* with nothing begun, each step waits for the card */
     buffer->back = NULL;
     for (size_t at = from; at < to; at += RWA_COPY_BYTES) {
-@@ -3051,29 +3249,92 @@
+@@ -3051,29 +3261,92 @@
           say(why, why_size, "the GPU driver would not map a buffer to read back");
           return -1;
        }
@@ -399,7 +419,7 @@ diff -ruN a/air_metal.c b/air_metal.c
  }
  
  int
-@@ -3081,6 +3342,8 @@
+@@ -3081,6 +3354,8 @@
  {
     if (!buffer->copied || !buffer->res)
        return 0;
@@ -408,7 +428,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     pipe_resource_reference(&buffer->back, NULL);
     return out_range(buffer, MAX2(from, buffer->valid), MIN2(to, buffer->size), why, why_size);
  }
-@@ -3129,6 +3392,12 @@
+@@ -3129,6 +3404,12 @@
     return handles_of(&compute->info, out, most);
  }
  
@@ -421,7 +441,7 @@ diff -ruN a/air_metal.c b/air_metal.c
  unsigned
  rwa_compute_buffers(const struct rwa_compute *compute, int written)
  {
-@@ -3221,6 +3490,8 @@
+@@ -3221,6 +3502,8 @@
        pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
     pipe_resource_reference(&buffer->res, NULL);
     pipe_resource_reference(&buffer->back, NULL);
@@ -430,7 +450,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     free(buffer->last);
     free(buffer);
  }
-@@ -4489,6 +4760,42 @@
+@@ -4489,6 +4772,42 @@
  samples_fill(struct rwa_texture *t, unsigned level, unsigned layer, const unsigned origin[3], const unsigned size[3],
               const void *texels, size_t stride, char *why, size_t why_size);
  
@@ -473,7 +493,7 @@ diff -ruN a/air_metal.c b/air_metal.c
  int
  rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
                    const unsigned origin[3], const unsigned size[3], const void *bytes,
-@@ -4546,9 +4853,8 @@
+@@ -4546,9 +4865,8 @@
      * what -replaceRegion:...bytesPerRow:bytesPerImage: is given when bytesPerImage is
      * the obvious product.
      */
@@ -485,7 +505,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -4617,6 +4923,22 @@
+@@ -4617,6 +4935,22 @@
         !caller_stride(texture, &box, stride, &row, why, why_size))
        return -1;
  
@@ -508,7 +528,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_transfer *xfer = NULL;
     const uint8_t *map = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box,
                                            &xfer);
-@@ -7851,25 +8173,10 @@
+@@ -7851,25 +8185,10 @@
        say(why, why_size, "the texture could not be mapped");
        return -1;
     }
@@ -535,7 +555,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -11672,6 +11979,12 @@
+@@ -11672,6 +11991,12 @@
     return handles_of(fragment ? &render->finfo : &render->vinfo, out, most);
  }
  
@@ -551,7 +571,7 @@ diff -ruN a/air_metal.c b/air_metal.c
 diff -ruN a/air_metal.h b/air_metal.h
 --- a/air_metal.h
 +++ b/air_metal.h
-@@ -139,11 +139,13 @@
+@@ -139,11 +139,14 @@
   * The same for a GPU that can't reach the caller's memory: the card has a copy, made when it is first needed.
   * rwa_buffer_in, before a draw or dispatch that may use the buffer, sends what changed between `from` and `to` since the
   * last one, in order with the work around it. rwa_buffer_out, after work that wrote the buffer, waits for it and puts
@@ -563,11 +583,12 @@ diff -ruN a/air_metal.h b/air_metal.h
  struct rwa_buffer *rwa_buffer_copied(struct rwa_device *device, void *memory, size_t size, char *why, size_t why_size);
  int rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
 +/* right after the caller wrote these bytes itself, in order with the card's work: only they are sent, uncompared */
++uint64_t rwa_buffer_sent(const struct rwa_buffer *buffer);
 +int rwa_buffer_in_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
  int rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size);
  /* only the bytes from `from` to `to`: the caller's memory stays behind elsewhere */
  int rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
-@@ -155,6 +157,9 @@
+@@ -155,6 +158,9 @@
  /* the buffer indices a pipeline's shader uses, or with `written` those it writes, one bit each */
  unsigned rwa_compute_buffers(const struct rwa_compute *compute, int written);
  unsigned rwa_render_buffers(const struct rwa_render *render, int fragment, int written);

@@ -171,6 +171,21 @@ static unsigned cell_bytes; /* the most that a pipeline of this app keeps for a 
 static char why[900];
 static char named[200]; /* what the failing command was about */
 
+/* cheaper than snprintf, for what happens thousands of times a frame */
+static void name_it(const char *what, const char *which) {
+    const size_t n = strlen(what), k = strnlen(which, sizeof named - 1 - n);
+    memcpy(named, what, n);
+    memcpy(named + n, which, k);
+    named[n + k] = 0;
+}
+static void name_no(const char *what, uint32_t no) {
+    char digits[11], *p = digits + 10;
+    *p = 0;
+    do *--p = (char)('0' + no % 10);
+    while (no /= 10);
+    name_it(what, p);
+}
+
 static int replaying;
 static int on_card; /* the card draws, not llvmpipe */
 static int copies;  /* the renderer can't use the app's memory in place */
@@ -597,27 +612,53 @@ static int stream_in(struct obj *o, const struct ma_bind *b, const struct rwa_re
     if (s->vertex_layout[k].step_function == 2) first = fetched.instance, count = (fetched.instances - 1) / rate + 1;
     return buf_in_range(o, b->offset + first * stride, b->offset + (first + count - 1) * stride + bytes);
 }
+/* The least and the most of a draw's indices; the indices of large models are looked through once, not in every frame */
+static struct looked_through { uint64_t sent, offset; uint32_t count, how, least, most; } looked_through[1024];
+static void index_range(const struct obj *ib, uint64_t offset, uint32_t count, int wide, int strip, uint32_t *least, uint32_t *most) {
+    const uint64_t sent = rwa_buffer_sent(ib->buf);
+    const uint32_t how = (uint32_t)(wide | strip << 1);
+    struct looked_through *l = &looked_through[(sent * 31 + offset / 2 * 7 + count) % 1024];
+    if (sent && l->sent == sent && l->offset == offset && l->count == count && l->how == how) {
+        *least = l->least, *most = l->most;
+        return;
+    }
+    const uint16_t *half = (const void *)(ib->p + offset);
+    const uint32_t *whole = (const void *)half;
+    uint32_t a = ~0u, b = 0;
+    /* a loop for each kind, so that the compiler makes vectors of them; all ones start a strip again */
+    if (strip && wide) {
+        for (uint32_t i = 0; i < count; i++) a = MIN2(a, whole[i]), b = MAX2(b, whole[i] + 1);
+        b = b ? b - 1 : 0;
+    } else if (strip) {
+        uint16_t c = 0xffff, d = 0;
+        for (uint32_t i = 0; i < count; i++) c = MIN2(c, half[i]), d = MAX2(d, (uint16_t)(half[i] + 1));
+        a = c == 0xffff ? ~0u : c, b = d ? d - 1u : 0;
+    } else if (wide) {
+        for (uint32_t i = 0; i < count; i++) a = MIN2(a, whole[i]), b = MAX2(b, whole[i]);
+    } else {
+        uint16_t c = 0xffff, d = 0;
+        for (uint32_t i = 0; i < count; i++) c = MIN2(c, half[i]), d = MAX2(d, half[i]);
+        a = c, b = d;
+    }
+    *l = (struct looked_through){sent, offset, count, how, a, b};
+    *least = a, *most = b;
+}
 /* before prepare(), for a draw whose counts and indices we know */
 static void fetches(const struct ma_draw *m) {
-    const struct obj *ib = get(m->index, K_BUFFER);
+    struct obj *ib = get(m->index, K_BUFFER);
     int64_t low = m->start, high = (int64_t)m->start + m->count - 1;
     fetched.on = 0;
     if (!copies || m->indirect || !m->count || !m->instances) return;
     if (m->index_type != ~0u) {
         const unsigned size = m->index_type ? 4 : 2;
-        const uint32_t ones = size == 2 ? 0xffff : ~0u;
         if (!ib || !ib->p || ib->dirty || m->index_offset % size || m->index_offset > ib->size ||
             (m->h.len >= sizeof *m && (m->restart || m->restart_index)) ||
             m->count > (ib->size - m->index_offset) / size) return;
-        const int strip = m->prim == 2 || m->prim == 4; /* all ones start the next one */
-        uint32_t least = ~0u, most = 0;
-        const uint8_t *at = ib->p + m->index_offset;
-        for (uint32_t i = 0; i < m->count; i++) {
-            const uint32_t v = size == 2 ? ((const uint16_t *)(const void *)at)[i] : ((const uint32_t *)(const void *)at)[i];
-            if (strip && v == ones) continue;
-            if (v < least) least = v;
-            if (v > most) most = v;
-        }
+        uint32_t least, most;
+        /* first the card gets them, which also says whether they are still the same */
+        reading = "indices";
+        if (buf_in_range(ib, m->index_offset, m->index_offset + (uint64_t)m->count * size)) return; /* prepare() fails too, and says why */
+        index_range(ib, m->index_offset, m->count, size == 4, m->prim == 2 || m->prim == 4, &least, &most);
         if (least > most) return;
         low = (int64_t)least + m->base_vertex, high = (int64_t)most + m->base_vertex;
         if (low < 0) return;
@@ -938,7 +979,7 @@ static int encode(const struct ma_encode *m) {
 }
 static int use(const struct ma_use *m) {
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
-    snprintf(named, sizeof named, "use of %u", m->id);
+    name_no("use of ", m->id);
     if (b) {
         reading = "useResource";
         if (buf_in(b, 0)) return -1;
@@ -998,7 +1039,7 @@ static int count(const struct ma_visible *m) {
 static int dispatch(const struct ma_dispatch *m) {
     struct obj *p = get(m->pipe, K_COMPUTE);
     if (!p || !p->cs || p->tiles) return bad("a dispatch without its kernel");
-    snprintf(named, sizeof named, "dispatch of %s", p->name);
+    name_it("dispatch of ", p->name);
     unsigned groups[3] = {m->groups[0], m->groups[1], m->groups[2]};
     if (settle_in_place()) return -1;
     if (m->indirect) {
@@ -1347,7 +1388,7 @@ static int warm_wait(const struct ma_draw *m);
 static int draw(const struct ma_draw *m) {
     struct obj *p = get(m->pipe, K_RENDER);
     if (!p || !p->rp || p->run[1]) return bad("a draw without its pipeline");
-    snprintf(named, sizeof named, "draw with %s", p->name);
+    name_it("draw with ", p->name);
     if (warm_wait(m)) return -1;
     static struct prep w;
     fetches(m);
@@ -2591,7 +2632,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_MESHES] = sizeof(struct ma_meshes), [MA_VIEWPORTS] = sizeof(struct ma_viewports),
         [MA_RATES] = sizeof(struct ma_rates),
         [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show)};
-    snprintf(named, sizeof named, "command %u", c->type);
+    name_no("command ", c->type);
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
     const void *v = c;
     switch (c->type) { /* these end a pass */
