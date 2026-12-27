@@ -88,6 +88,8 @@ exports:
       - _poll
       - _stat
       - _fstat
+      - _select
+      - _ioctl
       - _fcntl
       - ___error
       - _clock_gettime_nsec_np
