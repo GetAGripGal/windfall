@@ -4,7 +4,7 @@
 The first card is the RTX 3060 12GB (GA106): on 2026-12-26 its firmware started in 1.85 s and stopped again, on an
 Ampere Altra's Linux. Other GA10x cards are untested.
 It can also run a compute shader (`compute`): all results were right in 3 of 3 runs on the same card and day.
-It does not draw anything. There is a macOS build, which has not run on a card yet.
+It does not draw anything. The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -47,10 +47,10 @@ sudo nvidia/test-linux.sh restore ~/nvidia-out
 write to any memory then. The tool stops the firmware and turns the card's DMA off before it gives its memory back, also after an
 error or Ctrl-C. If it is killed, its memory stays reserved until the card has been reset.
 
-### macOS (untested)
+### macOS
 
 On the Altra, macos-on-ampere's kernel part gives `WindfallAccelerator` the card. The tool needs a payload made for this card,
-because the register window of an Nvidia card is larger (16 MiB). Build it on Linux and run it on macOS as root:
+because the register window of an Nvidia card is larger (16 MiB). Its kernel part accepts one since [PR 176](https://github.com/geerlingguy/macos-on-ampere/pull/176). Build it on Linux and run it on macOS as root:
 
 ```sh
 ZIG=path/to/zig nvidia/build.sh malum windfall-nvidia.mac

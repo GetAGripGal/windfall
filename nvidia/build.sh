@@ -12,8 +12,8 @@ out=${1:-"$here/../build/windfall-nvidia"}
 mkdir -p "$(dirname "$out")"
 set -- -std=c++20 -O2 -Wall -Wextra "$here/gsp.cpp" "$here/compute.cpp" "$here/windfall_nvidia.cpp" -o "$out"
 if [ "$mode" = malum ]; then
-    # No stlur and ldapur: the Altra lacks them, and Malum's emulation panics macOS when they touch the card's memory window.
-    "${ZIG:?set ZIG to zig}" c++ -target aarch64-macos.15.0 -mcpu=apple_m1-rcpc_immo -DWINDFALL_MALUM -I"$here/../include" -I"$here/../amdgpu" "$@" "$here/../amdgpu/IOKit.tbd"
+    # No stlur, ldapur and eor3: the Altra lacks them, and Malum emulates them. That panics macOS if one touches the card's memory.
+    "${ZIG:?set ZIG to zig}" c++ -target aarch64-macos.15.0 -mcpu=apple_m1-rcpc_immo-sha3 -DWINDFALL_MALUM -I"$here/../include" -I"$here/../amdgpu" "$@" "$here/../amdgpu/IOKit.tbd"
 else
     ${CXX:-$(command -v clang++ || echo g++)} "$@"
 fi

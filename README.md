@@ -88,7 +88,7 @@ the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra.
 
 ## Nvidia GPU Support
 
-In progress, and not usable in macOS yet. On the Ampere Altra under Linux, Windfall's own code starts an RTX 3060 12GB and runs a compute shader on it. Metal, the desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
+In progress, and not usable by apps yet. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs a compute shader on it. Metal, the desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
 
 ## Install
 
