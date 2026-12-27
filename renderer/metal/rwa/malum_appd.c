@@ -126,6 +126,7 @@ struct obj {
     uint8_t *last;           /* linear, copied: the texels both sides had when they were last the same */
     int known;               /* ... if they ever were */
     int keep, ahead;         /* linear: its texels are to stay on the card (MA_SHOW_KEEP); the card has newer ones */
+    double back_at;          /* ... when the app last got them all the same */
     struct rwa_sampler *smp;
     struct rwa_depth_stencil *ds;
     struct rwa_compute *cs;
