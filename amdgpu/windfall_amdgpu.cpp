@@ -1080,6 +1080,22 @@ bool open(uint64_t scanMc, uint32_t W, uint32_t H, uint32_t pitch) {
     n = 1;
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, out, &n) != KERN_SUCCESS) return false;
     g.ibOff = out[0];
+    uint64_t window[2] = {}; // a piece of the host window, on a host that has it and PCIe keeps it coherent
+    n = 2;
+    if ((kernel_caps() & (WF_CAP_HOST_WINDOW | WF_CAP_COHERENT)) == (WF_CAP_HOST_WINDOW | WF_CAP_COHERENT) &&
+        IOConnectCallScalarMethod(g_accel, WF_SEL_HOST, nullptr, 0, window, &n) == KERN_SUCCESS && window[1]) {
+        in[0] = 16u << 20, in[1] = WF_ALLOC_HOST;
+        n = 1;
+        if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, out, &n) == KERN_SUCCESS &&
+            IOConnectMapMemory64(g_accel, WF_MAP_HOST_WINDOW | WF_MAP_CACHED, mach_task_self(), &addr, &size, kIOMapAnywhere) ==
+                KERN_SUCCESS && out[0] - WF_HOST_OFFSET + in[0] <= size) {
+            const uint64_t at = out[0] - WF_HOST_OFFSET;
+            g.hostMc = window[0] + at, g.hostBytes = in[0], g.host = reinterpret_cast<uint8_t *>(addr) + at;
+            g.scanMc = scanMc, g.W = W, g.H = H, g.pitch = pitch;
+            printf("Copying frames with GPU DMA through %llu MiB of the host window\n", (unsigned long long)(g.hostBytes >> 20));
+            return true;
+        }
+    }
     kern_return_t hk = KERN_FAILURE;
     for (in[0] = 16u << 20; in[0] >= (2u << 20); in[0] >>= 1) {
         n = 2;
@@ -1106,6 +1122,64 @@ bool open(uint64_t scanMc, uint32_t W, uint32_t H, uint32_t pitch) {
     printf("Copying frames with GPU DMA through %llu MiB of host memory\n", (unsigned long long)(g.hostBytes >> 20));
     return true;
 }
+
+#ifdef WINDFALL_MAC
+// The virtual display's frames on Navi 48: copied to the surface that is not shown, which is then flipped in at the
+// next vertical blank.
+struct NaviDesktop {
+    windfall::amdgpu::Bus bus{};
+    windfall::amdgpu::Gfx10Screen screen{};
+    uint64_t home = 0;             // the surface `modeset` filled; the other one is behind it, as the kernel has it
+    bool second = false;           // shown: the other one
+    unsigned frames = 0;
+    uint32_t last[64][4];          // what the frame before changed, which the hidden surface lacks
+    unsigned lastCount = 0;
+};
+constexpr uint64_t kSecondSurface = 32u << 20;
+constexpr uint32_t kNaviPiece = 32u << 10; // GFX11 and later copy less than this in one packet (Mesa's si_cp_dma.c)
+
+bool navi_flip(NaviDesktop &d, bool second) {
+    windfall::amdgpu::gfx12_flip(d.bus, d.screen, d.home + (second ? kSecondSurface : 0));
+    d.second = second;
+    return true;
+}
+void navi_home(void *cookie) { navi_flip(*static_cast<NaviDesktop *>(cookie), false); }
+
+bool navi_copy(const uint8_t *base, size_t stride, const uint32_t (&rect)[4]) {
+    const uint64_t rowBytes = uint64_t(g.pitch) * 4;
+    const auto [x, y, w, h] = rect;
+    const bool whole = !x && w == g.W && w == g.pitch;
+    const uint32_t step = whole ? std::max<uint32_t>(1, uint32_t((kNaviPiece - 1) / rowBytes)) : 1;
+    for (uint32_t r = 0; r < h; r += step) {
+        const uint32_t rows = std::min(step, h - r);
+        const uint64_t bytes = uint64_t(w) * 4 * rows;
+        if (!room(bytes)) return false;
+        put_rows(g.host + g.used, base, stride, x, y + r, w, rows, size_t(w) * 4);
+        packet(g.used, uint64_t(y + r) * rowBytes + uint64_t(x) * 4, uint32_t(bytes));
+        g.used += (bytes + 63) & ~63ull;
+    }
+    return true;
+}
+
+int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4], unsigned count) {
+    NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
+    for (int i = 0; windfall::amdgpu::gfx12_flip_pending(d.bus, d.screen) && i < 200; ++i) usleep(250); // still shown until then
+    g.scanMc = d.home + (d.second ? 0 : kSecondSurface);
+    const uint32_t all[1][4] = {{0, 0, g.W, g.H}};
+    bool ok = true;
+    if (d.frames < 2) {
+        ok = navi_copy(base, stride, all[0]); // each surface needs one whole frame
+    } else {
+        for (unsigned i = 0; ok && i < d.lastCount; ++i) ok = navi_copy(base, stride, d.last[i]);
+        for (unsigned i = 0; ok && i < count; ++i) ok = navi_copy(base, stride, rects[i]);
+    }
+    if (!ok || !flush()) return navi_home(cookie), 0;
+    d.lastCount = std::min(count, 64u);
+    memcpy(d.last, rects, sizeof d.last[0] * d.lastCount);
+    ++d.frames;
+    return navi_flip(d, !d.second);
+}
+#endif
 
 // Damage published by WindowServer's Metal plug-in (include/scanout_damage.h): which
 // 128x64 cells changed since the frame the mirror copied last. false means "copy everything".
@@ -3358,7 +3432,8 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 // Navi 48: posting, the state of its blocks, and the graphics engine's first tests (gfx12.cpp).
 int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir,
                const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz, int profile, const char *path, const char *check,
-               const char *card, const char *modeName) {
+               const char *card, const char *modeName, [[maybe_unused]] const Video &video, [[maybe_unused]] bool left,
+               [[maybe_unused]] bool cpuCopy) {
     windfall::amdgpu::Bus bus = navi_bus(dev);
     const Rom rom{dev.rom};
     windfall::amdgpu::Gfx10Vbios vbios{};
@@ -3402,10 +3477,35 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "mirror-off") return mirror(dev, false);
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx12_display_watch);
 #endif
+#ifdef WINDFALL_MAC
+    if (cmd == "desktop") { // a virtual display of macOS's, copied into the picture `modeset` put up
+        windfall::amdgpu::Gfx10Screen screen;
+        if (!windfall::amdgpu::gfx12_screen(bus, vbios, screen)) return 1;
+        static dmadesk::NaviDesktop desk;
+        desk.bus = bus, desk.screen = screen, desk.home = screen.home;
+        dmadesk::navi_home(&desk); // an earlier desktop may have ended on the other surface
+        windfall_desktop::Target target{reinterpret_cast<volatile uint32_t *>(dev.vram + (16u << 20)), screen.width, screen.height,
+                                        screen.pitch, [](void *c) { windfall::amdgpu::gfx12_flush(static_cast<dmadesk::NaviDesktop *>(c)->bus); },
+                                        &desk};
+        if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
+            dmadesk::g_navi = &desk.screen;
+            target.copy_rects = dmadesk::navi_copy_rects;
+            target.gpu_stats = dmadesk::stats;
+        }
+        target.home = dmadesk::navi_home;
+        target.name = "Radeon RX 9070 XT", target.product = dev.deviceId;
+        target.seconds = video.seconds;
+        return windfall_desktop::run(target, video.fps, left);
+    }
+#endif
     if (cmd == "display-status") return windfall::amdgpu::gfx12_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx12_display_edid(bus, vbios);
+    if (cmd == "describe") { // what gfx-init --card writes, for a card that runs already; nothing may draw meanwhile
+        if (!card) die("describe needs --card FILE");
+        return windfall::amdgpu::gfx12_write_card(bus, fwDir, vbios, card) ? 0 : 1;
+    }
     if (cmd == "gfx-reset") return windfall::amdgpu::gfx12_reset(bus);
-    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init and gfx-reset)", cmd.c_str());
+    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init, describe and gfx-reset)", cmd.c_str());
     return post_navi(dev, ctx, scratch7);
 }
 
@@ -3493,7 +3593,7 @@ int main(int argc, char **argv) {
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns")
+        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
@@ -3571,7 +3671,7 @@ int main(int argc, char **argv) {
 
     if (navi48) {
         const int r = run_navi48(dev, ctx, cmd, fwDir, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
-                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, video.path, check, cardFile, modeName);
+                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, video.path, check, cardFile, modeName, video, left, cpuCopy);
         atom::destroy(ctx);
         return r;
     }
