@@ -1,6 +1,14 @@
 --- a/src/gallium/drivers/zink/zink_compiler.c
 +++ b/src/gallium/drivers/zink/zink_compiler.c
-@@ -5902,13 +5902,20 @@
+@@ -2301,7 +2301,6 @@
+       fields[0].type = type;
+       fields[1].type = unsized;
+       var->type = glsl_array_type(glsl_struct_type(fields, glsl_get_length(bare_type), "struct", false), array_size, 0);
+-      var->data.driver_location = idx;
+    }
+    return var;
+ }
+@@ -5902,13 +5901,20 @@
                 var->data.driver_location = var->data.binding;
                 var->data.descriptor_set = screen->desc_set_id[ztype];
                 var->data.binding = zink_binding(nir->info.stage, vktype, var->data.driver_location, screen->compact_descriptors);

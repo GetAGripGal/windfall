@@ -166,6 +166,19 @@ index 029ecbd..464b0c7 100644
    gnu_symbol_visibility : 'hidden',
  )
  
+diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
+--- a/src/nouveau/vulkan/nvk_image.c
++++ b/src/nouveau/vulkan/nvk_image.c
+@@ -1666,6 +1666,9 @@
+                                     plane->va->size_B);
+          if (result != VK_SUCCESS)
+             return result;
++
++         /* Windfall's ranges have no address before that */
++         plane->addr = plane->va->addr;
+       }
+    } else {
+       plane->addr = mem->mem->va->addr + offset_B;
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
 index ce217ce..587ba20 100644
 --- a/src/nouveau/vulkan/nvk_instance.c

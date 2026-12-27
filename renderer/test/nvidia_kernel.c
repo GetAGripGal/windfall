@@ -155,7 +155,12 @@ static void copy(uint32_t s, uint32_t how) { // LAUNCH_DMA of clc7b5.h
     const uint64_t from = pair(s, 0x400), to = pair(s, 0x408);
     const uint32_t remap = how & 1u << 10 ? (method[s][0x708 / 4] >> 16 & 3) + 1 : 1, parts = how & 1u << 10 ? (method[s][0x708 / 4] >> 24 & 3) + 1 : 1;
     const uint64_t bytes = (uint64_t)length * remap * parts;
-    if ((how & 3) == 0 || !(how >> 7 & 1) || !(how >> 8 & 1)) return; // only a semaphore, or tiled
+    if ((how & 3) == 0) return; // only a semaphore
+    if (!(how >> 7 & 1) || !(how >> 8 & 1)) { // tiled: only where it starts
+        if (!(how & 1u << 10)) (void)at(from, 1, "a tiled copy from nowhere");
+        (void)at(to, 1, "a tiled copy to nowhere");
+        return;
+    }
     const bool constant = how & 1u << 10 && (method[s][0x708 / 4] & 7) >= 4;
     for (uint32_t i = 0; i < lines; i++) {
         uint8_t *d = at(to + (uint64_t)i * method[s][0x414 / 4], bytes, "a copy to nowhere");
@@ -175,7 +180,11 @@ static void run_method(uint32_t s, uint32_t m, uint32_t v) {
         uint8_t *p = m == 0x1b0c ? at(pair(0, 0x1b00), 4, "a report to nowhere") : NULL;
         if (p && !(v & 3)) memcpy(p, &payload, 4);
     }
-    if (s == 0 && (m == 0x1510 || m == 0x1614 || m == 0x1618)) draws++;
+    if (s == 0 && (m == 0x1510 || m == 0x1614 || m == 0x1618)) {
+        draws++;
+        for (uint32_t i = 0; i < 8; i++) // SET_COLOR_TARGET_FORMAT and _A of clc797.h
+            if (method[0][(0x810 + i * 64) / 4]) (void)at(pair(0, 0x800 + i * 64), 1, "a draw to nowhere");
+    }
 }
 static void run_push(const uint64_t *e, uint32_t count) {
     static struct { uint32_t type, s, m, left; } h; // a method may go on in the next entry
