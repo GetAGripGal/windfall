@@ -64,7 +64,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
 @interface MalumAppCommands : Object {
 @public
     pthread_t _thread;
-    double _start, _end;
+    double _start, _end, _ran;
     int _status, _npresent, _done, _freed, _slot;
     unsigned _nacts;
     size_t _n;
