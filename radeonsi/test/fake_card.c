@@ -38,8 +38,8 @@
 static bool pi5;
 #define LOW_VRAM (2048ull << 20) /* low_vram_mib */
 static uint8_t *vram, *host;
-static uint64_t host_sizes[4]; /* the Pi 5's regions, HOST_APART from each other */
-#define HOST_APART (64ull << 20)
+static uint64_t host_sizes[8]; /* the Pi 5's regions, HOST_APART from each other */
+#define HOST_APART (32ull << 20)
 static struct wf_block blocks[WF_MAX_BLOCKS];
 static uint32_t nblocks;
 static uint64_t in_low, in_low_most; /* what the program has below low_vram_mib */
@@ -66,7 +66,7 @@ static void *at(uint64_t va, uint64_t size, const char *what)
    if (va >= 2ull << 20 && va + size <= LOW_VRAM)
       return vram + va;
    if (pi5) {
-      for (unsigned i = 0; i < 4; i++)
+      for (unsigned i = 0; i < 8; i++)
          if (va >= HOST_PA + i * HOST_APART && va + size <= HOST_PA + i * HOST_APART + host_sizes[i])
             return host + (va - HOST_PA);
    } else if (va >= HOST_PA && va + size <= HOST_PA + HOST_BYTES)
@@ -410,7 +410,7 @@ int IOObjectRelease(unsigned object) { return (void)object, 0; }
 int IOConnectMapMemory64(unsigned c, uint32_t type, unsigned task, uint64_t *addr, uint64_t *size, uint32_t opt)
 {
    (void)c, (void)task, (void)opt;
-   if (pi5 && type >= WF_MAP_HOSTALLOC && type < WF_MAP_HOSTALLOC + 4) {
+   if (pi5 && type >= WF_MAP_HOSTALLOC && type < WF_MAP_HOSTALLOC + 8) {
       *addr = (uintptr_t)host + (type - WF_MAP_HOSTALLOC) * HOST_APART;
       *size = host_sizes[type - WF_MAP_HOSTALLOC];
       return 0;
@@ -453,9 +453,9 @@ int IOConnectCallScalarMethod(unsigned c, uint32_t sel, const uint64_t *in, uint
    case WF_SEL_HOSTALLOC: { /* FAKE_CARD_HOST_MB: no region of the RAM is larger */
       const char *most = getenv("FAKE_CARD_HOST_MB");
       unsigned i = 0;
-      while (i < 4 && host_sizes[i])
+      while (i < 8 && host_sizes[i])
          i++;
-      if (!pi5 || i == 4 || in[0] > (most ? strtoull(most, NULL, 0) << 20 : 32ull << 20))
+      if (!pi5 || i == 8 || in[0] > (most ? strtoull(most, NULL, 0) << 20 : 32ull << 20))
          return -1;
       host_sizes[i] = in[0];
       out[0] = HOST_PA + i * HOST_APART, out[1] = i;
