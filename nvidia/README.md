@@ -6,9 +6,8 @@ Ampere Altra's Linux. Other GA10x cards are untested.
 It can also run a compute shader (`compute`): all results were right in 3 of 3 runs on the same card and day.
 The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 
-Metal compute works in macOS on the Altra (`serve`, below): on 2026-12-27 `windfall-metal-test` passed 92 checks in 2 of 2
-runs, and failed the 44 that use textures. Textures were written after that, and have only run in the simulator. In a second boot the card was started, used and
-stopped twice without a restart. Nothing here draws anything.
+Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
+136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. Nothing here draws anything.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:

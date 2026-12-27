@@ -113,7 +113,7 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 
 ## Nvidia GPU Support
 
-In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute without textures. The desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
+In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute. The desktop and monitors don't work yet, and no other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
 
 ## Install
 
