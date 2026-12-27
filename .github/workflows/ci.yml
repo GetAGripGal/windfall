@@ -178,6 +178,14 @@ jobs:
           name: windfall-pi5
           path: build/windfall-pi5.tar.gz
 
+  host-changes:
+    # The way metal/host_changes.h finds writes depends on the kernel, so on the oldest macOS that the Metal bundle supports
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang -O2 -Wall -Wextra -Werror metal/test_host_changes.c -o /tmp/host_changes && /tmp/host_changes
+
   radeonsi:
     # Mesa's radeonsi for macOS over Windfall's kernel interface, cross-built like the malum job
     runs-on: ubuntu-24.04

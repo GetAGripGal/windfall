@@ -52,6 +52,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "host_changes.h"
 #include "kernels.h" /* kPolaris*Paco, kNavi*Paco, kNvidia*Paco: PACO files (amdgpu/paco.h) */
 #include "windfall_gfx10_pm4.h"
 #include "paco.h"
@@ -1850,6 +1851,16 @@ static int wf_open(io_service_t service) {
 /* ------------------------------------------------------------------------- */
 @class WindfallDevice;
 
+/* Hashing gigabytes before every command buffer takes longer than most kernels. A piece that stayed the same a few times
+ * is watched instead (host_changes.h), which costs about a microsecond per look. The first write to a page of a watched
+ * piece copies the page, so pieces that turn out to change have to stay the same for longer the next time. */
+struct piece {
+    uint64_t hash; /* of the host copy when it last matched VRAM */
+    struct host_watch watch;
+    uint32_t same, wait; /* looks that found it unchanged, and how many it takes to watch it */
+};
+static const uint64_t kPiece = 16ull << 20;
+
 @interface WindfallBuffer : NSObject {
 @public
     id _device;
@@ -1864,6 +1875,7 @@ static int wf_open(io_service_t service) {
     NSUInteger _options;
     uint64_t _syncedHash; /* hash of the host copy when it last matched VRAM */
     BOOL _synced;
+    struct piece *_pieces; /* of a large buffer: hashed and uploaded in these instead of as a whole */
     uint64_t _preparedGen, _writtenGen; /* commits that uploaded it / that the GPU wrote it in */
     uint64_t _readGen, _writeOnlyGen; /* a commit that reads it / that only writes it (no upload) */
     uint64_t _writtenStart, _writtenEnd;
@@ -1935,6 +1947,48 @@ static void block_read_back(WindfallBuffer *b, uint64_t start, uint64_t end, BOO
         if (h == b->_chunkHash[c]) gStats.sharedSame += MIN(end, at + n) - MAX(start, at);
         b->_chunkHash[c] = h;
     }
+}
+
+/* --- large shared buffers, in pieces --- */
+static BOOL pieces_on(void) { /* WINDFALL_PIECES=0: hash them as a whole, for comparisons */
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_PIECES") || atoi(getenv("WINDFALL_PIECES"));
+    return on != 0;
+}
+static uint64_t piece_count(const WindfallBuffer *b) { return (b->_hostBytes + kPiece - 1) / kPiece; }
+static uint64_t piece_bytes(const WindfallBuffer *b, uint64_t i) { return MIN(kPiece, b->_hostBytes - i * kPiece); }
+static BOOL pieces_init(WindfallBuffer *b) {
+    if (b->_pieces) return YES;
+    if (b->_hostBytes < 2 * kPiece || b->_block || b->_chunkHash || !pieces_on()) return NO;
+    b->_pieces = calloc(piece_count(b), sizeof *b->_pieces);
+    for (uint64_t i = 0; b->_pieces && i < piece_count(b); ++i) b->_pieces[i].wait = 2;
+    return b->_pieces != NULL;
+}
+/* Stops watching what [start, end) touches: before we write there ourselves, or before the memory goes. */
+static void pieces_unwatch(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    for (uint64_t i = start / kPiece; b->_pieces && i * kPiece < end; ++i) host_watch_end(&b->_pieces[i].watch, piece_bytes(b, i));
+}
+/* Whether the CPU changed piece i since it last matched VRAM. Its hash is the new one then. */
+static BOOL piece_changed(WindfallBuffer *b, uint64_t i) {
+    struct piece *p = &b->_pieces[i];
+    const uint8_t *const at = b->_host + i * kPiece;
+    const uint64_t n = piece_bytes(b, i);
+    if (b->_synced && p->watch.copy) {
+        if (host_watch_unchanged(&p->watch, at, n)) return NO;
+        p->same = 0;
+        p->wait = MIN(p->wait * 2, 64u);
+    }
+    host_watch_end(&p->watch, n);
+    if (b->_synced && p->same >= p->wait) host_watch_begin(&p->watch, at, n); /* before the hash reads it */
+    const uint64_t h = hash_bytes_timed(at, n);
+    if (b->_synced && h == p->hash) {
+        ++p->same;
+        return NO;
+    }
+    host_watch_end(&p->watch, n);
+    p->same = 0;
+    p->hash = h;
+    return YES;
 }
 
 /* --- managed buffers --- */
@@ -2096,6 +2150,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
         gpu_wait_idle(); /* the GPU may still use the block */
         heap_free(_offset, _allocLength);
     }
+    pieces_unwatch(self, 0, _hostBytes);
     if (_deallocator) {
         ((void (*)(id, void *, NSUInteger))block_invoke(_deallocator))(_deallocator, _host, (NSUInteger)_length);
         [_deallocator release];
@@ -2104,6 +2159,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     }
     free(_chunkHash);
     free(_chunkSynced);
+    free(_pieces);
     free(_dirty);
     if (_heapOwner && !_aliasable) heap_owner_uncount(_heapOwner, _allocLength);
     [_heapOwner release];
@@ -2199,8 +2255,25 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
         return;
     }
     if (_synced && _readOnlyHost) return;
-    const uint64_t h = hash_bytes_timed(_host, _hostBytes);
-    if (_synced && h == _syncedHash) return;
+    const BOOL pieces = pieces_init(self);
+    uint64_t h = 0;
+    if (pieces) {
+        BOOL idle = NO, ok = YES;
+        for (uint64_t i = 0; i < piece_count(self); ++i) {
+            if (!piece_changed(self, i) || !_synced) continue;
+            if (!idle) gpu_wait_idle(); /* a command buffer still running may read the old contents */
+            idle = YES;
+            ok &= upload_bytes(_offset + i * kPiece, _high, _host + i * kPiece, piece_bytes(self, i)) != 0;
+            note_copy("up, shared, a piece", _length, piece_bytes(self, i));
+        }
+        if (_synced) {
+            _synced = ok;
+            return;
+        }
+    } else {
+        h = hash_bytes_timed(_host, _hostBytes);
+        if (_synced && h == _syncedHash) return;
+    }
     if (!fresh) gpu_wait_idle(); /* a command buffer still running may read the old contents */
     static int ringOk = -1; /* WINDFALL_RING=0: new buffers' uploads wait for the GPU as before (A/B) */
     if (ringOk < 0) ringOk = !getenv("WINDFALL_RING") || atoi(getenv("WINDFALL_RING"));
@@ -2253,6 +2326,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     end = (end + 7) & ~7ull;
     if (end > _hostBytes) end = _hostBytes;
     if (end <= start) return;
+    pieces_unwatch(self, start, end);
     WindfallBuffer *block = _block ? _block : _chunkHash ? self : nil; /* a heap's block, or part of it */
     const uint64_t blockAt = _block ? _heapOffset : 0;
     if (_high || (gHost.cpu && end - start >= gHost.minBytes)) {
@@ -2284,6 +2358,15 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     if (_writeOnlyGen == gPol.commitGen) {
         /* VRAM outside the written range never got the host copy */
         _synced = NO;
+        return;
+    }
+    if (_pieces) {
+        for (uint64_t i = start / kPiece; i * kPiece < end; ++i) {
+            const uint64_t at = i * kPiece, n = piece_bytes(self, i), h = hash_bytes_timed(_host + at, n);
+            if (_synced && h == _pieces[i].hash) gStats.sharedSame += MIN(end, at + n) - MAX(start, at);
+            _pieces[i].hash = h;
+            _pieces[i].same = 0;
+        }
         return;
     }
     const uint64_t h = hash_bytes_timed(_host, _hostBytes);
@@ -3109,6 +3192,9 @@ enum { kBlitPiece = 1u << 30 };
 - (void)popDebugGroup { }
 - (void)updateFence:(id)fence { (void)fence; }
 - (void)waitForFence:(id)fence { (void)fence; }
+/* Commands are copied out of the buffer when they are encoded, so a reset in encoding order is one right now */
+- (void)resetCommandsInBuffer:(id)commands withRange:(NSRange)range { [commands resetWithRange:range]; }
+- (void)optimizeIndirectCommandBuffer:(id)commands withRange:(NSRange)range { (void)commands, (void)range; }
 - (void)endEncoding { _cb->_encoding = NO; }
 WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
 @end
@@ -3336,7 +3422,7 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 - (NSUInteger)threadExecutionWidth { return 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _lds; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { (void)d; return 0; }
-- (BOOL)supportIndirectCommandBuffers { return NO; }
+- (BOOL)supportIndirectCommandBuffers { return YES; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
 WF_FORWARDING("MTLComputePipelineState")
 @end
@@ -3543,6 +3629,27 @@ static int record_dispatch(const WfOp *op) {
 }
 @end
 
+/* Indirect command buffers for compute, filled by the CPU (tinygrad's batches): each command keeps its state in an encoder
+ * of its own, which executeCommandsInBuffer: replays. Kernels can't fill one. */
+@interface WindfallIndirectCommand : NSObject {
+@public
+    WindfallComputeEncoder *_state;
+    BOOL _inheritPipeline, _inheritBuffers;
+    int _kind; /* 0: nothing to run, 1: threadgroups, 2: threads */
+    MTLSize _grid, _tg;
+}
+- (void)reset;
+- (void)runIn:(WindfallComputeEncoder *)e;
+@end
+@interface WindfallIndirectCommands : NSObject {
+@public
+    id _device;
+    NSString *_label;
+    NSUInteger _count, _options;
+    WindfallIndirectCommand **_commands;
+}
+@end
+
 @implementation WindfallComputeEncoder
 - (void)dealloc {
     for (uint32_t i = 0; i < kSlots; ++i) {
@@ -3737,8 +3844,102 @@ static int record_dispatch(const WfOp *op) {
 - (void)insertDebugSignpost:(NSString *)s { (void)s; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
+/* Takes the commands as they are now. Metal reads them when the GPU gets there, so a change between this call and commit
+ * is missed. */
+- (void)executeCommandsInBuffer:(id)commands withRange:(NSRange)range {
+    if (range.location > [commands size] || range.length > [commands size] - range.location) return;
+    for (NSUInteger i = 0; i < range.length; ++i) [((WindfallIndirectCommands *)commands)->_commands[range.location + i] runIn:self];
+    _overlapOK = NO;
+}
 - (void)endEncoding { _cb->_encoding = NO; }
 WF_FORWARDING("MTLComputeCommandEncoder", "MTLCommandEncoder")
+@end
+
+@implementation WindfallIndirectCommand
+- (void)dealloc {
+    [_state release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    if (!strcmp(protocol_getName(p), "MTLIndirectComputeCommand")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (void)reset {
+    [_state release];
+    _state = [[WindfallComputeEncoder alloc] init];
+    _kind = 0;
+}
+- (void)setComputePipelineState:(id)pso { [_state setComputePipelineState:pso]; }
+- (void)setKernelBuffer:(id)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index { [_state setBuffer:buffer offset:offset atIndex:index]; }
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { [_state setThreadgroupMemoryLength:length atIndex:index]; }
+- (void)concurrentDispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg {
+    _kind = 1, _grid = groups, _tg = tg;
+}
+- (void)concurrentDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
+    _kind = 2, _grid = grid, _tg = tg;
+}
+- (void)setBarrier { }   /* each command waits for the one before it anyway */
+- (void)clearBarrier { }
+- (void)runIn:(WindfallComputeEncoder *)e {
+    if (!_kind) return;
+    WindfallComputePipeline *const own = _state->_pso;
+    WindfallBuffer *buf[kSlots];
+    uint64_t off[kSlots];
+    if (_inheritPipeline) _state->_pso = e->_pso;
+    if (_inheritBuffers) { /* with setBytes: too, which the encoder keeps apart */
+        memcpy(buf, _state->_buf, sizeof buf);
+        memcpy(off, _state->_off, sizeof off);
+        memcpy(_state->_buf, e->_buf, sizeof buf);
+        memcpy(_state->_off, e->_off, sizeof off);
+        memcpy(_state->_bytes, e->_bytes, sizeof e->_bytes);
+        memcpy(_state->_len, e->_len, sizeof e->_len);
+    }
+    _state->_cb = e->_cb;
+    if (_kind == 1) [_state dispatchThreadgroups:_grid threadsPerThreadgroup:_tg];
+    else [_state dispatchThreads:_grid threadsPerThreadgroup:_tg];
+    _state->_cb = nil;
+    if (_inheritBuffers) {
+        memcpy(_state->_buf, buf, sizeof buf);
+        memcpy(_state->_off, off, sizeof off);
+        memset(_state->_bytes, 0, sizeof e->_bytes);
+        memset(_state->_len, 0, sizeof e->_len);
+    }
+    _state->_pso = own;
+}
+WF_FORWARDING("MTLIndirectComputeCommand")
+@end
+
+@implementation WindfallIndirectCommands
+- (void)dealloc {
+    for (NSUInteger i = 0; i < _count; ++i) [_commands[i] release];
+    free(_commands);
+    [_label release];
+    [_device release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    const char *n = protocol_getName(p);
+    if (!strcmp(n, "MTLIndirectCommandBuffer") || !strcmp(n, "MTLResource") || !strcmp(n, "MTLAllocation")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (id)device { return _device; }
+- (NSString *)label { return _label; }
+- (void)setLabel:(NSString *)label {
+    [_label release];
+    _label = [label copy];
+}
+- (NSUInteger)size { return _count; }
+- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? _commands[i] : nil; }
+- (void)resetWithRange:(NSRange)range {
+    for (NSUInteger i = range.location; i < _count && i - range.location < range.length; ++i) [_commands[i] reset];
+}
+- (NSUInteger)resourceOptions { return _options; }
+- (MTLStorageMode)storageMode { return (MTLStorageMode)((_options >> MTLResourceStorageModeShift) & 0xf); }
+- (MTLCPUCacheMode)cpuCacheMode { return (MTLCPUCacheMode)(_options & 0xf); }
+- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
+- (id)heap { return nil; }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
+WF_FORWARDING("MTLIndirectCommandBuffer", "MTLResource")
 @end
 
 
@@ -4675,11 +4876,28 @@ static int is_private(NSUInteger options) {
 }
 /* Metal's validation ends a program that builds a mesh pipeline if a count of 1 isn't supported */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
-/* Not supported. Callers that check for a method before they call it (Rust's objc2) end the program without these. */
-- (id)newIndirectCommandBufferWithDescriptor:(id)desc maxCommandCount:(NSUInteger)count options:(NSUInteger)options {
-    (void)desc, (void)count, (void)options;
-    return nil;
+- (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)desc maxCommandCount:(NSUInteger)count
+                                     options:(NSUInteger)options {
+    const NSUInteger compute = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    if (!count || !desc.commandTypes || (desc.commandTypes & ~compute)) return nil; /* no draws */
+    WindfallIndirectCommands *c = [[WindfallIndirectCommands alloc] init];
+    c->_commands = calloc(count, sizeof *c->_commands);
+    if (!c->_commands) {
+        [c release];
+        return nil;
+    }
+    c->_device = [self retain];
+    c->_count = count;
+    c->_options = options;
+    for (NSUInteger i = 0; i < count; ++i) {
+        c->_commands[i] = [[WindfallIndirectCommand alloc] init];
+        c->_commands[i]->_inheritPipeline = desc.inheritPipelineState;
+        c->_commands[i]->_inheritBuffers = desc.inheritBuffers;
+        [c->_commands[i] reset];
+    }
+    return c;
 }
+/* Not supported. Callers that check for a method before they call it (Rust's objc2) end the program without these. */
 - (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)type pixelFormat:(NSUInteger)format sampleCount:(NSUInteger)samples
                           sparsePageSize:(NSInteger)page {
     (void)type, (void)format, (void)samples, (void)page;

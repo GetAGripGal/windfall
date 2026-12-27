@@ -38,7 +38,7 @@ index e5d2a85..dc1b963 100644
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 33cc74e..d56ccdc 100644
+index 33cc74e..2ebb626 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -134,6 +134,7 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
@@ -82,7 +82,7 @@ index 33cc74e..d56ccdc 100644
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1169,6 +1189,17 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1169,10 +1189,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
@@ -100,3 +100,11 @@ index 33cc74e..d56ccdc 100644
                  dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
  
                  dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
+                 dev->props.has_bfloat |= [dev->mtl_device supportsFamily:MTLGPUFamilyApple6];
++                // GGML_METAL_BF16=1: the device has bfloat although it is not in the Apple6 or Metal3 family
++                if (getenv("GGML_METAL_BF16") != NULL) {
++                    dev->props.has_bfloat = atoi(getenv("GGML_METAL_BF16")) != 0;
++                }
+                 if (getenv("GGML_METAL_BF16_DISABLE") != NULL) {
+                     dev->props.has_bfloat = false;
+                 }
