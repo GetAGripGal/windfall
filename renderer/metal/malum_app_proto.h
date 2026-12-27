@@ -13,7 +13,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 6u
+#define MA_VERSION 9u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -68,6 +68,7 @@ enum {
     MA_VIEWPORTS, /* the viewports and scissors after the first, for the pass's next draws */
     MA_RATES,   /* the pass's rasterization rate map, right after MA_PASS */
     MA_FAR_TEXTURE, /* a texture past the first MA_TEXS */
+    MA_RESOLVE, /* a depth or stencil of several samples into textures of one */
     MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is a uint32_t */
     MA_LAST = MA_SHOW,
 };
@@ -87,6 +88,8 @@ struct ma_texture {
     uint32_t id, format, type, w, height, depth, layers, levels, samples, usage;
     uint32_t mem, stride; /* a buffer ID: the texels live there, in rows of stride bytes */
     uint64_t offset;
+    uint32_t matrix, full, stride2, pad; /* a second plane, of chroma or alpha: 0 BT.601, 1 BT.709, 2 BT.2020; luma from 0 */
+    uint64_t offset2;
 };
 struct ma_view { struct ma_cmd h; uint32_t id, of, format, level, levels, slice, slices, type; };
 #define MA_PLAIN 0x05040302u /* red, green, blue, alpha */
@@ -100,8 +103,10 @@ struct ma_sampler {
 struct ma_stencil { uint32_t compare, fail, depth_fail, pass, read_mask, write_mask; };
 struct ma_depth { struct ma_cmd h; uint32_t id, compare, write, stencil; struct ma_stencil front, back; };
 
-/* code: vs_len and fs_len bytes follow (a kernel is the vertex part), then `linked` struct ma_linked with their code */
-struct ma_code { uint32_t vs_len, fs_len, linked, pad; char vs[128], fs[128]; };
+/* code: vs_len and fs_len bytes follow (a kernel is the vertex part), then `linked` struct ma_linked with their code.
+ * depth: maxCallStackDepth */
+struct ma_code { uint32_t vs_len, fs_len, linked, depth; char vs[128], fs[128]; };
+#define MA_COMMANDS 0x80000000u /* in depth: the pipeline may be in an indirect command buffer */
 struct ma_linked { uint32_t len, pad; char name[128]; };
 /* a compute pipeline's stageInputDescriptor, in Metal's numbers; a format of 0 is an attribute it does not describe */
 struct ma_stage_in {
@@ -112,19 +117,25 @@ struct ma_stage_in {
 struct ma_compute_pipe { struct ma_cmd h; uint32_t id, staged; struct ma_stage_in in; struct ma_code code; };
 struct ma_tile_pipe { struct ma_cmd h; uint32_t id, pad, format[8]; struct ma_code code; }; /* format: the color attachments' */
 struct ma_blend { uint32_t format, on, rgb_op, a_op, src_rgb, dst_rgb, src_a, dst_a, mask; };
+/* What Apple's OpenGL layer sets in a pipeline's descriptor through private API; all 0 without any. dropped: the complement of
+ * the sample mask; alpha_test: 1 + MTLCompareFunction; logic: 1 + Apple's number of the operation; clamps: samplers whose
+ * comparisons clamp the reference, the shader's own at bit 31; covers: 1 with `coverage`, 2 alpha to coverage, 4 alpha to
+ * one; kind: 1 without rasterization, 2 in OpenGL mode */
+struct ma_legacy { uint32_t dropped, alpha_test, logic, covers; float coverage; uint32_t clamps, kind, topology; }; /* topology: 1 + the class */
 struct ma_render_pipe {
     struct ma_cmd h;
     uint32_t id, colors, depth, stencil, samples, tess; /* tess: MA_TESS */
     struct ma_blend color[8];
     struct { uint32_t format, offset, buffer; } attr[31];
     struct { uint32_t stride, step, rate; } layout[31];
+    struct ma_legacy legacy;
     struct ma_code code;
 };
 /* A mesh pipeline: object_bytes of code follow, the object function's or none, padded to 8, and then what follows a
  * struct ma_render_pipe, with the mesh function in the vertex function's place. raster: 0 for a pipeline that only runs. */
 struct ma_mesh_pipe { struct ma_cmd h; uint32_t raster, object_bytes; struct ma_code object; struct ma_render_pipe r; };
 /* replies to a pipeline: one, or a mesh pipeline's two, the object and the mesh function's */
-struct ma_pipe_info { uint32_t max_threads, width, tgmem, argbufs; };
+struct ma_pipe_info { uint32_t max_threads, width, tgmem, argbufs, stated; }; /* stated: the most threads the source allows, or 0 */
 static inline uint32_t ma_pipe_reply(uint32_t type) { return (type == MA_MESH_PIPE ? 2 : 1) * (uint32_t)sizeof(struct ma_pipe_info); }
 /* len bytes of code follow; the reply is Metal's reflection record */
 struct ma_stitch { struct ma_cmd h; uint32_t code_len, pad; char name[128]; };
@@ -154,7 +165,10 @@ struct ma_run { uint32_t screen, physical, pixels, texels; };
 struct ma_rates { struct ma_cmd h; uint32_t across, down; };
 #define MA_RUNS 512u
 /* buffer 0 ends the count, as do a new pass and the command buffer's end; the result is 64 bits at offset */
-struct ma_visible { struct ma_cmd h; uint32_t buffer, pad; uint64_t offset; };
+/* a depth's or stencil's resolve; depth and stencil: the textures it goes to, or 0. filter: MTLMultisampleDepthResolveFilter */
+struct ma_resolve { struct ma_cmd h; uint32_t from, slice, level, depth, depth_slice, depth_level, stencil, stencil_slice, stencil_level, filter, by_depth, pad; };
+enum { MA_VISIBLE_ANY = 1, MA_VISIBLE_ADDS = 2 }; /* how: only whether there are any; to what the word holds */
+struct ma_visible { struct ma_cmd h; uint32_t buffer, how; uint64_t offset; };
 
 struct ma_bind { uint32_t id, stride; uint64_t offset; }; /* stride: one more than the attribute stride given with it, or 0 */
 struct ma_stage { struct ma_bind buf[MA_BUFS]; uint32_t tex[MA_TEXS]; uint32_t smp[MA_SMPS]; uint32_t far, pad; };
@@ -164,8 +178,10 @@ struct ma_dispatch {
     struct ma_cmd h;
     uint32_t pipe, indirect; /* a buffer ID with the group counts */
     uint64_t indirect_offset;
-    uint32_t groups[3], size[3], threads[3], tgmem[8], imageblock, pad;
+    uint32_t groups[3], size[3], threads[3], tgmem[8], imageblock;
+    uint32_t region_buffer;  /* a buffer ID with the stage-in region at region_offset, or 0 */
     uint32_t region[6]; /* the stage-in region: its origin's x and y, its width and height, its origin's z, its depth */
+    uint64_t region_offset;
     struct ma_stage s;
 };
 struct ma_tile {
@@ -218,6 +234,9 @@ struct ma_draw {
     uint64_t index_offset, indirect_offset;
     struct ma_stage v, f;
     float blend[4]; /* at the end: a plug-in from before it sends a shorter message */
+    /* Apple's OpenGL layer's own. restart: 1 lists restart too, 2 not even strips; restart_index: 1 + the index, or 0 for all ones */
+    float line_width, alpha_reference;
+    uint32_t restart, restart_index, provoking_last, opengl; /* opengl: the pass is in OpenGL mode */
 };
 #define MA_DRAW_LEAST offsetof(struct ma_draw, blend)
 /* A draw of patches. In d the index buffer holds the control points' indices, the indirect buffer patch counts; prim, start and

@@ -1,0 +1,52 @@
+Loops entered at several places (a switch into a loop). The search for the blocks of such a loop could stop early, by
+the order of a pointer set, and the shader then lost its end. A loop also picks its next block again in each round,
+so that choice is a variable.
+
+--- a/src/compiler/nir/nir_lower_goto_ifs.c
++++ b/src/compiler/nir/nir_lower_goto_ifs.c
+@@ -628,19 +628,25 @@
+       _mesa_set_add(curr_level->blocks, candidate);
+ 
+       candidate = NULL;
+-      set_foreach(remaining, entry) {
+-         nir_block *remaining_block = (nir_block *)entry->key;
+-         if (!_mesa_set_search(curr_level->blocks, remaining_block) &&
+-             _mesa_set_intersects(&remaining_block->dom_frontier,
+-                                  curr_level->blocks)) {
+-            if (_mesa_set_search(old_candidates, remaining_block)) {
+-               _mesa_set_add(curr_level->blocks, remaining_block);
+-            } else {
+-               candidate = remaining_block;
+-               break;
++      /* again after each block added: one that came earlier may reach it */
++      bool added;
++      do {
++         added = false;
++         set_foreach(remaining, entry) {
++            nir_block *remaining_block = (nir_block *)entry->key;
++            if (!_mesa_set_search(curr_level->blocks, remaining_block) &&
++                _mesa_set_intersects(&remaining_block->dom_frontier,
++                                     curr_level->blocks)) {
++               if (_mesa_set_search(old_candidates, remaining_block)) {
++                  _mesa_set_add(curr_level->blocks, remaining_block);
++                  added = true;
++               } else {
++                  candidate = remaining_block;
++                  break;
++               }
+             }
+          }
+-      }
++      } while (added && !candidate);
+    }
+    _mesa_set_destroy(old_candidates, NULL);
+    old_candidates = NULL;
+@@ -810,7 +816,7 @@
+    struct path path_after_skip;
+ 
+    list_for_each_entry_rev(struct strct_lvl, level, levels, link) {
+-      bool need_var = !(is_domminated && level->link.prev == levels);
++      bool need_var = level->irreducible || !(is_domminated && level->link.prev == levels);
+       level->out_path = routing->regular;
+       if (level->skip_end) {
+          path_after_skip = routing->regular;

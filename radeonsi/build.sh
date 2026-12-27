@@ -40,8 +40,8 @@ MESA="$ROOT/mesa"
 AIR_COMMIT=14c2b4894156ecd74c9a6cb4854db53e2a293688
 AIR_FILES="air2nir.c air_bitcode.c air_bitcode.h air_intrinsics.c air_layout.c air_metal.c air_metal.h air_metallib.c
 air_module.c air_module.h air_print.c air_private.h air_to_nir.c meson.build nir_air.h"
-revision=$( (cat "$HERE/mesa-26.patch" "$HERE/mesa-fbfetch.patch" "$HERE/mesa-ib.patch" "$HERE/mesa-raster-order.patch" "$HERE/mesa-samples.patch" "$HERE/mesa-handles.patch" "$HERE/mesa-zink.patch" "$HERE/mesa-nvkmd.patch" "$PROJECT/mesa/patches/nak-unordered.patch" "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h; echo clear-state-3 barrier-1 loop-entries-1 blit-depth-1
-             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-nvidia.patch"; }) | sha256 | cut -d' ' -f1)
+revision=$( (cat "$HERE/mesa-26.patch" "$HERE/mesa-fbfetch.patch" "$HERE/mesa-ib.patch" "$HERE/mesa-raster-order.patch" "$HERE/mesa-samples.patch" "$HERE/mesa-handles.patch" "$HERE/mesa-depth.patch" "$HERE/mesa-scratch.patch" "$HERE/mesa-quads.patch" "$HERE/../mesa/patches/loop-entries.patch" "$HERE/mesa-zink.patch" "$HERE/mesa-nvkmd.patch" "$PROJECT/mesa/patches/nak-unordered.patch" "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h; echo clear-state-3 barrier-1 blit-depth-1
+             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-conformance.patch" "$HERE/air-nvidia.patch"; }) | sha256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
     tar -xf "$ARCHIVE" -C "$tmp" --strip-components 1
@@ -56,6 +56,14 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-samples.patch")
     # Images by handle: their descriptors given back, and a bounds check for them
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-handles.patch")
+    # Depths outside the viewport's range, which Metal clamps to it only when depth clamping is on
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-depth.patch")
+    # A thread's memory that fills the card, or wraps around at 4 GB, hung it
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-scratch.patch")
+    # Loops entered at several places
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/../mesa/patches/loop-entries.patch")
+    # A texture for each pixel: the coordinates stay until the whole quad has its results
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-quads.patch")
     # Zink (renderer/test/test_nvidia.sh): it listed a texture twice that a shader both reads and asks for its size, copied the
     # stencil of any layer from the first, gave up on sRGB images that shaders write, and kept depths within 0 to 1
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-zink.patch")
@@ -164,8 +172,6 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-tables.patch")
         # Writes with 16-bit coordinates, pointers out of an argument buffer that isn't there, rasterization rate maps
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-corners.patch")
-        # A loop entered at several places picks its next block again in each round, so the choice is a variable
-        perl -0pi -e 's/bool need_var = !\(is_domminated/bool need_var = level->irreducible || !(is_domminated/ or die "nir_lower_goto_ifs.c: need_var not found\n"' "$tmp/src/compiler/nir/nir_lower_goto_ifs.c"
         # Metal's 128 textures a function: together in the card's slots, or by handle
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-slots.patch")
         # What vkQuake needed: argument buffers beside vertex streams, a wait when copies hold all the staging memory, private
@@ -173,6 +179,8 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-games.patch")
         # Dispatches of more threadgroups down or deep than the 16 bits that GFX12 has for each
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-grids.patch")
+        # What metal2vulkan's conformance suite found: resources by the addresses that the app wrote, and more
+        (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-conformance.patch")
         # Mesa's drivers for Nvidia cards, Zink on NVK and nvc0 (Linux only so far: renderer/test/test_nvidia.sh)
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-nvidia.patch")
         # Mesa 26.3.3 marks a function's output parameter with is_return, not main's nir_parameter_out
@@ -406,8 +414,8 @@ if [ "$mode" = zig ] && [ -n "${MAC_LLVM_LIB:-}" ]; then
     LLVM_LINK=("$MAC_LLVM_LIB"/libLLVM*.a)
 fi
 for f in "$MESA/src/compiler/air/air_metal.c" "$R/rwa/malum_gpud.c" "$R/rwa/malum_appd.c" "$STITCH" \
-         "$PROJECT/renderer/sw_stubs.c"; do
-    "$CC" ${FLAGS[@]+"${FLAGS[@]}"} -DHAVE_TSERVER "${DEFS[@]}" -DTARGET_ALTRA=1 "${RENDERER[@]}" "${RINC[@]}" -O2 -g \
+         "$PROJECT/renderer/sw_stubs.c" "$PROJECT/renderer/etc2.c"; do
+    "$CC" ${FLAGS[@]+"${FLAGS[@]}"} -DHAVE_TSERVER "${DEFS[@]}" -DTARGET_ALTRA=1 "${RENDERER[@]}" "${RINC[@]}" -I"$MESA/src/mesa" -O2 -g \
         -std=gnu11 -w -fno-math-errno -fno-trapping-math -c "$f" -o "$ROOT/obj/$(basename "$f" .c).o"
 done
 # Mesa's tessellator, which libgallium has only with LLVM
@@ -416,7 +424,7 @@ for f in tessellator p_tessellator; do
         -c "$MESA/src/gallium/auxiliary/tessellator/$f.cpp" -o "$ROOT/obj/$f.o"
 done
 case "$mode" in mac) TBDS+=(-framework IOSurface) ;; zig) TBDS+=("$HERE/IOSurface.tbd") ;; esac
-"$CXX" ${FLAGS[@]+"${FLAGS[@]}"} "$ROOT/obj/"{malum_gpud,malum_appd,air_metal,sw_stubs,tessellator,p_tessellator}.o "${CARD[@]}" \
+"$CXX" ${FLAGS[@]+"${FLAGS[@]}"} "$ROOT/obj/"{malum_gpud,malum_appd,air_metal,sw_stubs,etc2,tessellator,p_tessellator}.o "${CARD[@]}" \
     "$ROOT/obj/$(basename "$STITCH" .c).o" "${LIBS[@]}" ${LLVM_LINK[@]+"${LLVM_LINK[@]}"} "${TBDS[@]}" -o "$ROOT/malum_gpud"
 if [ -n "$NVIDIA" ]; then # whatever else is missing would end the program where it is first called
     missing="$(python3 "$HERE/undefined.py" "$ROOT/malum_gpud")"

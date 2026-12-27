@@ -122,6 +122,7 @@ exports:
       - _os_sync_wait_on_address_with_timeout
       - _os_sync_wake_by_address_all
       - _dispatch_async
+      - _dispatch_sync
       - _dispatch_apply
       - _dispatch_queue_create
       - _dispatch_data_create
@@ -154,6 +155,11 @@ exports:
       - _objc_autoreleaseReturnValue
       - _objc_retainAutoreleasedReturnValue
       - _objc_storeStrong
+      - _objc_initWeak
+      - _objc_storeWeak
+      - _objc_moveWeak
+      - _objc_destroyWeak
+      - _objc_loadWeakRetained
       - _protocol_getName
       - _sel_getName
       - _sel_registerName

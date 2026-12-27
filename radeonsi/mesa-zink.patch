@@ -56,10 +56,23 @@ index 4bb05a4..5b6fd17 100644
              } else if (var->data.mode == nir_var_uniform) {
                 /* this is a dead uniform */
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index abfc7d5..91930b6 100644
+index abfc7d5..584155e 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -3025,6 +3025,9 @@ bool
+@@ -2962,8 +2962,10 @@ zink_set_global_binding(struct pipe_context *pctx,
+          addr += zink_resource_get_address(zink_screen(pctx->screen), res);
+          memcpy(handles[i], &addr, sizeof(addr));
+          /* barrier before setting usage so access from completed batches is reset */
+-         zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+-         zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
++         const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
++                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; /* the renderer's draws use addresses too */
++         zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, VK_ACCESS_SHADER_READ_BIT, stages);
++         zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, VK_ACCESS_SHADER_WRITE_BIT, stages);
+          zink_resource_usage_set(res, ctx->bs, true);
+          zink_resource_disable_unordered(res, true);
+       } else if (globals[i]) {
+@@ -3025,6 +3027,9 @@ bool
  zink_update_fbfetch(struct zink_context *ctx)
  {
     const bool had_fbfetch = ctx->di.fbfetch.imageLayout == VK_IMAGE_LAYOUT_GENERAL;
@@ -69,7 +82,7 @@ index abfc7d5..91930b6 100644
     if (!ctx->gfx_stages[MESA_SHADER_FRAGMENT] ||
         !ctx->gfx_stages[MESA_SHADER_FRAGMENT]->info.fs.uses_fbfetch_output) {
        if (!had_fbfetch)
-@@ -3033,13 +3036,16 @@ zink_update_fbfetch(struct zink_context *ctx)
+@@ -3033,13 +3038,16 @@ zink_update_fbfetch(struct zink_context *ctx)
        ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
        ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
        ctx->invalidate_descriptor_state(ctx, MESA_SHADER_FRAGMENT, ZINK_DESCRIPTOR_TYPE_UBO, 0, 1);
@@ -89,7 +102,7 @@ index abfc7d5..91930b6 100644
        if (!surf)
           /* swapchain image: retry later */
           return false;
-@@ -3047,22 +3053,19 @@ zink_update_fbfetch(struct zink_context *ctx)
+@@ -3047,22 +3055,19 @@ zink_update_fbfetch(struct zink_context *ctx)
        changed |= fbfetch != ctx->di.fbfetch.imageView;
        ctx->di.fbfetch.imageView = fbfetch;
  
@@ -173,7 +186,7 @@ index e9c8f33..4d44d9f 100755
                      mesa_loge("ZINK: vkEnumerateInstanceLayerProperties failed");
              } else {
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 0de19b3..b01cdf2 100644
+index 0de19b3..f426450 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -442,6 +442,10 @@ get_image_usage_for_feats(struct zink_screen *screen, VkFormatFeatureFlags2 feat
@@ -187,6 +200,16 @@ index 0de19b3..b01cdf2 100644
     }
  
     if (bind & PIPE_BIND_RENDER_TARGET) {
+@@ -3539,7 +3543,8 @@ zink_buffer_subdata(struct pipe_context *ctx, struct pipe_resource *buffer,
+ static uint64_t
+ zink_resource_get_address_gallium(struct pipe_screen *pscreen, struct pipe_resource *pres)
+ {
+-   if (pres->flags & PIPE_RESOURCE_FLAG_FIXED_ADDRESS)
++   /* any buffer's: the renderer asks again before each draw and dispatch, so it may move */
++   if (pres->target == PIPE_BUFFER && zink_screen(pres->screen)->info.have_KHR_buffer_device_address)
+       return zink_resource_get_address(zink_screen(pres->screen), zink_resource(pres));
+    return 0;
+ }
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
 index d05df40..84edf3e 100644
 --- a/src/gallium/drivers/zink/zink_screen.c

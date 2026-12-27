@@ -10,7 +10,7 @@
 #   nvc0  Mesa's older driver, on the same card
 #   windfall  Zink on NVK on Windfall instead of nouveau (nvidia_kernel.c): on the card if WINDFALL_NVIDIA_CARD is set, see
 #         nvidia/test-linux.sh. Otherwise nothing is drawn, and this only checks the addresses that the driver uses
-# Shaders with more than 32 textures ("slots") are refused so far.
+# Shaders with more than 32 textures ("slots") and OpenGL's alpha test ("legacies") are refused so far.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 wf="$(cd "$here/../.." && pwd)"
@@ -38,15 +38,15 @@ cat > main.c <<'C'
 int malum_appd(int, char **);
 int main(int c, char **v) { return malum_appd(c, v); }
 C
-for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c"; do
+for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$wf/renderer/etc2.c"; do
     eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE \
-        -DWINDFALL_ZINK -DWINDFALL_NVC0 $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
+        -DWINDFALL_ZINK -DWINDFALL_NVC0 $inc -Imesa/src/mesa -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 # what those libraries need of Mesa's own
 mapfile -t rest < <(cd mesa-build && find src/gallium/auxiliary src/compiler src/util src/c11 src/vulkan/util src/loader src/nouveau -name '*.a' |
                     grep -v 'test\|glsl\|libvtn\|nouveau/vulkan\|nouveau/compiler')
 # shellcheck disable=SC2046
-clang++ main.o air_metal.o malum_appd.o air_stitch.o -Wl,--start-group "${libs[@]/#/mesa-build/}" "${rest[@]/#/mesa-build/}" \
+clang++ main.o air_metal.o malum_appd.o air_stitch.o etc2.o -Wl,--start-group "${libs[@]/#/mesa-build/}" "${rest[@]/#/mesa-build/}" \
     -Wl,--end-group $("$LLVM_CONFIG" --ldflags --libs) -Wl,-rpath,"$("$LLVM_CONFIG" --libdir)" -ldrm -lz -lexpat -ldl -lm -lpthread -o gpud
 # the shaders, a module each, as test_app_copies.sh makes them
 part() { sed '/^;;;/,$d' "$here/app_copies.ll"; sed -n "/^;;; $1\$/,/^;;; /p" "$here/app_copies.ll" | grep -v '^;;;'; }
@@ -77,6 +77,6 @@ if [ "$on" = windfall ] && [ -z "${WINDFALL_NVIDIA_CARD:-}" ]; then
     exit
 fi
 grep -E ': (ok|WRONG)$' parts.log
-bad="$(grep ': WRONG$' parts.log | grep -vc '^slots:' || true)"
+bad="$(grep ': WRONG$' parts.log | grep -vc '^slots:\|^legacies:' || true)"
 echo "$(grep -c ': ok$' parts.log) kinds of command right, $bad wrong (parts.log)"
 [ "$bad" = 0 ] && grep -q '^high: ' parts.log

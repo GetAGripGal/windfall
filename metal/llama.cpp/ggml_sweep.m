@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
             }
             MTLCompileOptions *o = [MTLCompileOptions new];
             o.languageVersion = (MTLLanguageVersion)(4 << 16); /* as ggml-metal-device.m */
-            o.preprocessorMacros = @{@"GGML_METAL_EMBED_LIBRARY" : @"1"};
+            o.preprocessorMacros = @{@"GGML_METAL_EMBED_LIBRARY" : @"1", @"GGML_METAL_HAS_BF16" : @"1"};
             id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&e];
             if (!lib) {
                 printf("SKIP %s: Metal could not compile it: %.300s\n", argv[i],
