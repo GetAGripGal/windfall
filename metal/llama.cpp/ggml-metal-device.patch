@@ -53,24 +53,21 @@ index e5d2a85..dc1b963 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1375,6 +1406,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
-     const ggml_type tsrc0 = op->src[0]->type;
-     const ggml_type tsrc1 = op->src[1]->type;
+@@ -2071,12 +2102,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+     // do bounds checks for the mask?
+     const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
  
-+    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
-+        snprintf(name, 256, "kernel_mul_mm_id_wmma_%s_f32", ggml_type_name(tsrc0));
-+        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-+        if (!res.pipeline) {
-+            res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
-+        }
-+        res.smem = 16;     // it uses none
-+        return res;
+     snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d",
+             "flash_attn_ext",
+             type,
+             dk,
+             dv);
+ 
++    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal
++    if (nsg == 2) {
++        snprintf(base, 256, "kernel_flash_attn_ext_wmma_%s_dk%d_dv%d", type, dk, dv);
 +    }
 +
-     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
- 
-     const bool prec_bf16 = props_dev->has_bfloat &&
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 33cc74e..2ebb626 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
@@ -146,3 +143,36 @@ index 33cc74e..2ebb626 100644
                  if (getenv("GGML_METAL_BF16_DISABLE") != NULL) {
                      dev->props.has_bfloat = false;
                  }
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4100,6 +4100,12 @@
+     } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
+         // 8x8 simdgroup kernel
+-        const int nqptg = OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
++        // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal has a kernel for the usual case, 32 queries at a time
++        static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
++        const bool wmma = use_wmma && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
++            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && ne00 >= 64 && ne00 <= 128 && ne00 % 16 == 0;
++
++        const int nqptg = wmma ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
+         const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
+ 
+         GGML_ASSERT(nqptg <= 32);
+@@ -4195,16 +4201,16 @@
+         };
+ 
+         // simdgroups per threadgroup (a.k.a. warps)
+-        int32_t nsg = ne00 >= 512 ? 8 : 4;
++        int32_t nsg = wmma ? 2 : ne00 >= 512 ? 8 : 4;
+ 
+         // the quantized KV scratch can exceed the threadgroup limit for large heads
+-        if (fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
++        if (!wmma && fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
+             nsg = 4;
+         }
+ 
+-        const size_t smem = fa_smem(nsg);
++        const size_t smem = wmma ? (32*ne00 + 32*ncpsg)*sizeof(ggml_fp16_t) : fa_smem(nsg);
+ 
+         const int32_t ns10 = nb11_attn/nb10_attn;
