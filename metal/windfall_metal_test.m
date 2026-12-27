@@ -471,6 +471,31 @@ static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* llvm.fshl and llvm.fshr: rotations and shifts across two words */
+static void funnel_shift_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void turn(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint x = i * 0x9e3779b9u + 1u, n = i & 31u;\n"
+        "    b[i * 3] = rotate(x, n); b[i * 3 + 1] = (x << 13) | (x >> 19); b[i * 3 + 2] = (x >> n) | (x << ((32u - n) & 31u)); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"turn"] error:&err] : nil;
+    const uint32_t n = 4096;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 12ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint32_t *v = b.contents;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t x = i * 0x9e3779b9u + 1u, s = i & 31u, r = (32u - s) & 31u;
+        wrong += v[i * 3] != (x << s | x >> r) || v[i * 3 + 1] != (x << 13 | x >> 19) || v[i * 3 + 2] != (x >> s | x << r);
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"rotations (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
 /* A crash prints its stack (image and offset; symbolize the bundle's frames
  * with atos -o build/windfall-metal/WindfallMetal.arm64 -l 0) rather than
  * dying silently over ssh. */
@@ -1820,6 +1845,7 @@ int main(int argc, char **argv) {
             texture_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
+            funnel_shift_checks(dev, q);
         }
 
         printf("Throughput (includes moving host copies over PCIe):\n");
