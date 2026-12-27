@@ -1,8 +1,7 @@
 diff --git a/src/gallium/drivers/zink/meson.build b/src/gallium/drivers/zink/meson.build
-index 073f0a4..47fffb2 100644
 --- a/src/gallium/drivers/zink/meson.build
 +++ b/src/gallium/drivers/zink/meson.build
-@@ -55,10 +55,14 @@ zink_nir_algebraic_c = custom_target(
+@@ -55,10 +55,14 @@
  )
  
  zink_c_args = []
@@ -18,7 +17,7 @@ index 073f0a4..47fffb2 100644
  
    # MoltenVK options
    if with_moltenvk_dir != ''
-@@ -106,6 +110,7 @@ libzink = static_library(
+@@ -106,6 +110,7 @@
      idep_vulkan_wsi_defines, idep_vulkan_util, dep_libdrm, vulkan_wsi_deps, idep_ntv,
    ],
    c_args: zink_c_args,
@@ -27,10 +26,9 @@ index 073f0a4..47fffb2 100644
  
  zink_deps = [libzink]
 diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
-index 4d44d9f..e5b4a71 100755
 --- a/src/gallium/drivers/zink/zink_instance.py
 +++ b/src/gallium/drivers/zink/zink_instance.py
-@@ -81,7 +81,7 @@ header_code = """
+@@ -81,7 +81,7 @@
  
  #include <vulkan/vulkan_core.h>
  
@@ -39,7 +37,7 @@ index 4d44d9f..e5b4a71 100755
  #include "MoltenVK/mvk_vulkan.h"
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
-@@ -253,7 +253,7 @@ zink_create_instance(struct zink_screen *screen, struct zink_instance_info *inst
+@@ -253,7 +253,7 @@
  
     VkInstanceCreateInfo ici = {0};
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -49,7 +47,6 @@ index 4d44d9f..e5b4a71 100755
  #endif
     ici.pApplicationInfo = &ai;
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index f426450..eacf9a4 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -48,7 +48,7 @@
@@ -71,7 +68,6 @@ index f426450..eacf9a4 100644
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index 84edf3e..ff75840 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -62,6 +62,12 @@
@@ -87,7 +83,7 @@ index 84edf3e..ff75840 100644
  static int num_screens = 0;
  bool zink_tracing = false;
  
-@@ -80,7 +86,7 @@ bool zink_tracing = false;
+@@ -80,7 +86,7 @@
  #endif
  #endif
  
@@ -96,7 +92,7 @@ index 84edf3e..ff75840 100644
  #include "MoltenVK/mvk_vulkan.h"
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
-@@ -3515,6 +3521,10 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3515,6 +3521,10 @@
  
     u_trace_state_init();
  
@@ -107,7 +103,7 @@ index 84edf3e..ff75840 100644
     screen->loader_lib = util_dl_open(VK_LIBNAME);
     if (!screen->loader_lib) {
        if (!screen->driver_name_is_inferred)
-@@ -3530,6 +3540,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3530,6 +3540,7 @@
           mesa_loge("ZINK: failed to get proc address");
        goto fail;
     }
@@ -115,11 +111,33 @@ index 84edf3e..ff75840 100644
  
     if (config) {
        driParseConfigFiles(config->options, config->options_info,
+diff --git a/src/nouveau/compiler/nak_nir_lower_fs_inputs.c b/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
+--- a/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
++++ b/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
+@@ -341,16 +341,11 @@
+       /* pixld.covmask returns the coverage mask for the entire pixel being
+        * shaded, not the set of samples covered by the current FS invocation.
+        * We need to mask off excess samples in order to get the GL/Vulkan
+-       * behavior.
++       * behavior. The shaders here are Metal's, whose [[sample_mask]] is the
++       * entire pixel's too.
+        */
+       if (b->shader->info.fs.uses_sample_shading) {
+-         /* Mask off just the current sample */
+-         nir_def *sample = nir_load_sample_id(b);
+-         nir_def *mask = nir_ishl(b, nir_imm_int(b, 1), sample);
+-         mask = nir_iand(b, &intrin->def, mask);
+-         nir_def_rewrite_uses_after(&intrin->def, mask);
+-
+-         return true;
++         return false;
+       } else if (ctx->fs_key && ctx->fs_key->force_sample_shading) {
+          /* In this case we don't know up-front how many passes will be run so
+           * we need to take the per-pass sample mask from the driver and AND
 diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
-index 029ecbd..464b0c7 100644
 --- a/src/nouveau/vulkan/meson.build
 +++ b/src/nouveau/vulkan/meson.build
-@@ -92,12 +92,6 @@ nvk_files = files(
+@@ -92,12 +92,6 @@
    'nvk_wsi.h',
    'layers/nvk_app_workarounds.c',
    'layers/nvk_app_workarounds.h',
@@ -132,7 +150,7 @@ index 029ecbd..464b0c7 100644
    'nvkmd/nvkmd.c',
    'nvkmd/nvkmd.h',
  )
-@@ -154,6 +148,24 @@ nvk_drirc = custom_target(
+@@ -154,6 +148,24 @@
    ],
  )
  
@@ -157,7 +175,7 @@ index 029ecbd..464b0c7 100644
  nvk_deps = [
    dep_libdrm,
    dep_elf,
-@@ -290,7 +302,7 @@ libnvk = static_library(
+@@ -290,7 +302,7 @@
    include_directories : nvk_include_directories,
    dependencies : nvk_deps,
    link_with : [libnvk_rs],
@@ -167,10 +185,9 @@ index 029ecbd..464b0c7 100644
  )
  
 diff --git a/src/nouveau/vulkan/nvk_cmd_meta.c b/src/nouveau/vulkan/nvk_cmd_meta.c
-index 42d444c..67e84ce 100644
 --- a/src/nouveau/vulkan/nvk_cmd_meta.c
 +++ b/src/nouveau/vulkan/nvk_cmd_meta.c
-@@ -421,6 +421,15 @@ nvk_cmd_copy_image_to_memory_meta(struct nvk_cmd_buffer *cmd,
+@@ -421,6 +421,15 @@
     nvk_meta_end_compute(cmd, &save);
  }
  
@@ -186,7 +203,7 @@ index 42d444c..67e84ce 100644
  VKAPI_ATTR void VKAPI_CALL
  nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
                              const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
-@@ -429,7 +438,7 @@ nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -429,7 +438,7 @@
     VK_FROM_HANDLE(nvk_image, src, pCopyMemoryInfo->image);
  
     VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
@@ -195,8 +212,23 @@ index 42d444c..67e84ce 100644
         nvk_meta_image_copy_compute_supported(src)) {
        nvk_cmd_copy_image_to_memory_meta(cmd, pCopyMemoryInfo);
     } else {
+diff --git a/src/nouveau/vulkan/nvk_descriptor_set.c b/src/nouveau/vulkan/nvk_descriptor_set.c
+--- a/src/nouveau/vulkan/nvk_descriptor_set.c
++++ b/src/nouveau/vulkan/nvk_descriptor_set.c
+@@ -154,8 +154,10 @@
+       }
+    }
+ 
+-   if (descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
+-       descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
++   /* Zink has no sampler where a shader only fetches texels, which takes none */
++   if ((descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
++        descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
++       info->sampler != VK_NULL_HANDLE) {
+       VK_FROM_HANDLE(nvk_sampler, sampler, info->sampler);
+ 
+       *plane_count = MAX2(*plane_count, sampler->plane_count);
 diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
-index 0ba9c29..9ea5d76 100644
 --- a/src/nouveau/vulkan/nvk_image.c
 +++ b/src/nouveau/vulkan/nvk_image.c
 @@ -11,6 +11,7 @@
@@ -224,10 +256,9 @@ index 0ba9c29..9ea5d76 100644
  
     if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) {
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
-index ce217ce..324c4d4 100644
 --- a/src/nouveau/vulkan/nvk_instance.c
 +++ b/src/nouveau/vulkan/nvk_instance.c
-@@ -128,6 +128,19 @@ nvk_init_dri_options(struct nvk_instance *instance)
+@@ -128,6 +128,19 @@
        instance->debug_flags |= NVK_DEBUG_ZERO_MEMORY;
  }
  
@@ -247,7 +278,7 @@ index ce217ce..324c4d4 100644
  VKAPI_ATTR VkResult VKAPI_CALL
  nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                     const VkAllocationCallbacks *pAllocator,
-@@ -163,6 +176,9 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+@@ -163,6 +176,9 @@
  
     instance->vk.physical_devices.try_create_for_drm =
        nvk_create_drm_physical_device;
@@ -257,7 +288,7 @@ index ce217ce..324c4d4 100644
     instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
  
     const struct build_id_note *note =
-@@ -174,7 +190,7 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+@@ -174,7 +190,7 @@
     }
  
     unsigned build_id_len = build_id_length(note);
@@ -267,7 +298,6 @@ index ce217ce..324c4d4 100644
                          "build-id too short.  It needs to be a SHA");
        goto fail_init;
 diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
-index 17a0dd2..50d81be 100644
 --- a/src/nouveau/vulkan/nvk_physical_device.c
 +++ b/src/nouveau/vulkan/nvk_physical_device.c
 @@ -31,7 +31,9 @@
@@ -281,7 +311,6 @@ index 17a0dd2..50d81be 100644
  #include "nv_push.h"
  #include "cl90c0.h"
 diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.c b/src/nouveau/vulkan/nvkmd/nvkmd.c
-index 3dacb0a..4130de4 100644
 --- a/src/nouveau/vulkan/nvkmd/nvkmd.c
 +++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
 @@ -4,7 +4,12 @@
@@ -297,7 +326,7 @@ index 3dacb0a..4130de4 100644
  #include "nv_push.h"
  #include "util/cache_ops.h"
  #include "util/u_math.h"
-@@ -88,8 +93,16 @@ nvkmd_try_create_pdev_for_drm(struct _drmDevice *drm_device,
+@@ -88,8 +93,16 @@
                                enum nvk_debug debug_flags,
                                struct nvkmd_pdev **pdev_out)
  {
@@ -315,7 +344,6 @@ index 3dacb0a..4130de4 100644
  
  VkResult MUST_CHECK
 diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
-index 474cd41..e5e778e 100644
 --- a/src/vulkan/runtime/vk_image.c
 +++ b/src/vulkan/runtime/vk_image.c
 @@ -23,7 +23,7 @@
@@ -327,7 +355,7 @@ index 474cd41..e5e778e 100644
  #include <drm-uapi/drm_fourcc.h>
  #endif
  
-@@ -111,7 +111,7 @@ vk_image_init(struct vk_device *device,
+@@ -111,7 +111,7 @@
        vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
     image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
  
@@ -336,7 +364,7 @@ index 474cd41..e5e778e 100644
     image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
  #endif
  
-@@ -196,7 +196,7 @@ vk_image_destroy(struct vk_device *device,
+@@ -196,7 +196,7 @@
     vk_object_free(device, alloc, image);
  }
  
@@ -346,10 +374,9 @@ index 474cd41..e5e778e 100644
  vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
                                                   VkImage _image,
 diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
-index 4518281..84c8a5e 100644
 --- a/src/vulkan/runtime/vk_image.h
 +++ b/src/vulkan/runtime/vk_image.h
-@@ -80,7 +80,7 @@ struct vk_image {
+@@ -80,7 +80,7 @@
     /* wsi_image_create_info::scanout */
     bool wsi_legacy_scanout;
  

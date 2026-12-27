@@ -71,6 +71,9 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - The last reference to a buffer goes back through the context. Zink otherwise frees what its commands still use.
    - Zink itself listed a texture twice that a shader both reads and asks for its size, which overwrote memory in lavapipe (`radeonsi/mesa-zink.patch`).
    - Division: the card multiplies with a reciprocal, which is zero for the largest divisors, so the renderer corrects it as it does for AMD's cards.
+   - Zink let a shader read one color target. The shaders that macOS draws its icons with read two, so now it can be all eight.
+   - The card takes threadgroups of 1024x1024x64 threads at most and stops the program at a deeper one (`SKEDCHECK16_CTA_THREAD_DIMENSION_ZERO`), where Metal takes 1,024 threads in any shape. The renderer makes a deep group a flat one.
+   - A thread of macOS has 512 KB of stack by default, too little for NVK's shader compiler, so Mesa's threads now get 8 MB.
    - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
 
