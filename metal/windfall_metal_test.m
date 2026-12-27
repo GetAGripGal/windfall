@@ -504,6 +504,65 @@ static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* More than 65536 threadgroups in y or z: GFX12 counts them in 16 bits. Every thread writes its own word once. */
+static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void mark(device atomic_uint *b [[buffer(0)]], uint3 at [[thread_position_in_grid]], uint3 n [[threads_per_grid]],\n"
+        "                 uint3 g [[threadgroup_position_in_grid]], uint3 t [[threads_per_threadgroup]]) {\n"
+        "    const uint i = at.x + n.x * (at.y + n.y * at.z);\n"
+        "    atomic_fetch_add_explicit(&b[i], (i ^ (g.y + g.z * 3u + t.y * 5u + t.z * 7u)) + 1u, memory_order_relaxed); }\n";
+    printf("Many threadgroups:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"mark"] error:&err] : nil;
+    const MTLSize grid[] = {{4, 65536, 1}, {4, 200001, 1}, {2, 3, 140001}, {4, 131072, 2}}, local[] = {{4, 1, 1}, {4, 2, 1}, {2, 2, 2}, {4, 1, 1}};
+    for (int k = 0; k < 4; ++k) {
+        const uint32_t X = (uint32_t)grid[k].width, Y = (uint32_t)grid[k].height, Z = (uint32_t)grid[k].depth, n = X * Y * Z;
+        const uint32_t ly = (uint32_t)local[k].height, lz = (uint32_t)local[k].depth;
+        id<MTLBuffer> b = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
+        uint32_t *v = b.contents, wrong = 0;
+        memset(v, 0, n * 4ul);
+        const MTLSize size = grid[k], tg = local[k];
+        const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:b offset:0 atIndex:0];
+            [e dispatchThreads:size threadsPerThreadgroup:tg];
+        });
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t y = i / X % Y, z = i / X / Y, gy = y / ly, gz = z / lz;
+            const uint32_t ty = Y - gy * ly < ly ? Y - gy * ly : ly, tz = Z - gz * lz < lz ? Z - gz * lz : lz;
+            wrong += v[i] != (i ^ (gy + gz * 3u + ty * 5u + tz * 7u)) + 1u;
+        }
+        check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u (%u of %u wrong)%s", X, Y, Z,
+                                                        (uint32_t)tg.width, ly, lz, wrong, n, p ? "" : err.description.UTF8String]);
+    }
+}
+
+/* llvm.fshl and llvm.fshr: rotations and shifts across two words */
+static void funnel_shift_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void turn(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint x = i * 0x9e3779b9u + 1u, n = i & 31u;\n"
+        "    b[i * 3] = rotate(x, n); b[i * 3 + 1] = (x << 13) | (x >> 19); b[i * 3 + 2] = (x >> n) | (x << ((32u - n) & 31u)); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"turn"] error:&err] : nil;
+    const uint32_t n = 4096;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 12ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint32_t *v = b.contents;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t x = i * 0x9e3779b9u + 1u, s = i & 31u, r = (32u - s) & 31u;
+        wrong += v[i * 3] != (x << s | x >> r) || v[i * 3 + 1] != (x << 13 | x >> 19) || v[i * 3 + 2] != (x >> s | x << r);
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"rotations (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
 /* Private arrays too large for registers: spills to threadgroup memory, with the whole GPU busy. */
 static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -513,26 +572,28 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    for (int r = 0; r < 200; ++r) { const uint at = (i + uint(r) * 7u) % N; a[at] += a[(at + 13u) % N] ^ uint(r); }\n"
         "    uint s = 0; for (int k = 0; k < N; ++k) s = s * 33u + a[k]; return s; }\n"
         "kernel void small(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<96>(i); }\n"
-        "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n";
+        "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n"
+        "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n";
     printf("Private arrays:\n");
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
-    id<MTLComputePipelineState> p[2] = {nil, nil};
-    static NSString *const names[] = {@"small", @"medium"};
-    static const uint32_t words[] = {96, 256}; /* in registers, and spilled to threadgroup memory */
+    id<MTLComputePipelineState> p[3] = {nil, nil, nil};
+    static NSString *const names[] = {@"small", @"medium", @"large"};
+    static const uint32_t words[] = {96, 256, 700}; /* in registers, spilled to threadgroup memory, and to scratch too */
     int count = 0;
-    while (count < 2 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
+    while (count < 3 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
     const BOOL nvidia = strstr(dev.name.UTF8String ?: "", "NVIDIA") != NULL;
-    if ((count == 1 || (nvidia && !count)) && strstr(err.description.UTF8String ?: "", "scratch")) {
-        printf("  %u words: skipped, this card would need scratch memory (GFX8, Nvidia)\n", words[count]);
-    } else if (count < 2) {
+    const char *const why = count < 3 ? err.description.UTF8String ?: "" : "";
+    if ((count && strstr(why, "scratch memory is supported on")) || (nvidia && strstr(why, "scratch"))) {
+        printf("  %u words: skipped, no scratch memory on this card yet\n", words[count]);
+    } else if (count < 3) {
         check(NO, [NSString stringWithFormat:@"kernels with private arrays: %s", err.description.UTF8String]);
         return;
     }
     static const uint32_t sizes[] = {64, 300000}; /* one wave, then more than fit on the card at once */
     for (int t = 0; t < 2 && count; ++t) {
         const uint32_t n = sizes[t];
-        id<MTLBuffer> b[2];
+        id<MTLBuffer> b[3];
         for (int k = 0; k < count; ++k) b[k] = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
         const id<MTLComputePipelineState> *const kernels = p;
         const id<MTLBuffer> *const out = b;
@@ -545,7 +606,7 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         });
         for (int k = 0; k < count; ++k) {
             const uint32_t N = words[k], *v = b[k].contents;
-            uint32_t wrong = 0, a[256];
+            uint32_t wrong = 0, a[700];
             for (uint32_t i = 0; i < n; i += t ? 97 : 1) {
                 for (uint32_t j = 0; j < N; ++j) a[j] = i * 31u + j;
                 for (uint32_t r = 0; r < 200; ++r) { const uint32_t at = (i + r * 7u) % N; a[at] += a[(at + 13u) % N] ^ r; }
@@ -1908,7 +1969,9 @@ int main(int argc, char **argv) {
             odd_integer_checks(dev, q);
             turned_order_checks(dev, q);
             linked_function_checks(dev, q);
+            many_groups_checks(dev, q);
             private_array_checks(dev, q);
+            funnel_shift_checks(dev, q);
         }
 
         printf("Throughput (includes moving host copies over PCIe):\n");

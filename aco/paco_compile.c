@@ -69,6 +69,7 @@ struct lower_state {
    struct ac_shader_args *args;
    struct ac_arg table;
    struct ac_arg grid; /* grid size in threads */
+   struct ac_arg first_group; /* y and z of this part's first threadgroup (GFX12) */
    uint32_t written; /* slots stored to (all, if a slot index isn't constant) */
    struct paco_header layout; /* the slots used, for paco_texture_offset and paco_sampler_offset */
    const struct mf_air_info *air;
@@ -220,6 +221,21 @@ lower_grid_size(nir_builder *b, nir_intrinsic_instr *in, void *data)
       return false;
    b->cursor = nir_before_instr(&in->instr);
    nir_def_replace(&in->def, nir_u2uN(b, load_grid(b, st), in->def.bit_size));
+   return true;
+}
+
+/* GFX12 counts threadgroups in y and z in 16 bits: the driver sends more in parts and says where each one starts. */
+static bool
+add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct lower_state *st = data;
+   if (in->intrinsic != nir_intrinsic_load_workgroup_id)
+      return false;
+   b->cursor = nir_after_instr(&in->instr);
+   nir_def *first = ac_nir_load_arg(b, st->args, st->first_group), *id = &in->def;
+   nir_def *sum = nir_vec3(b, nir_channel(b, id, 0), nir_iadd(b, nir_channel(b, id, 1), nir_channel(b, first, 0)),
+                           nir_iadd(b, nir_channel(b, id, 2), nir_channel(b, first, 1)));
+   nir_def_rewrite_uses_after(id, sum);
    return true;
 }
 
@@ -1079,6 +1095,59 @@ compile_nvidia(nir_shader *s, const char *kernel, const unsigned local[3], const
    return paco_nak_compile(s, kernel, print_nir, disasm, out, err, errlen);
 }
 
+static bool
+find_waiting_source(nir_src *src, void *source)
+{
+   nir_instr *instr = nir_def_instr(src->ssa);
+   if (instr->type != nir_instr_type_alu || !instr->pass_flags)
+      return true;
+   *(nir_instr **)source = instr;
+   return false;
+}
+
+/* Moves every calculation down to its first use in the block. Kernels that work out many values long before they use
+ * them (tinygrad's unpacked weights) otherwise hold them all in registers. */
+static _Thread_local bool t_sink;
+static void
+sink_to_first_use(nir_function_impl *impl)
+{
+   nir_foreach_block(block, impl) {
+      unsigned n = 0;
+      nir_foreach_instr(instr, block) { /* pass_flags: 1 for what can wait for a user in this block */
+         instr->pass_flags = instr->type == nir_instr_type_alu && !nir_def_is_unused(&nir_instr_as_alu(instr)->def);
+         if (instr->pass_flags) {
+            nir_foreach_use_including_if(use, &nir_instr_as_alu(instr)->def) {
+               if (nir_src_is_if(use) || nir_src_use_instr(use)->block != block ||
+                   nir_src_use_instr(use)->type == nir_instr_type_phi)
+                  instr->pass_flags = 0;
+            }
+         }
+         n++;
+      }
+      nir_instr **stack = malloc((n + 1) * sizeof *stack);
+      nir_foreach_instr_safe(instr, block) {
+         if (instr->pass_flags || instr->type == nir_instr_type_phi)
+            continue;
+         stack[0] = instr;
+         for (unsigned depth = 1; depth;) { /* what instr needs goes right before it, each value after its own sources */
+            nir_instr *top = stack[depth - 1], *source = NULL;
+            nir_foreach_src(top, find_waiting_source, &source);
+            if (source) {
+               stack[depth++] = source;
+               continue;
+            }
+            if (top != instr) {
+               nir_instr_move(nir_before_instr(instr), top);
+               top->pass_flags = 0;
+            }
+            depth--;
+         }
+      }
+      free(stack);
+   }
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
 /* The back end: a compute shader in NIR to machine code. Frees s. */
 static bool
 compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const uint32_t *tg_len,
@@ -1102,6 +1171,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_VALUE, &st.table);
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &args.num_work_groups);
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &st.grid);
+   ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_VALUE, &st.first_group);
    for (int i = 0; i < 3; i++) {
       if (g_info.gfx_level >= GFX12)
          args.workgroup_ids[i].used = true; /* in ttmp9 and ttmp7 */
@@ -1191,6 +1261,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_lower_system_values);
+   if (g_info.gfx_level >= GFX12)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
    NIR_PASS(_, s, nir_opt_idiv_const, 8);
@@ -1275,6 +1347,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    NIR_PASS(_, s, nir_opt_copy_prop);
    NIR_PASS(_, s, nir_opt_dce);
+   if (t_sink)
+      sink_to_first_use(nir_shader_get_entrypoint(s));
    nir_validate_shader(s, "windfall-aco");
    if (print_nir)
       nir_print_shader(s, stdout);
@@ -1393,8 +1467,9 @@ paco_kernel_free(struct paco_kernel *k)
    k->code = NULL;
 }
 
-/* Fully unrolled simdgroup_matrix loops keep every tile in registers; when that spills (scratch,
- * which the driver has no support for yet), compile the kernel again with the loops rolled. */
+/* A kernel that spills (scratch: slow, and refused before GFX12) is compiled again in two other ways, and the
+ * one with the least scratch wins: with simdgroup_matrix loops rolled, as unrolled ones keep every tile in registers,
+ * and with every calculation next to its first use. */
 bool
 paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
@@ -1404,21 +1479,24 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
    if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
                           err, errlen))
       return false;
-   if (!out->h.scratch_bytes_per_wave)
-      return true;
-   struct paco_kernel rolled;
-   mf_air_matrix_unroll(false);
-   const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,
-                                     disasm, &rolled, err, errlen);
-   mf_air_matrix_unroll(true);
-   if (!ok || rolled.h.scratch_bytes_per_wave >= out->h.scratch_bytes_per_wave) {
-      if (ok)
-         paco_kernel_free(&rolled);
-      return true;   /* the first result stands (the caller reports its scratch) */
+   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave; way++) {
+      struct paco_kernel other;
+      mf_air_matrix_unroll(way != 0);
+      t_sink = way == 1;
+      const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,
+                                        disasm, &other, err, errlen);
+      mf_air_matrix_unroll(true);
+      t_sink = false;
+      if (!ok)
+         continue;
+      if (other.h.scratch_bytes_per_wave < out->h.scratch_bytes_per_wave) {
+         struct paco_kernel worse = *out;
+         *out = other;
+         other = worse;
+      }
+      paco_kernel_free(&other);
    }
-   paco_kernel_free(out);
-   *out = rolled;
-   return true;
+   return true;   /* the caller reports what scratch is left */
 }
 
 bool

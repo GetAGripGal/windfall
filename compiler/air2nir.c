@@ -5228,7 +5228,13 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       d = nir_imin(b, a[0], a[1]);
    else if (starts(name, "llvm.abs."))
       d = nir_iabs(b, a[0]);
-   else if (starts(name, "air.dot."))
+   else if (starts(name, "llvm.fshl.") || starts(name, "llvm.fshr.")) {
+      /* a[0]:a[1] shifted by a[2]; a rotation when both are the same. NIR's shifts wrap the count too, and one
+       * shift by 1 plus one by the rest gives nothing of the other half for a count of 0 */
+      nir_def *n = nir_u2u32(b, a[2]), *rest = nir_inot(b, n);
+      d = name[8] == 'l' ? nir_ior(b, nir_ishl(b, a[0], n), nir_ushr(b, nir_ushr_imm(b, a[1], 1), rest))
+                         : nir_ior(b, nir_ushr(b, a[1], n), nir_ishl(b, nir_ishl_imm(b, a[0], 1), rest));
+   } else if (starts(name, "air.dot."))
       d = nir_fdot(b, a[0], a[1]);
    else if (starts(name, "air.fast_saturate.") || starts(name, "air.saturate."))
       d = nir_fsat(b, a[0]);
