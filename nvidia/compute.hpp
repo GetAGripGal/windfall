@@ -24,7 +24,7 @@ class Compute;
 class AddressSpace {
 public:
     explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
-    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kTiled = 8 };
+    enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
     uint64_t table(int level, uint64_t address); // VRAM address of a table, made if it is missing. 0: the root
@@ -42,15 +42,17 @@ public:
     // What the kernel's WindfallAccelerator needs to put its clients' work into the channel (WF_SEL_HANDOFF)
     using Handoff = std::array<uint64_t, 14>;
     // Lets every client's shaders reach the VRAM that is left at kVramBase and the host window, from `taken` on, at its bus
-    // address, and the CPU that VRAM through BAR1. The channel is the kernel's from then on: call only watch() and stop().
-    Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken);
+    // address, and the CPU that VRAM through BAR1. The channels are the kernel's from then on: call only watch(), handoff() and
+    // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
+    Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
+    Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the channel has failed
-    static constexpr uint64_t kVramBase = 1ull << 37;
-    // The same VRAM once more, as the card wants it mapped for textures in its own tiled layout (WF_NV_TILED)
-    static constexpr uint64_t kTiledBase = kVramBase + WF_NV_TILED;
+    static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
-    void start(); // throws Error; Gsp::stop() cleans up on the card, also then
+    void start(uint32_t channels = 1); // 1 to 7, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
+    int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
+    bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
 
     struct Buffer {
         uint64_t address = 0, size = 0; // address: for shaders
@@ -61,7 +63,7 @@ public:
     Buffer vram_buffer(uint64_t size);
     void upload(const Buffer &to, const void *data, size_t size);
     void download(const Buffer &from, void *data, size_t size);
-    void fence(); // sends nothing but a fence through the channel, and waits for it
+    void fence(uint32_t channel = 0); // sends nothing but a fence through the channel, and waits for it
     void run(const Shader &shader, const std::vector<uint64_t> &constants, uint32_t groups); // and waits
 
 private:
@@ -88,7 +90,14 @@ private:
     void flush_tlb();
     void flush_tlb(uint64_t root, uint32_t what);
     void clear(uint64_t vram, uint64_t size);
-    void submit(const std::vector<uint32_t> &commands);
+    struct Channel {
+        uint32_t id = 0;
+        uint64_t instance = 0; // in VRAM, and its USERD behind it
+        Buffer ring;           // also the kernel's commands and its fence
+        uint32_t put = 0;
+    };
+    void open_channel(Channel &channel);
+    void submit(Channel &channel, const std::vector<uint32_t> &commands);
 
     Bus &bus_;
     Gsp &gsp_;
@@ -97,12 +106,13 @@ private:
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;
-    uint32_t runlist_ = 0, methodBufferSize_ = 0;
+    uint32_t runlist_ = 0, copyEngine_ = 0, methodBufferSize_ = 0; // copyEngine_: the one that a graphics channel's copies go to, or 0
     std::vector<Memory> methodBuffers_;
     std::unique_ptr<AddressSpace> space_;
-    uint64_t instance_ = 0;
-    Buffer ring_, commands_, fence_, launch_;
-    uint32_t put_ = 0, fenceValue_ = 0;
+    std::vector<Channel> channels_;
+    Handoff sharedArea_{};
+    Buffer commands_, fence_, launch_;
+    uint32_t fenceValue_ = 0;
 };
 
 // Runs the Collatz shader on 64 * groups numbers and compares the results with the CPU's. Throws Error if one is wrong.

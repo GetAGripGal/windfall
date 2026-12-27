@@ -666,6 +666,53 @@ static void indirect_command_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         @"indirect command buffers (of %d: %u wrong, %u after changes, %u after a reset, %u with the encoder's state)", N, wrong[0], wrong[1], wrong[2], wrong[3]]);
 }
 
+/* Indirect dispatches: threadgroup counts that a kernel of the same encoder writes, at an offset that isn't a multiple of 8,
+ * in private memory, zero, and from the CPU */
+static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void counts(device uint *args [[buffer(0)]], constant uint4 &c [[buffer(1)]]) {\n"
+        "    args[c.w] = c.x; args[c.w + 1] = c.y; args[c.w + 2] = c.z; }\n"
+        "kernel void mark(device uint *out [[buffer(0)]], constant uint &add [[buffer(1)]], uint3 at [[thread_position_in_grid]],\n"
+        "                 uint3 n [[threads_per_grid]]) { out[at.x + n.x * (at.y + n.y * at.z)] += add + n.y; }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> counts = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"counts"] error:&err] : nil;
+    id<MTLComputePipelineState> mark = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"mark"] error:&err] : nil;
+    enum { WORDS = 8192 };
+    static const uint32_t groups[4][3] = {{5, 3, 2}, {0, 7, 1}, {17, 2, 1}, {9, 1, 4}};
+    id<MTLBuffer> args[3] = {[dev newBufferWithLength:64 options:MTLResourceStorageModeShared],
+                             [dev newBufferWithLength:64 options:MTLResourceStorageModePrivate],
+                             [dev newBufferWithLength:64 options:MTLResourceStorageModeShared]};
+    const id<MTLBuffer> shared = args[0], hidden = args[1], ours = args[2];
+    memcpy((uint32_t *)ours.contents + 3, groups[3], 12);
+    id<MTLBuffer> out = [dev newBufferWithLength:4 * WORDS * 4 options:MTLResourceStorageModeShared];
+    const BOOL ran = counts && mark && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        for (uint32_t k = 0; k < 4; ++k) {
+            const id<MTLBuffer> from = k == 3 ? ours : k == 2 ? hidden : shared;
+            const uint32_t word = k == 3 ? 3 : k * 4 + 1, c[4] = {groups[k][0], groups[k][1], groups[k][2], word}, add = k * 100 + 1;
+            if (k < 3) {
+                [e setComputePipelineState:counts];
+                [e setBuffer:from offset:0 atIndex:0];
+                [e setBytes:c length:sizeof c atIndex:1];
+                [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            }
+            [e setComputePipelineState:mark];
+            [e setBuffer:out offset:k * WORDS * 4 atIndex:0];
+            [e setBytes:&add length:4 atIndex:1];
+            [e dispatchThreadgroupsWithIndirectBuffer:from indirectBufferOffset:word * 4 threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
+        }
+    });
+    uint32_t wrong[4] = {0};
+    for (uint32_t k = 0; k < 4; ++k) {
+        const uint32_t threads = groups[k][0] * groups[k][1] * groups[k][2] * 64;
+        const uint32_t *const v = (const uint32_t *)out.contents + k * WORDS;
+        for (uint32_t i = 0; i < WORDS; ++i) wrong[k] += v[i] != (i < threads ? k * 100 + 1 + groups[k][1] * 2 : 0);
+    }
+    check(ran && !(wrong[0] | wrong[1] | wrong[2] | wrong[3]), [NSString stringWithFormat:
+        @"indirect dispatch (of %d: %u wrong, %u with no threadgroups, %u from private memory, %u from the CPU)%s", WORDS, wrong[0], wrong[1],
+        wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -2180,6 +2227,7 @@ int main(int argc, char **argv) {
             bfloat_checks(dev, q);
             large_shared_checks(dev, q);
             indirect_command_checks(dev, q);
+            indirect_dispatch_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);

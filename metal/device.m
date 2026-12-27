@@ -3519,6 +3519,8 @@ struct WfDispatch {
     WfImages *images; /* NULL if the kernel uses no textures */
     uint64_t tableMc; /* binding table of the last recording (debug output) */
     BOOL concurrent;  /* may overlap the dispatch before it (concurrent encoder, no barrier between) */
+    WindfallBuffer *args; /* retained; an indirect dispatch reads its groups here once everything before it has run */
+    uint64_t argsAt;
 };
 static void free_dispatch(struct WfDispatch *d) {
     if (!d) return;
@@ -3528,19 +3530,34 @@ static void free_dispatch(struct WfDispatch *d) {
     }
     for (uint32_t i = 0; i < PACO_TEXTURE_SLOTS; ++i) [d->tex[i] release];
     free(d->images);
+    [d->args release];
     [d->pso release];
     free(d);
 }
 
 /* Uploads what a dispatch reads; holds gpuLock. */
 static void prepare_dispatch(const WfOp *op) {
+    [op->dispatch->args prepareForGPU];
     for (uint32_t s = 0; s < kSlots; ++s) [op->dispatch->buf[s] prepareForGPU];
     for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)
         if (op->dispatch->tex[s]) [op->dispatch->tex[s]->_buf prepareForGPU];
 }
+/* The CPU reads an indirect dispatch's groups: the GPU finishes what was recorded so far, which may write them. Slower than
+ * the cards' own indirect dispatch, but grids that take several dispatches (GFX12, Nvidia) need no other path. */
+static int read_groups(struct WfDispatch *d) {
+    const uint64_t at = d->args->_offset + d->argsAt;
+    uint32_t w[4];
+    if (!stage_download(w, at & ~7ull, sizeof w)) return 0;
+    memcpy(d->groups, w + (at & 7) / 4, sizeof d->groups);
+    return 1;
+}
 /* Adds the dispatch to the batch; holds gpuLock. */
 static int record_dispatch(const WfOp *op) {
     static const uint32_t kNone[3] = {0, 0, 0};
+    if (op->dispatch->args) {
+        if (!read_groups(op->dispatch)) return 0;
+        if (!op->dispatch->groups[0] || !op->dispatch->groups[1] || !op->dispatch->groups[2]) return 1;
+    }
     const struct WfDispatch *d = op->dispatch;
     const uint32_t *partial = d->partial[0] | d->partial[1] | d->partial[2] ? d->partial : kNone;
     uint64_t need = 0;
@@ -3745,6 +3762,10 @@ static int record_dispatch(const WfOp *op) {
 /* groups: threadgroups per dimension; partial: threads in the last
  * threadgroup of a dimension when it is smaller, else 0. */
 - (void)encodeGroups:(const uint32_t[3])groups partial:(const uint32_t[3])partial local:(MTLSize)tg {
+    [self encodeGroups:groups partial:partial local:tg args:nil at:0];
+}
+/* args: the buffer that will hold the groups, or nil */
+- (void)encodeGroups:(const uint32_t[3])groups partial:(const uint32_t[3])partial local:(MTLSize)tg args:(WindfallBuffer *)args at:(uint64_t)at {
     char err[400] = "";
     const uint32_t local[3] = {(uint32_t)tg.width, (uint32_t)tg.height, (uint32_t)tg.depth};
     const WfVariant *v = NULL;
@@ -3767,6 +3788,8 @@ static int record_dispatch(const WfOp *op) {
     d->variant = v;
     memcpy(d->groups, groups, sizeof d->groups);
     memcpy(d->partial, partial, sizeof d->partial);
+    d->args = [args retain];
+    d->argsAt = at;
     d->concurrent = _overlapOK; /* never the encoder's first dispatch */
     _overlapOK = _concurrent;
     for (uint32_t i = 0; i < kSlots; ++i) {
@@ -3806,6 +3829,17 @@ static int record_dispatch(const WfOp *op) {
     const uint32_t g[3] = {(uint32_t)groups.width, (uint32_t)groups.height, (uint32_t)groups.depth};
     const uint32_t none[3] = {0, 0, 0};
     [self encodeGroups:g partial:none local:tg];
+}
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id)buffer indirectBufferOffset:(NSUInteger)offset threadsPerThreadgroup:(MTLSize)tg {
+    const NSUInteger size = [(WindfallBuffer *)buffer length];
+    if ((offset & 3) || size < 12 || offset > size - 12) {
+        fprintf(stderr, "WindfallMetal: indirect dispatch: no threadgroup counts at offset %lu of %lu bytes\n", (unsigned long)offset,
+                (unsigned long)size);
+        _cb->_encodeFailed = YES;
+        return;
+    }
+    const uint32_t some[3] = {1, 1, 1}, none[3] = {0, 0, 0};
+    [self encodeGroups:some partial:none local:tg args:buffer at:offset];
 }
 - (void)dispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
     if (!tg.width || !tg.height || !tg.depth) {
@@ -3931,7 +3965,8 @@ WF_FORWARDING("MTLIndirectComputeCommand")
     _label = [label copy];
 }
 - (NSUInteger)size { return _count; }
-- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? _commands[i] : nil; }
+/* Retained and autoreleased, like Metal's: tinygrad releases each one that it gets */
+- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? [[_commands[i] retain] autorelease] : nil; }
 - (void)resetWithRange:(NSRange)range {
     for (NSUInteger i = range.location; i < _count && i - range.location < range.length; ++i) [_commands[i] reset];
 }
@@ -3953,6 +3988,7 @@ static void mark_reads(const WfOp *op) {
     const uint64_t gen = gPol.commitGen;
     if (op->kind == OpSync) return;
     if (op->kind == OpDispatch) {
+        if (op->dispatch->args) op->dispatch->args->_readGen = gen;
         for (uint32_t s = 0; s < kSlots; ++s)
             if (op->dispatch->buf[s]) op->dispatch->buf[s]->_readGen = gen;
         for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)

@@ -2,9 +2,9 @@
 /* What Windfall sends to an Nvidia GA10x card once its firmware runs (nvidia/README.md): commands in a client's buffer,
  * the ring's entries, and the description of a launch. For the kernel module, windfall-nvidia and the WindfallMetal bundle.
  *
- * Clients share one channel and one GPU address space, in which VRAM offset 0 is at INFO's out[3] and the host window at its
- * bus address. VRAM is mapped a second time WF_NV_TILED bytes further on, for textures in the card's tiled layout. Only the
- * client area and the host window are mapped. A client's buffer holds commands for the compute
+ * Clients share one channel, except for those that PUSH, and one GPU address space, in which VRAM offset 0 is at INFO's out[3] and the host window at its
+ * bus address. VRAM is mapped again WF_NV_TILED bytes further on, for textures in the card's tiled layout, and at
+ * wf_nv_kind() for depth and stencil, which the card arranges in ways of their own. Only the client area and the host window are mapped. A client's buffer holds commands for the compute
  * engine; the kernel puts a fence of its own behind each.
  *
  * Bit numbers from Nvidia's cl_c56f.h, clc7c0.h and clc6c0qmd.h (MIT). */
@@ -15,16 +15,24 @@
 
 /* HANDOFF for such a card: in[0] ring offset, [1] its dwords (two per entry), [2] the next entry, [3] fence offset, [4] last
  * sequence, [5] VRAM's GPU address, [6] client area offset, [7] its bytes, [8] WF_NV_CARD, [9] offset of the channel's USERD,
- * [10] what the doorbell takes, [11] bytes at the start of the host window that are windfall-nvidia's, [12] 0, [13] VRAM MiB.
+ * [10] what the doorbell takes, [11] bytes at the start of the host window that are windfall-nvidia's, [12] WF_NV_CHANNELS() or
+ * 0, [13] VRAM MiB. With several channels these are the first one's; the next one's ring, fence and USERD are a stride further,
+ * and its doorbell takes one more.
  * The kernel's own commands start WF_NV_PUSH bytes behind the ring's start. With [1] 0 the card stops taking work. */
 #define WF_NV_CARD 86u
 #define WF_NV_PUSH 0x4000u
 #define WF_NV_PUSH_SLOT 32u /* bytes, one slot per ring entry */
 #define WF_NV_RING_ENTRIES 512u
+#define WF_NV_MAX_CHANNELS 8u
+#define WF_NV_CHANNELS(count, stride) ((uint64_t)(stride) << 32 | (count))
 #define WF_NV_GP_GET 0x88u /* in USERD */
 #define WF_NV_GP_PUT 0x8cu
 #define WF_NV_DOORBELL 0xbb0090u
 #define WF_NV_TILED (1ull << 37)
+/* How far past VRAM's first mapping the one for a kind of page is: 0 plain, 1 to 5 16-bit depth, stencil, stencil with 24-bit
+ * depth, 32-bit depth with stencil, 24-bit depth with stencil (NV_MMU_PTE_KIND_*), and 6, all other textures */
+#define WF_NV_KINDS 7u
+static inline uint64_t wf_nv_kind(uint32_t kind) { return !kind ? 0 : kind == 6u ? WF_NV_TILED : WF_NV_TILED * (kind + 1u); }
 
 enum { WF_NV_HOST = 0, WF_NV_COMPUTE = 1 }; /* subchannels */
 
@@ -33,6 +41,7 @@ static inline uint32_t wf_nv_method(uint32_t unit, uint32_t method, uint32_t cou
 }
 /* An entry of the ring: the commands' address and how many dwords they have */
 static inline uint64_t wf_nv_entry(uint64_t address, uint32_t dwords) { return address | (uint64_t)dwords << 42; }
+#define WF_NV_ENTRY_WAIT (1ull << 63) /* the card reads these commands only once everything before them has run */
 
 /* Writes value to address once all work before it is done, and what it wrote is where the CPU sees it */
 #define WF_NV_FENCE_DWORDS 6u

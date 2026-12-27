@@ -595,6 +595,12 @@ static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, i
     sh.usage |= 2; /* and kernels write */
 #endif
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
+#if TARGET_ALTRA
+    if (!t) { /* no kernel can write some formats, such as BGR10A2Unorm on Zink over NVK, but shaders read them */
+        sh.usage &= ~2u;
+        t = rwa_texture_create(dev, &sh, why, ws);
+    }
+#endif
     if (!t) return NULL;
     struct tex *e = tex_add(id);
     e->t = t;

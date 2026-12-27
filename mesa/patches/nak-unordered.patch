@@ -1,0 +1,16 @@
+NAK panics on "neither is a NaN" and "one is a NaN" when their first operand has to become the second, such as a
+constant buffer's: "Cannot flip unop". Both tests are the same either way round. Core Animation's Notification Center
+has such a shader.
+
+diff --git a/src/nouveau/compiler/nak/ir.rs b/src/nouveau/compiler/nak/ir.rs
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -1695,7 +1695,7 @@ impl FloatCmpOp {
+             FloatCmpOp::UnordLe => FloatCmpOp::UnordGe,
+             FloatCmpOp::UnordGt => FloatCmpOp::UnordLt,
+             FloatCmpOp::UnordGe => FloatCmpOp::UnordLe,
+-            FloatCmpOp::IsNum | FloatCmpOp::IsNan => panic!("Cannot flip unop"),
++            FloatCmpOp::IsNum | FloatCmpOp::IsNan => self,
+         }
+     }
+ }
