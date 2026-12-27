@@ -421,6 +421,7 @@ RAVYN_RESOLVE_FALLBACK
     NSUInteger _level0, _slice0;
     uint32_t _swizzle; /* its own; 0: none */
     uint32_t _busy;    /* committed command buffers that use it or its views, and have not finished */
+    uint32_t _sent;    /* MA_SHOW has gone out for the frame that is about to be presented */
     MalumAppTexture *_parent;
     MalumAppBuffer *_linear; /* the texels: of a buffer, or a copy of the surface */
     MalumAppBuffer *_buffer;
@@ -1746,12 +1747,39 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
     }
 }
 /* The texture that a stock Mac's `windfall-mac draw --direct` shows without WindowServer: the drawable's */
-- (MalumAppTexture *)toShow {
+static int app_direct(void) {
     static int want = -1;
     if (want < 0) want = getenv("WINDFALL_DIRECT") != NULL;
-    if (!want || _npresent != 1 || ![_present[0] respondsToSelector:@selector(texture)]) return nil;
-    id t = [_present[0] texture];
+    return want;
+}
+static MalumAppTexture *app_drawn(id drawable) {
+    if (![drawable respondsToSelector:@selector(texture)]) return nil;
+    id t = [drawable texture];
     return [t isKindOfClass:objc_getClass("MalumAppTexture")] ? [(MalumAppTexture *)t root] : nil;
+}
+- (MalumAppTexture *)toShow { return app_direct() && _npresent == 1 ? app_drawn(_present[0]) : nil; }
+/* MoltenVK never tells the command buffer: it calls the drawable's own present once that is scheduled, when its pixels are
+ * there (-execute). They have also gone back to the surface by then, which presentDrawable: saves. */
+typedef void (*AppPresent)(id, SEL);
+static AppPresent gAppPresent;
+static void app_present(id self, SEL sel) {
+    MalumAppTexture *t = app_drawn(self);
+    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL)) {
+        const struct { struct ma_cmd begin; struct ma_show show; struct ma_cmd end; } m = {
+            {MA_BEGIN, sizeof m.begin}, {{MA_SHOW, sizeof m.show}, t->_id, 0}, {MA_END, sizeof m.end}};
+        char err[400];
+        uint32_t kept = 0;
+        if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, &kept, sizeof kept)) app_log("app: a frame not shown: %s", err);
+    }
+    gAppPresent(self, sel);
+}
+static void app_hook_present(void) {
+    static uint32_t done;
+    id c = app_direct() ? objc_getClass("CAMetalDrawable") : nil; /* QuartzCore may load after this */
+    void *m = c ? class_getInstanceMethod(c, sel_registerName("present")) : NULL;
+    if (!m || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    gAppPresent = (AppPresent)method_getImplementation(m); /* before a present on another thread can need it */
+    method_setImplementation(m, (MalumIMP)app_present);
 }
 - (void)runFrom:(size_t)from to:(size_t)to {
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
@@ -1769,6 +1797,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
     uint32_t kept = 0;
     int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &kept : NULL, show ? sizeof kept : 0);
     _shown = kept ? show : nil;
+    if (show) __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
@@ -1780,6 +1809,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)execute {
     _thread = pthread_self();
     _start = app_now();
+    app_hook_present();
     /* An app may present its drawable itself once this is scheduled. Metal's window server then waits for the GPU;
      * ours reads the surface at once, so the pixels have to be there first */
     int late = 0;
