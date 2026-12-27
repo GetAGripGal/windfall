@@ -10,7 +10,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1473,6 +1473,71 @@ static int swizzles(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     }
     return 0;
 }
+/* a kernel reads one texture through its swizzle and writes another through that one's, which is the swizzle undone: a channel
+ * takes the first component that names it, or its own if none does */
+static int copies(struct side *s, const uint8_t *air, uint32_t n) {
+    static const struct { uint32_t in, out; uint8_t rgba[4]; } t[] = {
+        {0, 0, {10, 20, 30, 40}},         {0x02050403, 0, {20, 30, 40, 10}}, {0x01040302, 0, {10, 20, 30, 255}},
+        {0, 0x02050403, {40, 10, 20, 30}}, {0, 0x02020202, {10, 20, 30, 40}}, {0, 0x05020300, {30, 20, 30, 40}}};
+    static const uint8_t texel[4] = {10, 20, 30, 40};
+    for (uint32_t i = 0; i < sizeof t / sizeof *t; i++) {
+        len = 0;
+        if (!i) {
+            struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+            k->id = COPY;
+            code(&k->code, "copy", n, NULL, 0);
+            memcpy(k + 1, air, n);
+            if (post(s)) return 1;
+            len = 0;
+        }
+        for (uint32_t w = 0; w < 2; w++) {
+            const uint32_t id = 1000 + 2 * i + w, swizzle = w ? t[i].out : t[i].in;
+            struct ma_texture *m = add(MA_TEXTURE, sizeof *m);
+            *m = (struct ma_texture){m->h, id, 70, 2, 1, 1, 1, 1, 1, 1, 3, 0, 0, 0};
+            if (swizzle) {
+                struct ma_swizzle *z = add(MA_SWIZZLE, sizeof *z);
+                z->id = id, z->swizzle = swizzle;
+            }
+            struct ma_tex_io *x = add(MA_TEX_WRITE, sizeof *x + 4);
+            x->tex = id, x->stride = 4, x->size[0] = x->size[1] = x->size[2] = 1;
+            if (!w) memcpy(x + 1, texel, 4);
+        }
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = COPY, d->s.tex[0] = 1000 + 2 * i, d->s.tex[1] = 1001 + 2 * i;
+        for (int k = 0; k < 3; k++) d->size[k] = d->groups[k] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        struct ma_tex_io *r = add(MA_TEX_READ, sizeof *r);
+        r->tex = 1001 + 2 * i, r->stride = 4, r->size[0] = r->size[1] = r->size[2] = 1;
+        if (post(s)) return 1;
+        const uint8_t *g = s->data;
+        if (memcmp(g, t[i].rgba, 4))
+            return printf("a kernel's copy from swizzle %08x to %08x: %u %u %u %u\n", t[i].in, t[i].out, g[0], g[1], g[2], g[3]), 1;
+    }
+    return 0;
+}
+/* a linked function that is declared otherwise: a float for its two halves, an argument and the result left out */
+static int calls(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    const uint32_t at0 = (n[0] + 7) & ~7u;
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + at0 + sizeof(struct ma_linked) + n[1]);
+    k->id = CALLS;
+    code(&k->code, "calls", n[0], NULL, 0);
+    k->code.linked = 1;
+    memcpy(k + 1, air[0], n[0]);
+    struct ma_linked l = {n[1], 0, "halves"};
+    memcpy((uint8_t *)(k + 1) + at0, &l, sizeof l);
+    memcpy((uint8_t *)(k + 1) + at0 + sizeof l, air[1], n[1]);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = CALLS, d->s.buf[0].id = BUF0 + SMALL;
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    /* 3.0 is the halves 0 and 2.125, and 3.125 the halves 0 and 2.140625 */
+    const float got = *(const float *)(s->mem + at[SMALL]);
+    return got == 3.140625f ? 0 : (printf("a linked function declared otherwise: %g\n", got), 1);
+}
 /* a kernel's stage-in: shorts at offset 4 of 8 bytes for each thread, first all of them, then a region of 5 from the 3rd,
  * whose last one the threads after it get too, by value and from a buffer. Of 10 threads in groups of 4, the last group has 2 */
 static int stages(struct side *s, const uint8_t *air, uint32_t n) {
@@ -1741,10 +1806,10 @@ static int kinds(struct side *s) {
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high"};
-    static uint8_t air[40][65536];
-    uint32_t n[40];
-    for (int i = 0; i < 40; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves"};
+    static uint8_t air[43][65536];
+    uint32_t n[43];
+    for (int i = 0; i < 43; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
@@ -1761,7 +1826,7 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39])))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39]) || copies(&s[i], air[40], n[40]) || calls(&s[i], air + 41, n + 41)))
             printf("textures of some kind, ASTC, ETC2 or EAC blocks, depths, copies between depth and color, blend colors, the OpenGL layer's state, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
     }
     const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */

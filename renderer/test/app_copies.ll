@@ -20,6 +20,9 @@
 ;   after a barrier each adds 10 to what its right neighbor's pointer reaches, and o[i] is what that held, plus 100 if it is threadgroup memory
 ;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
 ; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
+; copy: u.write(t.read(uint2(0)), uint2(0)) of a read_write t and a write-only u, for their swizzles
+; calls: halves(b, 3.0f) and halves(b, *b), declared as void halves(device float *, float), where the function that is linked is
+;   float halves(device float *b, half2 h, uint) { return *b = helper(h.x + h.y); } with helper adding 1
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -1362,3 +1365,49 @@ define void @high(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %group, <3 x i32
 !5 = !{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"group"}
 !6 = !{i32 3, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"groups"}
 !7 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"threads"}
+;;; copy
+define void @copy(ptr addrspace(1) %t, ptr addrspace(1) %u) {
+  %r = tail call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 3)
+  %v = extractvalue { <4 x float>, i8 } %r, 0
+  tail call void @air.write_texture_2d.v4f32(ptr addrspace(1) %u, <2 x i32> zeroinitializer, <4 x float> %v, i32 0, i32 2)
+  ret void
+}
+declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
+declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
+!air.kernel = !{!0}
+!0 = !{ptr @copy, !1, !2}
+!1 = !{}
+!2 = !{!3, !4}
+!3 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_name", !"texture2d<float, read_write>", !"air.arg_name", !"t"}
+!4 = !{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"u"}
+;;; calls
+define void @calls(ptr addrspace(1) %b) {
+  tail call void @halves.MTL_VISIBLE_FN_REF(ptr addrspace(1) %b, float 3.0)
+  %x = load float, ptr addrspace(1) %b, align 4
+  tail call void @halves.MTL_VISIBLE_FN_REF(ptr addrspace(1) %b, float %x)
+  ret void
+}
+declare void @halves.MTL_VISIBLE_FN_REF(ptr addrspace(1), float)
+!air.kernel = !{!0}
+!0 = !{ptr @calls, !1, !2}
+!1 = !{}
+!2 = !{!3}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"b"}
+;;; halves
+define float @helper(float %x) noinline {
+  %y = fadd float %x, 1.0
+  ret float %y
+}
+define float @halves(ptr addrspace(1) %b, <2 x half> %h, i32 %unused) {
+  %h0 = extractelement <2 x half> %h, i64 0
+  %h1 = extractelement <2 x half> %h, i64 1
+  %f0 = fpext half %h0 to float
+  %f1 = fpext half %h1 to float
+  %f = fadd float %f0, %f1
+  %y = tail call float @helper(float %f)
+  store float %y, ptr addrspace(1) %b, align 4
+  ret float %y
+}
+!air.visible = !{!0}
+!0 = !{ptr @halves, !1, !1}
+!1 = !{}

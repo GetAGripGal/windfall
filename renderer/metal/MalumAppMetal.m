@@ -458,11 +458,12 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
     void *_surface;
 }
 @end
+#define APP_ZEROS (1u << 30) /* above any MTLTextureSwizzleChannels */
 @interface MalumAppTexture : MalumAppResource {
 @public
     NSUInteger _pf, _type, _w, _h, _d, _layers, _levels, _samples, _usage;
     NSUInteger _level0, _slice0;
-    uint32_t _swizzle; /* its own; 0: none */
+    uint32_t _swizzle; /* its own; 0: none, APP_ZEROS: every channel zero */
     uint32_t _busy;    /* committed command buffers that use it or its views, and have not finished */
     uint32_t _sent;    /* MA_SHOW has gone out for the frame that is about to be presented */
     uint32_t _kept;    /* the card keeps its texels until the next MA_SHOW (MA_SHOWN_KEEPS) */
@@ -524,6 +525,11 @@ static int app_planes(NSUInteger pf, struct app_planes *p) {
     const uint32_t k = raw ? (uint32_t)(pf - 540) % 3 + 1 : kind[n], ten = raw ? pf >= 543 : n >= 5;
     *p = (struct app_planes){1 + ten, 2 + 2 * ten, k < 3, k < 2, 0, 0, 0, 0};
     return 1;
+}
+/* Metal makes no texture without a format, nor a cube of the formats that keep alpha in a second plane */
+static int app_unmade(id desc) {
+    const NSUInteger pf = app_u(desc, "pixelFormat", 70), type = app_u(desc, "textureType", 2);
+    return !pf || ((pf == 550 || pf == 551) && (type == 5 || type == 6));
 }
 static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size_t offset, size_t stride,
                       const struct app_planes *two) {
@@ -590,7 +596,8 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 - (id)newTextureWithDescriptor:(id)desc offset:(NSUInteger)off bytesPerRow:(NSUInteger)bpr {
     const uint32_t format = (uint32_t)app_u(desc, "pixelFormat", 0);
     struct ma_block block;
-    if (format && !ma_compressed(format, &block) && format < 500) { /* a buffer has whole pages */
+    if (app_unmade(desc) || ma_compressed(format, &block)) return nil;
+    if (format < 500) { /* a buffer has whole pages */
         const size_t rows = app_u(desc, "height", 1), row = app_u(desc, "width", 1) * app_bpp(format);
         if (rows && off + (rows - 1) * bpr + row > ((_len + 16383) & ~(size_t)16383)) return nil;
     }
@@ -643,13 +650,13 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     uint32_t *busy = &[self root]->_busy, n;
     while ((n = __atomic_load_n(busy, __ATOMIC_ACQUIRE))) os_sync_wait_on_address_with_timeout(busy, n, 4, 0, 32, 500000000);
 }
-- (uint32_t)swizzle { return _swizzle ? _swizzle : MA_PLAIN; }
+- (uint32_t)swizzle { return _swizzle ? _swizzle & ~APP_ZEROS : MA_PLAIN; }
 - (uint32_t)swizzleKey { return [self swizzle]; }
 /* sw: MTLTextureSwizzleChannels, red in the low byte; 0 is what a descriptor without one gives */
 - (void)swizzleBy:(uint32_t)sw {
     if (!sw || sw == MA_PLAIN) return;
     _swizzle = sw;
-    struct ma_swizzle m = {{MA_SWIZZLE, sizeof m}, _id, sw};
+    struct ma_swizzle m = {{MA_SWIZZLE, sizeof m}, _id, sw & ~APP_ZEROS};
     app_setup(&m, sizeof m);
 }
 - (MTLResourceID)gpuResourceID { return (MTLResourceID){_id}; }
@@ -704,7 +711,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 - (id)newTextureViewWithPixelFormat:(NSUInteger)pf textureType:(NSUInteger)tt levels:(NSRange)lv slices:(NSRange)sl
                             swizzle:(uint32_t)sw {
     MalumAppTexture *t = [self newTextureViewWithPixelFormat:pf textureType:tt levels:lv slices:sl];
-    [t swizzleBy:sw];
+    [t swizzleBy:sw ? sw : APP_ZEROS];
     return t;
 }
 /* the same with a place in a table of resource IDs, which our IDs don't need */
@@ -890,13 +897,14 @@ static MTLAccelerationStructureSizes app_rays_sizes(id desc);
     return b;
 }
 - (id)newTextureWithDescriptor:(id)desc {
+    if (app_unmade(desc)) return nil;
     MalumAppTexture *t = app_texture(_device, desc, nil, 0, 0, NULL);
     [self took:t];
     return t;
 }
 - (id)newTextureWithDescriptor:(id)desc offset:(NSUInteger)at {
     const NSUInteger n = app_u(desc, "storageMode", 0) == 3 ? 0 : [(NSObject *)_device heapTextureSizeAndAlignWithDescriptor:desc].size;
-    if (at + n > _size) return nil; /* a memoryless one takes no room */
+    if (at + n > _size || app_unmade(desc)) return nil; /* a memoryless one takes no room */
     MalumAppTexture *t = app_texture(_device, desc, nil, 0, 0, NULL);
     [self took:t at:at];
     return t;
@@ -2456,6 +2464,11 @@ static uint8_t *app_code(const void *head, size_t headlen, size_t codeAt, id vs,
         }
     for (NSUInteger i = 0; i < [linked count]; i++) {
         id f = [linked objectAtIndex:i], code = app_air(f);
+        if (app_b(f, "needsFunctionConstantValues")) { /* made by its name alone */
+            snprintf(err, n, "linked function %s has constants without values", [[f name] UTF8String]);
+            free(b);
+            return NULL;
+        }
         if (![code length]) {
             snprintf(err, n, "linked function %s (%s) has no AIR", [[f name] UTF8String], object_getClassName(f));
             free(b);
@@ -3020,6 +3033,7 @@ RAVYN_RESOLVE_FALLBACK
     struct app_planes two;
     const NSUInteger pf = app_u(d, "pixelFormat", 70);
     if (pf < 550 && app_planes(pf, &two)) return app_log("app: a video format, %lu, without a surface", pf), nil;
+    if (app_unmade(d)) return nil;
     return app_texture(self, d, nil, 0, 0, NULL);
 }
 - (id)newTextureWithDescriptor:(id)d iosurface:(void *)s plane:(NSUInteger)plane {
@@ -3088,6 +3102,7 @@ RAVYN_RESOLVE_FALLBACK
     return app_indirect(self, d, n, o);
 }
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(id)d {
+    if (app_unmade(d)) return (MTLSizeAndAlign){0, app_u(d, "pixelFormat", 70) || app_u(d, "textureType", 2) == 9 ? 16 : 128};
     NSUInteger cubes = app_u(d, "textureType", 2) - 5 < 2 ? 6 : 1;
     NSUInteger n = app_texel_bytes(app_u(d, "pixelFormat", 70), app_u(d, "width", 1), app_u(d, "height", 1)) *
                    app_u(d, "depth", 1) * app_u(d, "arrayLength", 1) * app_u(d, "sampleCount", 1) * cubes;
