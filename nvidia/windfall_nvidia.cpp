@@ -485,8 +485,15 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     fflush(stdout);
     std::string error;
     try {
+        const uint64_t since = bus.now_us();
+        uint64_t asked = since;
+        int state = c.performance_state();
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
+            if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
+                asked = now;
+                if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
+            }
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
