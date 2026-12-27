@@ -3963,7 +3963,8 @@ WF_FORWARDING("MTLIndirectComputeCommand")
     _label = [label copy];
 }
 - (NSUInteger)size { return _count; }
-- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? _commands[i] : nil; }
+/* Retained and autoreleased, like Metal's: tinygrad releases each one that it gets */
+- (id)indirectComputeCommandAtIndex:(NSUInteger)i { return i < _count ? [[_commands[i] retain] autorelease] : nil; }
 - (void)resetWithRange:(NSRange)range {
     for (NSUInteger i = range.location; i < _count && i - range.location < range.length; ++i) [_commands[i] reset];
 }
