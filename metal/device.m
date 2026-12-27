@@ -37,6 +37,7 @@
 #import <IOKit/IOKitLib.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 #include <mach/mach.h>
@@ -60,6 +61,7 @@
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
+#include "addon_slot.h" /* ADDON_APPS_LIST */
 
 @interface _MTLDevice : NSObject
 @end
@@ -4390,6 +4392,21 @@ WF_FORWARDING("MTLArchitecture")
 WF_FORWARDING("MTLCompiler")
 @end
 
+/* A program that `windfall apps` names has the card's drawing device already. Games took this one instead, as it looks
+ * like the faster card, and then had nothing to draw a window with (PPSSPP, Veloren's launcher). "*" names none: with
+ * it, llama.cpp and the like keep the faster way to compute. */
+static int wf_drawn_by_card(const char *prog) {
+    char list[4096];
+    const int fd = prog ? open(ADDON_APPS_LIST, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, list, sizeof list - 1);
+    close(fd);
+    list[n > 0 ? n : 0] = 0;
+    for (char *rest = list, *line; (line = strsep(&rest, "\n"));)
+        if (*line && !strcmp(line, prog)) return 1;
+    return 0;
+}
+
 /* Apple's own programs (icon services, the Dock, Safari, ...) get no device: their frameworks take any device they
  * find, then need textures and render pipelines this compute-only device lacks, and icon services crashed with it
  * (boot 58). WINDFALL_SYSTEM=1 lists it there anyway, =0 hides it everywhere. */
@@ -4403,7 +4420,7 @@ static int wf_for_this_process(void) {
     static const char *const kApple[] = {"/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/"};
     for (size_t i = 0; i < sizeof kApple / sizeof kApple[0]; ++i)
         if (!strncmp(path, kApple[i], strlen(kApple[i]))) return 0;
-    return 1;
+    return !wf_drawn_by_card(getprogname());
 }
 
 @interface WindfallDevice : _MTLDevice {

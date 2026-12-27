@@ -106,7 +106,9 @@ sudo windfall apps off
 
 It takes effect when an app is next opened, with the desktop drawn by either GPU. Names are those of the programs, as Activity
 Monitor shows them. It needs a host that asks the add-on for apps too (`addon_app_device` in
-[include/addon_slot.h](../include/addon_slot.h)); with an older one nothing changes.
+[include/addon_slot.h](../include/addon_slot.h)); with an older one nothing changes. A program named here sees the card
+once, as the device that draws; with `all`, or without its name, it also sees Windfall's compute-only device, and games
+that go looking for the fastest card may pick that one and fail.
 
 Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). On Navi cards it has
 up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 64 and 512 MiB, and up to 16 MiB of the

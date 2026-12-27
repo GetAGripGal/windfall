@@ -72,6 +72,9 @@ static int app_webgl(void) {
     }
     return on;
 }
+/* Godot's Metal renderer needs an Apple GPU: it looks for the newest Apple family without end when there is none. Games
+ * exported from it are Godot too, so it is known by a class of its own, not by its name */
+static int app_godot(void) { return objc_getClass("GodotApplication") != nil; }
 /* a property of one of Metal's descriptors, which may lack it */
 static NSUInteger app_u(id o, const char *name, NSUInteger otherwise) {
     SEL s = sel_registerName(name);
@@ -133,8 +136,9 @@ struct app_arena {
     struct app_arena *next;
 };
 static struct {
-    AppLock lock;     /* everything below, and the control surface */
+    AppLock lock;     /* everything below, and the control surface; held while the renderer works */
     AppLock mem_lock; /* the arenas */
+    AppLock setup_lock; /* the setup bytes, which an app adds to while the renderer works; no other lock is taken inside */
     int state;        /* 0 not tried, 1 connected, -1 gone */
     struct ma_ctl *ctl;
     uint8_t *data;
@@ -207,7 +211,7 @@ static int app_request(const uint8_t *b, size_t len) {
     return 0;
 }
 static void app_setup(const void *cmd, size_t len) {
-    os_unfair_lock_lock(&gApp.lock);
+    os_unfair_lock_lock(&gApp.setup_lock);
     size_t need = gApp.setup_len + ((len + 7) & ~7ul);
     if (need > gApp.setup_room) {
         gApp.setup_room = need * 2 + 4096;
@@ -215,7 +219,7 @@ static void app_setup(const void *cmd, size_t len) {
     }
     memcpy(gApp.setup + gApp.setup_len, cmd, len);
     gApp.setup_len = need;
-    os_unfair_lock_unlock(&gApp.lock);
+    os_unfair_lock_unlock(&gApp.setup_lock);
 }
 /* the whole stream, cut between commands where it is too long. The first failure goes to err; out gets the last reply */
 static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
@@ -223,9 +227,15 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
     len = (len + 7) & ~7ul; /* commands count in 8 bytes: a remainder would wrap `left` below, endlessly */
     if (errlen) err[0] = 0;
     os_unfair_lock_lock(&gApp.lock);
-    for (int part = gApp.setup_len ? 0 : 1; part < 2 && rc >= 0; part++) {
-        const uint8_t *p = part ? b : gApp.setup;
-        size_t left = part ? len : gApp.setup_len;
+    /* taken, not read in place: the app may make the next command buffer's objects meanwhile */
+    os_unfair_lock_lock(&gApp.setup_lock);
+    uint8_t *const setup = gApp.setup;
+    const size_t setup_len = gApp.setup_len;
+    if (setup_len) gApp.setup = NULL, gApp.setup_len = gApp.setup_room = 0;
+    os_unfair_lock_unlock(&gApp.setup_lock);
+    for (int part = setup_len ? 0 : 1; part < 2 && rc >= 0; part++) {
+        const uint8_t *p = part ? b : setup;
+        size_t left = part ? len : setup_len;
         while (left) {
             size_t n = 0;
             while (n < left) {
@@ -246,8 +256,8 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
             p += n;
             left -= n;
         }
-        if (!part) gApp.setup_len = 0;
     }
+    if (setup_len) free(setup);
     if (!rc && out && gApp.ctl->out_len >= outlen) memcpy(out, gApp.data, outlen);
     else if (!rc && out) {
         if (errlen) snprintf(err, errlen, "a reply of %u bytes instead of %zu: is the renderer from another build?", gApp.ctl->out_len, outlen);
@@ -2907,8 +2917,10 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
 - (id)counterSets { return nil; }
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
- * WebKit is the exception (app_webgl) */
-- (BOOL)supportsFamily:(NSInteger)f { return f == 3001 || (f == 2002 && app_webgl()); }
+ * WebKit and Godot are the exceptions (app_webgl, app_godot) */
+- (BOOL)supportsFamily:(NSInteger)f {
+    return f == 3001 || (f == 2002 && app_webgl()) || (app_godot() && ((f >= 1001 && f <= 1007) || f == 5001));
+}
 - (BOOL)supportsFeatureSet:(NSUInteger)f { (void)f; return NO; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return n == 1 || n == 2 || n == 4; }
 - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)n { return n == 1 || n == 2; }

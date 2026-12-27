@@ -1,0 +1,118 @@
+diff -ruN a/air_metal.c b/air_metal.c
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3016,6 +3016,21 @@
+    return ok ? 0 : -1;
+ }
+ 
++/* Bytes that only the caller's side knows, put into the card's copy after what it was given so far: they needn't be
++ * looked for in the whole buffer, and what the card wrote beside them stays. Bytes never sent wait for rwa_buffer_in. */
++int
++rwa_buffer_in_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
++{
++   if (!buffer->copied || !buffer->res)
++      return 0;
++   from = MAX2(from, buffer->valid);
++   to = MIN2(to, buffer->size);
++   if (from >= to || copied_upload(buffer, from, to))
++      return 0;
++   say(why, why_size, "no memory to send %zu bytes of a buffer to the GPU", to - from);
++   return -1;
++}
++
+ size_t
+ rwa_buffer_out_begin(struct rwa_buffer *buffer, size_t most)
+ {
+@@ -4617,6 +4632,22 @@
+        !caller_stride(texture, &box, stride, &row, why, why_size))
+       return -1;
+ 
++   /* A part at a time: a host with little memory that the card reaches (the Pi 5: 16 MiB in blocks of 8) has no room for a
++    * whole screen, and the driver then lets the CPU read it from VRAM, over PCIe word by word. */
++   const unsigned tall = util_format_get_blockheight(texture->res->format);
++   const size_t line = util_format_get_stride(texture->res->format, box.width);
++   const unsigned most = MAX2(RWA_COPY_BYTES / MAX2(line, 1), 1) * tall;
++   if (box.depth == 1 && (unsigned)box.height > most) {
++      for (unsigned y = 0; y < (unsigned)box.height; y += most) {
++         const unsigned at[3] = { box.x, box.y + y, origin ? origin[2] : 0 };
++         const unsigned part[3] = { box.width, MIN2(box.height - y, most), 1 };
++         if (rwa_texture_read(texture, level - texture->view_level, layer, at, part, (uint8_t *)bytes + y / tall * row,
++                              stride, why, why_size))
++            return -1;
++      }
++      return 0;
++   }
++
+    struct pipe_transfer *xfer = NULL;
+    const uint8_t *map = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box,
+                                           &xfer);
+diff -ruN a/air_metal.h b/air_metal.h
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -139,11 +139,13 @@
+  * The same for a GPU that can't reach the caller's memory: the card has a copy, made when it is first needed.
+  * rwa_buffer_in, before a draw or dispatch that may use the buffer, sends what changed between `from` and `to` since the
+  * last one, in order with the work around it. rwa_buffer_out, after work that wrote the buffer, waits for it and puts
+- * the words the GPU changed into the caller's memory. Copies, fills, indirect arguments and index ranges are read in the
+- * caller's memory, so rwa_buffer_out comes before those too. Both do nothing for other buffers.
++ * the words the GPU changed into the caller's memory. Copies with textures, indirect arguments and index ranges are read in
++ * the caller's memory, so rwa_buffer_out comes before those too. Both do nothing for other buffers.
+  */
+ struct rwa_buffer *rwa_buffer_copied(struct rwa_device *device, void *memory, size_t size, char *why, size_t why_size);
+ int rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
++/* right after the caller wrote these bytes itself, in order with the card's work: only they are sent, uncompared */
++int rwa_buffer_in_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+ int rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size);
+ /* only the bytes from `from` to `to`: the caller's memory stays behind elsewhere */
+ int rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+diff -ruN a/air_to_nir.c b/air_to_nir.c
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -9042,6 +9042,15 @@
+    return true;
+ }
+ 
++/* A block that is only LLVM's `unreachable`, such as the default of a switch that names every value: no edge
++ * leads there. Kept, it was a return before the outputs are stored, and Mesa then used values where they aren't
++ * defined (Ghostty's bg_image_vertex crashed nir_opt_sink). */
++static bool
++never_reached(const struct air_block *blk)
++{
++   return blk->num_insts == 1 && blk->insts[0]->op == AIR_OP_UNREACHABLE;
++}
++
+ static bool
+ translate_body(struct air_ctx *c)
+ {
+@@ -9186,9 +9195,11 @@
+                           pi->type == nir_instr_type_alu ? nir_op_infos[nir_instr_as_alu(pi)->op].name : "");
+                }
+             }
+-            if (term->targets[0] == term->targets[1]) {
+-               live[term->targets[0] - f->blocks] = true;
+-               nir_goto(&c->b, nir_block_of(c, term->targets[0]));
++            if (term->targets[0] == term->targets[1] || never_reached(term->targets[0]) ||
++                never_reached(term->targets[1])) {
++               const struct air_block *taken = term->targets[never_reached(term->targets[0])];
++               live[taken - f->blocks] = true;
++               nir_goto(&c->b, nir_block_of(c, taken));
+             } else if (nir_src_is_const(nir_src_for_ssa(cond))) {
+                /* decided by function constants: the other side is dead */
+                const struct air_block *taken = term->targets[nir_src_as_bool(nir_src_for_ssa(cond)) ? 0 : 1];
+@@ -9237,9 +9248,14 @@
+             nir_goto(&c->b, nir_block_of(c, taken));
+             break;
+          }
+-         for (unsigned k = 0; k <= n; k++)
++         /* no default: the last case is what is left */
++         const struct air_block *otherwise = term->targets[0];
++         if (n && never_reached(otherwise))
++            otherwise = term->targets[n--];
++         live[otherwise - f->blocks] = true;
++         for (unsigned k = 1; k <= n; k++)
+             live[term->targets[k] - f->blocks] = true;
+-         nir_block *deflt = nir_block_of(c, term->targets[0]);
++         nir_block *deflt = nir_block_of(c, otherwise);
+          for (unsigned k = 0; k < n; k++) {
+             nir_def *val = air_get_ssa(c, term->operands[1 + k]);
+             if (!val)

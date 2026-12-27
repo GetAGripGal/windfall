@@ -264,6 +264,20 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
 static void buf_written(struct obj *o) { o->dirty = 1, o->back[0] = o->back[1] = 0; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { o->seen = 0; }
+/* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
+static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
+    if (!copies) return 0;
+    pending = 1;
+    return rwa_buffer_in_part(o->buf, offset, offset + n, why, sizeof why);
+}
+/* A copy on the card, for a source that it wrote: its bytes needn't come here first */
+static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offset, uint64_t n) {
+    if (buf_in(from, offset) || buf_in(to, at)) return -1;
+    if (rwa_buffer_copy(from->buf, offset, to->buf, at, n, why, sizeof why)) return -1;
+    buf_written(to);
+    pending = 1;
+    return 0;
+}
 
 /* ---- textures whose texels live in the app's memory ---- */
 #include "malum_app_codes.h"
@@ -1054,7 +1068,7 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
     /* before bind(): the draw may write to the buffer that its indices are in */
     if (m->index_type != ~0u) {
         if (!ib || !ib->buf) return bad("an indexed draw without its indices");
-        dp->index_unread = ib->hidden && ib->dirty; /* not worth the wait: only their range is of use */
+        dp->index_unread = copies && ib->dirty; /* not worth the wait: only their range is of use */
         if (!dry && ((!dp->index_unread && buf_out(ib)) || (m->index_offset <= ib->size && buf_in(ib, m->index_offset)))) return -1; /* the CPU reads them too */
         dp->index_buffer = ib->buf;
         dp->index_type = m->index_type;
@@ -2193,8 +2207,9 @@ static int copy(const struct ma_copy *of) {
     if (m->h.type != MA_COPY_TB) to_edge(dt, m->dst_level, m->dst_origin, edged.size);
     if ((st && tex_in(st)) || (dt && tex_in(dt))) return -1;
     if (dt && (m->h.type != MA_COPY_BT || !keeps_words(dt))) tex_dirty(dt);
-    if ((sb && buf_out(sb)) || (db && buf_out(db))) return -1;
-    if (db) buf_changed(db);
+    const int within = m->h.type == MA_COPY_BB || m->h.type == MA_FILL; /* buffers alone: nothing to wait for */
+    if (!within && ((sb && buf_out(sb)) || (db && buf_out(db)))) return -1;
+    if (db && !within) buf_changed(db);
     if (copies) pending = 1;
     switch (m->h.type) {
     case MA_COPY_BB:
@@ -2202,13 +2217,15 @@ static int copy(const struct ma_copy *of) {
         if (!sb || !db || m->bytes > sb->size || m->src_offset > sb->size - m->bytes || m->bytes > db->size ||
             m->dst_offset > db->size - m->bytes)
             return bad("a copy past a buffer's end");
+        if (copies && sb->dirty && sb != db) return buf_copy(db, m->dst_offset, sb, m->src_offset, m->bytes);
+        if (buf_out(sb)) return -1;
         memmove(db->p + m->dst_offset, sb->p + m->src_offset, m->bytes);
-        return 0;
+        return buf_changed_at(db, m->dst_offset, m->bytes);
     case MA_FILL:
         if (!m->bytes) return 0;
         if (!db || m->bytes > db->size || m->dst_offset > db->size - m->bytes) return bad("a fill past its buffer's end");
         memset(db->p + m->dst_offset, (int)m->value, m->bytes);
-        return 0;
+        return buf_changed_at(db, m->dst_offset, m->bytes);
     case MA_COPY_BT:
         if (!sb || !sb->buf || !dt) return bad("a copy without its ends");
         if (codes_plain(dt->blocks))

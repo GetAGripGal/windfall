@@ -10,7 +10,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, PICK };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -396,6 +396,41 @@ static int moved(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     if (post(s)) return 1;
     for (uint32_t x = 0; x < W; x += W - 1)
         if (s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x] != 255) return printf("a triangle moved by an argument buffer misses column %u\n", x), 1;
+    return 0;
+}
+/* a vertex function whose switch names every value, so that its default can't be reached: right in value here;
+ * for the card, Ghostty's crashed Mesa's compiler.
+ * Its corners are divided by 1, 3, 5 or 8: right for all four, the triangle covers the row; the fourth case takes another corner */
+static int picks(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float by[4] = {1, 3, 5, 8}, xy[3][2] = {{-1, -1}, {3, -1}, {-1, 3}}, white[4] = {1, 1, 1, 1};
+    memcpy(s->mem + at[SMALL], white, sizeof white);
+    for (int round = 0; round < 2; round++) {
+        float *v = (void *)(s->mem + at[POINTS]);
+        for (int i = 0; i < 3; i++) {
+            const int k = (i + 2 * round) % 4;
+            v[4 * i] = xy[i][0] * by[k], v[4 * i + 1] = xy[i][1] * by[k], v[4 * i + 2] = (float)k, v[4 * i + 3] = 0;
+        }
+        len = 0;
+        if (!round) {
+            struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[43] + n[2]);
+            r->id = PICK, r->colors = 1, r->samples = 1;
+            r->color[0] = (struct ma_blend){.format = 80, .mask = 15};
+            code(&r->code, "pick", n[43], "plain", n[2]);
+            memcpy(r + 1, air[43], n[43]);
+            memcpy((uint8_t *)(r + 1) + n[43], air[2], n[2]);
+        }
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_draw *d = add(MA_DRAW, sizeof *d);
+        d->pipe = PICK, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+        d->v.buf[0].id = BUF0 + POINTS, d->f.buf[0].id = BUF0 + SMALL;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        for (uint32_t y = 0; y < H; y += H - 1)
+            for (uint32_t x = 0; x < W; x += W - 1)
+                if (s->mem[at[WINDOW] + 128 + STRIDE * y + 4 * x] != 255) return printf("a triangle by a switch without a default misses %u, %u\n", x, y), 1;
+    }
     return 0;
 }
 /* a buffer of private storage: a kernel writes its indices, and the arguments of a dispatch. With
@@ -1806,10 +1841,10 @@ static int kinds(struct side *s) {
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves"};
-    static uint8_t air[43][65536];
-    uint32_t n[43];
-    for (int i = 0; i < 43; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "pick"};
+    static uint8_t air[44][65536];
+    uint32_t n[44];
+    for (int i = 0; i < 44; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
@@ -1826,7 +1861,7 @@ int main(int argc, char **argv) {
     memcpy(s[1].mem, s[0].mem, ARENA_BYTES);
     for (int i = 0; i < 2 && !rc; i++) {
         setup((uint32_t)(id + 2 * i + 1), air, n);
-        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39]) || copies(&s[i], air[40], n[40]) || calls(&s[i], air + 41, n + 41)))
+        if (!(rc = post(&s[i])) && (rc = kinds(&s[i]) || blocks(&s[i]) || etc(&s[i]) || depths(&s[i]) || kindred(&s[i]) || blends(&s[i]) || legacies(&s[i], air, n) || arguments(&s[i], air[3], n[3]) || answers(&s[i], air[4], n[4]) || gaps(&s[i], air[18], n[18]) || samples(&s[i], air, n) || layers(&s[i]) || imageblock(&s[i], air, n) || patches(&s[i], air, n) || commands(&s[i], air[23], n[23]) || meshes(&s[i], air, n) || details(&s[i], air, n) || swizzles(&s[i], air, n) || stencils(&s[i], air[8], n[8]) || stages(&s[i], air[9], n[9]) || flats(&s[i], air, n) || orders(&s[i], air, n) || cubics(&s[i], air[13], n[13]) || rows(&s[i], air[14], n[14]) || tiles(&s[i], air + 15, n + 15) || products(&s[i], air[17], n[17]) || handles(&s[i], air[27], n[27]) || numbers(&s[i], air[28], n[28]) || table(&s[i], air + 29, n + 29) || turns(&s[i], air[32], n[32]) || rated(&s[i], air, n) || slots(&s[i], air + 33, n + 33) || chain(&s[i], air[35], n[35]) || pointers(&s[i], air[36], n[36]) || laps(&s[i], air[37], n[37]) || spreads(&s[i], air, n) || moved(&s[i], air, n) || unseen(&s[i], i) || kept(&s[i]) || high(&s[i], air[39], n[39]) || copies(&s[i], air[40], n[40]) || calls(&s[i], air + 41, n + 41) || picks(&s[i], air, n)))
             printf("textures of some kind, ASTC, ETC2 or EAC blocks, depths, copies between depth and color, blend colors, the OpenGL layer's state, argument buffers, swizzles, stage-in, flat colors, raster order, bicubic samples, texture buffers, tile functions, a matrix product, signed texture atomics, block reads, SIMD group copies, a pass with 4 samples and no attachments, a depth slice, an imageblock, patches, indirect commands, meshes, layers and viewports, texture IDs in a buffer, math at its edges, a rate map, more textures than slots or a shader's answers are wrong\n");
     }
     const int hides = seed & 1; /* the buffer of odd size becomes a private one, whose memory is the app's no more */
