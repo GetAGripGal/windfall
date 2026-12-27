@@ -2955,8 +2955,9 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)areBarycentricCoordsSupported { return NO; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
-- (BOOL)isBCTextureCompressionSupported { return NO; }
-- (BOOL)supportsBCTextureCompression { return NO; }
+/* every Mac has them, so what a game does without them may never have been tried: 0 A.D.'s own unpacking left noise */
+- (BOOL)isBCTextureCompressionSupported { return YES; }
+- (BOOL)supportsBCTextureCompression { return YES; }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportDynamicAttributeStride { return YES; }
 - (BOOL)supportIndirectCommandBuffers { return YES; }

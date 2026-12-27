@@ -162,14 +162,14 @@ static void app_writes(uint8_t *m, int first) {
 
 /* Kinds of textures that apps make: BC1 with mip levels, whose rows are of blocks, a stencil without depth, and views of
  * slices. What is written has to come back, and a texture that can't be made must only refuse what uses it. */
-enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200 };
+enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BC7, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200 };
 static int texels(struct side *s, uint32_t type, uint32_t id, uint32_t slice, uint32_t level, uint32_t w, uint32_t rows,
                   uint32_t bytes, uint8_t seed) {
     len = 0;
     const uint32_t n = type == MA_TEX_WRITE ? rows * bytes : 0;
     struct ma_tex_io *m = add(type, sizeof *m + n);
     m->tex = id, m->slice = slice, m->level = level, m->stride = bytes;
-    m->size[0] = w, m->size[1] = id == BC1 ? w : rows, m->size[2] = 1;
+    m->size[0] = w, m->size[1] = id == BC1 ? w : id == BC7 ? 36 >> level > 1 ? 36 >> level : 1 : rows, m->size[2] = 1;
     for (uint32_t i = 0; i < n; i++) ((uint8_t *)(m + 1))[i] = (uint8_t)(i * 7 + seed);
     if (post(s)) return 1;
     if (type == MA_TEX_READ)
@@ -1808,7 +1808,7 @@ static int etc(struct side *s) {
 static int kinds(struct side *s) {
     static const uint32_t made[][8] = {/* id, format, type, w, h, layers, levels, usage */
         {BC1, 130, 2, 64, 64, 1, 7, 7}, {STENCIL, 253, 2, 64, 64, 1, 1, 4}, {SLICES, 80, 3, 16, 16, 4, 1, 1}, {LINES, 80, 1, 16, 1, 4, 1, 1},
-        {Z16, 250, 2, 16, 16, 1, 1, 5}, {Z32, 252, 2, 16, 16, 1, 1, 5}};
+        {Z16, 250, 2, 16, 16, 1, 1, 5}, {Z32, 252, 2, 16, 16, 1, 1, 5}, {BC7, 152, 2, 52, 36, 1, 6, 7}};
     static const uint32_t views[][5] = {{ONE, SLICES, 2, 1, 2}, {SOME, SLICES, 2, 2, 3}, {LINE, LINES, 3, 1, 0}}; /* id, of, slice, slices, type */
     len = 0;
     for (unsigned i = 0; i < sizeof made / sizeof *made; i++) {
@@ -1826,6 +1826,18 @@ static int kinds(struct side *s) {
         const uint32_t w = 64 >> l, blocks = (w + 3) / 4;
         if (texels(s, MA_TEX_WRITE, BC1, 0, l, w, blocks, 8 * blocks, (uint8_t)l) ||
             texels(s, MA_TEX_READ, BC1, 0, l, w, blocks, 8 * blocks, (uint8_t)l)) return 1;
+    }
+    for (uint32_t i = 0; i < 13; i++) { /* from a buffer, as games load them: sizes in texels, the last blocks cut off */
+        const uint32_t l = i < 7 ? i : i - 7, w = (i < 7 ? 64 : 52) >> l, h = (i < 7 ? 64 : 36) >> l, tall = h ? h : 1, row = (i < 7 ? 8 : 16) * ((w + 3) / 4);
+        uint8_t *from = s->mem + at[BIG] + 256 * i;
+        for (uint32_t k = 0; k < row * ((tall + 3) / 4); k++) from[k] = (uint8_t)(k * 7 + i);
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *c = add(MA_COPY_BT, sizeof *c);
+        c->src = BUF0 + BIG, c->src_offset = 256 * i, c->dst = i < 7 ? BC1 : BC7, c->dst_level = l, c->row = row, c->image = row * ((tall + 3) / 4);
+        c->size[0] = w, c->size[1] = tall, c->size[2] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s) || texels(s, MA_TEX_READ, i < 7 ? BC1 : BC7, 0, l, w, (tall + 3) / 4, row, (uint8_t)i)) return 1;
     }
     if (texels(s, MA_TEX_WRITE, SLICES, 2, 0, 16, 16, 64, 1) || texels(s, MA_TEX_READ, ONE, 0, 0, 16, 16, 64, 1) ||
         texels(s, MA_TEX_WRITE, SOME, 1, 0, 16, 16, 64, 2) || texels(s, MA_TEX_READ, SLICES, 3, 0, 16, 16, 64, 2) ||
