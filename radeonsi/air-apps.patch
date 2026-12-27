@@ -450,16 +450,19 @@ diff -ruN a/air_metal.c b/air_metal.c
     free(buffer->last);
     free(buffer);
  }
-@@ -4489,6 +4772,42 @@
+@@ -4489,6 +4772,54 @@
  samples_fill(struct rwa_texture *t, unsigned level, unsigned layer, const unsigned origin[3], const unsigned size[3],
               const void *texels, size_t stride, char *why, size_t why_size);
  
 +/* Texels to or from `box`, rows `row` and slices `image` bytes apart, a few rows or slices at a time: the driver takes a
 + * second texture as large as the box, and for the 256 MiB that a game (Veloren) sends at once it found no memory. */
 +static bool
-+texels_move(struct pipe_context *pipe, struct pipe_resource *res, unsigned level, const struct pipe_box *box, uint8_t *bytes,
++texels_move(struct rwa_device *device, struct pipe_resource *res, unsigned level, const struct pipe_box *box, uint8_t *bytes,
 +            size_t row, size_t image, bool to_texture)
 +{
++   struct pipe_context *pipe = device->pipe;
++   static size_t sent; /* since the last wait: a part keeps host memory until the card has it, and the Pi 5 has 16 MiB */
++   char late[256];
 +   const unsigned tall = util_format_get_blockheight(res->format), rows = util_format_get_nblocksy(res->format, box->height);
 +   const size_t line = util_format_get_stride(res->format, box->width);
 +   const unsigned most = MAX2(RWA_COPY_BYTES / MAX2(line, 1), 1), slices = MAX2(most / MAX2(rows, 1), 1);
@@ -473,18 +476,27 @@ diff -ruN a/air_metal.c b/air_metal.c
 +         part.y += y * tall;
 +         part.height = MIN2(box->height - y * tall, most * tall);
 +         uint8_t *at = bytes + z * image + y * row;
-+         if (to_texture) {
-+            pipe->texture_subdata(pipe, res, level, PIPE_MAP_WRITE, &part, at, (unsigned)row, (uintptr_t)image);
-+            continue;
-+         }
-+         struct pipe_transfer *xfer = NULL;
-+         const uint8_t *from = pipe->texture_map(pipe, res, level, PIPE_MAP_READ, &part, &xfer);
-+         if (!from)
-+            return false;
 +         const unsigned n = util_format_get_nblocksy(res->format, part.height);
++         const size_t bytes_in = line * n * part.depth;
++         if (to_texture && sent && sent + bytes_in > 4 * RWA_COPY_BYTES) {
++            if (finish_or_say_why(device, true, "texels", late, sizeof late))
++               return false;
++            sent = 0;
++         }
++         const unsigned how = to_texture ? PIPE_MAP_WRITE | PIPE_MAP_DISCARD_RANGE : PIPE_MAP_READ;
++         struct pipe_transfer *xfer = NULL;
++         uint8_t *map = pipe->texture_map(pipe, res, level, how, &part, &xfer);
++         if (!map && !finish_or_say_why(device, true, "texels", late, sizeof late)) /* for what others hold */
++            map = pipe->texture_map(pipe, res, level, how, &part, &xfer);
++         if (!map)
++            return false;
 +         for (int i = 0; i < part.depth; i++)
-+            for (unsigned k = 0; k < n; k++)
-+               memcpy(at + i * image + k * row, from + i * xfer->layer_stride + (size_t)k * xfer->stride, MIN2(line, row));
++            for (unsigned k = 0; k < n; k++) {
++               uint8_t *theirs = at + i * image + k * row, *ours = map + i * xfer->layer_stride + (size_t)k * xfer->stride;
++               memcpy(to_texture ? ours : theirs, to_texture ? theirs : ours, MIN2(line, row));
++            }
++         if (to_texture)
++            sent += bytes_in;
 +         pipe->texture_unmap(pipe, xfer);
 +      }
 +   return true;
@@ -493,19 +505,22 @@ diff -ruN a/air_metal.c b/air_metal.c
  int
  rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
                    const unsigned origin[3], const unsigned size[3], const void *bytes,
-@@ -4546,9 +4865,8 @@
+@@ -4546,9 +4877,11 @@
      * what -replaceRegion:...bytesPerRow:bytesPerImage: is given when bytesPerImage is
      * the obvious product.
      */
 -   texture->device->pipe->texture_subdata(texture->device->pipe, texture->res, level,
 -                                          PIPE_MAP_WRITE, &box, bytes, row,
 -                                          row * util_format_get_nblocksy(texture->res->format, box.height));
-+   texels_move(texture->device->pipe, texture->res, level, &box, (uint8_t *)bytes, row,
-+               row * util_format_get_nblocksy(texture->res->format, box.height), true);
++   if (!texels_move(texture->device, texture->res, level, &box, (uint8_t *)bytes, row,
++                    row * util_format_get_nblocksy(texture->res->format, box.height), true)) {
++      say(why, why_size, "no memory to send texels to the GPU");
++      return -1;
++   }
     return 0;
  }
  
-@@ -4617,6 +4935,22 @@
+@@ -4617,6 +4950,22 @@
         !caller_stride(texture, &box, stride, &row, why, why_size))
        return -1;
  
@@ -528,7 +543,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     struct pipe_transfer *xfer = NULL;
     const uint8_t *map = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box,
                                            &xfer);
-@@ -7851,25 +8185,10 @@
+@@ -7851,25 +8200,10 @@
        say(why, why_size, "the texture could not be mapped");
        return -1;
     }
@@ -541,8 +556,9 @@ diff -ruN a/air_metal.c b/air_metal.c
 -   struct pipe_transfer *xfer = NULL;
 -   const uint8_t *from = pipe->texture_map(pipe, texture->res, level, PIPE_MAP_READ, &box, &xfer);
 -   if (!from) {
-+   if (!texels_move(pipe, texture->res, level, &box, (uint8_t *)buffer->map + offset, bytes_per_row, bytes_per_image, to_texture)) {
-       say(why, why_size, "the texture could not be read");
+-      say(why, why_size, "the texture could not be read");
++   if (!texels_move(texture->device, texture->res, level, &box, (uint8_t *)buffer->map + offset, bytes_per_row, bytes_per_image, to_texture)) {
++      say(why, why_size, "the texture could not be %s", to_texture ? "written" : "read");
        return -1;
     }
 -   unsigned row = util_format_get_stride(texture->res->format, size[0]);
@@ -555,7 +571,7 @@ diff -ruN a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -11672,6 +11991,12 @@
+@@ -11672,6 +12006,12 @@
     return handles_of(fragment ? &render->finfo : &render->vinfo, out, most);
  }
  
