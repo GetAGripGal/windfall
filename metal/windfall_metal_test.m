@@ -590,6 +590,82 @@ static void large_shared_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     free(mine);
 }
 
+/* An indirect command buffer that the CPU fills: a chain of kernels, run again with another input and grid, in part, after a
+ * reset, and with the encoder's pipeline and buffers */
+static void indirect_command_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void step(device const uint *in [[buffer(0)]], device uint *out [[buffer(1)]], constant uint &add [[buffer(2)]],\n"
+        "                 uint i [[thread_position_in_grid]]) { out[i] = in[i] * 3u + add; }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
+    pd.computeFunction = [lib newFunctionWithName:@"step"];
+    pd.supportIndirectCommandBuffers = YES;
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithDescriptor:pd options:0 reflection:nil error:&err] : nil;
+    enum { N = 4096, STEPS = 5 };
+    MTLIndirectCommandBufferDescriptor *desc = [MTLIndirectCommandBufferDescriptor new];
+    desc.commandTypes = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    desc.inheritBuffers = desc.inheritPipelineState = NO;
+    desc.maxKernelBufferBindCount = 31;
+    id<MTLIndirectCommandBuffer> icb = [dev newIndirectCommandBufferWithDescriptor:desc maxCommandCount:STEPS options:0];
+    desc.inheritBuffers = desc.inheritPipelineState = YES;
+    id<MTLIndirectCommandBuffer> bare = [dev newIndirectCommandBufferWithDescriptor:desc maxCommandCount:1 options:0];
+    if (!p || !icb || !bare || icb.size != STEPS) {
+        check(NO, [NSString stringWithFormat:@"indirect command buffer: %s", err ? err.description.UTF8String : "none made"]);
+        return;
+    }
+    id<MTLBuffer> b[STEPS + 1], add = [dev newBufferWithLength:STEPS * 256 options:MTLResourceStorageModeShared];
+    for (int i = 0; i <= STEPS; ++i) b[i] = [dev newBufferWithLength:2 * N * 4 options:MTLResourceStorageModeShared];
+    uint32_t *const first = b[0].contents;
+    for (uint32_t i = 0; i < 2 * N; ++i) first[i] = i * 2654435761u;
+    for (int i = 0; i < STEPS; ++i) {
+        ((uint32_t *)add.contents)[i * 64] = i * 7 + 1;
+        id<MTLIndirectComputeCommand> c = [icb indirectComputeCommandAtIndex:i];
+        [c setComputePipelineState:p];
+        [c setKernelBuffer:b[i] offset:0 atIndex:0];
+        [c setKernelBuffer:b[i + 1] offset:0 atIndex:1];
+        [c setKernelBuffer:add offset:i * 256 atIndex:2];
+        [c concurrentDispatchThreadgroups:MTLSizeMake(N / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [c setBarrier];
+    }
+    const id<MTLBuffer> input = b[0], last = b[STEPS];
+    uint32_t wrong[4] = {0};
+    BOOL ran = run_compute(q, ^(id<MTLComputeCommandEncoder> e) { [e executeCommandsInBuffer:icb withRange:NSMakeRange(0, STEPS)]; });
+    for (uint32_t i = 0; i < N; ++i) {
+        uint32_t x = first[i];
+        for (uint32_t k = 0; k < STEPS; ++k) x = x * 3u + k * 7 + 1;
+        wrong[0] += ((uint32_t *)last.contents)[i] != x;
+    }
+    /* the first command gets another input, another constant and a grid that isn't whole threadgroups */
+    [[icb indirectComputeCommandAtIndex:0] setKernelBuffer:b[0] offset:N * 4 atIndex:0];
+    [[icb indirectComputeCommandAtIndex:0] concurrentDispatchThreads:MTLSizeMake(100, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    ((uint32_t *)add.contents)[0] = 1000;
+    ran &= run_compute(q, ^(id<MTLComputeCommandEncoder> e) { [e executeCommandsInBuffer:icb withRange:NSMakeRange(0, STEPS)]; });
+    for (uint32_t i = 0; i < N; ++i) {
+        uint32_t x = i < 100 ? first[N + i] * 3u + 1000 : first[i] * 3u + 1;
+        for (uint32_t k = 1; k < STEPS; ++k) x = x * 3u + k * 7 + 1;
+        wrong[1] += ((uint32_t *)last.contents)[i] != x;
+    }
+    /* only commands 3 and 4, and 3 was reset */
+    memset(last.contents, 0, N * 4);
+    [icb resetWithRange:NSMakeRange(3, 1)];
+    memset(b[4].contents, 1, N * 4);
+    ran &= run_compute(q, ^(id<MTLComputeCommandEncoder> e) { [e executeCommandsInBuffer:icb withRange:NSMakeRange(3, 2)]; });
+    for (uint32_t i = 0; i < N; ++i) wrong[2] += ((uint32_t *)last.contents)[i] != 0x01010101u * 3u + 29;
+    [[bare indirectComputeCommandAtIndex:0] concurrentDispatchThreadgroups:MTLSizeMake(N / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    ran &= run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        const uint32_t five = 5;
+        [e setComputePipelineState:p];
+        [e setBuffer:input offset:0 atIndex:0];
+        [e setBuffer:last offset:0 atIndex:1];
+        [e setBytes:&five length:4 atIndex:2];
+        [e executeCommandsInBuffer:bare withRange:NSMakeRange(0, 1)];
+    });
+    for (uint32_t i = 0; i < N; ++i) wrong[3] += ((uint32_t *)last.contents)[i] != first[i] * 3u + 5;
+    check(ran && !(wrong[0] | wrong[1] | wrong[2] | wrong[3]), [NSString stringWithFormat:
+        @"indirect command buffers (of %d: %u wrong, %u after changes, %u after a reset, %u with the encoder's state)", N, wrong[0], wrong[1], wrong[2], wrong[3]]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -2067,6 +2143,7 @@ int main(int argc, char **argv) {
             constant_table_checks(dev, q);
             bfloat_checks(dev, q);
             large_shared_checks(dev, q);
+            indirect_command_checks(dev, q);
             linked_function_checks(dev, q);
             private_array_checks(dev, q);
             funnel_shift_checks(dev, q);

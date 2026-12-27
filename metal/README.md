@@ -40,6 +40,9 @@ memory, or any on GFX8),
 indirect dispatch, and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 
+Indirect command buffers work for compute if the CPU fills them. Kernels can't
+fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
+
 ## Design notes
 
 - **Host copies of shared buffers.** The VRAM aperture is device memory to the
