@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Draws a small 3D scene off screen with the default Metal device and checks its pixels, then times a larger one:
+ * Draws a small 3D scene off screen with the default Metal device and checks its pixels, checks textures that differ from
+ * pixel to pixel, then times a larger scene:
  *   ./windfall-3d-test                                              on the Mac's own GPU
  *   WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test   on the card
  * --out FILE.ppm writes the scene, and FILE.ppm.load.ppm the first load's last frame, to compare the two.
@@ -27,7 +28,13 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
     "vertex Out screen_vertex(uint v [[vertex_id]], constant float &t [[buffer(1)]]) {\n"
     "    Out o; o.position = float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0.5, 1); o.color = float3(o.position.xy, t); return o; }\n"
     "fragment float4 heavy_fragment(Out in [[stage_in]]) {\n"
-    "    float3 c = in.color; for (int k = 0; k < 2000; ++k) c = fract(c * 1.7 + sin(c.yzx * 3.1)); return float4(c, 1); }\n";
+    "    float3 c = in.color; for (int k = 0; k < 2000; ++k) c = fract(c * 1.7 + sin(c.yzx * 3.1)); return float4(c, 1); }\n"
+    /* each pixel picks its texture, so the pixels beside it use others */
+    "constexpr sampler smooth_sampler(filter::linear, mip_filter::linear, address::repeat);\n"
+    "fragment float4 level_fragment(float4 at [[position]], array<texture2d<float>, 17> t [[texture(0)]]) {\n"
+    "    return t[uint(at.x) % 17].calculate_clamped_lod(smooth_sampler, at.xy / 4); }\n"
+    "fragment float4 sample_fragment(float4 at [[position]], array<texture2d<float>, 17> t [[texture(0)]]) {\n"
+    "    return t[uint(at.x) % 17].sample(smooth_sampler, at.xy / 4).r * 2.55; }\n";
 
 static int fail(NSString *what, NSError *e) {
     printf("FAIL %s: %s\n", what.UTF8String, e ? e.localizedDescription.UTF8String : "nothing came back");
@@ -52,6 +59,60 @@ static MTLRenderPassDescriptor *pass(id<MTLTexture> color, id<MTLTexture> depth)
     p.depthAttachment.storeAction = MTLStoreActionDontCare;
     p.depthAttachment.clearDepth = 1;
     return p;
+}
+
+// 17 textures of 4, 8 or 16 texels with 100 times the level's number in each texel. At a quarter of a texture a pixel, the
+// level is 0, 1 or 2, by the size. One shader asks for the level, one samples.
+static bool pixel_textures(id<MTLDevice> dev, id<MTLLibrary> lib, id<MTLCommandQueue> queue) {
+    enum { kSide = 68, kCount = 17 };
+    id<MTLTexture> textures[kCount];
+    for (unsigned i = 0; i < kCount; ++i) {
+        const unsigned size = 4u << i % 3;
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:size height:size mipmapped:YES];
+        d.mipmapLevelCount = 3;
+        d.storageMode = MTLStorageModeShared;
+        textures[i] = [dev newTextureWithDescriptor:d];
+        for (unsigned level = 0; level < 3; ++level) {
+            uint8_t texels[16 * 16];
+            memset(texels, (int)level * 100, sizeof texels);
+            [textures[i] replaceRegion:MTLRegionMake2D(0, 0, size >> level, size >> level) mipmapLevel:level withBytes:texels bytesPerRow:size >> level];
+        }
+    }
+    bool good = true;
+    for (NSString *name in @[ @"level_fragment", @"sample_fragment" ]) {
+        NSError *e = nil;
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        d.vertexFunction = [lib newFunctionWithName:@"screen_vertex"];
+        d.fragmentFunction = [lib newFunctionWithName:name];
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+        id<MTLRenderPipelineState> pipe = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+        if (!pipe) return fail(name, e), false;
+        id<MTLTexture> color = target(dev, MTLPixelFormatRGBA32Float, kSide, kSide, MTLStorageModePrivate);
+        id<MTLBuffer> back = [dev newBufferWithLength:kSide * kSide * 16 options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:pass(color, nil)];
+        const float t = 0;
+        [r setRenderPipelineState:pipe];
+        [r setVertexBytes:&t length:sizeof t atIndex:1];
+        [r setFragmentTextures:textures withRange:NSMakeRange(0, kCount)];
+        [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [r endEncoding];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(kSide, kSide, 1) toBuffer:back destinationOffset:0
+          destinationBytesPerRow:kSide * 16 destinationBytesPerImage:kSide * kSide * 16];
+        [b endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) return fail(name, cb.error), false;
+        const float *px = back.contents;
+        unsigned wrong = 0;
+        for (unsigned i = 0; i < kSide * kSide; ++i) wrong += !(fabsf(px[i * 4] - (float)(i % kSide % kCount % 3)) < 0.02f);
+        printf("%s a texture for each pixel, %s: %u of %d pixels wrong\n", wrong ? "FAIL" : "PASS",
+               [name isEqual:@"level_fragment"] ? "its level" : "sampled", wrong, kSide * kSide);
+        good &= !wrong;
+    }
+    return good;
 }
 
 int main(int argc, char **argv) {
@@ -124,6 +185,7 @@ int main(int argc, char **argv) {
         const bool ok = !other && green >= 8064 && green <= 8320 && green + red == 192 * 192 && blue == kSide * kSide - 192 * 192;
         printf("%s scene: %u green, %u red, %u background, %u other pixels\n", ok ? "PASS" : "FAIL", green, red, blue, other);
         if (!ok) return 1;
+        if (!pixel_textures(dev, lib, queue)) return 1;
 
         // Two loads at 1920x1080. The first: 20,000 turning boxes
         enum { kWidth = 1920, kHeight = 1080, kBoxes = 20000, kFrames = 120 };
