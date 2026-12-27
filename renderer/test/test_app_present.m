@@ -93,7 +93,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
 @public
     pthread_t _thread;
     double _start, _end, _ran;
-    int _status, _npresent, _done, _freed, _slot;
+    int _status, _npresent, _done, _freed, _slot, _gone;
     unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;
@@ -108,6 +108,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
 @implementation MalumAppCommands
 - (void)runFrom:(size_t)from to:(size_t)to { if (from != to) note(_status == 2 ? "run" : "run(scheduled)"); }
 - (void)busy:(int)by { if (by == -1 && _status >= 4) _freed++; } /* its textures are done only when it is */
+- (void)letGo { if (_status >= 4 && !_completed.n && !_done) _gone++; } /* after the app's handlers, before a wait for it ends */
 #include "execute.inc"
 @end
 
@@ -128,7 +129,7 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, surface);
     seen[0] = 0;
     [c execute];
-    int ok = !strcmp(seen, want) && c->_status == 4 && c->_freed == 1 && !c->_queue->_stalled &&
+    int ok = !strcmp(seen, want) && c->_status == 4 && c->_freed == 1 && c->_gone == 1 && !c->_queue->_stalled &&
              scheduled->_released == 1 && completed->_released == 1 && !c->_scheduled.n && !c->_completed.n;
     printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
     failed |= !ok;
