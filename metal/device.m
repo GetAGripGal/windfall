@@ -1090,11 +1090,22 @@ static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32
     memcpy(g.local, h->local, sizeof g.local);
     return g;
 }
+/* How many parts a dispatch goes in: GFX12 counts threadgroups in y and z in 16 bits. */
+static uint32_t group_parts(uint32_t groups) {
+    return gPol.gfx12 && groups > PACO_GFX12_MAX_GROUPS ? (groups - 1) / PACO_GFX12_MAX_GROUPS + 1 : 1;
+}
 /* batch_reserve for a batch_dispatch with these arguments and dataBytes of other arena data */
 static int batch_reserve_dispatch(const struct paco_header *h, const WfImages *images, const uint32_t groups[3],
                                   const uint32_t partial[3], uint64_t dataBytes) {
-    if (!gPol.nvidia)
-        return batch_reserve(dataBytes + arena_need(images ? PACO_TABLE_MAX_BYTES : PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES));
+    if (!gPol.nvidia) {
+        const uint64_t more = ((uint64_t)group_parts(groups[1]) * group_parts(groups[2]) - 1) * 32u; /* the other parts */
+        if (96 + more + kListPrefix > kIbBytes / 4) {
+            fprintf(stderr, "[WindfallMetal] a grid of %ux%ux%u threadgroups takes too many parts\n", groups[0], groups[1], groups[2]);
+            return 0;
+        }
+        return batch_reserve_commands(dataBytes + arena_need(images ? PACO_TABLE_MAX_BYTES : PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES),
+                                      96 + more);
+    }
     const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
     const uint64_t launches = paco_nv_launches(&g);
     const uint64_t arena = dataBytes + launches * paco_nv_block_bytes(nvidia_table_bytes(h, images));
@@ -1179,16 +1190,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         ib_emit(0x0a);
     }
     const uint64_t pgm = vram_mc(codeOffset);
-    /* COMPUTE_NUM_THREAD_*: NUM_THREAD_FULL, NUM_THREAD_PARTIAL << 16 */
-    const uint32_t start[6] = {0, 0, 0, h->local[0] | partial[0] << 16, h->local[1] | partial[1] << 16,
-                               h->local[2] | partial[2] << 16};
     const uint32_t pgmLo[2] = {(uint32_t)(pgm >> 8), (uint32_t)(pgm >> 40) & 0xff};
     const uint32_t rsrc[2] = {h->rsrc1, h->rsrc2};
     const uint32_t limits[6] = {0, 0xffffffff, 0xffffffff, 0, 0xffffffff, 0xffffffff};
     uint32_t user[PACO_USER_SGPRS] = {(uint32_t)tableMc, (uint32_t)(tableMc >> 32), groups[0], groups[1], groups[2]};
     for (int i = 0; i < 3; ++i) /* the grid in threads */
         user[5 + i] = partial[i] ? (groups[i] - 1) * h->local[i] + partial[i] : groups[i] * h->local[i];
-    ib_sh_regs(mmCOMPUTE_START_X, start, 6);
     ib_sh_regs(mmCOMPUTE_PGM_LO, pgmLo, 2);
     ib_sh_regs(mmCOMPUTE_PGM_RSRC1, rsrc, 2);
     /* the same for every dispatch: once per submission. Rewriting
@@ -1198,14 +1205,26 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
     if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
-    ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, PACO_USER_SGPRS);
-    ib_emit(pm4_compute(PM4_DISPATCH_DIRECT, 3));
-    ib_emit(groups[0]);
-    ib_emit(groups[1]);
-    ib_emit(groups[2]);
-    /* COMPUTE_SHADER_EN, PARTIAL_TG_EN, FORCE_START_AT_000 */
-    ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
-            (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
+    const uint32_t partsY = group_parts(groups[1]), partsZ = group_parts(groups[2]);
+    for (uint32_t part = 0; part < partsY * partsZ; ++part) {
+        const uint32_t at[3] = {0, part % partsY, part / partsY}, parts[3] = {1, partsY, partsZ};
+        uint32_t n[3], start[6] = {0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            const int last = at[i] == parts[i] - 1; /* only the grid's own edge can have smaller threadgroups */
+            n[i] = last ? groups[i] - at[i] * PACO_GFX12_MAX_GROUPS : PACO_GFX12_MAX_GROUPS;
+            /* COMPUTE_NUM_THREAD_*: NUM_THREAD_FULL, NUM_THREAD_PARTIAL << 16 */
+            start[3 + i] = h->local[i] | (partial[i] && !last ? h->local[i] : partial[i]) << 16;
+        }
+        user[8] = at[1] * PACO_GFX12_MAX_GROUPS;
+        user[9] = at[2] * PACO_GFX12_MAX_GROUPS;
+        ib_sh_regs(mmCOMPUTE_START_X, start, 6);
+        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, PACO_USER_SGPRS);
+        ib_emit(pm4_compute(PM4_DISPATCH_DIRECT, 3));
+        for (int i = 0; i < 3; ++i) ib_emit(n[i]);
+        /* COMPUTE_SHADER_EN, PARTIAL_TG_EN, FORCE_START_AT_000 */
+        ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
+                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
+    }
     gpu_ts_after_dispatch();
     return tableMc;
 }

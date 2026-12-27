@@ -11,7 +11,9 @@
  *           (paco_texture_offset, paco_sampler_offset)
  *   s[2:4]  grid size in threadgroups (x, y, z)
  *   s[5:7]  grid size in threads (x, y, z): less than whole threadgroups when the last ones are partial
- *   s8..s10 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
+ *   s[8:9]  GFX12: this part's first threadgroup (y, z). The hardware counts those in 16 bits, so a grid with more
+ *           than PACO_GFX12_MAX_GROUPS goes in parts. Unused before GFX12
+ *   s10..12 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
  *   v0..v2  thread position in the threadgroup (TIDIG_COMP_CNT 2)
  *
  * On an Nvidia card (PACO_SM86) constant buffer 0 starts with a struct paco_nv_args, and the binding table follows it.
@@ -24,13 +26,14 @@
 #include <stdint.h>
 
 #define PACO_MAGIC 0x4f434150u /* "PACO" */
-#define PACO_VERSION 4u
+#define PACO_VERSION 5u
 #define PACO_GFX8 8u    /* Polaris: gfx803 */
 #define PACO_GFX10 10u  /* Navi 22: gfx1031, wave64 */
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
 #define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
 #define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
-#define PACO_USER_SGPRS 8u
+#define PACO_USER_SGPRS 10u
+#define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u
 #define PACO_TEXTURE_SLOTS 32u
