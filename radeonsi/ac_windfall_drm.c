@@ -1498,9 +1498,9 @@ void ac_drm_query_has_vm_always_valid(ac_drm_device *dev, struct radeon_info *in
 /* The Pi 5 has little GTT, and command buffers in VRAM cost the most: stores there that aren't aligned fault and are
  * done again one by one. So the last of it is theirs. mesa-ib.patch says which buffers they are. */
 #define COMMANDS_KEEP (2ull << 20)
-static __thread bool for_commands;
-void ac_windfall_for_commands(bool on);
-void ac_windfall_for_commands(bool on) { for_commands = on; }
+static __thread int for_commands; /* 1: in GTT or not at all, as a smaller one may still fit; 2: anywhere */
+void ac_windfall_for_commands(int how);
+void ac_windfall_for_commands(int how) { for_commands = how; }
 static bool gtt_left(struct ac_drm_device *d, uint64_t size)
 {
    return for_commands || (d->caps & CAP_COHERENT) || d->gtt_size < 4 * COMMANDS_KEEP ||
@@ -1536,6 +1536,13 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
          return -EAGAIN;
       }
       asked[gtt] = 0;
+   }
+   if (gtt && !in_gtt && for_commands == 1 && !(dev->caps & CAP_COHERENT))
+      return -ENOMEM;
+   static bool commands_spilled;
+   if (gtt && !in_gtt && for_commands && !commands_spilled) {
+      commands_spilled = true;
+      LOG("GTT has no %llu KiB for command buffers: slow in VRAM (told once)\n", (unsigned long long)(req->alloc_size >> 10));
    }
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);

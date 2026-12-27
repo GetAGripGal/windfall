@@ -54,29 +54,38 @@ diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp b/src/gallium/winsys/am
     return 0;
  }
  
-+extern "C" void ac_windfall_for_commands(bool on); /* Windfall's ac_windfall_drm.c: this thread's next buffer is for them */
++extern "C" void ac_windfall_for_commands(int how); /* Windfall's ac_windfall_drm.c */
 +
  static bool amdgpu_ib_new_buffer(struct amdgpu_winsys *aws,
                                   struct amdgpu_ib *main_ib,
                                   struct amdgpu_cs *acs)
-@@ -726,13 +728,13 @@
+@@ -726,13 +728,19 @@
     unsigned flags = RADEON_FLAG_NO_INTERPROCESS_SHARING |
                      RADEON_FLAG_GL2_BYPASS;
  
-+   ac_windfall_for_commands(true);
-    pb = amdgpu_bo_create(aws, buffer_size,
-                          aws->info.gart_page_size,
-                          domain, (radeon_bo_flag)flags);
+-   pb = amdgpu_bo_create(aws, buffer_size,
+-                         aws->info.gart_page_size,
+-                         domain, (radeon_bo_flag)flags);
 -   if (!pb) {
 -      mesa_loge("amdgpu: failed to create IB buffer: size=%u\n", buffer_size);
-+   ac_windfall_for_commands(false);
+-      return false;
++   /* a smaller one rather than one in VRAM: GTT may have no such piece left */
++   for (;; buffer_size /= 2) {
++      const bool least = buffer_size / 2 < min_size;
++      ac_windfall_for_commands(least ? 2 : 1);
++      pb = amdgpu_bo_create(aws, buffer_size,
++                            aws->info.gart_page_size,
++                            domain, (radeon_bo_flag)flags);
++      if (pb || least)
++         break;
+    }
++   ac_windfall_for_commands(0);
 +   if (!pb)
-       return false;
--   }
++      return false;
  
     mapped = (uint8_t*)amdgpu_bo_map(&aws->dummy_sws.base, pb, NULL, PIPE_MAP_WRITE);
     if (!mapped) {
-@@ -784,8 +786,14 @@
+@@ -784,8 +792,14 @@
     /* Allocate a new buffer for IBs if the current buffer is all used. */
     if (!main_ib->big_buffer ||
         main_ib->used_ib_space + ib_size > main_ib->big_buffer->size) {
