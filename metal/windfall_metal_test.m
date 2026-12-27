@@ -537,6 +537,59 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
                                                          n, widened, rounded, math, vectors, p ? "" : err.description.UTF8String]);
 }
 
+/* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
+ * GPU change words of it, sometimes after many that change nothing */
+static void large_shared_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void sums(device const uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    uint s = 0; for (uint k = 0; k < 16384; ++k) s = s * 5u + in[i * 16384u + k]; out[i] = s; }\n"
+        "kernel void put(device uint *b [[buffer(0)]], constant uint2 &at [[buffer(1)]]) { b[at.x] = at.y; }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> sums = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"sums"] error:&err] : nil;
+    id<MTLComputePipelineState> put = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"put"] error:&err] : nil;
+    enum { BLOCK = 16384, BLOCKS = 1100 }; /* 68.75 MiB: the last piece isn't a whole one */
+    id<MTLBuffer> in = [dev newBufferWithLength:BLOCKS * BLOCK * 4ul options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out = [dev newBufferWithLength:BLOCKS * 4ul options:MTLResourceStorageModeShared];
+    uint32_t *const v = in.contents, *const mine = malloc(BLOCKS * BLOCK * 4ul);
+    for (uint32_t i = 0; i < BLOCKS * BLOCK; ++i) v[i] = mine[i] = i * 2654435761u;
+    const int zero = open("/dev/zero", O_RDONLY);
+    uint32_t wrong = 0, lost = 0;
+    BOOL ran = sums && put;
+    for (uint32_t round = 0; round < 60 && ran; ++round) {
+        const uint32_t at = (round * 7368787u) % (BLOCKS * BLOCK);
+        const uint32_t kind = round < 12 ? 0 : round % 8; /* 0 and 4 to 7: nothing changes */
+        if (kind == 1) v[at] = mine[at] = round;
+        if (kind == 2) ran = read(zero, v + at, 4) == 4, mine[at] = 0;
+        ran = ran && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            if (kind == 3) {
+                const uint32_t where[2] = {at, round};
+                [e setComputePipelineState:put];
+                [e setBuffer:in offset:0 atIndex:0];
+                [e setBytes:where length:sizeof where atIndex:1];
+                [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                [e memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+            [e setComputePipelineState:sums];
+            [e setBuffer:in offset:0 atIndex:0];
+            [e setBuffer:out offset:0 atIndex:1];
+            [e dispatchThreads:MTLSizeMake(BLOCKS, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        });
+        if (kind == 3) mine[at] = round;
+        lost += v[at] != mine[at];
+        const uint32_t *const got = out.contents;
+        for (uint32_t b = 0; b < BLOCKS; ++b) {
+            uint32_t s = 0;
+            for (uint32_t k = 0; k < BLOCK; ++k) s = s * 5u + mine[b * BLOCK + k];
+            wrong += got[b] != s;
+        }
+    }
+    close(zero);
+    check(ran && !wrong && !lost, [NSString stringWithFormat:@"69 MiB shared buffer, 60 command buffers (%u sums wrong, %u words lost)%s", wrong, lost,
+                                                             sums && put ? "" : err.description.UTF8String]);
+    free(mine);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -2049,6 +2102,7 @@ int main(int argc, char **argv) {
             turned_order_checks(dev, q);
             constant_table_checks(dev, q);
             bfloat_checks(dev, q);
+            large_shared_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
