@@ -47,7 +47,9 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    - Division: the card multiplies with a reciprocal, which is zero for the largest divisors, so the renderer corrects it as it does for AMD's cards.
    - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
 5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
-6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
+
+   Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in. It hasn't run yet.
+6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. Until that is written for NVK, WindowServer gets each frame through the CPU. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 
 ## Order of work
 

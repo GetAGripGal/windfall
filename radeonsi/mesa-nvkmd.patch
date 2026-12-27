@@ -1,11 +1,152 @@
+diff --git a/src/gallium/drivers/zink/meson.build b/src/gallium/drivers/zink/meson.build
+index 073f0a4..47fffb2 100644
+--- a/src/gallium/drivers/zink/meson.build
++++ b/src/gallium/drivers/zink/meson.build
+@@ -55,10 +55,14 @@ zink_nir_algebraic_c = custom_target(
+ )
+ 
+ zink_c_args = []
++zink_cpp_args = []
+ inc_zink_vk = []
+ zink_link_args = []
+ 
+-if host_machine.system() == 'darwin'
++if host_machine.system() == 'darwin' and with_nouveau_vk
++  zink_c_args += ['-DWINDFALL_NVK']
++  zink_cpp_args = ['-DWINDFALL_NVK'] # NVK is in the same program
++elif host_machine.system() == 'darwin'
+ 
+   # MoltenVK options
+   if with_moltenvk_dir != ''
+@@ -106,6 +110,7 @@ libzink = static_library(
+     idep_vulkan_wsi_defines, idep_vulkan_util, dep_libdrm, vulkan_wsi_deps, idep_ntv,
+   ],
+   c_args: zink_c_args,
++  cpp_args: zink_cpp_args,
+ )
+ 
+ zink_deps = [libzink]
+diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
+index e9c8f33..44c43e6 100755
+--- a/src/gallium/drivers/zink/zink_instance.py
++++ b/src/gallium/drivers/zink/zink_instance.py
+@@ -81,7 +81,7 @@ header_code = """
+ 
+ #include <vulkan/vulkan_core.h>
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -253,7 +253,7 @@ zink_create_instance(struct zink_screen *screen, struct zink_instance_info *inst
+ 
+    VkInstanceCreateInfo ici = {0};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+    ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+ #endif
+    ici.pApplicationInfo = &ai;
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index b01cdf2..34b2e4f 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -48,7 +48,7 @@
+ #include "util/os_file.h"
+ #include "frontend/winsys_handle.h"
+ 
+-#if !defined(__APPLE__)
++#if !defined(__APPLE__) || defined(WINDFALL_NVK)
+ #define ZINK_USE_DMABUF
+ #endif
+ 
+@@ -60,7 +60,7 @@
+ #define DRM_FORMAT_MOD_LINEAR 0
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index d05df40..ba39827 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -62,6 +62,12 @@
+ #endif
+ #endif
+ 
++#ifdef WINDFALL_NVK
++/* NVK's own, as there is no Vulkan loader on macOS */
++PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
++PFN_vkVoidFunction vk_common_GetDeviceProcAddr(VkDevice device, const char *name);
++#endif
++
+ static int num_screens = 0;
+ bool zink_tracing = false;
+ 
+@@ -80,7 +86,7 @@ bool zink_tracing = false;
+ #endif
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -3513,6 +3519,10 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+ 
+    u_trace_state_init();
+ 
++#if defined(__APPLE__) && defined(WINDFALL_NVK)
++   screen->vk_GetInstanceProcAddr = vk_icdGetInstanceProcAddr;
++   screen->vk_GetDeviceProcAddr = vk_common_GetDeviceProcAddr;
++#else
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+@@ -3528,6 +3538,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+          mesa_loge("ZINK: failed to get proc address");
+       goto fail;
+    }
++#endif
+ 
+    if (config) {
+       driParseConfigFiles(config->options, config->options_info,
 diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
-index 029ecbd..01f995d 100644
+index 029ecbd..464b0c7 100644
 --- a/src/nouveau/vulkan/meson.build
 +++ b/src/nouveau/vulkan/meson.build
-@@ -154,6 +154,13 @@ nvk_drirc = custom_target(
+@@ -92,12 +92,6 @@ nvk_files = files(
+   'nvk_wsi.h',
+   'layers/nvk_app_workarounds.c',
+   'layers/nvk_app_workarounds.h',
+-  'nvkmd/nouveau/nvkmd_nouveau.h',
+-  'nvkmd/nouveau/nvkmd_nouveau_ctx.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_dev.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_mem.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_pdev.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_va.c',
+   'nvkmd/nvkmd.c',
+   'nvkmd/nvkmd.h',
+ )
+@@ -154,6 +148,24 @@ nvk_drirc = custom_target(
    ],
  )
  
++if host_machine.system() != 'darwin'
++  nvk_files += files(
++    'nvkmd/nouveau/nvkmd_nouveau.h',
++    'nvkmd/nouveau/nvkmd_nouveau_ctx.c',
++    'nvkmd/nouveau/nvkmd_nouveau_dev.c',
++    'nvkmd/nouveau/nvkmd_nouveau_mem.c',
++    'nvkmd/nouveau/nvkmd_nouveau_pdev.c',
++    'nvkmd/nouveau/nvkmd_nouveau_va.c',
++  )
++endif
++
 +# Windfall's kernel module in place of nouveau (radeonsi/nvkmd_windfall.c there)
 +windfall_nvk_args = []
 +if fs.exists('nvkmd/nvkmd_windfall.c')
@@ -16,7 +157,7 @@ index 029ecbd..01f995d 100644
  nvk_deps = [
    dep_libdrm,
    dep_elf,
-@@ -290,7 +297,7 @@ libnvk = static_library(
+@@ -290,7 +302,7 @@ libnvk = static_library(
    include_directories : nvk_include_directories,
    dependencies : nvk_deps,
    link_with : [libnvk_rs],
@@ -59,21 +200,38 @@ index ce217ce..587ba20 100644
     instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
  
     const struct build_id_note *note =
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+index 17a0dd2..50d81be 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -31,7 +31,9 @@
+ #include "vk_shader_module.h"
+ #include "vulkan/wsi/wsi_common.h"
+ 
++#ifndef __APPLE__
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "nv_push.h"
+ #include "cl90c0.h"
 diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.c b/src/nouveau/vulkan/nvkmd/nvkmd.c
-index 3dacb0a..5a59075 100644
+index 3dacb0a..4130de4 100644
 --- a/src/nouveau/vulkan/nvkmd/nvkmd.c
 +++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
-@@ -5,6 +5,9 @@
+@@ -4,7 +4,12 @@
+  */
  
  #include "nvkmd.h"
++#ifndef __APPLE__
  #include "nouveau/nvkmd_nouveau.h"
++#endif
 +#ifdef WINDFALL_NVK
 +#include "nvkmd_windfall.h"
 +#endif
  #include "nv_push.h"
  #include "util/cache_ops.h"
  #include "util/u_math.h"
-@@ -88,6 +91,10 @@ nvkmd_try_create_pdev_for_drm(struct _drmDevice *drm_device,
+@@ -88,8 +93,16 @@ nvkmd_try_create_pdev_for_drm(struct _drmDevice *drm_device,
                                enum nvk_debug debug_flags,
                                struct nvkmd_pdev **pdev_out)
  {
@@ -81,6 +239,56 @@ index 3dacb0a..5a59075 100644
 +   if (!drm_device) /* nvk_enumerate_windfall() */
 +      return nvkmd_windfall_try_create_pdev(log_obj, debug_flags, pdev_out);
 +#endif
++#ifdef __APPLE__
++   return VK_ERROR_INCOMPATIBLE_DRIVER;
++#else
     return nvkmd_nouveau_try_create_pdev(drm_device, log_obj,
                                          debug_flags, pdev_out);
++#endif
  }
+ 
+ VkResult MUST_CHECK
+diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
+index 474cd41..e5e778e 100644
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -111,7 +111,7 @@ vk_image_init(struct vk_device *device,
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -196,7 +196,7 @@ vk_image_destroy(struct vk_device *device,
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
+index 4518281..84c8a5e 100644
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -80,7 +80,7 @@ struct vk_image {
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
