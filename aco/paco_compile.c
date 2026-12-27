@@ -1254,11 +1254,17 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       return false;
    }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_shared_align, nir_metadata_all, NULL);
-   if (is_nvidia())
-      return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
+   bool matmul = false;
+   if (is_nvidia()) {
+      NIR_PASS(matmul, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
+      if (!matmul)
+         return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
+      snprintf(err, errlen, "%s uses matrix instructions that only GFX11 cards have here", kernel);
+      ralloc_free(s);
+      return false;
+   }
    struct simd32_state ss = {.wg = wg};
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd32, nir_metadata_control_flow, &ss);
-   bool matmul = false;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
    if (matmul && (g_info.gfx_level != GFX11 || wg % 64)) {
       snprintf(err, errlen, g_info.gfx_level != GFX11 ? "%s uses matrix instructions that only GFX11 cards have here"
