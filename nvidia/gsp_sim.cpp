@@ -758,7 +758,26 @@ public:
 
     // --- VRAM, and what the firmware does with objects
     struct Object { uint32_t cls, parent; };
-    struct Channel { uint64_t ring = 0, instance = 0; uint32_t entries = 0, id = 0, get = 0; bool bound = false, on = false, dead = false; };
+    using Range = std::pair<uint64_t, uint64_t>;
+    struct Engine { // what the graphics engine remembers, for each channel
+        std::map<uint32_t, uint32_t> methods;
+        bool fresh = false, idle = false, headersSeen = false, samplersSeen = false;
+        std::vector<Range> unseen;    // what launches wrote since the last barrier
+        std::vector<Range> unsampled; // and since textures were last read anew
+        std::set<uint32_t> known;     // launches the card may remember
+    };
+    struct Channel {
+        uint64_t ring = 0, instance = 0;
+        uint32_t entries = 0, id = 0, get = 0;
+        bool bound = false, on = false, dead = false;
+        Engine engine;
+    };
+    Channel &channel_of(uint32_t object) {
+        const auto c = channels.find(object & 0xff);
+        if (c != channels.end()) return c->second;
+        bad("no channel for object 0x%x", object);
+        return channels[object & 0xff];
+    }
     static constexpr uint32_t kRunlist = 5;
     template <class T> T vram(uint64_t a) {
         T v{};
@@ -806,8 +825,9 @@ public:
             for (uint32_t i = 0; i < 0x2000; i += 4) CHECK(vram<uint32_t>(instance + i) == 0);
             CHECK(at<uint64_t>(a, 0xe0) == 0x6000 && at<uint32_t>(a, 0xe8) == 1 && at<uint32_t>(a, 0xec) == 0);
             CHECK(host(method, 0x6000) == Bytes(0x6000));
-            channel = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id};
-            CHECK((object & 0xff) == id && channel.entries == 512);
+            CHECK((object & 0xff) == id && at<uint32_t>(a, 0x10) == 512);
+            for (const auto &[other, c] : channels) CHECK(golden ? other != id && (other == 1 || c.instance != instance) : false);
+            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}};
             break;
         }
         case 0xc797:
@@ -816,7 +836,7 @@ public:
             promoted = 0;
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
-        case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel.on); break;
+        case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on); break;
         default: bad("object of class 0x%x", cls);
         }
         objects[{client, object}] = {cls, parent};
@@ -870,8 +890,8 @@ public:
             root = at<uint64_t>(p, 0);
             break;
         case 0x801814: CHECK(cls == 0x80 && size == 8 && class_of(client, at<uint32_t>(p, 0)) == 0x90f1 && root); root = 0; break;
-        case 0xa06f0104: CHECK(cls == 0xc56f && size == 4 && at<uint32_t>(p, 0) == 1); channel.bound = true; break;
-        case 0xa06f0103: CHECK(cls == 0xc56f && size == 2 && p[0] == 1 && p[1] == 0 && channel.bound); channel.on = true; break;
+        case 0xa06f0104: CHECK(cls == 0xc56f && size == 4 && at<uint32_t>(p, 0) == 1); channel_of(object).bound = true; break;
+        case 0xa06f0103: CHECK(cls == 0xc56f && size == 2 && p[0] == 1 && p[1] == 0 && channel_of(object).bound); channel_of(object).on = true; break;
         case 0x2080012b: promote(client, cls, p); break;
         default: bad("command 0x%x", command);
         }
@@ -906,7 +926,8 @@ public:
                     CHECK(entry & 1 && !(entry & 6) && entry & 0x20 && bool(entry & 0x40) == (id >= 10)); // VRAM, privileged
                     if (physical) CHECK(page == physical + at);
                 }
-                CHECK(!tables.count(page >> 12) && page >> 12 != channel.instance >> 12);
+                CHECK(!tables.count(page >> 12));
+                for (const auto &[_, c] : channels) CHECK(page >> 12 != c.instance >> 12);
                 if (fresh) CHECK(contexts.emplace(page >> 12, id).second); // nobody else's
                 else CHECK(contexts.count(page >> 12) && contexts[page >> 12] == id);
                 if (fresh && w->second.zero && vramPages.count(page >> 12)) CHECK(vramPages[page >> 12] == Bytes(4096));
@@ -985,7 +1006,10 @@ public:
         return v;
     }
     void doorbell(uint32_t v) {
-        CHECK(v == (kRunlist << 16 | channel.id) && channel.on && objects.size() >= 5);
+        CHECK(v >> 16 == kRunlist && objects.size() >= 5);
+        Channel &channel = channel_of(v & 0xffff);
+        CHECK(channel.id == (v & 0xffff) && channel.on);
+        now = &channel.engine;
         if (fault == CHANNEL_HANGS || channel.dead) return;
         CHECK(!stale);
         try {
@@ -1018,29 +1042,29 @@ public:
     void method(uint32_t unit, uint32_t m, uint32_t v) {
         if (unit == 0) { // the host
             CHECK(m >= 0x5c && m <= 0x6c);
-            methods[m] = v;
+            now->methods[m] = v;
             if (m != 0x6c) return;
-            CHECK(v == 0x100001 && methods[0x68] == 0); // 32 bits, once everything before it is done
-            uint32_t value = methods[0x64];
-            gpu(uint64_t(methods[0x60]) << 32 | methods[0x5c], &value, 4, true);
+            CHECK(v == 0x100001 && now->methods[0x68] == 0); // 32 bits, once everything before it is done
+            uint32_t value = now->methods[0x64];
+            gpu(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c], &value, 4, true);
             return;
         }
-        CHECK(m == 0 || methods[0] == 0xc7c0);
-        methods[m] = v;
+        CHECK(m == 0 || now->methods[0] == 0xc7c0);
+        now->methods[m] = v;
         switch (m) {
         case 0: CHECK(v == 0xc7c0); break;
         case 0x2a0: case 0x2a4: case 0x7b0: case 0x7b4: break;
-        case 0x21c: CHECK((v & ~1u) == 0x1010 && idle); fresh = true, idle = false; unseen.clear(); break;
-        case 0x1338: CHECK(v == 0 && fresh); unsampled.clear(); break;
+        case 0x21c: CHECK((v & ~1u) == 0x1010 && now->idle); now->fresh = true, now->idle = false; now->unseen.clear(); break;
+        case 0x1338: CHECK(v == 0 && now->fresh); now->unsampled.clear(); break;
         case 0x155c: case 0x1560: case 0x1564: case 0x1574: case 0x1578: case 0x157c: break;
-        case 0x1330: case 0x1334: CHECK(v == 0 && methods.count(m == 0x1330 ? 0x1564 : 0x157c)); (m == 0x1330 ? samplersSeen : headersSeen) = true; break;
-        case 0x110: CHECK(v == 0); idle = true; break;
-        case 0x298: CHECK(v == 0 && fresh); known.clear(); break;
+        case 0x1330: case 0x1334: CHECK(v == 0 && now->methods.count(m == 0x1330 ? 0x1564 : 0x157c)); (m == 0x1330 ? now->samplersSeen : now->headersSeen) = true; break;
+        case 0x110: CHECK(v == 0); now->idle = true; break;
+        case 0x298: CHECK(v == 0 && now->fresh); now->known.clear(); break;
         case 0x2b4: break;
         case 0x2c0:
-            CHECK(v == 3 && fresh && methods.count(0x298) && pair(0x2a0) == 0xfe000000 && pair(0x7b0) == 0xff000000);
-            CHECK(known.insert(methods[0x2b4]).second); // or it could use an old one
-            launch(uint64_t(methods[0x2b4]) << 8);
+            CHECK(v == 3 && now->fresh && now->methods.count(0x298) && pair(0x2a0) == 0xfe000000 && pair(0x7b0) == 0xff000000);
+            CHECK(now->known.insert(now->methods[0x2b4]).second); // or it could use an old one
+            launch(uint64_t(now->methods[0x2b4]) << 8);
             break;
         default: bad("compute method 0x%x", m);
         }
@@ -1114,18 +1138,18 @@ public:
         if (fill) {
             CHECK(threads * 4 >= p[0] + p[1]);
             Bytes b(p[1], uint8_t(p[2]));
-            unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + p[1]});
+            now->unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + p[1]});
             return gpu(buffer(0) + p[0], b.data(), b.size(), true);
         }
         CHECK(groups[1] == p[3] && threads >= p[6] && p[6] * 4 >= p[0] + p[2]);
         for (uint32_t r = 0; r < p[3]; r++) {
             Bytes b(p[2]);
             const uint64_t from = buffer(1) + p[1] + r * p[5];
-            for (const auto &[begin, end] : unseen) CHECK(from >= end || from + p[2] <= begin); // written, but nobody waited for it
+            for (const auto &[begin, end] : now->unseen) CHECK(from >= end || from + p[2] <= begin); // written, but nobody waited for it
             gpu(from, b.data(), b.size());
             gpu(buffer(0) + p[0] + r * p[4], b.data(), b.size(), true);
         }
-        unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + (p[3] - 1) * p[4] + p[2]});
+        now->unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + (p[3] - 1) * p[4] + p[2]});
     }
 
     void plane_copy(const uint32_t *groups, const uint32_t *local, uint64_t to, uint64_t from, const std::array<uint32_t, 12> &p) {
@@ -1137,12 +1161,12 @@ public:
         for (uint32_t y = 0; y < p[1]; y++)
             for (uint32_t x = 0; x < p[0]; x++) {
                 const uint64_t source = from + at(&p[8], x, y);
-                for (const auto &[begin, end] : unseen) CHECK(source < begin || source >= end);
+                for (const auto &[begin, end] : now->unseen) CHECK(source < begin || source >= end);
                 auto b = gpu<uint8_t>(source);
                 gpu(to + at(&p[4], x, y), &b, 1, true);
             }
         const uint64_t a = to + at(&p[4], 0, 0), b = to + at(&p[4], p[0] - 1, p[1] - 1) + 1;
-        unseen.push_back({a, b}), unsampled.push_back({a, b});
+        now->unseen.push_back({a, b}), now->unsampled.push_back({a, b});
     }
     static uint64_t tiled(uint32_t yLog2, uint32_t blockLog2, uint32_t rowBytes, uint32_t x, uint32_t y) {
         const uint32_t inBlock = y % (8u << yLog2), piece = inBlock / 8, row = y % 8;
@@ -1151,9 +1175,9 @@ public:
     // copy_2d and sample_arg of aco/test/textures.ll, for metal_kernels.hpp's texture: through its headers, whose address must lead to generic memory
     void texels(const uint32_t *groups, const uint32_t *local, const paco_nv_args &args, uint64_t entries, bool sample) {
         namespace metal = windfall::nvidia::metal;
-        CHECK(headersSeen && samplersSeen);
+        CHECK(now->headersSeen && now->samplersSeen);
         const auto header = [&](uint32_t place) {
-            CHECK(place && place <= methods[0x157c]);
+            CHECK(place && place <= now->methods[0x157c]);
             auto h = gpu<std::array<uint32_t, 8>>(pair(0x1574) + place * 32);
             uint64_t base = 0, was = 0, bits;
             memcpy(&bits, &h[1], 8);
@@ -1166,9 +1190,9 @@ public:
         CHECK(gpu<uint32_t>(entries + 4) == 3);
         if (sample) {
             const auto sampler = gpu<std::array<uint32_t, 8>>(pair(0x155c) + (gpu<uint32_t>(entries + 64) >> 20) * 32);
-            CHECK(gpu<uint32_t>(entries + 64) >> 20 <= methods[0x1564] && !memcmp(&sampler, metal::kSamplerHeaders[1], 32));
+            CHECK(gpu<uint32_t>(entries + 64) >> 20 <= now->methods[0x1564] && !memcmp(&sampler, metal::kSamplerHeaders[1], 32));
         }
-        for (const auto &[begin, end] : unsampled) CHECK(from - WF_NV_TILED >= end || from - WF_NV_TILED + metal::kTextureBytes <= begin);
+        for (const auto &[begin, end] : now->unsampled) CHECK(from - WF_NV_TILED >= end || from - WF_NV_TILED + metal::kTextureBytes <= begin);
         const metal::Plane &p = metal::kTexturePlanes[0];
         const auto at = [&](uint32_t x, uint32_t y) { return p.offset + tiled(p.yLog2, p.blockLog2, p.rowBytes, x * 4, y); };
         for (uint32_t y = args.first[1] * 8; y < args.first[1] * 8 + groups[1] * local[1]; y++)
@@ -1182,9 +1206,9 @@ public:
                 }
                 gpu(to + at(x, y), &t, 4, true);
             }
-        unseen.push_back({to - WF_NV_TILED, to - WF_NV_TILED + metal::kTextureBytes});
+        now->unseen.push_back({to - WF_NV_TILED, to - WF_NV_TILED + metal::kTextureBytes});
     }
-    uint64_t pair(uint32_t high) { return uint64_t(methods[high]) << 32 | methods[high + 4]; }
+    uint64_t pair(uint32_t high) { return uint64_t(now->methods[high]) << 32 | now->methods[high + 4]; }
 
     Fault fault;
     const Files &files_;
@@ -1192,16 +1216,12 @@ public:
     std::set<uint64_t> tables;             // pages that hold page tables
     std::map<uint64_t, uint32_t> contexts; // pages of context buffers, and their numbers
     std::map<std::pair<uint32_t, uint32_t>, Object> objects;
-    std::map<uint32_t, uint32_t> methods;
-    Channel channel;
+    std::map<uint32_t, Channel> channels;
+    Engine *now = nullptr; // of the channel whose commands run
     uint64_t window = 0, root = 0;
     uint32_t promoted = 0, launches = 0;
-    bool golden = false, stale = false, fresh = false, idle = false, bar1Stale = true;
+    bool golden = false, stale = false, bar1Stale = true;
     const uint64_t bar1Root = kVram - 100 * M;
-    std::vector<std::pair<uint64_t, uint64_t>> unseen; // what launches wrote since the last barrier
-    std::vector<std::pair<uint64_t, uint64_t>> unsampled; // and since textures were last read anew
-    bool headersSeen = false, samplersSeen = false;
-    std::set<uint32_t> known; // launches the card may remember
     Program fwsec, load, unload;
     Bytes rom;
     Falcon gsp{0x110000}, sec2{0x840000};
@@ -1283,8 +1303,9 @@ void run_compute(const ComputeCase &c, const Files &files) {
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
-        compute.start();
+        compute.start(3);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
+        for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);
         test_collatz(compute, 1, false);
         for (const bool vram : {false, true}) test_collatz(compute, 1024, vram);
         CHECK(card.launches == 3);
@@ -1296,6 +1317,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
             card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
+            test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             compute.stop();
             CHECK(card.vram<uint64_t>(card.bar1Root) == before && card.bar1Stale == false);
@@ -1307,7 +1329,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         card.contexts.clear();
         card.tables.clear();
         card.vramPages.clear();
-        card.methods.clear();
+        card.channels.clear();
         broken.start();
         std::string fault;
         try {

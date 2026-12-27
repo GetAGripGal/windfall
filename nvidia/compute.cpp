@@ -14,7 +14,7 @@ constexpr uint64_t kSharedWindow = 0xfe000000, kScratchWindow = 0xff000000, kWin
 constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our handles, the same numbers as nouveau's
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000;
-constexpr uint32_t kGoldenChannel = 1, kChannel = 2;
+constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = 7; // whose USERDs are in one page, as the firmware counts them
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
@@ -325,7 +325,8 @@ void Compute::golden_context() {
     for (const uint32_t object : {k3dHandle, channel, kSpaceHandle, kSubdeviceHandle, kDeviceHandle, kGoldenClient}) free(kGoldenClient, object);
 }
 
-void Compute::start() {
+void Compute::start(uint32_t channels) {
+    if (!channels || channels > kMostChannels) fail("%u channels, not 1 to %u", channels, kMostChannels);
     query();
     golden_context();
     make_client(kClient);
@@ -339,31 +340,39 @@ void Compute::start() {
     directory.addressSpace = kSpaceHandle;
     control(kClient, kDeviceHandle, rm::kSetPageDirectory, &directory, sizeof directory);
 
-    // The ring is where the kernel can reach it too, then its commands (WF_NV_PUSH) and its fence.
-    ring_.size = WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT + kPage;
-    ring_.vram = vram_alloc_low(ring_.size, kPage, true);
-    ring_.address = kVramBase + ring_.vram;
-    for (uint64_t i = 0; i < ring_.size; i += kPage) space_->map(ring_.address + i, ring_.vram + i, false, 0);
     commands_ = host_buffer(kCommandWords * 4);
     fence_ = host_buffer(kPage);
     launch_ = host_buffer(0x10000);
-    instance_ = vram_alloc_low(0x2000, kPage, true);
-    const uint32_t channel = kChannelHandle | kChannel;
-    make_channel(kClient, kChannel, false, instance_, ring_.address, kRingEntries);
+    channels_.resize(channels);
+    for (uint32_t i = 0; i < channels; i++) {
+        channels_[i].id = kFirstChannel + i;
+        open_channel(channels_[i]);
+    }
+}
+
+void Compute::open_channel(Channel &c) {
+    // The ring is where the kernel can reach it too, then its commands (WF_NV_PUSH) and its fence.
+    c.ring.size = WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT + kPage;
+    c.ring.vram = vram_alloc_low(c.ring.size, kPage, true);
+    c.ring.address = kVramBase + c.ring.vram;
+    for (uint64_t i = 0; i < c.ring.size; i += kPage) space_->map(c.ring.address + i, c.ring.vram + i, false, 0);
+    c.instance = vram_alloc_low(0x2000, kPage, true);
+    const uint32_t channel = kChannelHandle | c.id;
+    make_channel(kClient, c.id, false, c.instance, c.ring.address, kRingEntries);
     const rm::Bind bind{rm::kGraphicsEngine};
     control(kClient, channel, rm::kBind, &bind, sizeof bind);
     const rm::Schedule schedule{1, 0};
     control(kClient, channel, rm::kSchedule, &schedule, sizeof schedule);
     promote(kClient, channel, *space_, false);
     flush_tlb();
-    alloc(kClient, channel, kComputeHandle, rm::kAmpereCompute, nullptr, 0);
+    alloc(kClient, channel, kComputeHandle | c.id, rm::kAmpereCompute, nullptr, 0);
 
     // Where shaders see shared and scratch memory, 16 MiB each: below everything that reserve() gives out
-    std::vector<uint32_t> c;
-    put(c, WF_NV_COMPUTE, 0x0000, {rm::kAmpereCompute});
-    put(c, WF_NV_COMPUTE, 0x02a0, {0, uint32_t(kSharedWindow)});
-    put(c, WF_NV_COMPUTE, 0x07b0, {0, uint32_t(kScratchWindow)});
-    submit(c);
+    std::vector<uint32_t> first;
+    put(first, WF_NV_COMPUTE, 0x0000, {rm::kAmpereCompute});
+    put(first, WF_NV_COMPUTE, 0x02a0, {0, uint32_t(kSharedWindow)});
+    put(first, WF_NV_COMPUTE, 0x07b0, {0, uint32_t(kScratchWindow)});
+    submit(c, first);
 }
 
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken) {
@@ -373,7 +382,7 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
     for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, window + i, false, AddressSpace::kHost);
     // The page tables themselves come from the end of VRAM, so they are made first, for more than will be mapped.
-    const uint64_t kernelArea = down(ring_.vram, kHugePage), start = up(vramStart_, kHugePage), most = vramEnd_;
+    const uint64_t kernelArea = down(channels_[0].ring.vram, kHugePage), start = up(vramStart_, kHugePage), most = vramEnd_;
     const uint64_t aperture = down(std::min(bus_.bar1_size(), most), kHugePage);
     AddressSpace bar1(*this, info_.bar1Root);
     bar1Entry_ = uint64_t(vram_rd32(info_.bar1Root + 4)) << 32 | vram_rd32(info_.bar1Root);
@@ -402,8 +411,16 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
         if (seen != a || back != b) fail("BAR1 doesn't show VRAM 0x%llx: 0x%x and 0x%x, want 0x%x and 0x%x", (unsigned long long)at, seen, back, a, b);
     }
     // The kernel keeps clients away from the last 16 MiB of the size it is told.
-    return {ring_.vram, 2 * kRingEntries, put_, ring_.vram + ring_.size - kPage, 0, kVramBase, start, clientEnd - start, WF_NV_CARD,
-            instance_ + kUserd, runlist_ << 16 | kChannel, taken, 0, ((end - kHugePage) >> 20) + 16};
+    sharedArea_ = {0, 0, 0, 0, 0, kVramBase, start, clientEnd - start, WF_NV_CARD, 0, 0, taken, 0, ((end - kHugePage) >> 20) + 16};
+    return handoff(0);
+}
+Compute::Handoff Compute::handoff(uint32_t channel) const {
+    if (!shared_ || channel >= channels_.size()) fail("no channel %u to hand over", channel);
+    const Channel &c = channels_[channel];
+    Handoff h = sharedArea_;
+    h[0] = c.ring.vram, h[1] = 2 * kRingEntries, h[2] = c.put, h[3] = c.ring.vram + c.ring.size - kPage;
+    h[9] = c.instance + kUserd, h[10] = runlist_ << 16 | c.id;
+    return h;
 }
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
@@ -411,14 +428,16 @@ void Compute::watch(uint32_t us) {
 }
 
 void Compute::stop() {
-    const uint32_t channel = kChannelHandle | kChannel;
     if (shared_) {
         vram_wr64(info_.bar1Root, bar1Entry_);
         flush_tlb(info_.bar1Root, 7);
         shared_ = false;
     }
-    free(kClient, kComputeHandle);
-    free(kClient, channel);
+    for (const Channel &c : channels_) {
+        free(kClient, kComputeHandle | c.id);
+        free(kClient, kChannelHandle | c.id);
+    }
+    channels_.clear();
     const rm::UnsetPageDirectory unset{kSpaceHandle, 0};
     control(kClient, kDeviceHandle, rm::kUnsetPageDirectory, &unset, sizeof unset);
     for (const uint32_t object : {kSpaceHandle, kSubdeviceHandle, kDeviceHandle, kClient}) free(kClient, object);
@@ -428,31 +447,34 @@ void Compute::stop() {
 // Commands
 // ---------------------------------------------------------------------------
 // One at a time: each waits for its fence, so the next may overwrite its commands.
-void Compute::submit(const std::vector<uint32_t> &commands) {
+void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     std::vector<uint32_t> c = commands;
     // The fence: once the engine is idle, write the next number
     append(c, WF_NV_FENCE_DWORDS, [&](uint32_t *p) { wf_nv_fence(p, fence_.address, ++fenceValue_); });
     if (c.size() > kCommandWords) fail("too many commands");
     memcpy(commands_.host.cpu, c.data(), c.size() * 4);
     window_ = ~0ull;
-    vram_wr64(ring_.vram + put_ * 8, wf_nv_entry(commands_.address, uint32_t(c.size())));
-    put_ = (put_ + 1) % kRingEntries;
+    vram_wr64(to.ring.vram + to.put * 8, wf_nv_entry(commands_.address, uint32_t(c.size())));
+    to.put = (to.put + 1) % kRingEntries;
     bus_.barrier();
-    vram_wr32(instance_ + kUserd + WF_NV_GP_PUT, put_);
-    vram_rd32(instance_ + kUserd + WF_NV_GP_PUT); // it has arrived
-    bus_.wr32(WF_NV_DOORBELL, runlist_ << 16 | kChannel);
+    vram_wr32(to.instance + kUserd + WF_NV_GP_PUT, to.put);
+    vram_rd32(to.instance + kUserd + WF_NV_GP_PUT); // it has arrived
+    bus_.wr32(WF_NV_DOORBELL, runlist_ << 16 | to.id);
 
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
     for (const uint64_t end = bus_.now_us() + 5000000; __atomic_load_n(value, __ATOMIC_ACQUIRE) != fenceValue_;) {
         gsp_.poll(0);
         if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
         if (bus_.now_us() > end) fail("no fence %u from the card after 5 s (at %u, ring read up to %u of %u)", fenceValue_, *value,
-                                      vram_rd32(instance_ + kUserd + WF_NV_GP_GET), put_);
+                                      vram_rd32(to.instance + kUserd + WF_NV_GP_GET), to.put);
         bus_.delay_us(10);
     }
     bus_.barrier();
 }
-void Compute::fence() { submit({}); }
+void Compute::fence(uint32_t channel) {
+    if (channel >= channels_.size()) fail("no channel %u", channel);
+    submit(channels_[channel], {});
+}
 
 void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint32_t groups) {
     constexpr size_t kConstants = 0x100, kCode = 0x1000;
@@ -468,7 +490,7 @@ void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint3
     std::vector<uint32_t> c;
     append(c, WF_NV_BARRIER_DWORDS, [](uint32_t *p) { wf_nv_barrier(p, 1); });
     append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(p, launch_.address); });
-    submit(c);
+    submit(channels_[0], c);
 }
 
 void test_collatz(Compute &c, uint32_t groups, bool inVram) {

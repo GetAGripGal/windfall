@@ -288,8 +288,8 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
         fflush(stdout);
     };
     Compute c(bus, gsp, info);
-    timed("channel set up", [&] { c.start(); });
-    timed("first fence", [&] { c.fence(); });
+    timed("three channels set up", [&] { c.start(3); });
+    timed("first fences", [&] { for (uint32_t i = 0; i < 3; i++) c.fence(i); });
     timed("shader, 64 numbers in host memory", [&] { test_collatz(c, 1, false); });
     timed("shader, 65536 numbers in host memory", [&] { test_collatz(c, 1024, false); });
     timed("shader, 65536 numbers in VRAM", [&] { test_collatz(c, 1024, true); });
@@ -302,7 +302,8 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used()); });
 #endif
     timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
-    timed("channel freed", [&] { c.stop(); });
+    timed("two channels at once", [&] { test_two_channels(bus, c, {c.handoff(1), c.handoff(2)}, host); });
+    timed("channels freed", [&] { c.stop(); });
 }
 
 #ifdef WINDFALL_MALUM
