@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1743,6 +1743,81 @@ static int deep(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
+/* constants that the dispatch before wrote, at an offset that Vulkan doesn't take */
+static int late(struct side *s) {
+    uint32_t *b = (void *)(s->mem + at[SMALL]);
+    memset(b, 0, 4096);
+    b[64] = 7, b[65] = 1;
+    for (int i = 0; i < 8; i++) b[512 + i] = 1;
+    len = 0;
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    for (uint32_t k = 0; k < 2; k++) {
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = KERNEL;
+        d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, k ? 2048 : 1024}, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, k ? 1024 + 8 : 256};
+        for (int i = 0; i < 3; i++) d->size[i] = 1, d->groups[i] = i ? 1 : 8;
+    }
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 8; i++) /* the first leaves 7 + i, so the second multiplies by 10 and adds 9 + i */
+        if (b[512 + i] != 19 + i) return printf("a constant that the card had just written: word %u is %u, not %u\n", i, b[512 + i], 19 + i), 1;
+    return 0;
+}
+/* a thread's own memory, stored to as a long and as half of it, at places that only the thread knows */
+static int punned(struct side *s, const uint8_t *air, uint32_t n) {
+    uint32_t *b = (void *)(s->mem + at[SMALL]);
+    for (uint32_t i = 0; i < 8; i++) b[i] = i;
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = PUNNED;
+    code(&k->code, "punned", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = PUNNED, d->s.buf[0].id = BUF0 + SMALL;
+    for (int i = 0; i < 3; i++) d->size[i] = 1, d->groups[i] = i ? 1 : 8;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 8; i++) {
+        const float f = (float)i;
+        uint32_t want;
+        memcpy(&want, &f, 4);
+        want += 0xdeadbeefu + 0x89abcdefu;
+        if (b[i] != want) return printf("a store of half a long: word %u is %#x, not %#x\n", i, b[i], want), 1;
+    }
+    return 0;
+}
+/* texels of a cube by face, and samples of it, in one kernel: the cube is a view of six layers */
+static int faced(struct side *s, const uint8_t *air, uint32_t n) {
+    float *b = (void *)(s->mem + at[SMALL]);
+    memset(b, 0, 6 * 16);
+    for (int f = 0; f < 6; f++) b[4 * f + f / 2] = f % 2 ? -1 : 1;
+    len = 0;
+    struct ma_texture *t = add(MA_TEXTURE, sizeof *t); /* R32Float */
+    *t = (struct ma_texture){t->h, FACES_FLAT, 55, 3, 4, 4, 1, 6, 1, 1, 1 + 16, 0, 0, 0};
+    for (uint32_t f = 0; f < 6; f++) {
+        struct ma_tex_io *w = add(MA_TEX_WRITE, sizeof *w + 64);
+        w->tex = FACES_FLAT, w->slice = f, w->stride = 16, w->size[0] = w->size[1] = 4, w->size[2] = 1;
+        for (uint32_t i = 0; i < 16; i++) ((float *)(w + 1))[i] = (float)(100 * f + i);
+    }
+    struct ma_view *v = add(MA_VIEW, sizeof *v);
+    *v = (struct ma_view){v->h, FACES_CUBE, FACES_FLAT, 55, 0, 1, 0, 6, 5};
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = FACES;
+    code(&k->code, "faces", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = FACES, d->s.buf[0].id = BUF0 + SMALL, d->s.tex[0] = FACES_CUBE;
+    for (int i = 0; i < 3; i++) d->size[i] = 1, d->groups[i] = i ? 1 : 6;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t f = 0; f < 6; f++) { /* a face's middle is between texels 5, 6, 9 and 10 */
+        const float texel = b[4 * f] - 100.f * f, middle = b[4 * f + 1] - 100.f * f;
+        if (texel != 7 || middle < 5 || middle > 10) return printf("face %u of a cube: texel 7 is %f, its middle is %f\n", f, texel, middle), 1;
+    }
+    return 0;
+}
 /* a linked function that is declared otherwise: a float for its two halves, an argument and the result left out */
 static int calls(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     const uint32_t at0 = (n[0] + 7) & ~7u;
@@ -2154,16 +2229,19 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(calls, air + 41, n + 41)
     CHECK(picks, air, n)
     CHECK(deep, air[50], n[50])
+    CHECK(late)
+    CHECK(punned, air[51], n[51])
+    CHECK(faced, air[52], n[52])
 #undef CHECK
     return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep"};
-    static uint8_t air[51][65536];
-    uint32_t n[51];
-    for (int i = 0; i < 51; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces"};
+    static uint8_t air[53][65536];
+    uint32_t n[53];
+    for (int i = 0; i < 53; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

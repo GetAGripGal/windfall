@@ -27,6 +27,9 @@
 ;   kernel void deep(device uint4 *b [[buffer(0)]], uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
 ;                    uint n [[thread_index_in_threadgroup]], uint3 s [[threads_per_threadgroup]]) {
 ;                    b[g.x + 6 * (g.y + 4 * g.z)] = uint4(l.x | l.y << 8 | l.z << 16, n, s.x | s.y << 8 | s.z << 16, 1); }
+;   kernel void punned(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { thread ulong s[2]; uint j = b[i] & 1;
+;                      s[j] = 0xdeadbeefcafebabe; s[j ^ 1] = 0x0123456789abcdef; *(thread float *)&s[j] = float(b[i]);
+;                      b[i] = uint(s[j]) + uint(s[j] >> 32) + uint(s[j ^ 1]); }
 ;   kernel void unordered(device float *b [[buffer(0)]], constant float4 &c [[buffer(1)]], uint i [[thread_position_in_grid]]) {
 ;     b[i + 64] = isordered(c.x, b[i]) + 2 * isunordered(c.x, b[i]) + 4 * isordered(c.y, b[i]) + 8 * isunordered(c.y, b[i]); }
 ;   struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
@@ -1525,6 +1528,67 @@ define void @deep(ptr addrspace(1) %b, <3 x i32> %g, <3 x i32> %l, i32 %n, <3 x 
 !155 = !{i32 2, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint3", !"air.arg_name", !"l"}
 !156 = !{i32 3, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"n"}
 !157 = !{i32 4, !"air.threads_per_threadgroup", !"air.arg_type_name", !"uint3", !"air.arg_name", !"s"}
+
+;;; punned
+define void @punned(ptr addrspace(1) %b, i32 %i) {
+  %s = alloca [2 x i64], align 8
+  %x = getelementptr inbounds i32, ptr addrspace(1) %b, i32 %i
+  %v = load i32, ptr addrspace(1) %x, align 4
+  %j = and i32 %v, 1
+  %o = xor i32 %j, 1
+  %p = getelementptr inbounds [2 x i64], ptr %s, i32 0, i32 %j
+  %q = getelementptr inbounds [2 x i64], ptr %s, i32 0, i32 %o
+  store i64 -2401053089206453570, ptr %p, align 8
+  store i64 81985529216486895, ptr %q, align 8
+  %f = uitofp i32 %v to float
+  store float %f, ptr %p, align 8
+  %a = load i64, ptr %p, align 8
+  %al = trunc i64 %a to i32
+  %as = lshr i64 %a, 32
+  %ah = trunc i64 %as to i32
+  %c = load i64, ptr %q, align 8
+  %cl = trunc i64 %c to i32
+  %r0 = add i32 %al, %ah
+  %r1 = add i32 %r0, %cl
+  store i32 %r1, ptr addrspace(1) %x, align 4
+  ret void
+}
+!air.kernel = !{!160}
+!160 = !{ptr @punned, !161, !162}
+!161 = !{}
+!162 = !{!163, !164}
+!163 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
+!164 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+
+;;; faces
+@__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 34901797601023049, i64 0], align 8
+define void @faces(ptr addrspace(1) %b, ptr addrspace(1) %t, i32 %i) {
+  %k = zext i32 %i to i64
+  %px = getelementptr inbounds <4 x float>, ptr addrspace(1) %b, i64 %k
+  %d = load <4 x float>, ptr addrspace(1) %px, align 16
+  %at = shufflevector <4 x float> %d, <4 x float> poison, <3 x i32> <i32 0, i32 1, i32 2>
+  %r = tail call { <4 x float>, i8 } @air.read_texture_cube.v4f32(ptr addrspace(1) %t, <2 x i32> <i32 3, i32 1>, i32 %i, i32 0)
+  %rv = extractvalue { <4 x float>, i8 } %r, 0
+  %rx = extractelement <4 x float> %rv, i64 0
+  %s = tail call { <4 x float>, i8 } @air.sample_texture_cube.v4f32(ptr addrspace(1) %t, ptr addrspace(2) @__air_sampler_state, <3 x float> %at, i1 true, float 0.0, float 0.0, i32 0)
+  %sv = extractvalue { <4 x float>, i8 } %s, 0
+  %sx = extractelement <4 x float> %sv, i64 0
+  %o1 = insertelement <4 x float> %d, float %rx, i64 0
+  %o2 = insertelement <4 x float> %o1, float %sx, i64 1
+  store <4 x float> %o2, ptr addrspace(1) %px, align 16
+  ret void
+}
+declare { <4 x float>, i8 } @air.read_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)
+declare { <4 x float>, i8 } @air.sample_texture_cube.v4f32(ptr addrspace(1), ptr addrspace(2), <3 x float>, i1, float, float, i32)
+!air.kernel = !{!90}
+!air.sampler_states = !{!96}
+!90 = !{ptr @faces, !91, !92}
+!91 = !{}
+!92 = !{!93, !94, !95}
+!93 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
+!94 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texturecube<float, sample>", !"air.arg_name", !"t"}
+!95 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+!96 = !{!"air.sampler_state", ptr addrspace(2) @__air_sampler_state}
 
 ;;; unordered
 define void @unordered(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
