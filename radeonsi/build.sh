@@ -354,7 +354,7 @@ if [ -n "$NVIDIA" ]; then # NVK reaches the kernel module itself (nvkmd_windfall
     CARD=("$FIXUP" mac_stubs)
     RENDERER=(-DWINDFALL_ZINK -DWINDFALL_NVK)
     # NVK's tables name every Vulkan function there is, as weak symbols: those that nobody has must become null
-    TBDS+=(-Wl,-undefined,dynamic_lookup)
+    TBDS+=("-Wl,-undefined,dynamic_lookup")
 fi
 for f in "${CARD[@]}"; do
     "$CC" ${FLAGS[@]+"${FLAGS[@]}"} -DHAVE_TSERVER "${DEFS[@]}" "${INC[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-parameter \

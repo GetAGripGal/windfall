@@ -64,3 +64,13 @@ Each step has its own check, and the riskiest parts that need no macOS come firs
 | 5. The renderer for macOS | a recording replayed beside WindowServer, then the desktop itself |
 
 Step 1 needs neither the kernel module nor our own bring-up, and it answers the largest question: whether the renderer's shaders and state survive Zink. If they don't, nvc0's result from the same step says whether it can take over.
+
+## On the card
+
+What to run next on the RTX 3060, in this order. Each step needs the one before it, once or twice is enough, and a failure ends the session with its logs kept.
+
+1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Of the eight wrong kinds, `numbers`, `spreads`, `tiles` and `kinds` should be right now. `blocks` stays wrong here (nouveau maps VRAM write-combined), and so do `orders` and `imageblock`.
+2. Linux without nouveau, as root: `nvidia/test-linux.sh compute OUTDIR FWDIR`. Three channels, two of them at once.
+3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). `blocks` should be right too, as this mapping isn't write-combined. Then `nvidia/test-linux.sh restore OUTDIR`.
+4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer.
+5. The desktop itself.
