@@ -63,6 +63,7 @@ struct lower_state {
    struct ac_shader_args *args;
    struct ac_arg table;
    struct ac_arg grid; /* grid size in threads */
+   struct ac_arg first_group; /* y and z of this part's first threadgroup (GFX12) */
    uint32_t written; /* slots stored to (all, if a slot index isn't constant) */
    struct paco_header layout; /* the slots used, for paco_texture_offset and paco_sampler_offset */
    const struct mf_air_info *air;
@@ -213,6 +214,21 @@ lower_grid_size(nir_builder *b, nir_intrinsic_instr *in, void *data)
       return false;
    b->cursor = nir_before_instr(&in->instr);
    nir_def_replace(&in->def, nir_u2uN(b, load_grid(b, st), in->def.bit_size));
+   return true;
+}
+
+/* GFX12 counts threadgroups in y and z in 16 bits: the driver sends more in parts and says where each one starts. */
+static bool
+add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct lower_state *st = data;
+   if (in->intrinsic != nir_intrinsic_load_workgroup_id)
+      return false;
+   b->cursor = nir_after_instr(&in->instr);
+   nir_def *first = ac_nir_load_arg(b, st->args, st->first_group), *id = &in->def;
+   nir_def *sum = nir_vec3(b, nir_channel(b, id, 0), nir_iadd(b, nir_channel(b, id, 1), nir_channel(b, first, 0)),
+                           nir_iadd(b, nir_channel(b, id, 2), nir_channel(b, first, 1)));
+   nir_def_rewrite_uses_after(id, sum);
    return true;
 }
 
@@ -966,6 +982,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_VALUE, &st.table);
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &args.num_work_groups);
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &st.grid);
+   ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_VALUE, &st.first_group);
    for (int i = 0; i < 3; i++) {
       if (g_info.gfx_level >= GFX12)
          args.workgroup_ids[i].used = true; /* in ttmp9 and ttmp7 */
@@ -1072,6 +1089,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_lower_system_values);
+   if (g_info.gfx_level >= GFX12)
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
    NIR_PASS(_, s, nir_opt_idiv_const, 8);

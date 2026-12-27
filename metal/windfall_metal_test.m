@@ -437,6 +437,40 @@ static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* More than 65536 threadgroups in y or z: GFX12 counts them in 16 bits. Every thread writes its own word once. */
+static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void mark(device atomic_uint *b [[buffer(0)]], uint3 at [[thread_position_in_grid]], uint3 n [[threads_per_grid]],\n"
+        "                 uint3 g [[threadgroup_position_in_grid]], uint3 t [[threads_per_threadgroup]]) {\n"
+        "    const uint i = at.x + n.x * (at.y + n.y * at.z);\n"
+        "    atomic_fetch_add_explicit(&b[i], (i ^ (g.y + g.z * 3u + t.y * 5u + t.z * 7u)) + 1u, memory_order_relaxed); }\n";
+    printf("Many threadgroups:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"mark"] error:&err] : nil;
+    const MTLSize grid[] = {{4, 65536, 1}, {4, 200001, 1}, {2, 3, 140001}, {4, 131072, 2}}, local[] = {{4, 1, 1}, {4, 2, 1}, {2, 2, 2}, {4, 1, 1}};
+    for (int k = 0; k < 4; ++k) {
+        const uint32_t X = (uint32_t)grid[k].width, Y = (uint32_t)grid[k].height, Z = (uint32_t)grid[k].depth, n = X * Y * Z;
+        const uint32_t ly = (uint32_t)local[k].height, lz = (uint32_t)local[k].depth;
+        id<MTLBuffer> b = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
+        uint32_t *v = b.contents, wrong = 0;
+        memset(v, 0, n * 4ul);
+        const MTLSize size = grid[k], tg = local[k];
+        const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:b offset:0 atIndex:0];
+            [e dispatchThreads:size threadsPerThreadgroup:tg];
+        });
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t y = i / X % Y, z = i / X / Y, gy = y / ly, gz = z / lz;
+            const uint32_t ty = Y - gy * ly < ly ? Y - gy * ly : ly, tz = Z - gz * lz < lz ? Z - gz * lz : lz;
+            wrong += v[i] != (i ^ (gy + gz * 3u + ty * 5u + tz * 7u)) + 1u;
+        }
+        check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u (%u of %u wrong)%s", X, Y, Z,
+                                                        (uint32_t)tg.width, ly, lz, wrong, n, p ? "" : err.description.UTF8String]);
+    }
+}
+
 /* A crash prints its stack (image and offset; symbolize the bundle's frames
  * with atos -o build/windfall-metal/WindfallMetal.arm64 -l 0) rather than
  * dying silently over ssh. */
@@ -1785,6 +1819,7 @@ int main(int argc, char **argv) {
         @autoreleasepool {
             texture_checks(dev, q);
             linked_function_checks(dev, q);
+            many_groups_checks(dev, q);
         }
 
         printf("Throughput (includes moving host copies over PCIe):\n");
