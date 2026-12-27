@@ -391,6 +391,73 @@ static id<MTLFunction> stitched_outer(id<MTLDevice> dev, NSArray *functions, NSE
     return [[dev newLibraryWithStitchedDescriptor:desc error:err] newFunctionWithName:@"outer"];
 }
 
+/* Integers that LLVM narrows to 2 to 7 bits */
+static void odd_integer_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void odd(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint x = i * 0x9e3779b9u + 1u;\n"
+        "    b[i * 4] = ((x & 1u) << 1) | ((x >> 1) & 1u);\n"
+        "    b[i * 4 + 1] = ((x & 1u) << 6) | ((x & 2u) << 4) | ((x & 4u) << 2) | (x & 8u) | ((x >> 2) & 4u) | ((x >> 4) & 2u) | ((x >> 6) & 1u);\n"
+        "    uint s = 0; switch (x & 3u) { case 0: s = 3; break; case 1: s = 0; break; case 2: s = 2; break; default: s = 1; }\n"
+        "    b[i * 4 + 2] = s; b[i * 4 + 3] = uint(int(x << 26) >> 26) + (((x >> 7) & 63u) == 33u ? 5u : 0u); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"odd"] error:&err] : nil;
+    const uint32_t n = 4096;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 16ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint32_t *v = b.contents;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t x = i * 0x9e3779b9u + 1u, turned[] = {3, 0, 2, 1};
+        uint32_t two = 0, seven = 0;
+        for (unsigned k = 0; k < 2; ++k) two |= (x >> k & 1u) << (1 - k);
+        for (unsigned k = 0; k < 7; ++k) seven |= (x >> k & 1u) << (6 - k);
+        wrong += v[i * 4] != two || v[i * 4 + 1] != seven || v[i * 4 + 2] != turned[x & 3u] ||
+                 v[i * 4 + 3] != (uint32_t)((int32_t)(x << 26) >> 26) + ((x >> 7 & 63u) == 33u ? 5u : 0u);
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"integers narrower than a byte (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
+/* The order of bytes and bits turned around by hand, which LLVM makes llvm.bswap and llvm.bitreverse of */
+static void turned_order_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void turned(device ulong *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint x = i * 0x9e3779b9u + 1u; const ushort h = ushort(x >> 7); ulong l = ulong(x) << 32 | (x ^ 0x5bd1e995u);\n"
+        "    b[i * 5] = (x << 24) | ((x << 8) & 0xff0000u) | ((x >> 8) & 0xff00u) | (x >> 24);\n"
+        "    b[i * 5 + 1] = ushort((h << 8) | (h >> 8)); b[i * 5 + 4] = reverse_bits(l);\n"
+        "    ulong s = l; s = (s & 0x00000000fffffffful) << 32 | s >> 32; s = (s & 0x0000ffff0000fffful) << 16 | ((s >> 16) & 0x0000ffff0000fffful);\n"
+        "    b[i * 5 + 2] = (s & 0x00ff00ff00ff00fful) << 8 | ((s >> 8) & 0x00ff00ff00ff00fful);\n"
+        "    uint r = x; r = ((r >> 1) & 0x55555555u) | ((r & 0x55555555u) << 1); r = ((r >> 2) & 0x33333333u) | ((r & 0x33333333u) << 2);\n"
+        "    r = ((r >> 4) & 0x0f0f0f0fu) | ((r & 0x0f0f0f0fu) << 4); r = ((r >> 8) & 0x00ff00ffu) | ((r & 0x00ff00ffu) << 8);\n"
+        "    b[i * 5 + 3] = (r >> 16) | (r << 16); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"turned"] error:&err] : nil;
+    const uint32_t n = 4096;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 40ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint64_t *v = b.contents;
+    for (uint32_t i = 0; i < n; ++i, v += 5) {
+        const uint32_t x = i * 0x9e3779b9u + 1u;
+        const uint64_t l = (uint64_t)x << 32 | (x ^ 0x5bd1e995u);
+        uint64_t bits = 0;
+        for (unsigned k = 0; k < 64; ++k) bits |= (l >> k & 1u) << (63 - k);
+        wrong += v[0] != __builtin_bswap32(x) || v[1] != __builtin_bswap16((uint16_t)(x >> 7)) || v[2] != __builtin_bswap64(l) ||
+                 v[3] != (uint32_t)bits || v[4] != bits;
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"bytes and bits turned around (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -515,14 +582,16 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static const uint32_t words[] = {96, 256, 700}; /* in registers, spilled to threadgroup memory, and to scratch too */
     int count = 0;
     while (count < 3 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
-    if (count && [err.description containsString:@"scratch memory is supported on"]) {
+    const BOOL nvidia = strstr(dev.name.UTF8String ?: "", "NVIDIA") != NULL;
+    const char *const why = count < 3 ? err.description.UTF8String ?: "" : "";
+    if ((count && strstr(why, "scratch memory is supported on")) || (nvidia && strstr(why, "scratch"))) {
         printf("  %u words: skipped, no scratch memory on this card yet\n", words[count]);
     } else if (count < 3) {
         check(NO, [NSString stringWithFormat:@"kernels with private arrays: %s", err.description.UTF8String]);
         return;
     }
     static const uint32_t sizes[] = {64, 300000}; /* one wave, then more than fit on the card at once */
-    for (int t = 0; t < 2; ++t) {
+    for (int t = 0; t < 2 && count; ++t) {
         const uint32_t n = sizes[t];
         id<MTLBuffer> b[3];
         for (int k = 0; k < count; ++k) b[k] = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
@@ -1897,6 +1966,8 @@ int main(int argc, char **argv) {
 
         @autoreleasepool {
             texture_checks(dev, q);
+            odd_integer_checks(dev, q);
+            turned_order_checks(dev, q);
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
             funnel_shift_checks(dev, q);

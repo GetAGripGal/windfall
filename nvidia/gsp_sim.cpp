@@ -936,8 +936,10 @@ public:
         const uint64_t slot = table + (a >> 21) % 256 * 16, large = vram<uint64_t>(slot), small = vram<uint64_t>(slot + 8);
         CHECK(!large || !small);
         if (large) {
-            CHECK(large & 1 && !((large & ~0xffull) << 4 & (2 * M - 1)));
-            return ((large & ~0xffull) << 4) + (a & (2 * M - 1) & ~4095ull) + (large & 0xff);
+            const uint64_t place = large & ~0xffull & ~(0xffull << 56);
+            CHECK(large & 1 && !(place << 4 & (2 * M - 1)));
+            CHECK(large >> 56 == (from == root && a >= Compute::kTiledBase && a < Compute::kTiledBase + kVram ? 6 : 0)); // generic memory, for tiled textures
+            return (place << 4) + (a & (2 * M - 1) & ~4095ull) + (large & 0xff);
         }
         if (!small) return 0;
         const uint64_t entry = vram<uint64_t>(next_table(small) + (a >> 12) % 512 * 8);
@@ -1023,13 +1025,15 @@ public:
             gpu(uint64_t(methods[0x60]) << 32 | methods[0x5c], &value, 4, true);
             return;
         }
-        const auto pair = [&](uint32_t high) { return uint64_t(methods[high]) << 32 | methods[high + 4]; };
         CHECK(m == 0 || methods[0] == 0xc7c0);
         methods[m] = v;
         switch (m) {
         case 0: CHECK(v == 0xc7c0); break;
         case 0x2a0: case 0x2a4: case 0x7b0: case 0x7b4: break;
         case 0x21c: CHECK((v & ~1u) == 0x1010 && idle); fresh = true, idle = false; unseen.clear(); break;
+        case 0x1338: CHECK(v == 0 && fresh); unsampled.clear(); break;
+        case 0x155c: case 0x1560: case 0x1564: case 0x1574: case 0x1578: case 0x157c: break;
+        case 0x1330: case 0x1334: CHECK(v == 0 && methods.count(m == 0x1330 ? 0x1564 : 0x157c)); (m == 0x1330 ? samplersSeen : headersSeen) = true; break;
         case 0x110: CHECK(v == 0); idle = true; break;
         case 0x298: CHECK(v == 0 && fresh); known.clear(); break;
         case 0x2b4: break;
@@ -1099,6 +1103,9 @@ public:
             }
             return;
         }
+        if (is(metal::kPlane)) return plane_copy(groups, local, buffer(0), buffer(1), gpu<std::array<uint32_t, 12>>(buffer(2)));
+        for (const bool sample : {false, true})
+            if (sample ? is(metal::kSample) : is(metal::kReadWrite)) return texels(groups, local, args, constants + sizeof args + (sample ? 32 : 0), sample);
         const bool fill = is(metal::kFill);
         CHECK(fill || is(metal::kCopy));
         const uint64_t threads = uint64_t(groups[0]) * local[0];
@@ -1121,6 +1128,64 @@ public:
         unseen.push_back({buffer(0) + p[0], buffer(0) + p[0] + (p[3] - 1) * p[4] + p[2]});
     }
 
+    void plane_copy(const uint32_t *groups, const uint32_t *local, uint64_t to, uint64_t from, const std::array<uint32_t, 12> &p) {
+        CHECK(groups[1] == p[1] && groups[0] * local[0] >= p[2] && local[1] == 1 && p[2] * 4 >= p[0] + 3 && !(to & 3) && !(from & 3));
+        const auto at = [&](const uint32_t *side, uint32_t x, uint32_t y) -> uint64_t { // struct paco_plane_side
+            if (!side[2]) return side[0] + x + uint64_t(y) * side[3];
+            return tiled(side[2] & 0xff, side[2] >> 8 & 0xff, side[3], side[0] + x, side[1] + y);
+        };
+        for (uint32_t y = 0; y < p[1]; y++)
+            for (uint32_t x = 0; x < p[0]; x++) {
+                const uint64_t source = from + at(&p[8], x, y);
+                for (const auto &[begin, end] : unseen) CHECK(source < begin || source >= end);
+                auto b = gpu<uint8_t>(source);
+                gpu(to + at(&p[4], x, y), &b, 1, true);
+            }
+        const uint64_t a = to + at(&p[4], 0, 0), b = to + at(&p[4], p[0] - 1, p[1] - 1) + 1;
+        unseen.push_back({a, b}), unsampled.push_back({a, b});
+    }
+    static uint64_t tiled(uint32_t yLog2, uint32_t blockLog2, uint32_t rowBytes, uint32_t x, uint32_t y) {
+        const uint32_t inBlock = y % (8u << yLog2), piece = inBlock / 8, row = y % 8;
+        return uint64_t(y / (8u << yLog2)) * rowBytes + (uint64_t(x / 64) << blockLog2) + piece * 512 + (x / 32 % 2) * 256 + row / 4 * 128 + (x / 16 % 2) * 64 + row % 4 * 16 + x % 16;
+    }
+    // copy_2d and sample_arg of aco/test/textures.ll, for metal_kernels.hpp's texture: through its headers, whose address must lead to generic memory
+    void texels(const uint32_t *groups, const uint32_t *local, const paco_nv_args &args, uint64_t entries, bool sample) {
+        namespace metal = windfall::nvidia::metal;
+        CHECK(headersSeen && samplersSeen);
+        const auto header = [&](uint32_t place) {
+            CHECK(place && place <= methods[0x157c]);
+            auto h = gpu<std::array<uint32_t, 8>>(pair(0x1574) + place * 32);
+            uint64_t base = 0, was = 0, bits;
+            memcpy(&bits, &h[1], 8);
+            memcpy(&was, &metal::kTextureHeaders[0][1], 8);
+            base = bits & 0xffffffffffff, was &= 0xffffffffffff;
+            CHECK(bits >> 48 == uint64_t(metal::kTextureHeaders[0][2]) >> 16 && h[0] == metal::kTextureHeaders[0][0] && base > was && !(base & 511) && base >= Compute::kTiledBase);
+            return base;
+        };
+        const uint64_t from = header(gpu<uint32_t>(entries)), to = header(gpu<uint32_t>(entries + 32) + 1);
+        CHECK(gpu<uint32_t>(entries + 4) == 3);
+        if (sample) {
+            const auto sampler = gpu<std::array<uint32_t, 8>>(pair(0x155c) + (gpu<uint32_t>(entries + 64) >> 20) * 32);
+            CHECK(gpu<uint32_t>(entries + 64) >> 20 <= methods[0x1564] && !memcmp(&sampler, metal::kSamplerHeaders[1], 32));
+        }
+        for (const auto &[begin, end] : unsampled) CHECK(from - WF_NV_TILED >= end || from - WF_NV_TILED + metal::kTextureBytes <= begin);
+        const metal::Plane &p = metal::kTexturePlanes[0];
+        const auto at = [&](uint32_t x, uint32_t y) { return p.offset + tiled(p.yLog2, p.blockLog2, p.rowBytes, x * 4, y); };
+        for (uint32_t y = args.first[1] * 8; y < args.first[1] * 8 + groups[1] * local[1]; y++)
+            for (uint32_t x = args.first[0] * 8; x < args.first[0] * 8 + groups[0] * local[0]; x++) {
+                CHECK(x < metal::kTextureWidth && y < metal::kTextureHeight);
+                const auto texel = [&](uint32_t x, uint32_t y) { return gpu<std::array<uint8_t, 4>>(from + at(x, y)); };
+                auto t = texel(x, y);
+                if (sample) {
+                    const auto a = texel(x ? x - 1 : 0, y), b = texel(x, y ? y - 1 : 0), c = texel(x ? x - 1 : 0, y ? y - 1 : 0);
+                    for (int i = 0; i < 4; i++) t[i] = uint8_t((t[i] + a[i] + b[i] + c[i] + 2) / 4);
+                }
+                gpu(to + at(x, y), &t, 4, true);
+            }
+        unseen.push_back({to - WF_NV_TILED, to - WF_NV_TILED + metal::kTextureBytes});
+    }
+    uint64_t pair(uint32_t high) { return uint64_t(methods[high]) << 32 | methods[high + 4]; }
+
     Fault fault;
     const Files &files_;
     std::map<uint64_t, Bytes> vramPages;
@@ -1134,6 +1199,8 @@ public:
     bool golden = false, stale = false, fresh = false, idle = false, bar1Stale = true;
     const uint64_t bar1Root = kVram - 100 * M;
     std::vector<std::pair<uint64_t, uint64_t>> unseen; // what launches wrote since the last barrier
+    std::vector<std::pair<uint64_t, uint64_t>> unsampled; // and since textures were last read anew
+    bool headersSeen = false, samplersSeen = false;
     std::set<uint32_t> known; // launches the card may remember
     Program fwsec, load, unload;
     Bytes rom;

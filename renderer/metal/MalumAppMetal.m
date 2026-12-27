@@ -422,6 +422,7 @@ RAVYN_RESOLVE_FALLBACK
     uint32_t _swizzle; /* its own; 0: none */
     uint32_t _busy;    /* committed command buffers that use it or its views, and have not finished */
     uint32_t _sent;    /* MA_SHOW has gone out for the frame that is about to be presented */
+    uint32_t _kept;    /* the card keeps its texels until the next MA_SHOW (MA_SHOWN_KEEPS) */
     MalumAppTexture *_parent;
     MalumAppBuffer *_linear; /* the texels: of a buffer, or a copy of the surface */
     MalumAppBuffer *_buffer;
@@ -431,7 +432,9 @@ RAVYN_RESOLVE_FALLBACK
 }
 - (void)swizzleBy:(uint32_t)sw;
 - (MalumAppTexture *)root;
+- (void)copySurface:(int)in;
 @end
+static uint32_t app_show(MalumAppTexture *t, uint32_t how);
 
 static id app_buffer_of(Class c, MalumAppDevice *dev, size_t len, NSUInteger options) {
     size_t at = 0;
@@ -617,6 +620,15 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     return t;
 }
 /* texels between the app's memory and the texture; write: from src, else to dst */
+/* between the surface and the memory that the renderer sees */
+- (void)copySurface:(int)in {
+    if (IOSurfaceLock(_surface, in ? 1 : 0, NULL)) { app_log("app: a surface that cannot be locked"); return; }
+    uint8_t *p = IOSurfaceGetPlaneCount(_surface) ? IOSurfaceGetBaseAddressOfPlane(_surface, _plane)
+                                                  : IOSurfaceGetBaseAddress(_surface);
+    if (p && in) memcpy(_linear->_mem, p, _linear->_len);
+    else if (p) memcpy(p, _linear->_mem, _linear->_len);
+    IOSurfaceUnlock(_surface, in ? 1 : 0, NULL);
+}
 - (void)texels:(const uint8_t *)src to:(uint8_t *)dst row:(NSUInteger)row image:(NSUInteger)image region:(MTLRegion)r
          level:(NSUInteger)level slice:(NSUInteger)slice {
     struct ma_block b;
@@ -632,6 +644,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     }
     if (!image) image = row * rows;
     if (_surface || _buffer) { /* the memory itself is at hand */
+        if (_surface && [self root]->_kept) app_show([self root], MA_SHOW_BACK);
         uint8_t *base = _buffer ? (_buffer->_user ? _buffer->_user : _buffer->_mem) + _offset : NULL;
         if (_surface) {
             IOSurfaceLock(_surface, src ? 0 : 1, NULL);
@@ -1720,15 +1733,9 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
         if ([o respondsToSelector:@selector(gpuAddress)]) b = (MalumAppBuffer *)o;
         else if ([o respondsToSelector:@selector(iosurfacePlane)]) {
             MalumAppTexture *t = (MalumAppTexture *)o;
-            if (!in && _shown && [t root] == _shown) continue;
+            if ((!in && _shown && [t root] == _shown) || [t root]->_kept) continue;
             if (t->_surface) {
-                if (IOSurfaceLock(t->_surface, in ? 1 : 0, NULL)) { app_log("app: a surface that cannot be locked"); continue; }
-                uint8_t *p = IOSurfaceGetPlaneCount(t->_surface) ? IOSurfaceGetBaseAddressOfPlane(t->_surface, t->_plane)
-                                                                 : IOSurfaceGetBaseAddress(t->_surface);
-                MalumAppBuffer *l = t->_linear;
-                if (p && in) memcpy(l->_mem, p, l->_len);
-                else if (p) memcpy(p, l->_mem, l->_len);
-                IOSurfaceUnlock(t->_surface, in ? 1 : 0, NULL);
+                [t copySurface:in];
                 continue;
             }
             b = t->_buffer;
@@ -1759,18 +1766,22 @@ static MalumAppTexture *app_drawn(id drawable) {
 }
 - (MalumAppTexture *)toShow { return app_direct() && _npresent == 1 ? app_drawn(_present[0]) : nil; }
 /* MoltenVK never tells the command buffer: it calls the drawable's own present once that is scheduled, when its pixels are
- * there (-execute). They have also gone back to the surface by then, which presentDrawable: saves. */
+ * there (-execute). From the second frame on they stay on the card, as with presentDrawable:. */
 typedef void (*AppPresent)(id, SEL);
 static AppPresent gAppPresent;
+static uint32_t app_show(MalumAppTexture *t, uint32_t how) {
+    const struct { struct ma_cmd begin; struct ma_show show; struct ma_cmd end; } m = {
+        {MA_BEGIN, sizeof m.begin}, {{MA_SHOW, sizeof m.show}, t->_id, how}, {MA_END, sizeof m.end}};
+    char err[400];
+    uint32_t shown = 0;
+    if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, &shown, sizeof shown)) app_log("app: a frame not shown: %s", err);
+    if (t->_kept && !(shown & MA_SHOWN)) [t copySurface:0]; /* they came back */
+    t->_kept = shown & MA_SHOWN_KEEPS;
+    return shown;
+}
 static void app_present(id self, SEL sel) {
     MalumAppTexture *t = app_drawn(self);
-    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL)) {
-        const struct { struct ma_cmd begin; struct ma_show show; struct ma_cmd end; } m = {
-            {MA_BEGIN, sizeof m.begin}, {{MA_SHOW, sizeof m.show}, t->_id, 0}, {MA_END, sizeof m.end}};
-        char err[400];
-        uint32_t kept = 0;
-        if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, &kept, sizeof kept)) app_log("app: a frame not shown: %s", err);
-    }
+    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL)) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
     gAppPresent(self, sel);
 }
 static void app_hook_present(void) {
@@ -1786,7 +1797,7 @@ static void app_hook_present(void) {
     if (from == to && !show) return;
     const struct ma_cmd begin = {MA_BEGIN, sizeof begin}, end = {MA_END, sizeof end};
     char err[400];
-    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, 0};
+    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, MA_SHOW_NOW};
     const size_t more = show ? sizeof shows : 0;
     uint8_t *b = malloc(to - from + more + 16);
     memcpy(b, &begin, 8);
@@ -1794,10 +1805,10 @@ static void app_hook_present(void) {
     memcpy(b + 8 + to - from, &shows, more);
     memcpy(b + 8 + to - from + more, &end, 8);
     [self copyIn:1];
-    uint32_t kept = 0;
-    int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &kept : NULL, show ? sizeof kept : 0);
-    _shown = kept ? show : nil;
-    if (show) __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
+    uint32_t shown = 0;
+    int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
+    _shown = shown & MA_SHOWN ? show : nil;
+    if (show) show->_kept = 0, __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
@@ -2261,7 +2272,7 @@ static void app_hook_functions(void) {
     if (!a) app_log("app: argument encoders are not supported: no such method");
 }
 
-@interface MalumAppDevice : _MTLDevice { @public mach_port_t _port; uint64_t _reg; id _service, _compiler, _work; } @end
+@interface MalumAppDevice : _MTLDevice { @public mach_port_t _port; uint64_t _reg; id _service, _compiler, _work; NSString *_model; } @end
 @implementation MalumAppDevice
 RAVYN_RESOLVE_FALLBACK
 - (id)compiler {
@@ -2282,10 +2293,10 @@ RAVYN_RESOLVE_FALLBACK
 - (void)_purgeDevice { }
 - (void)initFeatureQueries { }
 - (NSUInteger)featureProfile { return 10001; }
-- (NSString *)name { return app_str("Malum llvmpipe"); }
+- (NSString *)name { return _model ? _model : app_str("Malum llvmpipe"); }
 - (NSString *)productName { return [self name]; }
 - (NSString *)vendorName { return app_str(app_opengl() ? "AMD" : "Mesa"); } /* the OpenGL layer aborts for a vendor it doesn't know */
-- (NSString *)familyName { return app_str("llvmpipe"); }
+- (NSString *)familyName { return _model ? _model : app_str("llvmpipe"); }
 - (uint64_t)registryID { return _reg; }
 - (id)deviceWrapper { return self; }
 /* MTLCopyDeviceForRegistryID returns this; VFX (Weather, Memoji) crashes when it is nil. */
@@ -2752,6 +2763,11 @@ static id malum_app_device(mach_port_t port) {
     if (!d) return nil;
     d->_port = port;
     IORegistryEntryGetRegistryEntryID(port, &d->_reg);
+#ifdef WINDFALL_ADDON
+    char model[128] = ""; /* IOKit cuts it off at the size, without a zero */
+    uint32_t size = sizeof model - 1;
+    if (!IORegistryEntryGetProperty(port, "model", model, &size) && model[0]) d->_model = [app_str(model) retain];
+#endif
     app_hook_functions();
     if (strcmp(prog, "WindowServer")) app_vm();
     return d;

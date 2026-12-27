@@ -5013,13 +5013,26 @@ emit_call(struct ctx *c, LLVMValueRef inst)
          d = nir_f2f16(b, d);
    } else if (!strcmp(name, "air.extract_bits.u.i32")) {
       d = nir_ubitfield_extract(b, a[0], a[1], a[2]);
-   } else if (starts(name, "air.reverse_bits.")) {
+   } else if (starts(name, "llvm.bswap.")) { /* LLVM finds these two in a program's shifts and masks */
+      nir_def *x = a[0];
+      const unsigned bits = x->bit_size;
+      if (bits == 64)
+         x = nir_ior(b, nir_ishl_imm(b, x, 32), nir_ushr_imm(b, x, 32));
+      if (bits >= 32)
+         x = nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, x, 0x0000ffff0000ffffull), 16),
+                     nir_iand_imm(b, nir_ushr_imm(b, x, 16), 0x0000ffff0000ffffull));
+      d = nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, x, 0x00ff00ff00ff00ffull), 8),
+                  nir_iand_imm(b, nir_ushr_imm(b, x, 8), 0x00ff00ff00ff00ffull));
+   } else if (starts(name, "air.reverse_bits.") || starts(name, "llvm.bitreverse.")) {
       if (a[0]->bit_size == 32) {
          d = nir_bitfield_reverse(b, a[0]);
       } else if (a[0]->bit_size == 16) {
          d = nir_u2u16(b, nir_ushr_imm(b, nir_bitfield_reverse(b, nir_u2u32(b, a[0])), 16));
       } else if (a[0]->bit_size == 8) {
          d = nir_u2u8(b, nir_ushr_imm(b, nir_bitfield_reverse(b, nir_u2u32(b, a[0])), 24));
+      } else if (a[0]->bit_size == 64) {
+         d = nir_pack_64_2x32_split(b, nir_bitfield_reverse(b, nir_unpack_64_2x32_split_y(b, a[0])),
+                                    nir_bitfield_reverse(b, nir_unpack_64_2x32_split_x(b, a[0])));
       } else {
          fail(c, "air.reverse_bits unsupported bit size %u", a[0]->bit_size);
          return;
