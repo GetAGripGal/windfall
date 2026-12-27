@@ -119,7 +119,8 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
 
 Run on the RTX 3060 in macOS from boot on 2026-12-27, with a JetKVM on HDMI: the desktop, the pointer and changes between
 1920x1080 at 60 Hz, 1280x720 at 120 Hz and 1280x720 enlarged to 1080p were right, with no refused draw and a clean stop after 2,287 frames.
-Dragging a window runs at 30 frames a second (33.5 ms each): the copy for the VGA screen takes 11 ms of each frame. The mode
+Dragging a window runs at 57 frames a second at 1080p60 (17.4 ms each; 33.5 ms before the card wrote the VGA screen's picture itself).
+In a drag of 300 frames, 5 to 8 took over 25 ms and the longest 100 ms. The mode
 changes were made with a command-line tool, not in System Settings.
 
 Not done: DisplayPort (its link has to be trained, and its EDID read over the AUX channel), HDMI above 340 MHz (4K at 60 Hz needs
