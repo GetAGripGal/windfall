@@ -13,6 +13,7 @@
 ;   fragment float4 member(constant Set &s [[buffer(25)]]) { return *s.b; }
 ;   struct In { float4 p [[attribute(0)]]; };
 ;   vertex float4 fetch(In v [[stage_in]]) { return v.p; }
+;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -517,6 +518,30 @@ define <4 x float> @fetch(<4 x float> %p) {
 !92 = !{!"air.position", !"air.arg_type_name", !"float4"}
 !93 = !{!94}
 !94 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+;;; moved
+%struct.Set = type { ptr addrspace(2), ptr addrspace(2) }
+declare void @llvm.experimental.noalias.scope.decl(metadata)
+define <4 x float> @moved(<4 x float> %p, ptr addrspace(2) %s) {
+  %at = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i32 0, i32 1
+  %b = load ptr addrspace(2), ptr addrspace(2) %at, align 8
+  call void @llvm.experimental.noalias.scope.decl(metadata !609)
+  %x = load <4 x float>, ptr addrspace(2) %b, align 16, !alias.scope !609
+  %y = fadd <4 x float> %p, %x
+  ret <4 x float> %y
+}
+!air.vertex = !{!600}
+!600 = !{ptr @moved, !601, !603}
+!601 = !{!602}
+!602 = !{!"air.position", !"air.arg_type_name", !"float4"}
+!603 = !{!604, !605}
+!604 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+!605 = !{i32 1, !"air.indirect_buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 25, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !606, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Set", !"air.arg_name", !"s"}
+!606 = !{i32 0, i32 8, i32 0, !"float4", !"a", !"air.indirect_argument", !607, i32 8, i32 8, i32 0, !"float4", !"b", !"air.indirect_argument", !608}
+!607 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"a"}
+!608 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
+!609 = !{!610}
+!610 = distinct !{!610, !611}
+!611 = distinct !{!611}
 ;;; gaps
 @place = internal addrspace(3) global [6 x i32] undef, align 4
 define void @gaps(ptr addrspace(1) %b, ptr addrspace(1) %t, ptr addrspace(1) %u) {

@@ -1,0 +1,56 @@
+diff --git a/air_metal.c b/air_metal.c
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -2654,6 +2654,8 @@
+ /* what one step of a copy moves: small enough for the uploader, large enough for a big buffer */
+ #define RWA_COPY_BYTES (1u << 20)
+ 
++static int finish_or_say_why(struct rwa_device *device, bool required, const char *what, char *why, size_t why_size);
++
+ /* to the card, in order with the draws before and after: through the driver's own staging memory */
+ static bool
+ copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
+@@ -2665,6 +2667,12 @@
+       struct pipe_resource *up = NULL, *release = NULL;
+       unsigned at = 0;
+       u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++      if (!up) { /* the copies before this one hold all of the staging memory until the card has made them */
++         char late[256];
++         if (finish_or_say_why(buffer->device, true, "copies", late, sizeof late))
++            return false;
++         u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++      }
+       if (!up)
+          return false;
+       struct pipe_box box;
+@@ -3784,6 +3792,8 @@
+    }
+ 
+    texture->res = device->screen->resource_create(device->screen, &templ);
++   if (!texture->res && !finish_or_say_why(device, true, "work before a new texture", why, why_size))
++      texture->res = device->screen->resource_create(device->screen, &templ); /* what the card was done with is free */
+    if (!texture->res) {
+       say(why, why_size, "the GPU driver would not allocate a %ux%ux%u %s of %s. After a few "
+                          "dozen allocations in one boot this driver starts refusing outright "
+@@ -8899,6 +8909,8 @@
+       const struct air_resource *r = &vinfo->resources[i];
+       if (r->kind != AIR_RESOURCE_CONSTANT_BUFFER && r->kind != AIR_RESOURCE_DEVICE_BUFFER)
+          continue;
++      if (r->argbuf_set != ~0u)
++         continue; /* a member's index is its [[id(n)]], not a place in Metal's table */
+       if (r->index < RWA_MAX_VERTEX_BUFFERS && (out->stream_mask & (1u << r->index))) {
+          say(why, why_size, "buffer index %u is a vertex stream in this descriptor and "
+                             "%s reads it as [[buffer(%u)]] (%s): Metal has one table "
+diff --git a/air_intrinsics.c b/air_intrinsics.c
+--- a/air_intrinsics.c
++++ b/air_intrinsics.c
+@@ -2476,7 +2476,8 @@
+ static bool
+ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
+ {
+-   if (!strcmp(name, "llvm.assume") || !strcmp(name, "llvm.asm.empty"))
++   if (!strcmp(name, "llvm.assume") || !strcmp(name, "llvm.asm.empty") ||
++       !strcmp(name, "llvm.experimental.noalias.scope.decl"))
+       return true;      /* a promise to the optimiser, nothing to compute */
+    if (!strcmp(name, "llvm.agx2.shfl") && in->num_operands > 2) {
+       /* the bits of two halves, interleaved, the first one's lowest */
