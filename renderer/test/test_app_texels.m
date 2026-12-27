@@ -45,12 +45,14 @@ __attribute__((objc_root_class)) @interface Texture {
 @public
     Class isa;
     NSUInteger _pf, _offset, _stride, _plane;
-    uint32_t _id;
+    uint32_t _id, _kept;
     void *_surface;
     Buffer *_buffer;
 }
 @end
+static void app_show(Texture *t, uint32_t how) { (void)t, (void)how; }
 @implementation Texture
+- (Texture *)root { return self; }
 #include "texels.inc"
 @end
 

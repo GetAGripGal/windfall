@@ -14,6 +14,7 @@
 ;   struct In { float4 p [[attribute(0)]]; };
 ;   vertex float4 fetch(In v [[stage_in]]) { return v.p; }
 ;   vertex float4 moved(In v [[stage_in]], constant Set &s [[buffer(25)]]) { return v.p + *s.b; } with a scope for the optimiser
+; high: b[i] += value, with i = at.y + at.z and value = 1000003 * (group.y + group.z) + 1009 * (groups.y + groups.z) + threads.y + threads.z
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -1203,3 +1204,37 @@ define void @far(ptr addrspace(1) %none, ptr addrspace(1) %in, ptr addrspace(1) 
 !13 = !{i32 0, !"air.texture", !"air.location_index", i32 127, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<uint, read>", !"air.arg_name", !"none"}
 !14 = !{i32 1, !"air.texture", !"air.location_index", i32 64, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<uint, read>", !"air.arg_name", !"in"}
 !15 = !{i32 2, !"air.texture", !"air.location_index", i32 100, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<uint, write>", !"air.arg_name", !"out"}
+
+;;; high
+define void @high(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %group, <3 x i32> %groups, <3 x i32> %threads) {
+  %aty = extractelement <3 x i32> %at, i64 1
+  %atz = extractelement <3 x i32> %at, i64 2
+  %ats = add i32 %aty, %atz
+  %groupy = extractelement <3 x i32> %group, i64 1
+  %groupz = extractelement <3 x i32> %group, i64 2
+  %groups0 = add i32 %groupy, %groupz
+  %all_y = extractelement <3 x i32> %groups, i64 1
+  %all_z = extractelement <3 x i32> %groups, i64 2
+  %alls = add i32 %all_y, %all_z
+  %threadsy = extractelement <3 x i32> %threads, i64 1
+  %threadsz = extractelement <3 x i32> %threads, i64 2
+  %threadss = add i32 %threadsy, %threadsz
+  %x = getelementptr inbounds i32, ptr addrspace(1) %b, i32 %ats
+  %old = load i32, ptr addrspace(1) %x, align 4
+  %g = mul i32 %alls, 1009
+  %h = mul i32 %groups0, 1000003
+  %p = add i32 %g, %h
+  %q = add i32 %p, %threadss
+  %n = add i32 %old, %q
+  store i32 %n, ptr addrspace(1) %x, align 4
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @high, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5, !6, !7}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
+!4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"at"}
+!5 = !{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"group"}
+!6 = !{i32 3, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"groups"}
+!7 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"threads"}

@@ -52,8 +52,9 @@ struct app_handlers { id *b; int n, ran; };
 
 /* what direct mode uses: the app's drawable, its texture and the renderer */
 #include "../metal/malum_app_proto.h"
-@interface MalumAppTexture : Object { @public uint32_t _id, _sent; } @end
+@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; } @end
 @implementation MalumAppTexture
+- (void)copySurface:(int)in { note(in ? "in" : "back"); }
 - (id)root { return self; }
 - (BOOL)isKindOfClass:(Class)c { return c == objc_getClass("MalumAppTexture"); }
 @end
@@ -63,13 +64,15 @@ struct app_handlers { id *b; int n, ran; };
 - (BOOL)respondsToSelector:(SEL)s { return sel_isEqual(s, @selector(texture)); }
 - (void)present { note("present"); }
 @end
+static uint32_t reply;
 static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
     const struct ma_cmd *begin = (const void *)b;
     const struct ma_show *show = (const void *)(b + begin->len);
     const struct ma_cmd *end = (const void *)((const uint8_t *)show + show->h.len);
     const int ok = begin->type == MA_BEGIN && show->h.type == MA_SHOW && show->tex == 9 && end->type == MA_END &&
                    (const uint8_t *)end + end->len == b + len && outlen == 4;
-    note(ok ? "show" : "malformed");
+    note(!ok ? "malformed" : show->how == MA_SHOW_KEEP ? "keep" : "show");
+    memcpy(out, &reply, 4);
     return 0;
 }
 typedef IMP MalumIMP;
@@ -158,6 +161,17 @@ int main(void) {
                                                                             : "run scheduled show present show present";
         int ok = !strcmp(seen, want);
         printf("%s presents by itself, direct %d, sent %d: %s\n", ok ? "ok  " : "FAIL", direct, sent, seen);
+        failed |= !ok;
+        if (!direct) continue;
+        t->_surface = t; /* a surface whose texels stay on the card, twice, and come back when the monitor has no use for them */
+        seen[0] = 0;
+        reply = MA_SHOWN_KEEPS, [d present];
+        reply = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
+        ok = t->_kept != 0;
+        reply = 0, [d present];
+        [d present];
+        ok &= !t->_kept && !strcmp(seen, "keep present keep present keep back present keep present");
+        printf("%s ... kept on the card: %s\n", ok ? "ok  " : "FAIL", seen);
         failed |= !ok;
     }
     return failed;

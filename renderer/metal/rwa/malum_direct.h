@@ -10,7 +10,7 @@
 
 unsigned ac_windfall_scanout_alloc(uint64_t bytes, uint64_t *mc); /* ac_windfall_drm.c */
 
-#define DIRECT_BACK_MS 500 /* how often the texels also go back: macOS has an old picture of the window, not none */
+#define DIRECT_BACK_MS 500 /* how often each drawable's texels also go back: macOS has an old picture of the window, not none */
 
 static struct {
     int off; /* cannot */
@@ -19,7 +19,7 @@ static struct {
     struct rwa_texture *buf[RV_RXS_BUFFERS];
     unsigned w, h;
     uint64_t seq;
-    double retry_at, back_at;
+    double retry_at;
 } direct;
 
 static int direct_alive(void) {
@@ -127,7 +127,7 @@ static int direct_show(struct obj *t, int *back) {
     __atomic_store_n(&r->seq, seq, __ATOMIC_SEQ_CST);
     __atomic_store_n(&f->head, seq, __ATOMIC_SEQ_CST);
     direct.seq = seq;
-    *back = now_ms() - direct.back_at >= DIRECT_BACK_MS;
-    if (*back) direct.back_at = now_ms();
+    *back = now_ms() - t->back_at >= DIRECT_BACK_MS;
+    if (*back) t->back_at = now_ms();
     return 1;
 }
