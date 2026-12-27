@@ -1,7 +1,8 @@
 # WindfallMetal
 
 A compute-only Metal device for the AMD cards in the [README](../README.md#compatibility), on the
-Raspberry Pi 5 and the Ampere Altra.
+Raspberry Pi 5 and the Ampere Altra. Nvidia's RTX 3060 is in progress, buffers and compute only: see
+[nvidia/README.md](../nvidia/README.md#metal-compute).
 
 | Piece | Where it runs | Privileges |
 | --- | --- | --- |

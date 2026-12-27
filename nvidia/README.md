@@ -4,7 +4,9 @@
 The first card is the RTX 3060 12GB (GA106): on 2026-12-26 its firmware started in 1.85 s and stopped again, on an
 Ampere Altra's Linux. Other GA10x cards are untested.
 It can also run a compute shader (`compute`): all results were right in 3 of 3 runs on the same card and day.
-It does not draw anything. The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
+The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
+
+Metal compute (`serve`, below) is written but **has only run against the simulated card**. Nothing here draws anything.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -18,14 +20,19 @@ The tool does what a driver does to get that firmware going:
 `compute` goes on after step 4: it makes page tables in VRAM, gives the firmware the memory it wants for a graphics context,
 opens a channel (a ring of commands in host memory), and sends fences and a small shader through it. The shader counts
 Collatz steps for up to 65,536 numbers, from and to host memory and VRAM, and the CPU checks every result.
+Then it does the same work the way Metal's apps will: `shared_test.cpp` plays the kernel and an app, and runs kernels that
+went through Windfall's own Metal compiler.
 
 | File | |
 |---|---|
 | `gsp.cpp`, `gsp.hpp` | The steps above, for any host: registers and memory come through `Bus` |
 | `gsp_abi.hpp` | What firmware 570.144 expects in memory |
 | `compute.cpp`, `compute.hpp` | Page tables, a channel and compute shaders |
+| `shared_test.cpp`, `shared_test.hpp` | Metal kernels, launched as the kernel and the Metal plug-in do it |
+| `../include/windfall_nvidia.h` | The card's commands, and what the tool hands to the kernel |
+| `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `rm_abi.hpp` | The firmware's calls for that |
-| `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`; the build doesn't need Mesa |
+| `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels'; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
 | `kext_bus.hpp` | Its macOS backend, through the kernel's `WindfallAccelerator` |
 | `gsp_sim.cpp` | The simulated card, `ci/nvidia_sim.sh` runs it |
@@ -60,3 +67,19 @@ sudo ./windfall-nvidia.mac compute FWDIR
 
 It takes its memory from the kernel's host window, which nothing else uses while this card is in. macOS can't reset the card
 yet: if a run ends with "NOT stopped cleanly" or is killed, restart the machine before the next one.
+
+### Metal compute
+
+```sh
+sudo ./windfall-nvidia.mac serve FWDIR
+```
+
+`serve` starts the card, gives the kernel its channel and stays until Ctrl-C or SIGTERM. Apps then find the card as a Metal
+device through `WindfallMetal.bundle` ([metal/README.md](../metal/README.md)). When `serve` ends, apps' work on the card fails
+and macOS must be restarted before the card is used again if it did not stop cleanly.
+
+- The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
+- Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the
+  `aarch64-apple-darwin` target for macOS), `bindgen` (0.71.1 or later) and `cbindgen` are there. Without them the plug-in leaves Nvidia cards alone.
+- Not done: textures and samplers, scratch memory (kernels that spill or index private arrays), GPU timestamps
+  (`WINDFALL_PROFILE=gpu`), the card's copy engines. A kernel that needs one of the first two fails when its pipeline is made.
