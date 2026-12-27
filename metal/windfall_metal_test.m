@@ -458,6 +458,35 @@ static void turned_order_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     check(ran && !wrong, [NSString stringWithFormat:@"bytes and bits turned around (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
 }
 
+/* A constant table read at run-time indices: words, single bytes and past the first 4 KB */
+static void constant_table_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { WORDS = 2048 };
+    NSMutableString *src = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nconstant uint table[2048] = {"];
+    for (uint32_t i = 0; i < WORDS; ++i) [src appendFormat:@"%uu,", i * 0x9e3779b9u ^ i >> 3];
+    [src appendString:@"};\nkernel void look(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint at = (i * 2654435761u) >> 21; constant uchar *bytes = (constant uchar *)table;\n"
+        "    b[i * 2] = table[at]; b[i * 2 + 1] = bytes[(i * 7u) & 8191u] | uint(bytes[at * 4u + 3u]) << 8; }\n"];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"look"] error:&err] : nil;
+    const uint32_t n = 65536;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 8ul options:MTLResourceStorageModeShared];
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    const uint32_t *v = b.contents;
+#define TABLE(w) ((w) * 0x9e3779b9u ^ (w) >> 3)
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t at = (i * 2654435761u) >> 21, byte = (i * 7u) & 8191u;
+        wrong += v[i * 2] != TABLE(at) || v[i * 2 + 1] != ((TABLE(byte / 4) >> byte % 4 * 8 & 255u) | (TABLE(at) >> 24) << 8);
+    }
+#undef TABLE
+    check(ran && !wrong, [NSString stringWithFormat:@"constant table of 8 KB (%u of %u wrong)%s", wrong, n, p ? "" : err.description.UTF8String]);
+}
+
 static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     printf("Linked visible functions:\n");
     NSError *err = nil;
@@ -1932,6 +1961,7 @@ int main(int argc, char **argv) {
             texture_checks(dev, q);
             odd_integer_checks(dev, q);
             turned_order_checks(dev, q);
+            constant_table_checks(dev, q);
             linked_function_checks(dev, q);
             private_array_checks(dev, q);
             funnel_shift_checks(dev, q);

@@ -273,6 +273,7 @@ static bool g_keep_int64; /* see mf_air_keep_int64 */
 static bool g_keep_subgroup_ops; /* see mf_air_keep_subgroup_ops */
 static bool g_image_loads; /* see mf_air_image_loads */
 static bool g_global_size; /* see mf_air_global_size */
+static bool g_constant_tables; /* see mf_air_constant_tables */
 static bool g_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
 static bool
@@ -1582,7 +1583,7 @@ emit_mem_intrinsic(struct ctx *c, LLVMValueRef inst, const char *name)
  * an initialiser. A run-time index into it is translated like a private array:
  * a function_temp uint[] variable holding the initialiser's bytes (written at
  * the top of the function, so constant indices fold and run-time ones become
- * selects between the words). */
+ * selects between the words, or loads with mf_air_constant_tables). */
 
 /* The little-endian bytes of constant 'k' of type 't' at buf[0..size). */
 static bool
@@ -6754,6 +6755,12 @@ mf_air_global_size(bool on)
    g_global_size = on;
 }
 
+void
+mf_air_constant_tables(bool on)
+{
+   g_constant_tables = on;
+}
+
 struct nir_shader *
 mf_air_to_nir(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
               const struct mf_air_constants *constants, struct mf_air_varyings *varyings,
@@ -7162,6 +7169,8 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
       if (stage == MESA_SHADER_COMPUTE)
          unroll_private_array_loops(c.b.shader);
       NIR_PASS(_, c.b.shader, nir_opt_constant_folding);
+      if (g_constant_tables) /* a run-time index into 2048 words would be 2047 selects */
+         NIR_PASS(_, c.b.shader, nir_opt_large_constants, glsl_get_natural_size_align_bytes, 16);
       NIR_PASS(_, c.b.shader, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX);
       NIR_PASS(_, c.b.shader, nir_lower_vars_to_ssa);
    }

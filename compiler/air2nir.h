@@ -141,6 +141,10 @@ void mf_air_image_loads(bool on);
  * threadgroup size, too large when dispatchThreads: ends in partial threadgroups. */
 void mf_air_global_size(bool on);
 
+/* Read constant tables at run-time indices with load_constant from the shader's constant_data, for backends that support
+ * it (ACO). Off: selects between the words. */
+void mf_air_constant_tables(bool on);
+
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a
  * message in 'err' when the function uses something the prototype does not
  * handle yet. */
