@@ -23,6 +23,8 @@
   h1 { font-size: 26px; font-weight: 600; margin: 0 0 6px; }
   h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
   a { color: inherit; }
+  .intro { font-size: 17px; margin: 0 0 6px; }
+  .intro a { color: var(--altra); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; max-width: 75ch; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
@@ -62,8 +64,9 @@
 <body>
 <main>
 <h1>Windfall benchmark charts</h1>
-<p class="lede">Graphics cards under macOS on Arm, by card and by the computer they are in. Striped bars are what each computer
-does without a card.</p>
+<p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
+<p class="lede">These charts compare graphics cards running on it in different computers. Striped bars are each computer's
+built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
   <button type="button" id="all">Download all PNGs (3840×2160, zip)</button> <span id="status" class="note" role="status"></span>

@@ -1,6 +1,6 @@
 # Benchmark charts
 
-[index.html](index.html) compares every card and computer tested with Windfall, one chart per benchmark. Open it in a browser: it is one file without a build step. "Download PNG" saves a chart as a 3840×2160 image, in the order chosen under "Sort".
+[index.html](index.html) compares every card and computer tested with Windfall, one chart per benchmark. It is online at https://windfall.jeffgeerling.com/, updated by each push to master that changes this folder. To check a change first, open the file in a browser: there is no build step. "Download PNG" saves a chart as a 3840×2160 image, in the order chosen under "Sort".
 
 ## Add or update a result
 
