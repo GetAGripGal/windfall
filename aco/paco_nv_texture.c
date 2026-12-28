@@ -71,6 +71,12 @@ paco_nv_layout(struct paco_texture_layout *t, enum pipe_format format)
       t->level[l].tiled = true;
       t->level[l].y_log2 = image.levels[l].tiling.y_log2;
       t->level[l].z_log2 = image.levels[l].tiling.z_log2;
+      switch (image.levels[l].tiling.gob_type) {
+      case NIL_GOB_TYPE_TURING_COLOR2_D: t->level[l].order = PACO_ORDER_ANY; break;
+      case NIL_GOB_TYPE_BLACKWELL16_BIT: t->level[l].order = PACO_ORDER_2; break;
+      case NIL_GOB_TYPE_BLACKWELL8_BIT: t->level[l].order = PACO_ORDER_1; break;
+      default: return false;
+      }
    }
    t->size = image.size_B;
    return true;

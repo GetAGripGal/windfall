@@ -55,7 +55,7 @@
 #include <string.h>
 
 #include "host_changes.h"
-#include "kernels.h" /* kPolaris*Paco, kNavi*Paco, kNvidia*Paco: PACO files (amdgpu/paco.h) */
+#include "kernels.h" /* kPolaris*Paco, kNavi*Paco, kNvidia*Paco, kBlackwell*Paco: PACO files (amdgpu/paco.h) */
 #include "windfall_gfx10_pm4.h"
 #include "paco.h"
 #include "paco_nvidia.h"
@@ -210,7 +210,8 @@ static struct {
     int gfx10;                /* WF_CAP_GFX10: Navi, not Polaris */
     int gfx11;                /* WF_CAP_GFX11: Navi 32 */
     int gfx12;                /* WF_CAP_GFX12: Navi 48 */
-    int nvidia;               /* WF_CAP_NVIDIA: a GA10x card, whose commands and launches differ (paco_nvidia.h) */
+    int nvidia;               /* WF_CAP_NVIDIA: a GA10x or GB20x card, whose commands and launches differ (paco_nvidia.h) */
+    int blackwell;            /* WF_CAP_NVIDIA_BLACKWELL: a GB20x card */
     uint32_t abi, caps;       /* windfall_abi.h: WF_ABI_VERSION, WF_CAP_* (0 with a kernel before ABI 1) */
     char model[64];           /* the accelerator's model property */
     os_unfair_lock heapLock;  /* allocated */
@@ -1374,8 +1375,8 @@ static const char *gCheckName; /* of the kernel being launched, for nv_check */
 static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
                              const uint32_t groups[3], const uint32_t partial[3]) {
     const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
-    const uint32_t bytes = paco_nv_block_bytes(tableBytes);
-    uint32_t block[(WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args) + PACO_TABLE_MAX_BYTES +
+    const uint32_t bytes = paco_nv_block_bytes(h->gfx, tableBytes);
+    uint32_t block[(WF_NV_QMD_MAX_DWORDS * 4u + sizeof(struct paco_nv_args) + PACO_TABLE_MAX_BYTES +
                     PACO_MAX_INLINE_SAMPLERS * PACO_SAMPLER_BYTES + 255u) / 256u * 64u];
     const int first = !gBatch.dispatches++;
     if (first || !gDispatchConcurrent || full_sync())
@@ -1401,7 +1402,7 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
         arena_put(block, bytes);
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) ++gCheck[gSlot].launches;
         gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
-        if (!table) table = at + WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args);
+        if (!table) table = at + wf_nv_qmd_dwords(h->gfx) * 4u + sizeof(struct paco_nv_args);
     }
     return table;
 }
@@ -2038,7 +2039,8 @@ static int wf_open(io_service_t service) {
     gPol.gfx11 = (gPol.caps & WF_CAP_GFX11) != 0;
     gPol.gfx12 = (gPol.caps & WF_CAP_GFX12) != 0;
     gPol.nvidia = (gPol.caps & WF_CAP_NVIDIA) != 0;
-    paco_set_gfx(gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
+    gPol.blackwell = gPol.nvidia && gPol.caps & WF_CAP_NVIDIA_BLACKWELL;
+    paco_set_gfx(gPol.blackwell ? PACO_SM120 : gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
     gPol.apertureBytes = size;
     gPol.vramBytes = info[1];
     gPol.fbMc = info[3];
@@ -2073,7 +2075,10 @@ static int wf_open(io_service_t service) {
         }
     }
     uint64_t code = gPol.priv + kCodeOffset;
-    if (gPol.nvidia ? !load_kernel(&gPol.fill, kNvidiaFillPaco, sizeof kNvidiaFillPaco / 4, &code) ||
+    if (gPol.blackwell ? !load_kernel(&gPol.fill, kBlackwellFillPaco, sizeof kBlackwellFillPaco / 4, &code) ||
+                             !load_kernel(&gPol.copy, kBlackwellCopyPaco, sizeof kBlackwellCopyPaco / 4, &code) ||
+                             !load_kernel(&gPol.plane, kBlackwellPlanePaco, sizeof kBlackwellPlanePaco / 4, &code)
+        : gPol.nvidia ? !load_kernel(&gPol.fill, kNvidiaFillPaco, sizeof kNvidiaFillPaco / 4, &code) ||
                           !load_kernel(&gPol.copy, kNvidiaCopyPaco, sizeof kNvidiaCopyPaco / 4, &code) ||
                           !load_kernel(&gPol.plane, kNvidiaPlanePaco, sizeof kNvidiaPlanePaco / 4, &code)
         : gPol.gfx12 ? !load_kernel(&gPol.fill, kNavi4FillPaco, sizeof kNavi4FillPaco / 4, &code) ||
@@ -2836,7 +2841,7 @@ static struct paco_plane_side texture_side(const WindfallTexture *t, NSUInteger 
     const struct paco_plane p = texture_plane(t, slice, level);
     *at = t->_base + p.offset;
     return (struct paco_plane_side){.x = (uint32_t)o.x * t->_layout.bpp, .y = (uint32_t)o.y,
-                                    .tiling = 1u << 16 | (uint32_t)p.block_log2 << 8 | p.y_log2, .pitch = p.row_bytes};
+                                    .tiling = paco_plane_tiling(&p), .pitch = p.row_bytes};
 }
 
 /* The CPU's copies to and from a buffer without a host copy, which the GPU isn't using. Hold gpuLock; offset
@@ -2858,7 +2863,7 @@ static int private_read(WindfallBuffer *b, uint64_t offset, void *dst, uint64_t 
 static BOOL tiled_cpu_copy(WindfallTexture *t, MTLRegion r, NSUInteger level, NSUInteger slice, uint8_t *app, NSUInteger bytesPerRow, BOOL write) {
     struct paco_plane p = texture_plane(t, slice, level);
     const MTLSize size = texture_size(t, level);
-    const uint32_t blockRows = 8u << p.y_log2, skip = (uint32_t)r.origin.x * t->_layout.bpp, rowBytes = (uint32_t)r.size.width * t->_layout.bpp;
+    const uint32_t run = paco_plane_run(&p), blockRows = 8u << p.y_log2, skip = (uint32_t)r.origin.x * t->_layout.bpp, rowBytes = (uint32_t)r.size.width * t->_layout.bpp;
     /* blocks of a 3D texture hold several planes, this one from inside on */
     const uint32_t deep = 1u << (p.block_log2 - 9 - p.y_log2), inside = deep > 1 ? ((uint32_t)slice & (deep - 1)) << (9 + p.y_log2) : 0;
     const uint64_t start = t->_base + p.offset - inside, end = (uint64_t)r.origin.y + r.size.height;
@@ -2878,7 +2883,7 @@ static BOOL tiled_cpu_copy(WindfallTexture *t, MTLRegion r, NSUInteger level, NS
             uint8_t *row = app + (y - r.origin.y) * bytesPerRow;
             for (uint32_t x = skip, k; x < skip + rowBytes; x += k) {
                 uint8_t *texels = tmp + paco_plane_offset(&p, x, (uint32_t)(y - top));
-                k = MIN(16 - (x & 15), skip + rowBytes - x);
+                k = MIN(run - x % run, skip + rowBytes - x);
                 if (write) memcpy(texels, row + (x - skip), k);
                 else memcpy(row + (x - skip), texels, k);
             }
@@ -5209,7 +5214,7 @@ static int wf_for_this_process(void) {
 /* Metal asserts when this is nil (+[MTLLoader sliceIDForDevice:...], as RenderBox loads its binary archive); an empty
  * architecture is enough there. */
 - (id)targetDeviceArchitecture { return [[NSClassFromString(@"MTLTargetDeviceArchitecture") new] autorelease]; }
-- (NSString *)familyName { return gPol.nvidia ? @"Ampere" : gPol.gfx10 ? @"Navi" : @"Polaris"; }
+- (NSString *)familyName { return gPol.blackwell ? @"Blackwell" : gPol.nvidia ? @"Ampere" : gPol.gfx10 ? @"Navi" : @"Polaris"; }
 - (NSString *)productName { return [self name]; }
 - (uint64_t)registryID { return gPol.registryID; }
 /* MTLCopyDeviceForRegistryID returns this; VFX (Weather, Memoji) crashes when it is nil. */

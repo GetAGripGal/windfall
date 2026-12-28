@@ -56,6 +56,7 @@ template <class F> void Display::wait(const char *what, F done) {
 }
 
 void Display::start() {
+    if (c_.generation() == Generation::Blackwell) fail("Blackwell's display engine is not supported yet");
     instance_ = c_.vram_alloc(kInstanceSize, kInstanceSize, true);
     objects_ = instance_ + kTableSize;
     ask_internal(rm::kDisplayMemory, rm::DisplayMemory{instance_, kInstanceSize, rm::kVideoMemory, 2});

@@ -97,9 +97,13 @@ case $command in
       reset_card
       "$tool" identify
     fi
-    say "VBIOS"
-    "$tool" save-rom "$out/vbios.rom"
-    "$tool" check "$out/vbios.rom" "$fw"
+    say "VBIOS and firmware files"
+    if grep -q "^chip .*(GB2" "$out/identify.txt"; then # Blackwell starts without its VBIOS
+      "$tool" check - "$fw"
+    else
+      "$tool" save-rom "$out/vbios.rom"
+      "$tool" check "$out/vbios.rom" "$fw"
+    fi
     say "$command"
     mkdir -p "$out/gsp-logs"
     rc=0

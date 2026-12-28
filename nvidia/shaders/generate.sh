@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Makes collatz.hpp from generate.c with Mesa's shader compiler for Nvidia cards (NAK). Only needed after a change there.
+# Makes collatz.hpp (GA10x) and collatz_blackwell.hpp (GB20x) from generate.c with Mesa's shader compiler for Nvidia cards (NAK). Only needed after a change there.
 # Usage: nvidia/shaders/generate.sh MESA_BUILD   a build directory of Mesa 27.0.0-devel (31ffcd5) with the driver nouveau:
 #   meson setup MESA_BUILD MESA -Dvulkan-drivers=nouveau -Dgallium-drivers= -Dbuildtype=release && ninja -C MESA_BUILD
 set -eu
@@ -16,5 +16,6 @@ c++ -o "$work/generate" "$work/generate.o" -Wl,--gc-sections -Wl,--start-group \
     $(find src/nouveau/compiler src/nouveau/headers src/nouveau/winsys src/nouveau/nil src/compiler src/util src/c11 -maxdepth 3 -name '*.a') \
     -Wl,--end-group -ldrm -lz -lzstd -lexpat -lm -lpthread -ldl
 "$work/generate" >"$work/collatz.hpp"
-mv "$work/collatz.hpp" "$here/collatz.hpp"
-echo "wrote $here/collatz.hpp"
+"$work/generate" blackwell >"$work/collatz_blackwell.hpp"
+mv "$work/collatz.hpp" "$work/collatz_blackwell.hpp" "$here/"
+echo "wrote $here/collatz.hpp and collatz_blackwell.hpp"

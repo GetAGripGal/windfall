@@ -79,9 +79,11 @@ refused 10 64,1,1
 refused 12 64,1,1
 refused 11 64,1,1 matmul8
 if grep -q /libnak.a "$ROOT/mesa.libs"; then
-    refused sm86 64,1,1
-    refused sm86 48,1,1 matmul8
-    if compile sm86 64,1,1 matmul8 && [ "$(grep -c 'hmma.*16.*8.*16' "$OUT/code")" = 2 ]; then echo "matmul8 (sm86): PASS"
-    else echo "matmul8 (sm86): FAIL"; tail -n 60 "$OUT/code"; FAILED=1; fi
+    for sm in sm86 sm120; do
+        refused "$sm" 64,1,1
+        refused "$sm" 48,1,1 matmul8
+        if compile "$sm" 64,1,1 matmul8 && [ "$(grep -c 'hmma.*16.*8.*16' "$OUT/code")" = 2 ]; then echo "matmul8 ($sm): PASS"
+        else echo "matmul8 ($sm): FAIL"; tail -n 60 "$OUT/code"; FAILED=1; fi
+    done
 fi
 exit "$FAILED"

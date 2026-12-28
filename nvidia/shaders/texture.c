@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* For generate-metal.sh: prints the texture that shared_test.cpp uses, as aco/paco_nv_texture.c lays it out and describes it.
+/* For generate-metal.sh, which names the card (sm86 or sm120): prints the texture that shared_test.cpp uses, as aco/paco_nv_texture.c lays it out and describes it.
  * Its headers are for a texture at address 0: the test adds the real one. */
 #include <stdio.h>
+#include <string.h>
 
 #include "paco_compile.h"
 #include "paco_texture.h"
@@ -12,13 +13,13 @@ static void print_header(const uint32_t h[8], const char *end) {
    printf("%s\n", end);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
    char err[200] = "";
    struct paco_texture_layout t = {.format = 70 /* rgba8Unorm */, .type = PACO_TEX_2D, .width = 300, .height = 70, .depth = 1, .layers = 1, .levels = 3};
    const struct paco_texture_view v = {.format = t.format, .type = t.type, .levels = t.levels, .layers = 1, .swizzle = {2, 3, 4, 5}};
    const struct paco_sampler s = {.min_linear = 1, .mag_linear = 1, .max_aniso = 1, .lod_max = 15.0f};
    uint32_t h[PACO_NV_MAX_HEADERS][8], entry[8], sampler[8];
-   paco_set_gfx(PACO_SM86);
+   paco_set_gfx(argc > 1 && !strcmp(argv[1], "sm120") ? PACO_SM120 : PACO_SM86);
    const unsigned n = paco_texture_layout(&t, 0, err, sizeof err) ? paco_nv_texture_headers(&t, &v, 0, h) : 0;
    if (!n) {
       fprintf(stderr, "no texture: %s\n", err);

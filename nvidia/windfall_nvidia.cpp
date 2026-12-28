@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-// windfall-nvidia: brings up an Nvidia GA10x card (RTX 3060 first) without a driver, on Linux, or on macOS (Malum) with Windfall's
-// kernel part.
+// windfall-nvidia: brings up an Nvidia GA10x card (RTX 3060 first) or GB20x card (Blackwell, not yet tried on a real one) without a
+// driver, on Linux, or on macOS (Malum) with Windfall's kernel part.
 // Usage: WINDFALL_PCI=DDDD:BB:DD.F windfall-nvidia COMMAND
 //   identify              the chip, its VRAM and whether firmware is loaded; only reads
 //   save-rom FILE         the VBIOS from the card's flash; only reads
-//   check ROM FWDIR       offline, no card: takes the VBIOS and the firmware files apart
+//   check ROM FWDIR       offline, no card: takes the VBIOS and the firmware files apart. ROM - is for Blackwell, which needs no VBIOS
 //   start FWDIR [--hold SECONDS] [--logs DIR]
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
@@ -61,22 +61,33 @@ void write_file(const std::string &path, const void *data, size_t size) {
     const bool written = fwrite(data, 1, size, f) == size;
     if (fclose(f) || !written) fail("%s: could not write it", path.c_str());
 }
-Firmware read_firmware(const std::string &dir) {
+Firmware read_firmware(const std::string &dir, Generation g) {
     const auto file = [&](const char *name) { return read_file(dir + "/" + name + "-570.144.bin"); };
-    return {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload")};
+    if (g == Generation::Blackwell) return {file("gsp"), file("gb202/bootloader"), {}, {}, file("gb202/fmc")};
+    return {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload"), {}};
 }
 void print_ucode(const Ucode &u) {
     printf("%-14s code 0x%x, data 0x%x, engine 0x%x, id %u, fuse versions 0x%x, %zu signatures\n", u.name.c_str(), u.imemSize, u.dmemSize,
            u.engine, u.id, u.fuseVersion, u.signatures.size() / u.signatureSize);
 }
 int check_files(const char *rom, const char *dir) {
+    const auto gsp = [](const Firmware &fw, Generation g) {
+        printf("gsp.bin: image 0x%zx bytes, signature 0x%zx\n", elf_section(fw.gsp, ".fwimage").second, elf_section(fw.gsp, firmware_signature(g)).second);
+    };
+    if (!strcmp(rom, "-")) {
+        const Firmware fw = read_firmware(dir, Generation::Blackwell);
+        const Fmc f = fmc_from_file(fw.fmc);
+        printf("fmc.bin: image 0x%zx bytes, hash %zu, public key %zu, signature %zu\n", f.image.size(), f.hash.size(), f.publicKey.size(), f.signature.size());
+        gsp(fw, Generation::Blackwell);
+        return 0;
+    }
     const auto b = read_file(rom);
-    const Firmware fw = read_firmware(dir);
+    const Firmware fw = read_firmware(dir, Generation::Ampere);
     print_ucode(fwsec_from_rom(b, Fwsec::Frts, {0, 1 << 20}));
     print_ucode(fwsec_from_rom(b, Fwsec::Sb, {}));
     print_ucode(booter_from_file(fw.booterLoad, "booter_load"));
     print_ucode(booter_from_file(fw.booterUnload, "booter_unload"));
-    printf("gsp.bin: image 0x%zx bytes, signature 0x%zx\n", elf_section(fw.gsp, ".fwimage").second, elf_section(fw.gsp, ".fwsignature_ga10x").second);
+    gsp(fw, Generation::Ampere);
     return 0;
 }
 
@@ -105,11 +116,13 @@ public:
         const ssize_t n = readlink((dir_ + "driver").c_str(), link, sizeof link - 1);
         if (n > 0) fail("%s has a driver (%s). Unbind it first", pci, std::string(link, size_t(n)).c_str());
         FILE *f = fopen((dir_ + "resource").c_str(), "r");
-        uint64_t bars[4][3] = {};
+        uint64_t bars[5][3] = {};
         for (auto &b : bars)
             if (!f || fscanf(f, "%" SCNx64 " %" SCNx64 " %" SCNx64, &b[0], &b[1], &b[2]) != 3) fail("could not read %sresource", dir_.c_str());
         fclose(f);
-        info.bar0 = bars[0][0], info.bar1 = bars[1][0], info.bar3 = bars[3][0];
+        const uint32_t wide = bars[0][2] & 0x100000 ? 1 : 0; // IORESOURCE_MEM_64: the registers take two, as on some Blackwell cards
+        vramBar_ = 1 + wide;
+        info.bar0 = bars[0][0], info.bar1 = bars[vramBar_][0], info.bar3 = bars[3 + wide][0];
         regsSize_ = bars[0][1] - bars[0][0] + 1;
         if (!info.bar0 || regsSize_ < 0x1000000) fail("BAR0 has 0x%" PRIx64 " bytes, want 16 MiB of registers", regsSize_);
         if (!(config32(4) & 2)) fail("memory access is off (echo 1 > %senable)", dir_.c_str());
@@ -118,7 +131,7 @@ public:
         if (p == MAP_FAILED) fail("%sresource0: %s", dir_.c_str(), strerror(errno));
         close(fd);
         regs_ = static_cast<volatile uint32_t *>(p);
-        vramSize_ = bars[1][1] - bars[1][0] + 1;
+        vramSize_ = bars[vramBar_][1] - bars[vramBar_][0] + 1;
     }
     // Lets the card reach host memory. The pages live in files, so if this program is killed they stay allocated,
     // and the card's firmware can't write into memory that belongs to something else by then.
@@ -189,11 +202,12 @@ public:
     }
     uint64_t bar1_size() override {
         if (vram_) return vramSize_;
-        const int fd = open((dir_ + "resource1").c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
+        const std::string path = dir_ + "resource" + std::to_string(vramBar_);
+        const int fd = open(path.c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
         void *p = fd < 0 ? MAP_FAILED : mmap(nullptr, vramSize_, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         const int error = errno;
         if (fd >= 0) close(fd);
-        if (p == MAP_FAILED) fail("%sresource1: %s", dir_.c_str(), strerror(error));
+        if (p == MAP_FAILED) fail("%s: %s", path.c_str(), strerror(error));
         vram_ = static_cast<volatile uint32_t *>(p);
         return vramSize_;
     }
@@ -259,6 +273,7 @@ private:
     bool dma_ = false;
     volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
     uint64_t regsSize_ = 0, vramSize_ = 0;
+    uint32_t vramBar_ = 1;
     std::vector<std::string> files_;
     Memory block_;
     size_t used_ = 0;
@@ -274,13 +289,14 @@ int print_identity(CardBus &bus) {
     const Identity id = identify(bus);
     printf("PCI ID %04x:%04x rev %02x, subsystem %04x:%04x, BAR0 0x%" PRIx64 ", BAR1 0x%" PRIx64 "\n", bus.info.id & 0xffff, bus.info.id >> 16,
            bus.info.revision, bus.info.subsystem & 0xffff, bus.info.subsystem >> 16, bus.info.bar0, bus.info.bar1);
-    printf("chip 0x%x (%s), boot register 0x%08x\n", id.chipset, id.name ? id.name : "not a GA10x", id.boot0);
+    printf("chip 0x%x (%s), boot register 0x%08x\n", id.chipset, id.name ? id.name : "neither a GA10x nor a GB20x", id.boot0);
     if (!id.name) return 1;
 #ifdef __linux__ // kext_bus.hpp gets all of this from the registers
-    const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
+    const auto config = [&](uint32_t at) { return bus.rd32(id.config() + at); };
     const auto bar = [&](uint32_t at) { return uint64_t(config(at + 4)) << 32 | (config(at) & ~15u); };
+    const uint32_t wide = (config(0x10) & 6) == 4 ? 4 : 0;
     const bool same = config(0) == bus.info.id && (config(8) & 0xff) == bus.info.revision && config(0x2c) == bus.info.subsystem &&
-                      (config(0x10) & ~15u) == bus.info.bar0 && bar(0x14) == bus.info.bar1 && bar(0x1c) == bus.info.bar3;
+                      (wide ? bar(0x10) : config(0x10) & ~15u) == bus.info.bar0 && bar(0x14 + wide) == bus.info.bar1 && bar(0x1c + wide) == bus.info.bar3;
     printf("the PCI configuration in the registers %s\n", same ? "is the same" : "DIFFERS");
 #endif
     printf("the card's boot firmware %s, %" PRIu64 " MiB of VRAM\n", id.booted ? "has finished" : "has NOT finished", id.vram >> 20);
@@ -366,7 +382,8 @@ void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, doubl
 
 // The PCIe link as the card sees it: an idle card may sit at 2.5 GT/s
 std::string link_state(CardBus &bus) {
-    const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
+    const uint32_t base = identify(bus).config();
+    const auto config = [&](uint32_t at) { return bus.rd32(base + at); };
     for (uint32_t at = config(0x34) & 0xfc, i = 0; at && i < 48; i++, at = config(at) >> 8 & 0xfc)
         if ((config(at) & 0xff) == 0x10) {
             const uint32_t best = config(at + 0xc), now = config(at + 0x10) >> 16;
@@ -503,10 +520,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
 #endif
 
 int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, [[maybe_unused]] bool hdmi) {
-    const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
-    auto rom = read_rom(bus);
+    const Generation generation = identify(bus).generation;
+    const Firmware fw = read_firmware(dir, generation);
+    std::vector<uint8_t> rom;
+    if (generation == Generation::Ampere) rom = read_rom(bus); // Blackwell starts without it
     struct sigaction action {};
     action.sa_handler = [](int) { interrupted = 1; };
     for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &action, nullptr);

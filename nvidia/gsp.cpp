@@ -20,6 +20,11 @@ constexpr uint32_t kIrqClear = 0x014, kMailbox0 = 0x040, kMailbox1 = 0x044, kInt
 constexpr uint32_t kModSel = 0x1180, kUcodeId = 0x1198, kEngineMask = 0x119c, kParameter = 0x1210, kRiscvStatus = 0x1388,
                    kCoreSelect = 0x1668;
 constexpr uint32_t kWpr2Low = 0x1fa824, kWpr2High = 0x1fa828, kVgaWorkspace = 0x625f04, kVramSize = 0x1183a4;
+// Blackwell
+constexpr uint32_t kBootStatus = 0xad00bc, kFlushPageHigh = 0x8a1d5c, kFlushPageLow = 0x8a1d58;
+constexpr uint32_t kFspQueueHead = 0x8f2c00, kFspQueueTail = 0x8f2c04, kFspReplyHead = 0x8f2c80, kFspReplyTail = 0x8f2c84,
+                   kFspMemory = 0x8f2ac0, kFspMemoryData = 0x8f2ac4;
+constexpr uint64_t kPlainHeap = 0x220000, kFrts = 0x100000, kPmuReserved = 0x1820000;
 constexpr uint32_t kRom = 0x300000, kRomSize = 0x100000;
 constexpr uint32_t kPage = 0x1000, kQueueSize = 0x40000, kLogSize = 0x10000;
 constexpr size_t kMaxRecord = 16 * kPage - sizeof(abi::Element) - sizeof(abi::RpcHeader);
@@ -83,10 +88,21 @@ Identity identify(Bus &bus) {
     case 0x174: id.name = "GA104"; break;
     case 0x176: id.name = "GA106"; break;
     case 0x177: id.name = "GA107"; break;
+    case 0x1b2: id.name = "GB202"; break;
+    case 0x1b3: id.name = "GB203"; break;
+    case 0x1b5: id.name = "GB205"; break;
+    case 0x1b6: id.name = "GB206"; break;
+    case 0x1b7: id.name = "GB207"; break;
     default: return id;
     }
-    // The second register can only be read once the first one says so.
-    id.booted = (bus.rd32(0x118128) & 1) && (bus.rd32(0x118234) & 0xff) == 0xff;
+    if (id.chipset >= 0x1b2) {
+        id.generation = Generation::Blackwell;
+        id.booted = bus.rd32(kBootStatus) == 0xff;
+        if (!id.booted) return id;
+    } else {
+        // The second register can only be read once the first one says so.
+        id.booted = (bus.rd32(0x118128) & 1) && (bus.rd32(0x118234) & 0xff) == 0xff;
+    }
     if (id.booted) id.vram = uint64_t(bus.rd32(kVramSize)) << 20;
     if (const uint32_t high = bus.rd32(kWpr2High)) {
         id.wpr2Low = uint64_t(bus.rd32(kWpr2Low) >> 4) << 12;
@@ -98,7 +114,7 @@ Identity identify(Bus &bus) {
 void wait_booted(Bus &bus) {
     const uint64_t end = bus.now_us() + 4000000;
     while (!identify(bus).booted) {
-        if (bus.now_us() > end) fail("the card's own boot firmware hasn't finished after 4 s (0x118234 is 0x%x)", bus.rd32(0x118234));
+        if (bus.now_us() > end) fail("the card's own boot firmware hasn't finished after 4 s");
         bus.delay_us(1000);
     }
 }
@@ -274,6 +290,48 @@ std::pair<size_t, size_t> elf_section(const std::vector<uint8_t> &elf, const cha
     fail("gsp.bin: no section %s", name);
 }
 
+uint32_t crc32(const uint8_t *p, size_t size) {
+    uint32_t v = ~0u;
+    for (size_t i = 0; i < size; i++) {
+        v ^= p[i];
+        for (int b = 0; b < 8; b++) v = v >> 1 ^ (v & 1 ? 0xedb88320 : 0);
+    }
+    return ~v;
+}
+
+Fmc fmc_from_file(const std::vector<uint8_t> &elf) { // a 32-bit ELF file, unlike gsp.bin
+    const char *const what = "fmc.bin";
+    if (get<uint32_t>(elf, 0, what) != 0x464c457f || get<uint8_t>(elf, 4, what) != 1) fail("fmc.bin: not a 32-bit ELF file");
+    const uint64_t table = get<uint32_t>(elf, 0x20, what);
+    const uint16_t count = get<uint16_t>(elf, 0x30, what), strings = get<uint16_t>(elf, 0x32, what);
+    const uint64_t names = get<uint32_t>(elf, table + strings * 40ull + 0x10, what);
+    const auto section = [&](const char *name, size_t least, size_t most) {
+        for (uint16_t i = 1; i < count; i++) {
+            const uint64_t header = table + i * 40ull, at = names + get<uint32_t>(elf, header, what);
+            const size_t n = strlen(name) + 1;
+            if (at + n > elf.size() || memcmp(elf.data() + at, name, n)) continue;
+            auto b = slice(elf, get<uint32_t>(elf, header + 0x10, what), get<uint32_t>(elf, header + 0x14, what), what);
+            if (b.size() < least || b.size() > most) fail("fmc.bin: %s has 0x%zx bytes", name, b.size());
+            const uint32_t sum = get<uint32_t>(elf, header + 0x1c, what);
+            if (sum && sum != crc32(b.data(), b.size())) fail("fmc.bin: %s is damaged", name);
+            return b;
+        }
+        fail("fmc.bin: no section %s", name);
+    };
+    constexpr size_t kKey = sizeof(abi::FspBoot::publicKey);
+    return {section("image", 1, 2u << 20), section("hash", 48, 48), section("publickey", 1, kKey), section("signature", 1, kKey)};
+}
+
+const char *firmware_signature(Generation g) { return g == Generation::Blackwell ? ".fwsignature_gb20x" : ".fwsignature_ga10x"; }
+
+uint64_t heap_size(uint64_t vram, Generation g) {
+    constexpr uint64_t M = 1 << 20;
+    // 22 MiB for its operating system, 8 or 14 for the resource manager, 96 KiB per GiB of VRAM, 96 MiB for 2048 channels
+    const bool blackwell = g == Generation::Blackwell;
+    const uint64_t heap = 22 * M + (blackwell ? 14 : 8) * M + up((up(vram, 1024 * M) >> 30) * (96 << 10), M) + 96 * M;
+    return blackwell ? std::max(heap, 170 * M) : heap;
+}
+
 Layout make_layout(uint64_t vram, uint32_t vgaRegister, uint64_t bootSize, uint64_t elfSize) {
     constexpr uint64_t M = 1 << 20;
     if (vram < 2048 * M || vram > (1ull << 40)) fail("the card says it has %llu MiB of VRAM", (unsigned long long)(vram >> 20));
@@ -290,9 +348,7 @@ Layout make_layout(uint64_t vram, uint32_t vgaRegister, uint64_t bootSize, uint6
     l.frts = {l.wprEnd - M, M};
     l.boot = {down(l.frts.address - bootSize, 0x1000), bootSize};
     l.elf = {down(l.boot.address - elfSize, 0x10000), elfSize};
-    // Heap: 22 MiB for its operating system, 8 for the resource manager, 96 KiB per GiB of VRAM, 96 MiB for 2048 channels
-    const uint64_t heap = 22 * M + 8 * M + up((up(vram, 1024 * M) >> 30) * (96 << 10), M) + 96 * M;
-    l.heap.address = down(l.elf.address - heap, M);
+    l.heap.address = down(l.elf.address - heap_size(vram, Generation::Ampere), M);
     l.heap.size = down(l.elf.address - l.heap.address, M);
     l.wpr2.address = down(l.heap.address - sizeof(abi::WprMeta), M);
     l.wpr2.size = l.wprEnd - l.wpr2.address;
@@ -334,13 +390,15 @@ template <class F> bool Gsp::wait(uint32_t us, F done) {
 // Everything in host memory; the card isn't touched.
 void Gsp::prepare() {
     const auto [elfAt, elfSize] = elf_section(firmware_.gsp, ".fwimage");
-    const auto [sigAt, sigSize] = elf_section(firmware_.gsp, ".fwsignature_ga10x");
+    const auto [sigAt, sigSize] = elf_section(firmware_.gsp, firmware_signature(generation_));
     const auto bin = get<abi::BinHeader>(firmware_.bootloader, 0, "bootloader.bin");
     if (bin.magic != 0x10de) fail("bootloader.bin: not an Nvidia firmware file");
     const auto desc = get<abi::BootloaderDesc>(firmware_.bootloader, bin.headerOffset, "bootloader.bin");
     const auto boot = slice(firmware_.bootloader, bin.dataOffset, bin.dataSize, "bootloader.bin");
     if (elfSize & (kPage - 1) || elfSize > (256u << 20)) fail("gsp.bin: the image has 0x%zx bytes", elfSize);
-    layout_ = make_layout(identify(bus_).vram, bus_.rd32(kVgaWorkspace), boot.size(), elfSize);
+    const bool blackwell = generation_ == Generation::Blackwell;
+    if (blackwell) layout_.vram = identify(bus_).vram; // its first program places everything
+    else layout_ = make_layout(identify(bus_).vram, bus_.rd32(kVgaWorkspace), boot.size(), elfSize);
     appVersion_ = desc.appVersion;
 
     image_ = bus_.alloc(elfSize);
@@ -372,19 +430,27 @@ void Gsp::prepare() {
     m.bootloaderManifest = desc.manifestOffset;
     m.signature = signature_.address();
     m.signatureSize = up(sigSize, 256);
-    m.reservedStart = m.plainHeap = layout_.plainHeap.address;
-    m.plainHeapSize = layout_.plainHeap.size;
-    m.wprStart = layout_.wpr2.address;
-    m.heap = layout_.heap.address;
-    m.heapSize = layout_.heap.size;
-    m.elf = layout_.elf.address;
-    m.bootBin = layout_.boot.address;
-    m.frts = layout_.frts.address;
-    m.frtsSize = layout_.frts.size;
-    m.wprEnd = layout_.wprEnd;
-    m.fbSize = layout_.vram;
-    m.vgaWorkspace = layout_.vga.address;
-    m.vgaWorkspaceSize = layout_.vga.size;
+    if (blackwell) {
+        m.plainHeapSize = kPlainHeap;
+        m.heapSize = heap_size(layout_.vram, generation_);
+        m.frtsSize = kFrts;
+        m.vgaWorkspaceSize = 0x20000;
+        m.pmuReserved = kPmuReserved;
+    } else {
+        m.reservedStart = m.plainHeap = layout_.plainHeap.address;
+        m.plainHeapSize = layout_.plainHeap.size;
+        m.wprStart = layout_.wpr2.address;
+        m.heap = layout_.heap.address;
+        m.heapSize = layout_.heap.size;
+        m.elf = layout_.elf.address;
+        m.bootBin = layout_.boot.address;
+        m.frts = layout_.frts.address;
+        m.frtsSize = layout_.frts.size;
+        m.wprEnd = layout_.wprEnd;
+        m.fbSize = layout_.vram;
+        m.vgaWorkspace = layout_.vga.address;
+        m.vgaWorkspaceSize = layout_.vga.size;
+    }
 
     // Two message queues, with a list of their pages (and of its own) in front
     size_t queuePages = 2 * kQueueSize / kPage;
@@ -525,24 +591,20 @@ void Gsp::run_fwsec(Fwsec command) {
 }
 
 void Gsp::start() {
-    if (const Identity chip = identify(bus_); !chip.name) fail("chip 0x%x is not a GA10x", chip.chipset);
+    const Identity chip = identify(bus_);
+    if (!chip.name) fail("chip 0x%x is neither a GA10x nor a GB20x", chip.chipset);
+    generation_ = chip.generation;
     wait_booted(bus_);
     const Identity id = identify(bus_);
     if (id.wpr2High) fail("firmware from an earlier start is still loaded (WPR2 at 0x%llx). Reset the card first", (unsigned long long)id.wpr2Low);
     prepare();
-    say("%s, %llu MiB of VRAM, firmware at 0x%llx to 0x%llx", id.name, (unsigned long long)(id.vram >> 20),
-        (unsigned long long)layout_.wpr2.address, (unsigned long long)layout_.wprEnd);
-    // All of them before anything runs: a broken file or a card that refuses it should stop here
-    Ucode booter = booter_from_file(firmware_.booterLoad, "booter_load");
-    pick_signature(booter, false);
-    const Ucode unload = booter_from_file(firmware_.booterUnload, "booter_unload"), sb = fwsec_from_rom(rom_, Fwsec::Sb, {});
-    pick_signature(unload, false);
-    pick_signature(fwsec_from_rom(rom_, Fwsec::Frts, layout_.frts), true);
-    pick_signature(sb, true);
-    // stop() must not need more memory: on macOS the kernel may have the rest by then.
-    ucodeMemory_[1] = bus_.alloc(sb.image.size());
-    ucodeMemory_[3] = bus_.alloc(unload.image.size());
+    if (generation_ == Generation::Blackwell) start_blackwell();
+    else start_ampere();
+    wait_for(abi::kInitDone, 20000000);
+    say("GSP firmware is ready");
+}
 
+void Gsp::queue_first_messages() {
     // The firmware reads these two as soon as it runs.
     abi::SystemInfo info{};
     info.registers = pci_.bar0;
@@ -550,7 +612,7 @@ void Gsp::start() {
     info.instance = pci_.bar3;
     info.busDevFn = pci_.busDevFn;
     info.maxUserAddress = 0x7ffffffff000;
-    info.configMirror = 0x88000;
+    info.configMirror = identify(bus_).config();
     info.configMirrorSize = 0x1000;
     info.pciId = pci_.id;
     info.pciSubsystem = pci_.subsystem;
@@ -566,6 +628,22 @@ void Gsp::start() {
     const uint32_t head[] = {uint32_t(registry.size()), 3};
     memcpy(registry.data(), head, sizeof head);
     send(abi::kSetRegistry, registry.data(), registry.size(), false);
+}
+
+void Gsp::start_ampere() {
+    say("%s, %llu MiB of VRAM, firmware at 0x%llx to 0x%llx", identify(bus_).name, (unsigned long long)(layout_.vram >> 20),
+        (unsigned long long)layout_.wpr2.address, (unsigned long long)layout_.wprEnd);
+    // All of them before anything runs: a broken file or a card that refuses it should stop here
+    Ucode booter = booter_from_file(firmware_.booterLoad, "booter_load");
+    pick_signature(booter, false);
+    const Ucode unload = booter_from_file(firmware_.booterUnload, "booter_unload"), sb = fwsec_from_rom(rom_, Fwsec::Sb, {});
+    pick_signature(unload, false);
+    pick_signature(fwsec_from_rom(rom_, Fwsec::Frts, layout_.frts), true);
+    pick_signature(sb, true);
+    // stop() must not need more memory: on macOS the kernel may have the rest by then.
+    ucodeMemory_[1] = bus_.alloc(sb.image.size());
+    ucodeMemory_[3] = bus_.alloc(unload.image.size());
+    queue_first_messages();
 
     touched_ = true;
     run_fwsec(Fwsec::Frts);
@@ -580,8 +658,99 @@ void Gsp::start() {
     running_ = true;
     bus_.wr32(kGsp + kOs, appVersion_);
     if (!wait(100000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; })) fail("the GSP's RISC-V core doesn't run");
-    wait_for(abi::kInitDone, 20000000);
-    say("GSP firmware is ready");
+}
+
+// ---------------------------------------------------------------------------
+// Blackwell: its security processor (FSP) starts the GSP with a signed first program (FMC), which protects the VRAM and loads the rest.
+// ---------------------------------------------------------------------------
+void Gsp::ask_fsp(const abi::FspBoot &message) {
+    if (!wait(1000000, [&] { return bus_.rd32(kFspQueueHead) == bus_.rd32(kFspQueueTail); })) fail("the FSP doesn't take messages");
+    uint32_t words[sizeof message / 4];
+    memcpy(words, &message, sizeof message);
+    bus_.wr32(kFspMemory, 1u << 24); // from the start, the address goes up with each write
+    for (const uint32_t w : words) bus_.wr32(kFspMemoryData, w);
+    bus_.barrier();
+    bus_.wr32(kFspQueueTail, sizeof message - 4); // its last word
+    bus_.wr32(kFspQueueHead, 0);
+    asked_ = true; // from here on the GSP may run and use host memory, whatever comes back
+
+    uint32_t head = 0, tail = 0;
+    if (!wait(5000000, [&] { return (head = bus_.rd32(kFspReplyHead)) != (tail = bus_.rd32(kFspReplyTail)); })) fail("the FSP doesn't answer");
+    abi::FspReply reply{};
+    if (tail - head + 4 != sizeof reply) fail("the FSP answers with %u bytes", tail - head + 4);
+    uint32_t answer[sizeof reply / 4];
+    bus_.wr32(kFspMemory, 1u << 25); // the same for reads
+    for (uint32_t &w : answer) w = bus_.rd32(kFspMemoryData);
+    memcpy(&reply, answer, sizeof reply);
+    bus_.wr32(kFspReplyTail, 0);
+    bus_.wr32(kFspReplyHead, 0);
+    if ((reply.transport & abi::kFspPacket) != abi::kFspPacket || reply.type != (abi::kFspVendor | abi::kFspResponseType << 24) ||
+        reply.command != abi::kFspBootType)
+        fail("the FSP's answer makes no sense (0x%x 0x%x, to 0x%x)", reply.transport, reply.type, reply.command);
+    asked_ = !reply.error;
+    if (reply.error) fail("the FSP refuses to start the GSP: error 0x%x", reply.error);
+}
+
+// The card reads this page of host memory to be sure that its earlier writes have arrived.
+void Gsp::set_flush_page(uint64_t address) {
+    bus_.wr32(kFlushPageHigh, uint32_t(address >> 32));
+    bus_.wr32(kFlushPageLow, uint32_t(address)); // takes effect with this one
+}
+
+void Gsp::start_blackwell() {
+    say("%s, %llu MiB of VRAM", identify(bus_).name, (unsigned long long)(layout_.vram >> 20));
+    const Fmc fmc = fmc_from_file(firmware_.fmc);
+    fmcImage_ = bus_.alloc(fmc.image.size());
+    memcpy(fmcImage_.cpu, fmc.image.data(), fmc.image.size());
+    fmcArguments_ = bus_.alloc(sizeof(abi::FmcArguments));
+    auto &a = *reinterpret_cast<abi::FmcArguments *>(fmcArguments_.cpu);
+    a.metaTarget = abi::kCoherentHost;
+    a.metaSize = sizeof(abi::WprMeta);
+    a.meta = meta_.address();
+    a.isRm = 1;
+    a.libosTarget = abi::kPlainHost;
+    a.libos = libos_.address();
+    queue_first_messages();
+
+    abi::FspBoot m{};
+    m.transport = abi::kFspPacket;
+    m.type = abi::kFspVendor | abi::kFspBootType << 24;
+    m.version = 2;
+    m.size = sizeof m - 8;
+    m.program = fmcImage_.address();
+    m.frtsFromEnd = up(kPlainHeap + kPmuReserved, 0x200000);
+    m.frtsSize = kFrts;
+    memcpy(m.hash, fmc.hash.data(), fmc.hash.size());
+    memcpy(m.publicKey, fmc.publicKey.data(), fmc.publicKey.size());
+    memcpy(m.signature, fmc.signature.data(), fmc.signature.size());
+    m.arguments = fmcArguments_.address();
+
+    flushPage_ = bus_.alloc(kPage);
+    oldFlushPage_ = uint64_t(bus_.rd32(kFlushPageHigh)) << 32 | bus_.rd32(kFlushPageLow);
+    touched_ = true;
+    set_flush_page(flushPage_.address());
+    ask_fsp(m);
+    say("the FSP has started the GSP");
+
+    // Until the first program is done, the GSP's registers can't be read, or show a lock.
+    uint32_t error = 0;
+    const bool open = wait(30000000, [&] {
+        const uint32_t low = bus_.rd32(kGsp + kMailbox0);
+        if ((low & 0xffffff00) == 0xbadf4100) return false;
+        if (low && (uint64_t(bus_.rd32(kGsp + kMailbox1)) << 32 | low) != fmcArguments_.address()) {
+            error = low;
+            return true;
+        }
+        const uint32_t state = bus_.rd32(kGsp + kHwcfg2);
+        return state && (state & 0xffffff00) != 0xbadf4100 && !(state & 0x2000);
+    });
+    if (error) fail("the GSP's first program failed with 0x%x", error);
+    if (!open) fail("the GSP's first program isn't done after 30 s");
+    const Identity after = identify(bus_);
+    say("the first program is done, WPR2 at 0x%llx to 0x%llx", (unsigned long long)after.wpr2Low, (unsigned long long)after.wpr2High);
+    running_ = true;
+    bus_.wr32(kGsp + kOs, appVersion_);
+    if (!wait(100000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; })) fail("the GSP's RISC-V core doesn't run");
 }
 
 bool Gsp::stop() {
@@ -600,18 +769,29 @@ bool Gsp::stop() {
             const abi::UnloadingDriver u{};
             send(abi::kUnloading, &u, sizeof u, true);
             wait_for(abi::kUnloading, 5000000);
-            if (!wait(2000000, [&] { return bus_.rd32(kGsp + kMailbox0) == 0x80000000; })) fail("the firmware doesn't say that it has stopped");
+            if (generation_ == Generation::Blackwell) {
+                if (!wait(5000000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x10; })) fail("the GSP doesn't halt");
+            } else if (!wait(2000000, [&] { return bus_.rd32(kGsp + kMailbox0) == 0x80000000; })) {
+                fail("the firmware doesn't say that it has stopped");
+            }
         });
-        running_ = false;
+        running_ = asked_ = false;
+    } else if (asked_) {
+        say("while stopping: the GSP's first program can't be stopped");
+        clean = false;
     }
-    attempt([&] { falcon_reset(kGsp); });
-    attempt([&] { run_fwsec(Fwsec::Sb); });
-    if (bus_.rd32(kWpr2High)) attempt([&] {
-        Ucode booter = booter_from_file(firmware_.booterUnload, "booter_unload");
-        const uint32_t none = 0xff;
-        // Success is 0 in the first mailbox, though 0xff goes in.
-        run(kSec2, booter, ucodeMemory_[3], none, &none);
-    });
+    if (generation_ == Generation::Blackwell) { // the GSP can't be reset from here: a halt is all there is
+        if (clean) set_flush_page(oldFlushPage_);
+    } else {
+        attempt([&] { falcon_reset(kGsp); });
+        attempt([&] { run_fwsec(Fwsec::Sb); });
+        if (bus_.rd32(kWpr2High)) attempt([&] {
+            Ucode booter = booter_from_file(firmware_.booterUnload, "booter_unload");
+            const uint32_t none = 0xff;
+            // Success is 0 in the first mailbox, though 0xff goes in.
+            run(kSec2, booter, ucodeMemory_[3], none, &none);
+        });
+    }
     if (bus_.rd32(kWpr2High)) {
         say("while stopping: part of the VRAM is still protected");
         clean = false;
@@ -742,6 +922,7 @@ void Gsp::sequencer(const std::vector<uint8_t> &data) {
     say("sequencer: %u words", count);
     while (i < count) {
         const uint32_t op = next();
+        if (op >= 5 && generation_ == Generation::Blackwell) fail("sequencer: command %u is for older cards", op);
         switch (op) {
         case 0: { const uint32_t reg = next(); bus_.wr32(reg, next()); break; }
         case 1: { const uint32_t reg = next(), bitsToClear = next(); mask(reg, bitsToClear, next()); break; }
