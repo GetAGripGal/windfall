@@ -10,7 +10,7 @@
 #   nvc0  Mesa's older driver, on the same card
 #   windfall  Zink on NVK on Windfall instead of nouveau (nvidia_kernel.c): on the card if WINDFALL_NVIDIA_CARD is set, see
 #         nvidia/test-linux.sh. Otherwise nothing is drawn, and this only checks the addresses that the driver uses
-# Shaders with more than 32 textures ("slots") are refused so far.
+# Shaders with more than 64 textures or 32 images ("slots") are refused so far.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 wf="$(cd "$here/../.." && pwd)"
@@ -19,7 +19,7 @@ mkdir -p "${1:?usage: $0 WORKDIR [cpu|zink|nvc0|windfall] [NODE]}"
 cd "$1"
 work="$PWD" gpud=./gpud on="${2:-cpu}" node="${3:-/dev/dri/renderD128}"
 WINDFALL_AIR=1 WINDFALL_RADEONSI_BUILD="$work" "$wf/radeonsi/build.sh" source
-printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_CONFIG" > native.ini
+printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n[built-in options]\nc_args = ['-DPIPE_MAX_SAMPLERS=64']\ncpp_args = ['-DPIPE_MAX_SAMPLERS=64']\n" "$LLVM_CONFIG" > native.ini
 [ -f mesa-build/build.ninja ] || meson setup mesa-build mesa --native-file native.ini -Dbuildtype=release \
     -Dgallium-drivers=zink,nouveau,llvmpipe,softpipe -Dvulkan-drivers=swrast,nouveau -Dplatforms= -Dglx=disabled \
     -Degl=disabled -Dgbm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled \
@@ -73,6 +73,9 @@ esac
 if [ "$on" = windfall ] && [ -z "${WINDFALL_NVIDIA_CARD:-}" ]; then
     if ! grep -q 'ready on zink.*NVK' parts.log || ! grep -q '^high: ' parts.log; then tail -5 parts.log; exit 1; fi
     if grep -m10 'NVIDIA KERNEL: [^n]' parts.log; then exit 1; fi # "no card" is all it should say
+    # the same for a card in a dock, of whose memory the CPU reaches 256 MiB
+    WINDFALL_NVIDIA_REACH=256 ./test_app_copies "$gpud" . 1 parts > dock.log 2>&1 || true
+    if grep -m10 'NVIDIA KERNEL: [^n]' dock.log || ! grep -q '^high: ' dock.log || ! grep -q 'no CPU reaches' dock.log; then tail -5 dock.log; exit 1; fi
     echo "NVK's commands and addresses are right as far as a card without shaders can tell"
     exit
 fi

@@ -1,0 +1,354 @@
+diff --git a/src/gallium/auxiliary/nir/tgsi_to_nir.c b/src/gallium/auxiliary/nir/tgsi_to_nir.c
+index 5f26e7c..fbc8d35 100644
+--- a/src/gallium/auxiliary/nir/tgsi_to_nir.c
++++ b/src/gallium/auxiliary/nir/tgsi_to_nir.c
+@@ -2204,9 +2204,9 @@ ttn_compile_init(const void *tgsi_tokens,
+    BITSET_SET32(s->info.image_buffers, scan.images_buffers);
+    BITSET_SET32(s->info.msaa_images, scan.msaa_images_declared);
+    s->info.num_textures = util_last_bit(scan.samplers_declared);
+-   BITSET_SET32(s->info.textures_used, scan.samplers_declared);
++   BITSET_SET32(s->info.textures_used, (uint32_t)scan.samplers_declared);
+    BITSET_ZERO(s->info.textures_used_by_txf); /* No scan information yet */
+-   BITSET_SET32(s->info.samplers_used, scan.samplers_declared);
++   BITSET_SET32(s->info.samplers_used, (uint32_t)scan.samplers_declared);
+    s->info.internal = false;
+ 
+    /* Default for TGSI is separate, this is assumed throughout the tree */
+diff --git a/src/gallium/auxiliary/tgsi/tgsi_scan.c b/src/gallium/auxiliary/tgsi/tgsi_scan.c
+index 8a1fcbc..8a02289 100644
+--- a/src/gallium/auxiliary/tgsi/tgsi_scan.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_scan.c
+@@ -519,7 +519,7 @@ scan_declaration(struct tgsi_shader_info *info,
+ 
+       case TGSI_FILE_SAMPLER:
+          STATIC_ASSERT(sizeof(info->samplers_declared) * 8 >= PIPE_MAX_SAMPLERS);
+-         info->samplers_declared |= 1u << reg;
++         info->samplers_declared |= 1ull << reg;
+          break;
+ 
+       case TGSI_FILE_SAMPLER_VIEW:
+diff --git a/src/gallium/auxiliary/tgsi/tgsi_scan.h b/src/gallium/auxiliary/tgsi/tgsi_scan.h
+index 1afae19..52afa71 100644
+--- a/src/gallium/auxiliary/tgsi/tgsi_scan.h
++++ b/src/gallium/auxiliary/tgsi/tgsi_scan.h
+@@ -64,7 +64,7 @@ struct tgsi_shader_info
+    int file_max[TGSI_FILE_COUNT];  /**< highest index of declared registers */
+    int const_file_max[PIPE_MAX_CONSTANT_BUFFERS];
+    unsigned const_buffers_declared; /**< bitmask of declared const buffers */
+-   unsigned samplers_declared; /**< bitmask of declared samplers */
++   uint64_t samplers_declared; /**< bitmask of declared samplers */
+    uint8_t sampler_targets[PIPE_MAX_SHADER_SAMPLER_VIEWS];  /**< TGSI_TEXTURE_x values */
+    uint8_t sampler_type[PIPE_MAX_SHADER_SAMPLER_VIEWS]; /**< TGSI_RETURN_TYPE_x */
+    uint8_t num_stream_output_components[4];
+diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
+index c758a9d..0197b93 100644
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -3643,8 +3643,8 @@ prune_io(nir_shader *nir)
+ static void
+ flag_shadow_tex(nir_variable *var, struct zink_shader *zs)
+ {
+-   assert(var->data.driver_location < 32); //bitfield size for tracking
+-   zs->fs.legacy_shadow_mask |= BITFIELD_BIT(var->data.driver_location);
++   assert(var->data.driver_location < PIPE_MAX_SAMPLERS); //bitfield size for tracking
++   zs->fs.legacy_shadow_mask |= BITFIELD64_BIT(var->data.driver_location);
+ }
+ 
+ static void
+@@ -3745,13 +3745,13 @@ lower_zs_swizzle_tex_instr(nir_builder *b, nir_instr *instr, void *data)
+       tex->is_new_style_shadow = true;
+    nir_def *dest = rewrite_tex_dest(b, tex, var, NULL);
+    assert(dest || !state->shadow_only);
+-   if (!dest && !(swizzle_key->mask & BITFIELD_BIT(sampler_id)))
++   if (!dest && !(swizzle_key->mask & BITFIELD64_BIT(sampler_id)))
+       return false;
+    else if (!dest)
+       dest = &tex->def;
+    else
+       tex->def.num_components = 1;
+-   if (swizzle_key && (swizzle_key->mask & BITFIELD_BIT(sampler_id))) {
++   if (swizzle_key && (swizzle_key->mask & BITFIELD64_BIT(sampler_id))) {
+       /* these require manual swizzles */
+       if (tex->op == nir_texop_tg4) {
+          assert(!tex->is_shadow);
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 0e42b0e..bcf465c 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -655,12 +655,12 @@ get_imageview_for_binding(struct zink_context *ctx, mesa_shader_stage stage, enu
+          return NULL;
+       *format = sampler_view->base.format;
+       /* if this is a non-seamless cube sampler, return the cube array view */
+-      if (ctx->di.emulate_nonseamless[stage] & ctx->di.cubes[stage] & BITFIELD_BIT(idx))
++      if (ctx->di.emulate_nonseamless[stage] & ctx->di.cubes[stage] & BITFIELD64_BIT(idx))
+          return sampler_view->cube_array;
+-      bool needs_zs_shader_swizzle = (ctx->di.zs_swizzle[stage].mask & BITFIELD_BIT(idx)) &&
++      bool needs_zs_shader_swizzle = (ctx->di.zs_swizzle[stage].mask & BITFIELD64_BIT(idx)) &&
+                                      zink_screen(ctx->base.screen)->driver_compiler_workarounds.needs_zs_shader_swizzle;
+       bool needs_shadow_shader_swizzle = (stage == MESA_SHADER_FRAGMENT) && ctx->gfx_stages[MESA_SHADER_FRAGMENT] &&
+-                                         (ctx->di.zs_swizzle[MESA_SHADER_FRAGMENT].mask & ctx->gfx_stages[MESA_SHADER_FRAGMENT]->fs.legacy_shadow_mask & BITFIELD_BIT(idx));
++                                         (ctx->di.zs_swizzle[MESA_SHADER_FRAGMENT].mask & ctx->gfx_stages[MESA_SHADER_FRAGMENT]->fs.legacy_shadow_mask & BITFIELD64_BIT(idx));
+       if (sampler_view->zs_view && (needs_zs_shader_swizzle || needs_shadow_shader_swizzle))
+          return sampler_view->zs_view;
+       return sampler_view->image_view;
+@@ -824,9 +824,9 @@ update_descriptor_state_sampler(struct zink_context *ctx, mesa_shader_stage shad
+ }
+ 
+ void
+-zink_update_shadow_samplerviews(struct zink_context *ctx, unsigned mask)
++zink_update_shadow_samplerviews(struct zink_context *ctx, uint64_t mask)
+ {
+-   u_foreach_bit(slot, mask)
++   u_foreach_bit64(slot, mask)
+       update_descriptor_state_sampler(ctx, MESA_SHADER_FRAGMENT, slot, ctx->di.descriptor_res[ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW][MESA_SHADER_FRAGMENT][slot]);
+ }
+ 
+@@ -916,12 +916,12 @@ zink_bind_sampler_states_nonseamless(struct pipe_context *pctx,
+                                      void **samplers)
+ {
+    struct zink_context *ctx = zink_context(pctx);
+-   uint32_t old_mask = ctx->di.emulate_nonseamless[shader];
+-   uint32_t mask = BITFIELD_RANGE(start_slot, num_samplers);
++   uint64_t old_mask = ctx->di.emulate_nonseamless[shader];
++   uint64_t mask = BITFIELD64_RANGE(start_slot, num_samplers);
+    ctx->di.emulate_nonseamless[shader] &= ~mask;
+    for (unsigned i = 0; i < num_samplers; ++i) {
+       struct zink_sampler_state *state = samplers[i];
+-      const uint32_t bit = BITFIELD_BIT(start_slot + i);
++      const uint64_t bit = BITFIELD64_BIT(start_slot + i);
+       if (!state)
+          continue;
+       if (state->emulate_nonseamless)
+@@ -2036,7 +2036,7 @@ update_binds_for_samplerviews(struct zink_context *ctx, struct zink_resource *re
+     bool compute_rebind = false;
+     bool gfx_rebind = false;
+     if (is_compute) {
+-      u_foreach_bit(slot, res->sampler_binds[MESA_SHADER_COMPUTE]) {
++      u_foreach_bit64(slot, res->sampler_binds[MESA_SHADER_COMPUTE]) {
+          if (ctx->di.textures[MESA_SHADER_COMPUTE][slot].imageLayout != layout) {
+             compute_rebind = true;
+             update_descriptor_state_sampler(ctx, MESA_SHADER_COMPUTE, slot, res);
+@@ -2045,7 +2045,7 @@ update_binds_for_samplerviews(struct zink_context *ctx, struct zink_resource *re
+       }
+     } else {
+       for (unsigned i = 0; i < ZINK_GFX_SHADER_COUNT; i++) {
+-         u_foreach_bit(slot, res->sampler_binds[i]) {
++         u_foreach_bit64(slot, res->sampler_binds[i]) {
+             if (ctx->di.textures[i][slot].imageLayout != layout) {
+                gfx_rebind = true;
+                update_descriptor_state_sampler(ctx, i, slot, res);
+@@ -2428,7 +2428,7 @@ unbind_samplerview_res(struct zink_context *ctx, mesa_shader_stage stage, unsign
+       }
+    }
+    update_res_bind_count(ctx, res, stage == MESA_SHADER_COMPUTE, true);
+-   res->sampler_binds[stage] &= ~BITFIELD_BIT(slot);
++   res->sampler_binds[stage] &= ~BITFIELD64_BIT(slot);
+    if (res->obj->is_buffer) {
+       unbind_buffer_descriptor_stage(res, stage);
+       unbind_buffer_descriptor_reads(res, stage == MESA_SHADER_COMPUTE);
+@@ -2438,8 +2438,8 @@ unbind_samplerview_res(struct zink_context *ctx, mesa_shader_stage stage, unsign
+       if (!general_layout && !res->sampler_bind_count[stage == MESA_SHADER_COMPUTE])
+          check_for_layout_update(ctx, res, stage == MESA_SHADER_COMPUTE);
+    }
+-   assert(slot < 32);
+-   ctx->di.zs_swizzle[stage].mask &= ~BITFIELD_BIT(slot);
++   assert(slot < PIPE_MAX_SAMPLERS);
++   ctx->di.zs_swizzle[stage].mask &= ~BITFIELD64_BIT(slot);
+ }
+ 
+ ALWAYS_INLINE static void
+@@ -2452,8 +2452,8 @@ unbind_samplerview(struct zink_context *ctx, mesa_shader_stage stage, unsigned s
+    unbind_samplerview_res(ctx, stage, slot, res);
+    if (sv->import2d)
+       unbind_samplerview_res(ctx, stage, slot, sv->import2d);
+-   assert(slot < 32);
+-   ctx->di.zs_swizzle[stage].mask &= ~BITFIELD_BIT(slot);
++   assert(slot < PIPE_MAX_SAMPLERS);
++   ctx->di.zs_swizzle[stage].mask &= ~BITFIELD64_BIT(slot);
+ }
+ 
+ static void
+@@ -2475,8 +2475,8 @@ zink_set_sampler_views(struct pipe_context *pctx,
+ {
+    struct zink_context *ctx = zink_context(pctx);
+    bool general_layout = zink_screen(ctx->base.screen)->driver_workarounds.general_layout;
+-   const uint32_t mask = BITFIELD_RANGE(start_slot, num_views);
+-   uint32_t shadow_mask = ctx->di.zs_swizzle[shader_type].mask;
++   const uint64_t mask = BITFIELD64_RANGE(start_slot, num_views);
++   uint64_t shadow_mask = ctx->di.zs_swizzle[shader_type].mask;
+    ctx->di.cubes[shader_type] &= ~mask;
+ 
+    bool update = false;
+@@ -2535,7 +2535,7 @@ zink_set_sampler_views(struct pipe_context *pctx,
+                if (shader_type == MESA_SHADER_COMPUTE && res->fb_bind_count)
+                   flush_pending_clears(ctx, res, b->base.u.tex.first_layer, b->base.u.tex.last_layer - b->base.u.tex.first_layer + 1);
+                if (b->cube_array) {
+-                  ctx->di.cubes[shader_type] |= BITFIELD_BIT(start_slot + i);
++                  ctx->di.cubes[shader_type] |= BITFIELD64_BIT(start_slot + i);
+                }
+ 
+                res->seen_sampler_bind_stages |= res->gfx_barrier;
+@@ -2553,18 +2553,18 @@ zink_set_sampler_views(struct pipe_context *pctx,
+                   update = true;
+                zink_batch_resource_usage_set(ctx->bs, res, false, false);
+                if (b->zs_view) {
+-                  assert(start_slot + i < 32); //bitfield size
+-                  ctx->di.zs_swizzle[shader_type].mask |= BITFIELD_BIT(start_slot + i);
++                  assert(start_slot + i < PIPE_MAX_SAMPLERS); //bitfield size
++                  ctx->di.zs_swizzle[shader_type].mask |= BITFIELD64_BIT(start_slot + i);
+                   /* this is already gonna be slow, so don't bother trying to micro-optimize */
+                   shadow_update |= memcmp(&ctx->di.zs_swizzle[shader_type].swizzle[start_slot + i],
+                                           &b->swizzle, sizeof(struct zink_zs_swizzle));
+                   memcpy(&ctx->di.zs_swizzle[shader_type].swizzle[start_slot + i], &b->swizzle, sizeof(struct zink_zs_swizzle));
+                } else {
+-                  assert(start_slot + i < 32); //bitfield size
+-                  ctx->di.zs_swizzle[shader_type].mask &= ~BITFIELD_BIT(start_slot + i);
++                  assert(start_slot + i < PIPE_MAX_SAMPLERS); //bitfield size
++                  ctx->di.zs_swizzle[shader_type].mask &= ~BITFIELD64_BIT(start_slot + i);
+                }
+             }
+-            res->sampler_binds[shader_type] |= BITFIELD_BIT(start_slot + i);
++            res->sampler_binds[shader_type] |= BITFIELD64_BIT(start_slot + i);
+          } else if (a) {
+             unbind_samplerview(ctx, shader_type, start_slot + i);
+             update = true;
+@@ -3143,7 +3143,7 @@ update_res_sampler_layouts(struct zink_context *ctx, struct zink_resource *res)
+ {
+    unsigned find = res->sampler_bind_count[0];
+    for (unsigned i = 0; find && i < MESA_SHADER_COMPUTE; i++) {
+-      u_foreach_bit(slot, res->sampler_binds[i]) {
++      u_foreach_bit64(slot, res->sampler_binds[i]) {
+          /* only set layout, skip rest of update */
+          if (ctx->di.descriptor_res[ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW][i][slot] == res)
+             ctx->di.textures[i][slot].imageLayout = zink_descriptor_util_image_layout_eval(ctx, res, false);
+@@ -5186,7 +5186,7 @@ rebind_buffer(struct zink_context *ctx, struct zink_resource *res, uint64_t rebi
+                                  rebind_mask & BITFIELD64_RANGE(TC_BINDING_SAMPLERVIEW_VS, MESA_SHADER_MESH_STAGES) :
+                                  BITFIELD64_RANGE(TC_BINDING_SAMPLERVIEW_VS, MESA_SHADER_MESH_STAGES);
+    u_foreach_bit(shader, sampler_mask >> TC_BINDING_SAMPLERVIEW_VS) {
+-      u_foreach_bit(slot, res->sampler_binds[shader]) {
++      u_foreach_bit64(slot, res->sampler_binds[shader]) {
+          struct zink_sampler_view *sampler_view = zink_sampler_view(ctx->sampler_views[shader][slot]);
+          if (&res->base.b != sampler_view->base.texture) //wrong context
+             goto end;
+@@ -6433,12 +6433,13 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
+          continue;
+ 
+       /* check shader texture usage against resource's sampler binds */
+-      uint32_t texuse = res->sampler_binds[stage] & ctx->gfx_stages[stage]->info.textures_used[0];
++      const BITSET_WORD *used = ctx->gfx_stages[stage]->info.textures_used;
++      uint64_t texuse = res->sampler_binds[stage] & (used[0] | (uint64_t)used[1] << 32);
+       if (!texuse)
+          continue;
+ 
+       /* check miplevel/layer: a feedback loop only exists if these overlap between fb and sampler */
+-      u_foreach_bit(slot, texuse) {
++      u_foreach_bit64(slot, texuse) {
+          struct pipe_sampler_view *sv = ctx->sampler_views[stage][slot];
+ 
+          for (unsigned i = 0; i < surf_idx; i++) {
+diff --git a/src/gallium/drivers/zink/zink_context.h b/src/gallium/drivers/zink/zink_context.h
+index 93989da..9c4c860 100644
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -297,7 +297,7 @@ zink_component_mapping(enum pipe_swizzle swizzle)
+ }
+ 
+ void
+-zink_update_shadow_samplerviews(struct zink_context *ctx, unsigned mask);
++zink_update_shadow_samplerviews(struct zink_context *ctx, uint64_t mask);
+ 
+ void
+ zink_bindless_descriptor_unref(struct zink_screen *screen, struct zink_bindless_descriptor *bd);
+diff --git a/src/gallium/drivers/zink/zink_program.c b/src/gallium/drivers/zink/zink_program.c
+index 5f8d93e..c324b39 100644
+--- a/src/gallium/drivers/zink/zink_program.c
++++ b/src/gallium/drivers/zink/zink_program.c
+@@ -2221,7 +2221,7 @@ zink_bind_fs_state(struct pipe_context *pctx,
+       return;
+    }
+    bool writes_cbuf0 = ctx->gfx_stages[MESA_SHADER_FRAGMENT] ? (ctx->gfx_stages[MESA_SHADER_FRAGMENT]->info.outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0)) > 0 : true;
+-   unsigned shadow_mask = ctx->gfx_stages[MESA_SHADER_FRAGMENT] ? ctx->gfx_stages[MESA_SHADER_FRAGMENT]->fs.legacy_shadow_mask : 0;
++   uint64_t shadow_mask = ctx->gfx_stages[MESA_SHADER_FRAGMENT] ? ctx->gfx_stages[MESA_SHADER_FRAGMENT]->fs.legacy_shadow_mask : 0;
+    bind_gfx_stage(ctx, MESA_SHADER_FRAGMENT, cso);
+    ctx->fbfetch_outputs = 0;
+    if (cso) {
+diff --git a/src/gallium/drivers/zink/zink_shader_keys.h b/src/gallium/drivers/zink/zink_shader_keys.h
+index ea88300..af44523 100644
+--- a/src/gallium/drivers/zink/zink_shader_keys.h
++++ b/src/gallium/drivers/zink/zink_shader_keys.h
+@@ -27,6 +27,7 @@
+ # define ZINK_SHADER_KEYS_H
+ 
+ #include "compiler/shader_info.h"
++#include "pipe/p_state.h"
+ 
+ struct zink_vs_key_base {
+    bool last_vertex_stage : 1;
+@@ -75,8 +76,8 @@ struct zink_zs_swizzle {
+ 
+ struct zink_zs_swizzle_key {
+    /* Mask of sampler views with zs_view, i.e. have swizzles other than GL_RED for depth */
+-   uint32_t mask;
+-   struct zink_zs_swizzle swizzle[32];
++   uint64_t mask;
++   struct zink_zs_swizzle swizzle[PIPE_MAX_SAMPLERS];
+ };
+ 
+ struct zink_fs_key_base {
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+index 542be80..f589c2b 100644
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -91,7 +91,7 @@
+ 
+ /* enum zink_descriptor_type */
+ #define ZINK_MAX_DESCRIPTOR_SETS 6
+-#define ZINK_MAX_DESCRIPTORS_PER_TYPE (32 * ZINK_GFX_SHADER_COUNT)
++#define ZINK_MAX_DESCRIPTORS_PER_TYPE (MAX2(PIPE_MAX_SAMPLERS, 32) * ZINK_GFX_SHADER_COUNT)
+ /* Descriptor size reported by lavapipe. */
+ #define ZINK_FBFETCH_DESCRIPTOR_SIZE 280
+ 
+@@ -912,7 +912,7 @@ struct zink_shader {
+           * other than RED accessed. This is a subset of !is_new_style_shadow
+           * (GLSL <1.30, ARB_fp) shadow sampling usage.
+           */
+-         uint32_t legacy_shadow_mask;
++         uint64_t legacy_shadow_mask;
+          nir_variable *fbfetch; //for fs output
+       } fs;
+    };
+@@ -1368,7 +1368,7 @@ struct zink_resource {
+          VkImageAspectFlags aspect;
+       };
+    };
+-   uint32_t sampler_binds[MESA_SHADER_MESH_STAGES];
++   uint64_t sampler_binds[MESA_SHADER_MESH_STAGES];
+    uint32_t image_binds[MESA_SHADER_MESH_STAGES];
+    uint16_t sampler_bind_count[2]; //gfx, compute
+    uint16_t image_bind_count[2]; //gfx, compute
+@@ -2002,8 +2002,8 @@ struct zink_context {
+       struct util_dynarray global_bindings;
+ 
+       VkDescriptorImageInfo textures[MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
+-      uint32_t emulate_nonseamless[MESA_SHADER_MESH_STAGES];
+-      uint32_t cubes[MESA_SHADER_MESH_STAGES];
++      uint64_t emulate_nonseamless[MESA_SHADER_MESH_STAGES];
++      uint64_t cubes[MESA_SHADER_MESH_STAGES];
+       uint8_t num_samplers[MESA_SHADER_MESH_STAGES];
+       uint8_t num_sampler_views[MESA_SHADER_MESH_STAGES];
+ 
+diff --git a/src/gallium/include/pipe/p_state.h b/src/gallium/include/pipe/p_state.h
+index bf666e8..185d076 100644
+--- a/src/gallium/include/pipe/p_state.h
++++ b/src/gallium/include/pipe/p_state.h
+@@ -65,7 +65,9 @@ struct nir_shader;
+ #define PIPE_MAX_CLIP_PLANES       8
+ #define PIPE_MAX_COLOR_BUFS        8
+ #define PIPE_MAX_CONSTANT_BUFFERS 32
+-#define PIPE_MAX_SAMPLERS         32
++#ifndef PIPE_MAX_SAMPLERS
++#define PIPE_MAX_SAMPLERS         32 /* 64 in Windfall's renderer for Nvidia cards */
++#endif
+ #define PIPE_MAX_SHADER_INPUTS    80 /* 32 GENERIC + 32 PATCH + 16 others */
+ #define PIPE_MAX_SHADER_OUTPUTS   80 /* 32 GENERIC + 32 PATCH + 16 others */
+ #define PIPE_MAX_SHADER_SAMPLER_VIEWS 128

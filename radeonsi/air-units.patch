@@ -1,0 +1,142 @@
+diff --git a/air_metal.c b/air_metal.c
+index 32f795a..e924ab0 100644
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -2253,10 +2253,11 @@ is_nvc0(struct pipe_screen *screen)
+    return !strncmp(screen->get_name(screen), "NV", 2);
+ }
+ 
++#define RWA_UNITS MIN2(PIPE_MAX_SAMPLERS, RWA_MAX_TEXTURES / 2)
+ /* Zink's shaders name one unit for a texture and its sampler; Metal chooses the two apart. A texture keeps its own unit for
+- * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[32 + u] - 1 with sampler
++ * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[RWA_UNITS + u] - 1 with sampler
+  * pair[u] - 1. A cube that texels are read from gets one for that, as the array of its faces (PAIR_FACES): a card's
+- * description of a texture says which of them it is. False when 32 units are too few. */
++ * description of a texture says which of them it is. False when texture_slots units are too few. */
+ #define PAIR_FACES 0xff
+ static bool
+ pair_units(nir_shader *nir, uint8_t *pair)
+@@ -2268,15 +2269,15 @@ pair_units(nir_shader *nir, uint8_t *pair)
+             nir_tex_instr *tex = instr->type == nir_instr_type_tex ? nir_instr_as_tex(instr) : NULL;
+             if (!tex)
+                continue;
+-            if (tex->texture_index >= 32)
++            if (tex->texture_index >= texture_slots)
+                return false;
+-            pair[32 + tex->texture_index] = tex->texture_index + 1;
++            pair[RWA_UNITS + tex->texture_index] = tex->texture_index + 1;
+          }
+       }
+    }
+    unsigned t;
+-   BITSET_FOREACH_SET(t, nir->info.textures_used, 32)
+-      pair[32 + t] = t + 1;
++   BITSET_FOREACH_SET(t, nir->info.textures_used, texture_slots)
++      pair[RWA_UNITS + t] = t + 1;
+    nir_foreach_function_impl(impl, nir) {
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
+@@ -2288,24 +2289,24 @@ pair_units(nir_shader *nir, uint8_t *pair)
+             if (nir_tex_instr_need_sampler(tex)) {
+                if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
+                   /* an array of textures: its elements are the units from its first to the last one used */
+-                  for (unsigned e = first; e < 32 && pair[32 + e] == e + 1; e++)
++                  for (unsigned e = first; e < texture_slots && pair[RWA_UNITS + e] == e + 1; e++)
+                      pair[e] = wanted;
+                } else if (pair[first] && pair[first] != wanted) {
+-                  for (u = 0; u < 32 && !(pair[32 + u] == first + 1 && pair[u] == wanted); u++);
+-                  if (u == 32)
+-                     for (u = 0; u < 32 && pair[32 + u]; u++);
+-                  if (u == 32)
++                  for (u = 0; u < texture_slots && !(pair[RWA_UNITS + u] == first + 1 && pair[u] == wanted); u++);
++                  if (u == texture_slots)
++                     for (u = 0; u < texture_slots && pair[RWA_UNITS + u]; u++);
++                  if (u == texture_slots)
+                      return false;
+                }
+-               pair[u] = wanted, pair[32 + u] = first + 1;
++               pair[u] = wanted, pair[RWA_UNITS + u] = first + 1;
+             } else if (tex->op == nir_texop_txf && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE &&
+                        nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) < 0) {
+-               for (u = 0; u < 32 && !(pair[32 + u] == first + 1 && pair[u] == PAIR_FACES); u++);
+-               if (u == 32)
+-                  for (u = 0; u < 32 && pair[32 + u]; u++);
+-               if (u == 32)
++               for (u = 0; u < texture_slots && !(pair[RWA_UNITS + u] == first + 1 && pair[u] == PAIR_FACES); u++);
++               if (u == texture_slots)
++                  for (u = 0; u < texture_slots && pair[RWA_UNITS + u]; u++);
++               if (u == texture_slots)
+                   return false;
+-               pair[u] = PAIR_FACES, pair[32 + u] = first + 1;
++               pair[u] = PAIR_FACES, pair[RWA_UNITS + u] = first + 1;
+             }
+             tex->texture_index = tex->sampler_index = u;
+          }
+@@ -3093,7 +3094,7 @@ rwa_device_open(char *why, size_t why_size)
+                       strstr(device->screen->get_name(device->screen), "radeonsi") || is_zink(device->screen) || is_nvc0(device->screen) ? 1 : 0;
+    if (is_zink(device->screen) || is_nvc0(device->screen)) {
+       const struct pipe_shader_caps *caps = &device->screen->shader_caps[MESA_SHADER_FRAGMENT];
+-      texture_slots = MIN2(caps->max_sampler_views, 32), image_slots = caps->max_shader_images;
++      texture_slots = MIN2(caps->max_sampler_views, RWA_UNITS), image_slots = caps->max_shader_images;
+       fixed_images = true;
+    }
+    if (strstr(device->screen->get_name(device->screen), "radeonsi"))
+@@ -6815,7 +6816,7 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+       return NULL;
+    }
+    if (device->paired && !pair_units(cs, compute->pair)) {
+-      say(why, why_size, "%s needs more than 32 pairs of a texture and a sampler", compute->info.entry_point);
++      say(why, why_size, "%s needs more than %u pairs of a texture and a sampler", compute->info.entry_point, texture_slots);
+       ralloc_free(cs);
+       return NULL;
+    }
+@@ -7994,7 +7995,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+    memset(images, 0, last_slot * sizeof(images[0]));
+    memset(view_of, 0, last_slot * sizeof(view_of[0]));
+    memset(image_of, 0, last_slot * sizeof(image_of[0]));
+-   void *samplers[RWA_MAX_SAMPLERS + 8] = { 0 };
++   void *samplers[MAX2(RWA_MAX_SAMPLERS, RWA_UNITS) + 8] = { 0 };
+    unsigned num_views = 0, num_images = 0, num_samplers = 0;
+ 
+    /* the module's constant tables, where softpipe and llvmpipe read them (constant_data_to_ubo); ir3 takes
+@@ -8385,15 +8386,15 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+ 
+    /* Zink: a unit's texture and sampler (pair_units) */
+    if (device->paired && sw_pair) {
+-      struct pipe_sampler_view *as_named[32];
+-      void *as_declared[32];
++      struct pipe_sampler_view *as_named[RWA_UNITS];
++      void *as_declared[RWA_MAX_SAMPLERS];
+       memcpy(as_named, views, sizeof(as_named));
+       memcpy(as_declared, samplers, sizeof(as_declared));
+-      for (unsigned u = 0; u < 32; u++) {
+-         views[u] = sw_pair[32 + u] ? as_named[sw_pair[32 + u] - 1] : NULL;
++      for (unsigned u = 0; u < RWA_UNITS; u++) {
++         views[u] = sw_pair[RWA_UNITS + u] ? as_named[sw_pair[RWA_UNITS + u] - 1] : NULL;
+          samplers[u] = sw_pair[u] && sw_pair[u] != PAIR_FACES ? as_declared[sw_pair[u] - 1] : NULL;
+          if (views[u] && sw_pair[u] == PAIR_FACES && (views[u]->target == PIPE_TEXTURE_CUBE || views[u]->target == PIPE_TEXTURE_CUBE_ARRAY) &&
+-             view_of[sw_pair[32 + u] - 1] && !(views[u] = faces_view(device, view_of[sw_pair[32 + u] - 1], views[u]))) {
++             view_of[sw_pair[RWA_UNITS + u] - 1] && !(views[u] = faces_view(device, view_of[sw_pair[RWA_UNITS + u] - 1], views[u]))) {
+             say(why, why_size, "no view of a cube's faces");
+             return -1;
+          }
+@@ -8418,7 +8419,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+     * for it or not: see default_sampler() -- softpipe dereferences the state of every
+     * unit the shader touches, so a slot left empty is a crash rather than a default.
+     */
+-   for (unsigned i = 0; i < MIN2(num_views, RWA_MAX_SAMPLERS) && !info->handles; i++) {
++   for (unsigned i = 0; i < MIN2(num_views, device->paired ? RWA_UNITS : RWA_MAX_SAMPLERS) && !info->handles; i++) {
+       if (!views[i] || samplers[i])
+          continue;
+       samplers[i] = stage == MESA_SHADER_COMPUTE ? default_sampler(device) : null_sampler(device);
+@@ -11726,8 +11727,8 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+    if (device->software && sw_pair)
+       software_pair_samplers(clone, sw_pair);
+    if (device->paired && !pair_units(clone, sw_pair)) {
+-      say(why, why_size, "the %s stage needs more than 32 pairs of a texture and a sampler",
+-          nir->info.stage == MESA_SHADER_VERTEX ? "vertex" : "fragment");
++      say(why, why_size, "the %s stage needs more than %u pairs of a texture and a sampler",
++          nir->info.stage == MESA_SHADER_VERTEX ? "vertex" : "fragment", texture_slots);
+       ralloc_free(clone);
+       return NULL;
+    }
