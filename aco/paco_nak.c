@@ -549,6 +549,16 @@ read_whole_vectors(nir_shader *s)
    return true;
 }
 
+/* A private array that is indexed at run time goes to scratch memory. NAK makes a tree of branches over registers instead,
+ * which is only worth it for a few elements. */
+static void
+pick_arrays(struct util_dynarray *vars, void *data)
+{
+   (void)data;
+   util_dynarray_foreach(vars, nir_variable *, v)
+      (*v)->data.pass_flags = glsl_get_component_slots((*v)->type) > 8;
+}
+
 /* air.windfall_matmul16x8 (air2nir.c): 16-bit floats in, 32-bit sums */
 static bool
 set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
@@ -569,6 +579,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
+   NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
+   out->private_bytes = align(s->scratch_size, 16) * NAK_SUBGROUP_SIZE;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
