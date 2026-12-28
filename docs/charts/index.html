@@ -42,15 +42,10 @@
   .label span { color: var(--muted); font-size: 13px; }
   .cell { position: relative; height: 38px; }
   .bar { position: absolute; left: 0; top: 7px; bottom: 7px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--c); }
+  .ghost { background: linear-gradient(to right, var(--c) var(--solid), color-mix(in srgb, var(--c) 45%, var(--bg)) var(--solid)); }
   .amd { --c: var(--amd); } .nvidia { --c: var(--nvidia); } .intel { --c: var(--intel); } .builtin { --c: var(--builtin); }
   .value { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 8px; white-space: nowrap; }
   .value small { color: var(--muted); font-size: 13px; margin-left: 6px; }
-  .cell:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 4px; }
-  .rows .on .bar { filter: brightness(1.15); }
-  #tip { position: fixed; z-index: 1; left: 0; top: 0; max-width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 9px 12px;
-         border: 1px solid var(--grid); border-radius: 6px; background: var(--bg); box-shadow: 0 4px 16px rgba(0,0,0,0.25); font-size: 13px; pointer-events: none; }
-  #tip b { display: block; font-size: 14px; }
-  #tip span { display: block; color: var(--muted); }
   .axis { grid-column: 2; position: relative; height: 20px; color: var(--muted); font-size: 13px; }
   .axis span { position: absolute; transform: translateX(-50%); }
   .gridlines { grid-column: 2; position: relative; pointer-events: none; }
@@ -89,7 +84,7 @@
   // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
-      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. Bars marked "average" are Geekbench\'s averages of uploaded results, for reference, with the largest GPU of each chip. The Ampere Altra has no built-in GPU.' },
+      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. Bars marked "average" are Geekbench\'s averages of uploaded results, for reference, with the largest GPU of each chip. The faded end of a bar starts at the average of the same chip with fewer GPU cores. The Ampere Altra has no built-in GPU.' },
     { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
     { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
@@ -136,6 +131,7 @@
 
   // One entry per card and system. Only measured results: leave out what wasn't run.
   // A result is a number, or [number, 'remark'] to show a remark beside it. gb: the result's number on browser.geekbench.com/v7/gpu/.
+  // smaller: the Geekbench score of the same chip with fewer GPU cores; the bar is faded from there on.
   // To add a card, copy an entry. The charts, the table and the PNGs follow.
   var RESULTS = [
     { card: 'RX 9070 XT', system: 'm4mini', geekbench: 225756, gb: 548261,
@@ -198,28 +194,29 @@
     { card: 'Built-in CPU', system: 'pi5', llama3b_tg: [4.88, 'Linux'],
       source: 'Pi 5 with 16 GB on Raspberry Pi OS, Ollama, January 2025 (geerlingguy/ai-benchmarks issue 7).' },
     // For reference: averages of the results people uploaded to Geekbench, not runs with Windfall.
-    { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'],
-      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 64-core GPU averages 333,629.' },
-    { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'],
-      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 60-core GPU averages 224,474.' },
+    { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'], smaller: 333629,
+      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
+    { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'], smaller: 224474,
+      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474.' },
     { card: 'Built-in GPU', system: 'm2ultra', geekbench: [221091, 'average'],
-      source: '76-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
+      source: '76-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
-      source: 'Average on browser.geekbench.com/mac-benchmarks, 2026-12-28, which doesn\'t say whether the 48-core or 64-core GPU.' },
-    { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'],
-      source: '20-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 126,421.' },
-    { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'],
-      source: '20-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 102,350.' },
+      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' },
+    { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'], smaller: 126421,
+      source: '20-core GPU, average from the same page. The 16-core GPU averages 126,421.' },
+    { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'], smaller: 102350,
+      source: '20-core GPU, average from the same page. The 16-core GPU averages 102,350.' },
     { card: 'Built-in GPU', system: 'm6mini', geekbench: [89177, 'average'],
-      source: '12-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
-    { card: 'Built-in GPU', system: 'm2promini', geekbench: [82723, 'average'],
-      source: '19-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 74,202.' },
+      source: '12-core GPU, average from the same page.' },
+    { card: 'Built-in GPU', system: 'm2promini', geekbench: [82723, 'average'], smaller: 74202,
+      source: '19-core GPU, average from the same page. The 16-core GPU averages 74,202.' },
     { card: 'Built-in GPU', system: 'm2mini', geekbench: [43556, 'average'],
-      source: '10-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
+      source: '10-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm1mini', geekbench: [28487, 'average'],
-      source: 'Average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' }
+      source: 'Average from the same page.' }
   ];
 
+  var GHOST = '#545454';  // the faded end of a built-in GPU's bar, in the PNGs
   var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
   var CARD_ORDER = Object.keys(CARDS), SYSTEM_ORDER = Object.keys(SYSTEMS), VENDOR_ORDER = Object.keys(VENDORS);
 
@@ -249,7 +246,7 @@
   function build(m, sort) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
-      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), source: r.source };
+      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), smaller: m.key === 'geekbench' ? r.smaller : 0 };
     });
     if (!rows.length) return null;
     var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
@@ -275,12 +272,13 @@
       grid.appendChild(lab);
       var cell = el('div', 'cell'); cell.style.gridRow = i + 1; cell.style.gridColumn = 2;
       var p = r.value / c.max * 100;
-      var bar = el('span', 'bar ' + r.vendor); bar.style.width = p + '%'; cell.appendChild(bar);
+      var bar = el('span', 'bar ' + r.vendor); bar.style.width = p + '%';
+      if (r.smaller) { bar.classList.add('ghost'); bar.style.setProperty('--solid', r.smaller / r.value * 100 + '%'); }
+      cell.appendChild(bar);
       var val = el('span', 'value', r.text); val.style.left = p + '%';
       if (r.remark) val.appendChild(el('small', null, r.remark));
       cell.appendChild(val);
       grid.appendChild(cell);
-      details(lab, cell, r, c.m.unit);
     });
     var axis = el('div', 'axis'); axis.style.gridRow = c.rows.length + 1;
     c.ticks.forEach(function (t) { var s = el('span', null, tick(t)); s.style.left = (t / c.max * 100) + '%'; axis.appendChild(s); });
@@ -292,43 +290,6 @@
     fig.appendChild(b);
     return fig;
   }
-
-  // Details of a bar (card, date, driver version), on hover, tap or keyboard focus.
-  var tip = document.body.appendChild(el('div')), tipCell = null;
-  tip.id = 'tip'; tip.hidden = true; tip.setAttribute('role', 'tooltip');
-  function hideTip() {
-    if (tipCell) { tipCell.classList.remove('on'); tipCell.removeAttribute('aria-describedby'); }
-    tipCell = null; tip.hidden = true;
-  }
-  function details(lab, cell, r, unit) {
-    function show(x, y) {
-      if (tipCell !== cell) {
-        hideTip(); tipCell = cell; cell.classList.add('on'); cell.setAttribute('aria-describedby', 'tip');
-        tip.textContent = '';
-        tip.appendChild(el('b', null, r.card + ', ' + SYSTEMS[r.system]));
-        tip.appendChild(document.createTextNode(r.text + (unit === 'score' ? '' : ' ' + unit) + (r.remark ? ' (' + r.remark + ')' : '')));
-        tip.appendChild(el('span', null, r.source));
-        tip.hidden = false;
-      }
-      var w = tip.offsetWidth, h = tip.offsetHeight;
-      tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - w - 8)) + 'px';
-      tip.style.top = (y + 18 + h > innerHeight - 8 ? Math.max(8, y - h - 12) : y + 18) + 'px';
-    }
-    cell.tabIndex = 0; cell.setAttribute('role', 'img');
-    cell.setAttribute('aria-label', r.card + ', ' + SYSTEMS[r.system] + ': ' + r.text + ' ' + unit + (r.remark ? ', ' + r.remark : ''));
-    [lab, cell].forEach(function (e) {
-      e.addEventListener('pointermove', function (ev) { if (ev.pointerType !== 'touch') show(ev.clientX, ev.clientY); });
-      e.addEventListener('pointerleave', function (ev) { if (ev.pointerType !== 'touch') hideTip(); });
-      e.addEventListener('click', function (ev) { show(ev.clientX, ev.clientY); ev.stopPropagation(); });
-    });
-    cell.addEventListener('focus', function () {
-      if (cell.matches(':focus-visible')) { var b = cell.getBoundingClientRect(); show(b.left, b.top + b.height / 2); }
-    });
-    cell.addEventListener('blur', hideTip);
-  }
-  document.addEventListener('click', hideTip);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideTip(); });
-  addEventListener('scroll', hideTip, { passive: true });
 
   // A 3840x2160 canvas styled like the video graphics; laid out in 1920x1080 units at 2x.
   function draw(c) {
@@ -348,6 +309,7 @@
     // Legend: the vendors in this chart.
     var items = VENDOR_ORDER.filter(function (v) { return c.rows.some(function (r) { return r.vendor === v; }); })
       .map(function (v) { return { name: VENDORS[v].name, fill: VENDORS[v].color }; });
+    if (c.rows.some(function (r) { return r.smaller; })) items.push({ name: 'Same chip, more GPU cores', fill: GHOST });
     ctx.font = '26px ' + font; ctx.textAlign = 'left';
     var widths = items.map(function (i) { return 36 + ctx.measureText(i.name).width; });
     var x = (W - widths.reduce(function (a, b) { return a + b; }, 44 * (items.length - 1))) / 2;
@@ -388,8 +350,9 @@
       ctx.fillStyle = '#fff'; ctx.font = '600 ' + cardSize + 'px ' + font;
       ctx.fillText(r.card, oneLine ? x0 - 26 - systemW - gap : x0 - 26, oneLine ? cy : cy - systemSize * 0.62);
       var w = Math.max(X(r.value) - x0, 2);
-      ctx.fillStyle = VENDORS[r.vendor].color;
+      ctx.fillStyle = r.smaller ? GHOST : VENDORS[r.vendor].color;
       ctx.beginPath(); ctx.roundRect(x0, cy - barH / 2, w, barH, [0, Math.min(6, w), Math.min(6, w), 0]); ctx.fill();
+      if (r.smaller) { ctx.fillStyle = VENDORS[r.vendor].color; ctx.fillRect(x0, cy - barH / 2, X(r.smaller) - x0, barH); }
       // A dark outline keeps gridlines from showing through the number.
       var text = function (t, x) { ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(24,24,24,0.95)'; ctx.strokeText(t, x, cy); ctx.fillText(t, x, cy); };
       ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = valueSize + 'px ' + font;
