@@ -3605,7 +3605,7 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         snprintf(err, errlen, "%s needs %u bytes of scratch per wave (register spills or a private array); "
                  "scratch memory is supported on RDNA4 and Nvidia only", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.scratch_bytes_per_wave && !scratch_reserve(k->h.scratch_bytes_per_wave)) {
-        snprintf(err, errlen, "%s: out of VRAM for %u bytes of scratch per wave", p->_name, k->h.scratch_bytes_per_wave);
+        snprintf(err, errlen, "%s: no room for %u bytes of scratch per wave (VRAM, or the 128 KiB that Nvidia cards allow)", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.lds_bytes > kMaxLds) {
         snprintf(err, errlen, "%s uses %u bytes of threadgroup memory, more than %d", p->_name, k->h.lds_bytes,
                  kMaxLds);
