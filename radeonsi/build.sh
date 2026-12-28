@@ -351,10 +351,12 @@ esac
 flags=""
 for f in ${FLAGS[@]+"${FLAGS[@]}"}; do flags+="'$f', "; done
 [ -z "$NVIDIA" ] || ARGS+=", '-DPIPE_MAX_SAMPLERS=128'" # textures of a shader with Zink
+CACHE="" # Meson finds ccache by itself only without a cross file
+if [ "$mode" != zig ] && command -v ccache > /dev/null; then CACHE="'ccache', "; fi
 cat > "$ROOT/cross.ini" <<EOF
 [binaries]
-c = '$CC'
-cpp = '$CXX'
+c = [$CACHE'$CC']
+cpp = [$CACHE'$CXX']
 objc = '$CC'
 ar = '$AR'
 $RUST

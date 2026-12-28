@@ -49,7 +49,7 @@ jobs:
       - name: Install tools
         run: |
           brew install llvm lld meson ninja bindgen cbindgen # the last two, and the runner's Rust: for Nvidia cards
-          brew install libclc spirv-llvm-translator spirv-tools bison flex pkgconf # for the renderers
+          brew install libclc spirv-llvm-translator spirv-tools bison flex pkgconf ccache # for the renderers
           python3 -m pip install --user --break-system-packages mako pyyaml packaging
       - uses: actions/cache@v4
         with:
@@ -63,8 +63,16 @@ jobs:
           path: build/linux-pm-v6.18
           key: linux-pm-v6.18-${{ hashFiles('amdgpu/pm/linux-v6.18.sha256') }}
           restore-keys: linux-pm-v6.18- # after a change to the list, fetch only the new files
+      - uses: actions/cache@v4 # compiling Mesa three times is nearly all of the package's time
+        with:
+          path: .ccache
+          key: mac-ccache-${{ github.run_id }}
+          restore-keys: mac-ccache-
       - name: The package
-        run: PATH="$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin:$PATH" hosts/mac/package.sh --3d
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 1G
+        run: PATH="$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin:$PATH" hosts/mac/package.sh --3d && ccache -s
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-mac
