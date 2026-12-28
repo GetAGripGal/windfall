@@ -68,9 +68,9 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 | Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [74222](https://browser.geekbench.com/v7/gpu/553600) |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [79398](https://browser.geekbench.com/v7/gpu/554743) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1784 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 114.8 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
