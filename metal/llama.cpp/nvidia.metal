@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // ggml's matrix multiplication for Nvidia's cards: matrix times matrix and flash attention with their matrix instruction
 // (HMMA), through Windfall's own function windfall_matmul16x8, and matrix times vector for q4_K and q6_K.
+// Windfall believes the alignment of vectors in kernels with _windfall in their name, and reads them whole. An Nvidia card stops
+// at one that isn't aligned: ggml-metal-device.patch uses these kernels only when the rows start at multiples of 16 bytes.
 #include "common.h"
 #include "dequantize.h"
 
@@ -37,7 +39,9 @@ template<typename block_q, short nl, void (*dequantize_func)(device const block_
 struct nv_weights { // all types
     half4x4 v;
     void fetch(device const char * row, int k) {
-        dequantize_func((device const block_q *) row + k/(16*nl), short(k/16%nl), v);
+        half4x4 t; // in the thread's own address space, unlike v
+        dequantize_func((device const block_q *) row + k/(16*nl), short(k/16%nl), t);
+        v = t;
     }
     void get(thread uint4 * p) const {
 #define NV_PAIR(i, a, b) as_type<uint>(half2(v[i].a, v[i].b)*half(NV_WEIGHT))
@@ -144,7 +148,7 @@ kernel void kernel_mul_mm_hmma(
 
     device const char * x = src0 + args.nb02*(i12/args.r2) + args.nb03*(i13/args.r3);
     device const char * x0 = x + args.nb01*min(r0 + ta, args.ne0 - 1), * x1 = x + args.nb01*min(r0 + ta + 8, args.ne0 - 1);
-    device const packed_float4 * y = (device const packed_float4 *) (src1
+    device const float4 * y = (device const float4 *) (src1
         + args.nb11*min(r1 + tb, args.ne1 - 1) + args.nb12*i12 + args.nb13*i13) + 4*kb;
 
     // where this thread's values go, and where its pieces are
@@ -158,7 +162,7 @@ kernel void kernel_mul_mm_hmma(
     // each step's values are fetched while the step before is worked out
     weights an0, an1;
     float4 bn[4];
-#define HMMA_FETCHB(i) bn[i] = float4(y[k/4 + i]);
+#define HMMA_FETCHB(i) bn[i] = y[k/4 + i];
     int k = 0;
     an0.fetch(x0, k + 16*kb);
     an1.fetch(x1, k + 16*kb);
@@ -329,15 +333,15 @@ kernel void kernel_flash_attn_ext_hmma(
 }
 
 typedef decltype(kernel_flash_attn_ext_hmma<64>) flash_attn_ext_hmma_t;
-template [[host_name("kernel_flash_attn_ext_hmma_f16_dk64_dv64")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<64>;
-template [[host_name("kernel_flash_attn_ext_hmma_f16_dk80_dv80")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<80>;
-template [[host_name("kernel_flash_attn_ext_hmma_f16_dk96_dv96")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<96>;
-template [[host_name("kernel_flash_attn_ext_hmma_f16_dk112_dv112")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<112>;
-template [[host_name("kernel_flash_attn_ext_hmma_f16_dk128_dv128")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<128>;
+template [[host_name("kernel_flash_attn_ext_windfall_f16_dk64_dv64")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<64>;
+template [[host_name("kernel_flash_attn_ext_windfall_f16_dk80_dv80")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<80>;
+template [[host_name("kernel_flash_attn_ext_windfall_f16_dk96_dv96")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<96>;
+template [[host_name("kernel_flash_attn_ext_windfall_f16_dk112_dv112")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<112>;
+template [[host_name("kernel_flash_attn_ext_windfall_f16_dk128_dv128")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<128>;
 
 typedef decltype(kernel_mul_mm_hmma<nv_weights_q4_K>) mul_mm_hmma_t;
 #define HMMA_KERNELS(type, nl) \
-template [[host_name("kernel_mul_mm_hmma_" #type "_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights<block_##type, nl, dequantize_##type>>;
+template [[host_name("kernel_mul_mm_windfall_" #type "_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights<block_##type, nl, dequantize_##type>>;
 HMMA_KERNELS(q1_0, 8)
 HMMA_KERNELS(q2_0, 4)
 HMMA_KERNELS(q4_0, 2)
@@ -358,9 +362,9 @@ HMMA_KERNELS(iq1_m, QK_NL)
 HMMA_KERNELS(iq4_nl, 2)
 HMMA_KERNELS(iq4_xs, QK_NL)
 HMMA_KERNELS(tq2_0, QK_NL)
-template [[host_name("kernel_mul_mm_hmma_q4_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q4_K>;
-template [[host_name("kernel_mul_mm_hmma_q6_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q6_K>;
-template [[host_name("kernel_mul_mm_hmma_q8_0_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q8_0>;
+template [[host_name("kernel_mul_mm_windfall_q4_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q4_K>;
+template [[host_name("kernel_mul_mm_windfall_q6_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q6_K>;
+template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q8_0>;
 
 // Matrix times vector for SIMD-groups of 32 on a card that converts integers to floats slowly: a quantized value of n bits,
 // put behind the exponent of 1, is the float 1 + q/2^n or so. The sum of these times the vector's values has the vector's sum in
@@ -382,11 +386,11 @@ struct nv_scales4 {
 // x: the block's 36 words, q: where the thread's 4 words are, y: the vector's, s: their sums
 static inline float nv_q4_K(device const uint * x, int q, thread const nv_scales4 & t, thread const float * y0, thread const float * y1,
         float s0, float s1) {
-    const uint w[4] = { x[q], x[q + 1], x[q + 2], x[q + 3] };
-    const uint head = x[0], c = x[3] >> t.shift;
+    const uint4 w = *(device const uint4 *) (x + q), h = *(device const uint4 *) x;
+    const uint head = h.x, c = h.w >> t.shift;
     // the scales and offsets of 32 values each
-    const uint sc = ((x[1] >> t.shift >> t.high) & t.mask) | (c & t.low);
-    const uint mn = ((x[2] >> t.shift >> t.high) & t.mask) | ((c >> 4) & t.low);
+    const uint sc = ((h.y >> t.shift >> t.high) & t.mask) | (c & t.low);
+    const uint mn = ((h.z >> t.shift >> t.high) & t.mask) | ((c >> 4) & t.low);
     float r0 = -s0, r1 = -s1;
 #define NV_ADD(i) { const uint v = nv_shift4(w[(i)/4], (i)%4); r0 += nv_low4(v)*y0[i]; r1 += nv_high4(v)*y1[i]; }
     NV_EACH16(NV_ADD)
@@ -431,7 +435,7 @@ constant short FC_nv_ne12 [[function_constant(FC_MUL_MV + 2)]];
 constant short FC_nv_r2   [[function_constant(FC_MUL_MV + 3)]];
 constant short FC_nv_r3   [[function_constant(FC_MUL_MV + 4)]];
 
-kernel void kernel_mul_mv_q4_K_f32_nv(
+kernel void kernel_mul_mv_q4_K_f32_windfall(
         constant ggml_metal_kargs_mul_mv & args,
         device const char * src0,
         device const char * src1,
@@ -452,8 +456,13 @@ kernel void kernel_mul_mv_q4_K_f32_nv(
     float sum[NV_ROWS] = { 0.0f, 0.0f, 0.0f, 0.0f };
     for (int ib = l/8; ib < nb; ib += 4) {
         float y0[16], y1[16], s0 = 0.0f, s1 = 0.0f;
-#define NV_Y(i) y0[i] = y[i]; y1[i] = y[32 + i]; s0 += y0[i]; s1 += y1[i];
-        NV_EACH16(NV_Y)
+#define NV_Y(i) { \
+            const float4 a = *(device const float4 *) (y + 4*i), b = *(device const float4 *) (y + 32 + 4*i); \
+            y0[4*i] = a.x, y0[4*i + 1] = a.y, y0[4*i + 2] = a.z, y0[4*i + 3] = a.w; \
+            y1[4*i] = b.x, y1[4*i + 1] = b.y, y1[4*i + 2] = b.z, y1[4*i + 3] = b.w; \
+            s0 += a.x + a.y + a.z + a.w; \
+            s1 += b.x + b.y + b.z + b.w; }
+        NV_EACH4(NV_Y)
 #define NV_ROW(r) sum[r] += nv_q4_K(x + r*row, q, scales, y0, y1, s0, s1);
         NV_EACH4(NV_ROW)
         x += 4*36;
@@ -462,7 +471,7 @@ kernel void kernel_mul_mv_q4_K_f32_nv(
     nv_store(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
 }
 
-kernel void kernel_mul_mv_q6_K_f32_nv(
+kernel void kernel_mul_mv_q6_K_f32_windfall(
         constant ggml_metal_kargs_mul_mv & args,
         device const char * src0,
         device const char * src1,
@@ -481,9 +490,12 @@ kernel void kernel_mul_mv_q6_K_f32_nv(
     float sum[NV_ROWS] = { 0.0f, 0.0f, 0.0f, 0.0f };
     for (int ib = l/8; ib < nb; ib += 4) {
         float y[32], s[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-#define NV_Y6(i) { const int j = (i)/8*32 + (i)%8; y[i] = yy[j]; s[(i)/8] += y[i]; }
-#define NV_Y16(i) NV_Y6(i) NV_Y6(16 + i)
-        NV_EACH16(NV_Y16)
+#define NV_Y6(i) { \
+            const float4 a = *(device const float4 *) (yy + 32*i), b = *(device const float4 *) (yy + 32*i + 4); \
+            y[8*i] = a.x, y[8*i + 1] = a.y, y[8*i + 2] = a.z, y[8*i + 3] = a.w; \
+            y[8*i + 4] = b.x, y[8*i + 5] = b.y, y[8*i + 6] = b.z, y[8*i + 7] = b.w; \
+            s[i] = a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w; }
+        NV_EACH4(NV_Y6)
 #define NV_ROW6(r) sum[r] += nv_q6_K(x + r*row, g, c, y, s);
         NV_EACH4(NV_ROW6)
         x += 4*210;

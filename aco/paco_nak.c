@@ -142,8 +142,8 @@ merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsign
 }
 
 /* The card stops at a load that isn't aligned to its size, so NAK would read llama.cpp's quantized blocks byte by byte.
- * This reads the words that hold the bytes and shifts them into place. No word is read that holds none of them: it could
- * be on a page that isn't there. */
+ * This reads the words that hold the bytes and shifts them into place. No word, or pair of them, is read that holds none of
+ * them: it could be on a page that isn't there. */
 static bool
 read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -155,20 +155,33 @@ read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
    if (bytes < 3 || align >= 4)
       return false;
    b->cursor = nir_before_instr(&in->instr);
-   const unsigned words = DIV_ROUND_UP(bytes, 4), reads = DIV_ROUND_UP(bytes + 4 - align, 4);
-   nir_def *address = in->src[0].ssa, *first = nir_iand_imm(b, address, ~3ull);
-   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, nir_u2u32(b, address), 3), 3);
-   nir_def *read[5], *word[4];
+   /* pairs of words for longer ones: a processor looks up few addresses at a time */
+   const unsigned unit = bytes >= 8 ? 8 : 4, start = align < unit ? unit - align : 0;
+   const unsigned words = DIV_ROUND_UP(bytes, 4), reads = DIV_ROUND_UP(bytes + start, unit);
+   nir_def *address = in->src[0].ssa, *first = nir_iand_imm(b, address, ~(uint64_t)(unit - 1));
+   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, nir_u2u32(b, address), unit - 1), 3);
+   nir_def *read[4], *word[4];
    assert(words <= ARRAY_SIZE(word) && reads <= ARRAY_SIZE(read));
    for (unsigned i = 0; i < reads; i++) {
-      nir_def *at = i && i == reads - 1 ? nir_iand_imm(b, nir_iadd_imm(b, address, bytes - 1), ~3ull)
-                                        : nir_iadd_imm(b, first, 4 * i);
-      read[i] = nir_load_global(b, 1, 32, at, .align_mul = 4, .access = nir_intrinsic_access(in));
+      nir_def *at = i && i == reads - 1 ? nir_iand_imm(b, nir_iadd_imm(b, address, bytes - 1), ~(uint64_t)(unit - 1))
+                                        : nir_iadd_imm(b, first, unit * i);
+      read[i] = nir_load_global(b, unit / 4, 32, at, .align_mul = unit, .access = nir_intrinsic_access(in));
    }
-   for (unsigned i = 0; i < words; i++) {
-      word[i] = i + 1 < reads
-                   ? nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, read[i], read[i + 1]), shift))
-                   : nir_ushr(b, read[i], shift);
+   if (unit == 4) {
+      for (unsigned i = 0; i < words; i++) {
+         word[i] = i + 1 < reads
+                      ? nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, read[i], read[i + 1]), shift))
+                      : nir_ushr(b, read[i], shift);
+      }
+   } else {
+      nir_def *odd = nir_ine_imm(b, nir_iand_imm(b, shift, 32), 0), *rest = nir_iand_imm(b, shift, 31), *w[5];
+      for (unsigned i = 0; i <= words; i++) { /* w: the words from the one with the first byte */
+         nir_def *even = i / 2 < reads ? nir_channel(b, read[i / 2], i % 2) : nir_imm_int(b, 0);
+         nir_def *next = (i + 1) / 2 < reads ? nir_channel(b, read[(i + 1) / 2], (i + 1) % 2) : nir_imm_int(b, 0);
+         w[i] = nir_bcsel(b, odd, next, even);
+      }
+      for (unsigned i = 0; i < words; i++)
+         word[i] = nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, w[i], w[i + 1]), rest));
    }
    nir_def_replace(&in->def, nir_extract_bits(b, word, words, 0, in->def.num_components, in->def.bit_size));
    return true;
