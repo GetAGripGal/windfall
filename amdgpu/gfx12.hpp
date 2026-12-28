@@ -24,6 +24,8 @@ int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
 int gfx12_display_port(const Bus &bus, const Gfx10Vbios &vbios);
 int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds);
 bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
+// A number that stays the same for one monitor, from its EDID (FNV-1a). 0: it can't be read.
+uint32_t gfx12_monitor_id(const Bus &bus, const Gfx10Vbios &vbios);
 extern const ScreenCalls kGfx12ScreenCalls;
 void gfx12_flip(const Bus &bus, const Gfx10Screen &s, uint64_t mc); // as in ScreenCalls
 bool gfx12_flip_pending(const Bus &bus, const Gfx10Screen &s);
