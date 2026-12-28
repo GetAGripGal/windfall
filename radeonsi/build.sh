@@ -14,9 +14,10 @@
 # Output: build/radeonsi/si_probe (WINDFALL_RADEONSI_BUILD to move it)
 # WINDFALL_AIR=1 (renderer/build.sh sets it): also the AIR front end (DarwinTV's, with radeonsi/air.patch) and the
 # desktop renderer, build/renderer/malum_gpud
-# WINDFALL_NVIDIA=1 with zig: that renderer for Nvidia cards instead, on Mesa's Zink and NVK. It needs rustc with the
+# WINDFALL_NVIDIA=1 with mac or zig: that renderer for Nvidia cards instead, on Mesa's Zink and NVK. It needs rustc with the
 # aarch64-apple-darwin target, bindgen and cbindgen, and in the PATH Mesa's own mesa_clc and vtn_bindgen2 for the machine
-# that builds (renderer/test/test_nvidia.sh leaves them in WORKDIR/mesa-build/src/compiler/{clc,spirv}).
+# that builds (renderer/test/test_nvidia.sh leaves them in WORKDIR/mesa-build/src/compiler/{clc,spirv}). A Mac builds those
+# two itself, with Homebrew's llvm, libclc and spirv-llvm-translator.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
@@ -232,7 +233,22 @@ fi
 [ "$mode" != source ] || exit 0
 NVIDIA="${WINDFALL_NVIDIA:-}"
 if [ -n "$NVIDIA" ]; then
-    [ "$mode" = zig ] && [ -n "${WINDFALL_AIR:-}" ] || { echo "WINDFALL_NVIDIA is for renderer/build.sh zig" >&2; exit 2; }
+    [ "$mode" != linux ] && [ -n "${WINDFALL_AIR:-}" ] || { echo "WINDFALL_NVIDIA is for renderer/build.sh, mac or zig" >&2; exit 2; }
+    TOOLS="$ROOT/mesa-tools"
+    if [ "$mode" = mac ] && ! command -v mesa_clc > /dev/null; then
+        brew="$(brew --prefix)"
+        printf "[binaries]\nllvm-config = '%s'\n" "${LLVM_CONFIG:-$brew/opt/llvm/bin/llvm-config}" > "$ROOT/tools.ini"
+        [ -f "$TOOLS/build.ninja" ] ||
+            PKG_CONFIG_PATH="$brew/opt/libclc/share/pkgconfig:$brew/opt/spirv-llvm-translator/lib/pkgconfig:$brew/opt/spirv-tools/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+            meson setup "$TOOLS" "$MESA" --native-file "$ROOT/tools.ini" -Dbuildtype=release -Dgallium-drivers= -Dvulkan-drivers= \
+                -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dllvm=enabled -Dshared-llvm=enabled -Dplatforms= -Dglx=disabled \
+                -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= -Dzstd=disabled \
+                -Dexpat=disabled -Dxmlconfig=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dtools= \
+                > "$ROOT/tools-setup.log" || { tail -30 "$ROOT/tools-setup.log"; rm -rf "$TOOLS"; exit 1; }
+        ninja -C "$TOOLS" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 > "$ROOT/tools.log" ||
+            { grep -m20 -A3 -E "error:|FAILED" "$ROOT/tools.log"; exit 1; }
+        export PATH="$TOOLS/src/compiler/clc:$TOOLS/src/compiler/spirv:$PATH"
+    fi
     for tool in rustc bindgen cbindgen mesa_clc vtn_bindgen2; do
         command -v "$tool" > /dev/null || { echo "Nvidia support needs $tool" >&2; exit 1; }
     done
@@ -285,6 +301,10 @@ mac)
     # no libelf on macOS: radeonsi needs its declarations only (mac_stubs.c)
     cp "$HERE/compat/"{libelf.h,gelf.h,elf.h} "$ELF/"
     MACHINE=""
+    if [ -n "$NVIDIA" ]; then
+        RUST="rust = ['rustc', '--target', 'aarch64-apple-darwin']"
+        export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos15 -isysroot $SDK"
+    fi
     ;;
 zig)
     : "${ZIG:?set ZIG to zig}"

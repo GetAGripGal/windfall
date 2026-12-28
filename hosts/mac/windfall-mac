@@ -100,14 +100,23 @@ draw)
     if [ "${2:-}" = --direct ]; then export WINDFALL_DIRECT=1; set -- draw "${@:3}"; fi
     [ $# -ge 2 ] || die "usage: $0 draw [--direct] PROGRAM [ARGUMENTS]"
     [ -x "$HERE/malum_gpud" ] || die "this package was built without the renderer (package.sh --3d)"
-    [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start VBIOS' again after the dock was off, or
+    renderer="$HERE/malum_gpud"
+    if nvidia_card; then
+        renderer="$HERE/malum_gpud-nvidia"
+        [ -x "$renderer" ] || die "this package was built without the renderer for Nvidia cards"
+        [ -z "${WINDFALL_DIRECT:-}" ] || die "--direct doesn't work with Nvidia cards yet"
+        nvidia_tool >/dev/null || die "The card isn't running: $0 start"
+        settings=(RWA_ZINK=any)
+    else
+        [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start VBIOS' again after the dock was off, or
 'WINDFALL_ROM=VBIOS $HERE/windfall-amdgpu describe --card $HERE/gpu.card --fw $HERE/firmware'"
-    if ! pgrep -qf "$HERE/malum_gpud --apps"; then # one renderer for each program, on the card
+        settings=(AC_WINDFALL_CARD="$HERE/gpu.card" AC_WINDFALL_HEAP_MB=8 AC_WINDFALL_HIGH_MB=4096
+            AC_WINDFALL_GTT_MB="${AC_WINDFALL_GTT_MB:-160}" AC_WINDFALL_GTT_STEP_MB=16 RWA_RADEONSI=/dev/null)
+    fi
+    if ! pgrep -qf "$renderer --apps"; then # one renderer for each program, on the card
         mkdir -p "$HERE/shader-cache"
-        AC_WINDFALL_CARD="$HERE/gpu.card" AC_WINDFALL_HEAP_MB=8 AC_WINDFALL_HIGH_MB=4096 AC_WINDFALL_GTT_MB=${AC_WINDFALL_GTT_MB:-160} \
-            AC_WINDFALL_GTT_STEP_MB=16 WINDFALL_APP_LATER="${WINDFALL_APP_LATER:-1}" \
-            RWA_RADEONSI=/dev/null MESA_SHADER_CACHE_DIR="$HERE/shader-cache" \
-            nohup "$HERE/malum_gpud" --apps >/tmp/windfall-3d.log 2>&1 </dev/null &
+        env "${settings[@]}" WINDFALL_APP_LATER="${WINDFALL_APP_LATER:-1}" MESA_SHADER_CACHE_DIR="$HERE/shader-cache" \
+            nohup "$renderer" --apps >/tmp/windfall-3d.log 2>&1 </dev/null &
         sleep 1
     fi
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
