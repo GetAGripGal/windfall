@@ -131,7 +131,8 @@ changes were made with a command-line tool, not in System Settings.
 DisplayPort ran on the RTX 3060 in macOS from boot on 2026-12-28, with an LG Ultra HD: `serve` trained four lanes at 5.4 Gbit/s and set 1920x1080,
 then 3840x2160, both at 60 Hz. UEFI's own picture on that port must go off first, in an update of its own: without that, the display engine
 got stuck. The picture was right, and still there after the monitor had been off for 10 seconds; that monitor kept its link meanwhile.
-With the cable pulled and put back, `serve` noticed the lost link and set it up again.
+With the cable pulled and put back, `serve` noticed the lost link and set it up again. HDMI works with
+the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while UEFI's picture is on a DisplayPort monitor beside it.
 Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
 firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
