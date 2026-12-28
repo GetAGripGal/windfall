@@ -26,6 +26,7 @@ struct paco_kernel {
    /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
     * which the code relies on it. */
    uint32_t aligned;
+   uint32_t constants; /* the same for a multiple of 64 bytes, at which the card's constant cache can read a buffer */
    /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
     * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
 #define PACO_MAX_INLINE_SAMPLERS 32
