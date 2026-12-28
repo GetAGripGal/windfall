@@ -4659,7 +4659,7 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
  * them. They run on a thread of the queue's, which ends when it has had nothing to do for a second. Without it, every
  * commit with a handler (MPS: each part of a graph) held the CPU until the card was done. commit itself runs none: one may
  * wait for what the same thread commits next. */
-/* These short looks don't use sched_yield: on a busy machine other programs may then run for milliseconds */
+/* These short looks don't use sched_yield: with it, llama.cpp's prompts were 5 to 19% slower on a busy Pi 5 */
 #define HANDLER_LOOK_S 2e-4
 #define HANDLER_MOMENT_S 1e-4
 static void handlers_call(WindfallCommandQueue *q, WindfallCommandBuffer *cb) { /* with _handlerLock held, cb the first; so it returns */
