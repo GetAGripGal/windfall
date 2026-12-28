@@ -18,21 +18,116 @@ float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b) {
     return sum + simd_sum(float4(a0*b + a1*b));
 }
 
+// Written out, because Metal's compiler leaves such loops rolled and indexes the arrays at run time
+#define NV_EACH2(X) X(0) X(1)
+#define NV_EACH4(X) X(0) X(1) X(2) X(3)
+#define NV_EACH16(X) NV_EACH4(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+
+// 2 words at a multiple of 2 bytes
+static inline uint2 nv_words2(device const char * p) { return as_type<uint2>(ushort4(*(device const packed_ushort4 *) p)); }
+
+// A row's 32 weights from k on, a multiple of 32: fetch reads them, get makes them 16-bit floats, NV_WEIGHT times too large, so
+// that small ones keep their precision. The matrix instruction doesn't care about the order of k, only that both sides have the
+// same: of 16 values, get's first 4 pairs are 0 and 2, 1 and 3, 4 and 6, 5 and 7. That spares bytes a trip: two of them are
+// put behind an exponent at once, which makes them floats without a conversion.
+#define NV_WEIGHT 64.0f
+#define NV_HALF2(x) half2(half(x), half(x))
+
+template<typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread half4x4 &)>
+struct nv_weights { // all types
+    half4x4 v[2];
+    void fetch(device const char * row, int k) {
+        device const block_q * x = (device const block_q *) row + k/(16*nl);
+        dequantize_func(x, short(k/16%nl), v[0]);
+        dequantize_func(x + (nl == 1), short(k/16%nl + (nl > 1)), v[1]);
+    }
+    void get(thread uint4 * p) const {
+#define NV_PAIR(i, a, b) as_type<uint>(half2(v[i/8][i/2%4].a, v[i/8][i/2%4].b)*half(NV_WEIGHT))
+#define NV_GET4(i) p[i] = uint4(NV_PAIR((4*i), x, z), NV_PAIR((4*i + 1), y, w), NV_PAIR((4*i + 2), x, z), NV_PAIR((4*i + 3), y, w));
+        NV_EACH4(NV_GET4)
+    }
+};
+
+struct nv_weights_q4_K { // each 32 have their own scale and offset
+    uint4 head, w[2];
+    short j;
+    void fetch(device const char * row, int k) {
+        device const uint4 * x = (device const uint4 *) (row + k/256*144);
+        j = k/32%8;
+        head = x[0];
+        w[0] = x[1 + j/2*2];
+        w[1] = x[2 + j/2*2];
+    }
+    void get(thread uint4 * p) const {
+        const int b = 8*(j & 3);
+        const uint s0 = head.y >> b, s1 = head.z >> b, s2 = head.w >> b;
+        const uint sc = j < 4 ? s0 & 63 : (s2 & 15) | ((s0 >> 2) & 48);
+        const uint mn = j < 4 ? s1 & 63 : ((s2 >> 4) & 15) | ((s1 >> 2) & 48);
+        const float s = NV_WEIGHT*as_type<half2>(head.x).x*float(sc);
+        const half2 scale = NV_HALF2(s), offset = NV_HALF2(-16.0f*s - NV_WEIGHT*as_type<half2>(head.x).y*float(mn));
+        const int left = j & 1 ? 2 : 6, right = j & 1 ? 6 : 2;
+#define NV_Q4(x) as_type<uint>(fma(as_type<half2>(((x) & 0x03c003c0u) | 0x4c004c00u), scale, offset)) // 16 + q
+#define NV_GETQ4(i) p[i] = uint4(NV_Q4(w[i/2][i%2*2] << left), NV_Q4(w[i/2][i%2*2] >> right), \
+        NV_Q4(w[i/2][i%2*2 + 1] << left), NV_Q4(w[i/2][i%2*2 + 1] >> right));
+        NV_EACH4(NV_GETQ4)
+    }
+};
+
+struct nv_weights_q6_K { // each 16 have their own scale
+    uint2 l[4], h[4];
+    half d;
+    ushort sc;
+    short j;
+    void fetch(device const char * row, int k) {
+        device const char * x = row + k/256*210;
+        j = k/32%8;
+#define NV_FETCHQ6(i) l[i] = nv_words2(x + j/4*64 + j%2*32 + 8*i); h[i] = nv_words2(x + 128 + j/4*32 + 8*i);
+        NV_EACH4(NV_FETCHQ6)
+        sc = *(device const ushort *) (x + 192 + 2*j);
+        d = *(device const half *) (x + 208);
+    }
+    void get(thread uint4 * p) const {
+        const int low = j & 2 ? 4 : 0, high = 2*(j & 3);
+        const float s0 = NV_WEIGHT*d*float((char) (sc & 255)), s1 = NV_WEIGHT*d*float((char) (sc >> 8));
+        const half2 scale[2] = { NV_HALF2(s0), NV_HALF2(s1) };
+#define NV_Q6(n, x) as_type<uint>((as_type<half2>((x) | 0x54005400u) - NV_HALF2(96.0f))*scale[n]) // 64 + 32 + q
+#define NV_BITS6(i, j) const uint v##j = ((l[i][j] >> low) & 0x0f0f0f0fu) | (((h[i][j] >> high) & 0x03030303u) << 4);
+#define NV_GETQ6(i) { NV_BITS6(i, 0) NV_BITS6(i, 1) \
+        p[i] = uint4(NV_Q6(i/2, (v0 & 0x00ff00ffu) << 4), NV_Q6(i/2, (v0 >> 4) & 0x03f003f0u), \
+                     NV_Q6(i/2, (v1 & 0x00ff00ffu) << 4), NV_Q6(i/2, (v1 >> 4) & 0x03f003f0u)); }
+        NV_EACH4(NV_GETQ6)
+    }
+};
+
+struct nv_weights_q8_0 {
+    uint2 w[4];
+    half d;
+    void fetch(device const char * row, int k) {
+        device const char * x = row + k/32*34;
+        d = *(device const half *) x;
+#define NV_FETCHQ8(i) w[i] = nv_words2(x + 2 + 8*i);
+        NV_EACH4(NV_FETCHQ8)
+    }
+    void get(thread uint4 * p) const {
+        const half2 scale = NV_HALF2(NV_WEIGHT*d);
+#define NV_Q8(x) as_type<uint>((as_type<half2>((((x) & 0x03fc03fcu) ^ 0x02000200u) | 0x5c005c00u) - NV_HALF2(384.0f))*scale) // 256 + 128 + q
+#define NV_GETQ8(i) p[i] = uint4(NV_Q8(w[i].x << 2), NV_Q8(w[i].x >> 6), NV_Q8(w[i].y << 2), NV_Q8(w[i].y >> 6));
+        NV_EACH4(NV_GETQ8)
+    }
+};
+
 // Weights and activations are rounded to 16-bit floats, the sums are 32-bit.
-// A threadgroup of 4 SIMD-groups multiplies HMMA_M rows of src0 by HMMA_N of src1, 16 values at a time. The threads put
-// these into threadgroup memory in the order in which the instruction wants them. Each SIMD-group then has 64 rows of
-// src0 and half of those of src1, so that every value put there is read twice, and used 4 or 8 times.
+// A threadgroup of 4 SIMD-groups multiplies HMMA_M rows of src0 by HMMA_N of src1, 32 values at a time. Each thread puts 32
+// of one row of src0 and 16 of one of src1 into threadgroup memory. Each SIMD-group then has 64 rows of src0 and half of those
+// of src1, so that every value put there is read twice, and used 4 or 8 times.
 #define HMMA_M 128
 #define HMMA_N 64
-
-// Written out, because Metal's compiler leaves such loops rolled and indexes the arrays at run time
 #define HMMA_A(X, ib) X(0, ib) X(1, ib) X(2, ib) X(3, ib)
 #define HMMA_ALL(X) HMMA_A(X, 0) HMMA_A(X, 1) HMMA_A(X, 2) HMMA_A(X, 3)
 #define HMMA_ZERO(ia, ib) sum[ib][ia] = 0.0f;
-#define HMMA_MADD(ia, ib) sum[ib][ia] = windfall_matmul16x8(sum[ib][ia], as_type<half4>(a[ia].xy), as_type<half4>(a[ia].zw), \
-        as_type<half4>(ib % 2 ? b[ib / 2].zw : b[ib / 2].xy));
+#define HMMA_MADD(ia, ib) sum[ib][ia] = windfall_matmul16x8(sum[ib][ia], a0[ia], a1[ia], b[ib]);
 
-template<typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread half4x4 &)>
+template<typename weights>
 kernel void kernel_mul_mm_hmma(
         constant ggml_metal_kargs_mul_mm & args,
         device const char * src0,
@@ -42,60 +137,64 @@ kernel void kernel_mul_mm_hmma(
         ushort tiitg[[thread_index_in_threadgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]],
         ushort tiisg[[thread_index_in_simdgroup]]) {
-    // two of each: one is written while SIMD-groups may still read the other
-    threadgroup uint4 sa[2*HMMA_M/16*32];
-    threadgroup uint4 sb[2*HMMA_N/16*32];
+    // For each row two times 16 values, as pairs. Two of each: one is written while SIMD-groups may still read the other.
+    threadgroup uint4 sa[2*HMMA_M*4];
+    threadgroup uint4 sb[2*HMMA_N*4];
 
     const int t  = tiitg, l = tiisg;
     const int im = tgpig.z, r0 = tgpig.y*HMMA_M, r1 = tgpig.x*HMMA_N;
     const int i12 = im%args.ne12, i13 = im/args.ne12;
-    const int tb = t%HMMA_N, kb = t/HMMA_N; // the row of src1, and which 8 of each 16 values
+    const int tb = t%HMMA_N, kb = t/HMMA_N; // the row of src1, and which 16 of each 32 values
 
-    device const block_q * x = (device const block_q *) (src0
-        + args.nb01*min(r0 + t, args.ne0 - 1) + args.nb02*(i12/args.r2) + args.nb03*(i13/args.r3));
+    device const char * x = src0 + args.nb01*min(r0 + t, args.ne0 - 1) + args.nb02*(i12/args.r2) + args.nb03*(i13/args.r3);
     device const packed_float4 * y = (device const packed_float4 *) (src1
-        + args.nb11*min(r1 + tb, args.ne1 - 1) + args.nb12*i12 + args.nb13*i13) + 2*kb;
+        + args.nb11*min(r1 + tb, args.ne1 - 1) + args.nb12*i12 + args.nb13*i13) + 4*kb;
 
-    // where this thread's values go, as pairs of them
-    threadgroup uint * wa = (threadgroup uint *) sa + t/16*128 + t%8*16 + t/8%2;
-    threadgroup uint * wb = (threadgroup uint *) sb + tb/16*128 + tb%8*16 + tb/8%2*2 + kb;
-    // and where its SIMD-group's pieces are
-    threadgroup const uint4 * pa = sa + sgitg%2*4*32 + l;
-    threadgroup const uint4 * pb = sb + sgitg/2*2*32 + l;
+    // where this thread's values go, and where its pieces are
+    threadgroup uint4 * wa = sa + 4*t, * wb = sb + 4*tb + 2*kb;
+    threadgroup const uint2 * pa = (threadgroup const uint2 *) (sa + 4*(sgitg%2*64 + l/4)) + l%4;
+    threadgroup const uint2 * pb = (threadgroup const uint2 *) (sb + 4*(sgitg/2*32 + l/4)) + l%4;
 
     float4 sum[4][4];
     HMMA_ALL(HMMA_ZERO)
 
     // each step's values are fetched while the step before is worked out
-    half4x4 an;
-    half4 bn[2];
-    dequantize_func(x, 0, an);
-    bn[0] = half4(float4(y[0])), bn[1] = half4(float4(y[1]));
-    for (int k = 16; ; k += 16) {
-        const int o = k/16%2;
-        threadgroup uint * va = wa + o*(HMMA_M/16*128);
-        threadgroup uint * vb = wb + o*(HMMA_N/16*128);
-        va[0]  = as_type<uint>(an[0].xy), va[4]  = as_type<uint>(an[0].zw);
-        va[8]  = as_type<uint>(an[1].xy), va[12] = as_type<uint>(an[1].zw);
-        va[2]  = as_type<uint>(an[2].xy), va[6]  = as_type<uint>(an[2].zw);
-        va[10] = as_type<uint>(an[3].xy), va[14] = as_type<uint>(an[3].zw);
-        vb[0]  = as_type<uint>(bn[0].xy), vb[4]  = as_type<uint>(bn[0].zw);
-        vb[8]  = as_type<uint>(bn[1].xy), vb[12] = as_type<uint>(bn[1].zw);
+    weights an;
+    float4 bn[4];
+#define HMMA_FETCHB(i) bn[i] = float4(y[k/4 + i]);
+    int k = 0;
+    an.fetch(x, k);
+    NV_EACH4(HMMA_FETCHB)
+    while (true) {
+        const int o = k/32%2;
+        uint4 v[4];
+        an.get(v);
+        threadgroup uint4 * va = wa + o*(HMMA_M*4), * vb = wb + o*(HMMA_N*4);
+#define HMMA_PUTA(i) va[i] = v[i];
+#define HMMA_PAIR(i, a, b) as_type<uint>(half2(half(bn[i].a), half(bn[i].b)))
+#define HMMA_PUTB(i) vb[i] = uint4(HMMA_PAIR((2*i), x, z), HMMA_PAIR((2*i), y, w), HMMA_PAIR((2*i + 1), x, z), HMMA_PAIR((2*i + 1), y, w));
+        NV_EACH4(HMMA_PUTA)
+        NV_EACH2(HMMA_PUTB)
+        k += 32;
         const bool more = k < args.ne00;
         if (more) {
-            dequantize_func(x + k/(16*nl), short(k/16%nl), an);
-            bn[0] = half4(float4(y[k/4])), bn[1] = half4(float4(y[k/4 + 1]));
+            an.fetch(x, k);
+            NV_EACH4(HMMA_FETCHB)
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        threadgroup const uint4 * qa = pa + o*(HMMA_M/16*32);
-        threadgroup const uint4 * qb = pb + o*(HMMA_N/16*32);
-        const uint4 a[4] = { qa[0], qa[32], qa[64], qa[96] };
-        const uint4 b[2] = { qb[0], qb[32] };
-        HMMA_ALL(HMMA_MADD)
+        threadgroup const uint2 * qa = pa + o*(HMMA_M*8);
+        threadgroup const uint2 * qb = pb + o*(HMMA_N*8);
+#define HMMA_GETA(i) { const uint2 r = qa[128*i + 4*u], s = qa[128*i + 64 + 4*u]; \
+        a0[i] = as_type<half4>(uint2(r.x, s.x)), a1[i] = as_type<half4>(uint2(r.y, s.y)); }
+#define HMMA_GETB(i) b[i] = as_type<half4>(qb[64*i + 4*u]);
+#define HMMA_HALF(n) { const int u = n; half4 a0[4], a1[4], b[4]; NV_EACH4(HMMA_GETA) NV_EACH4(HMMA_GETB) HMMA_ALL(HMMA_MADD) }
+        NV_EACH2(HMMA_HALF)
         if (!more) {
             break;
         }
     }
+#define HMMA_UNSCALE(ia, ib) sum[ib][ia] *= 1.0f/NV_WEIGHT;
+    HMMA_ALL(HMMA_UNSCALE)
 
     const int row = r0 + sgitg%2*64 + l/4, col = r1 + sgitg/2*32 + l%4*2;
     device float * d = (device float *) dst + (ulong) im*args.ne1*args.ne0 + (ulong) col*args.ne0 + row;
@@ -237,22 +336,19 @@ template [[host_name("kernel_flash_attn_ext_hmma_f16_dk96_dv96")]]   kernel flas
 template [[host_name("kernel_flash_attn_ext_hmma_f16_dk112_dv112")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<112>;
 template [[host_name("kernel_flash_attn_ext_hmma_f16_dk128_dv128")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<128>;
 
-typedef decltype(kernel_mul_mm_hmma<block_q4_K, QK_NL, dequantize_q4_K>) mul_mm_hmma_t;
+typedef decltype(kernel_mul_mm_hmma<nv_weights_q4_K>) mul_mm_hmma_t;
 #define HMMA_KERNELS(type, nl) \
-template [[host_name("kernel_mul_mm_hmma_" #type "_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<block_##type, nl, dequantize_##type>;
+template [[host_name("kernel_mul_mm_hmma_" #type "_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights<block_##type, nl, dequantize_##type>>;
 HMMA_KERNELS(q1_0, 8)
 HMMA_KERNELS(q2_0, 4)
 HMMA_KERNELS(q4_0, 2)
 HMMA_KERNELS(q4_1, 2)
 HMMA_KERNELS(q5_0, 2)
 HMMA_KERNELS(q5_1, 2)
-HMMA_KERNELS(q8_0, 2)
 HMMA_KERNELS(mxfp4, 2)
 HMMA_KERNELS(q2_K, QK_NL)
 HMMA_KERNELS(q3_K, QK_NL)
-HMMA_KERNELS(q4_K, QK_NL)
 HMMA_KERNELS(q5_K, QK_NL)
-HMMA_KERNELS(q6_K, QK_NL)
 HMMA_KERNELS(iq2_xxs, QK_NL)
 HMMA_KERNELS(iq2_xs, QK_NL)
 HMMA_KERNELS(iq3_xxs, QK_NL)
@@ -263,13 +359,14 @@ HMMA_KERNELS(iq1_m, QK_NL)
 HMMA_KERNELS(iq4_nl, 2)
 HMMA_KERNELS(iq4_xs, QK_NL)
 HMMA_KERNELS(tq2_0, QK_NL)
+template [[host_name("kernel_mul_mm_hmma_q4_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q4_K>;
+template [[host_name("kernel_mul_mm_hmma_q6_K_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q6_K>;
+template [[host_name("kernel_mul_mm_hmma_q8_0_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights_q8_0>;
 
 // Matrix times vector for SIMD-groups of 32 on a card that converts integers to floats slowly: a quantized value of n bits,
 // put behind the exponent of 1, is the float 1 + q/2^n or so. The sum of these times the vector's values has the vector's sum in
 // it, which every row needs anyway.
 #define NV_ROWS 4 // of src0 per SIMD-group
-#define NV_EACH4(X) X(0) X(1) X(2) X(3)
-#define NV_EACH16(X) NV_EACH4(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
 
 // Byte n's lower 4 bits as 1 + q/256, its upper 4 as 1 + q/16: both from the same shift
 static inline uint nv_shift4(uint w, int n) { return n < 2 ? w << (15 - 8*n) : w >> (8*n - 15); }
@@ -312,9 +409,6 @@ static inline void nv_store(thread float * sum, int l, int first_row, int rows, 
 }
 
 static inline float nv_6(uint w, int n) { return as_type<float>(((n < 3 ? w << (17 - 8*n) : w >> 7) & 0x7e0000) | 0x3f800000); }
-
-// 2 words at a multiple of 2 bytes
-static inline uint2 nv_words2(device const char * p) { return as_type<uint2>(ushort4(*(device const packed_ushort4 *) p)); }
 
 // x: the block, half: which 128 of its values, c: from which of 32 columns 8 are this thread's, y: 4 rows of the vector's, s: their sums
 static inline float nv_q6_K(device const char * x, int part, int c, thread const float * y, thread const float * s) {
