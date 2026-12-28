@@ -3105,24 +3105,36 @@ int pm_atom_cmd(void *a, int index, uint8_t *f, uint8_t *c) {
     return atom::command_revision(static_cast<atom::Context *>(a), index, f, c) ? 1 : 0;
 }
 
-// Without a recording: what amdgpu computes for Polaris 10 (gfx_v8_0_tiling_mode_table_init, v6.18, MIT). Textures name
+// Without a recording: what amdgpu computes for Polaris 10 and Polaris 11/12 (gfx_v8_0_tiling_mode_table_init, v6.18, MIT). Textures name
 // GB_TILE_MODE8, linear aligned, which holds something else after ASIC_Init.
 void default_tiling(const Device &dev) {
-    static const uint32_t tile[32] = {
+    static const uint32_t tile10[32] = {
         0x00800310, 0x00800b10, 0x00801310, 0x00801b10, 0x00802b10, 0x00802b08, 0x00802b14, 0x00802954,
         0x00000304, 0x02000308, 0x02000310, 0x06000314, 0x06000154, 0x02400308, 0x02400310, 0x02400330,
         0x06400314, 0x06400154, 0x0040030c, 0x0100030c, 0x0100031c, 0x01000334, 0x01000324, 0x01000164,
         0x0040031c, 0x01000320, 0x01000338, 0x02c00308, 0x02c00310, 0x06c00314, 0x06c00154, 0x00000000,
     };
-    static const uint32_t macro[16] = {
+    static const uint32_t macro10[16] = {
         0x000000e8, 0x000000e8, 0x000000e8, 0x000000e8, 0x000000d4, 0x000000c0, 0x000000c0, 0x00000000,
         0x000000ec, 0x000000e8, 0x000000d4, 0x000000d0, 0x00000080, 0x00000040, 0x00000040, 0x00000000,
     };
+    static const uint32_t tile11[32] = {
+        0x00800150, 0x00800950, 0x00801150, 0x00801950, 0x00802950, 0x00802948, 0x00802954, 0x00802954,
+        0x00000144, 0x02000148, 0x02000150, 0x06000154, 0x06000154, 0x02400148, 0x02400150, 0x02400170,
+        0x06400154, 0x06400154, 0x0040014c, 0x0100014c, 0x0100015c, 0x01000174, 0x01000164, 0x01000164,
+        0x0040015c, 0x01000160, 0x01000178, 0x02c00148, 0x02c00150, 0x06c00154, 0x06c00154, 0x00000000,
+    };
+    static const uint32_t macro11[16] = {
+        0x000000e8, 0x000000e8, 0x000000e8, 0x000000e4, 0x000000d0, 0x000000d0, 0x000000d0, 0x00000000,
+        0x000000ed, 0x000000e9, 0x000000e8, 0x000000e4, 0x000000d0, 0x00000090, 0x00000040, 0x00000000,
+    };
+    const bool big = windfall::amdgpu::is_polaris10(dev.deviceId, dev.revision);
+    const uint32_t *tile = big ? tile10 : tile11, *macro = big ? macro10 : macro11;
     unsigned changed = 0;
     for (unsigned i = 0; i < 32; ++i) changed += dev.rd(0x2644 + i) != tile[i], dev.wr(0x2644 + i, tile[i]);
     for (unsigned i = 0; i < 16; ++i)
         if (i != 7) changed += dev.rd(0x2664 + i) != macro[i], dev.wr(0x2664 + i, macro[i]);
-    printf("Tiling tables: amdgpu's for Polaris 10, %u registers changed\n", changed);
+    printf("Tiling tables: amdgpu's for %s, %u registers changed\n", big ? "Polaris 10" : "Polaris 11/12", changed);
 }
 
 // gfx-init --tiling FILE: the tiling tables amdgpu programs (GB_TILE_MODE0-31, GB_MACROTILE_MODE0-15), from a
@@ -3890,7 +3902,7 @@ int main(int argc, char **argv) {
         const int r = windfall::amdgpu::gfx_init(bus, fwDir, chip, directLoad, h);
         atom::destroy(ctx);
         if (r) return r;
-        if (!tilingRec && windfall::amdgpu::is_polaris10(dev.deviceId, dev.revision)) default_tiling(dev);
+        if (!tilingRec) default_tiling(dev);
         hand_off(h);
         if (tilingRec && !program_tiling(dev, tilingRec)) return 1;
         if (pcieGen >= 0) pcie_retrain(dev, pcieGen);

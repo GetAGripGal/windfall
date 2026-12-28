@@ -60,6 +60,11 @@ constexpr Io kIo = {
 const char *model(uint16_t device, uint8_t revision) {
     switch (device) {
     case 0x67df: return revision == 0xe7 ? "AMD Radeon RX 580" : "AMD Radeon RX 400/500 Series";
+    case 0x67ef: // amdgpu.ids
+        return revision == 0xc1 || revision == 0xc5 || revision == 0xcf || revision == 0xff ? "AMD Radeon RX 460"
+               : revision == 0xe0 || revision == 0xe5 || revision == 0xe7                   ? "AMD Radeon RX 560"
+                                                                                            : "AMD Radeon RX 400/500 Series";
+    case 0x67ff: return revision == 0xc1 || revision == 0xcf || revision == 0xef ? "AMD Radeon RX 560" : "AMD Radeon RX 400/500 Series";
     case 0x73df: return revision == 0xc1 ? "AMD Radeon RX 6700 XT" : "AMD Radeon Graphics";
     case 0x7470: return "AMD Radeon PRO W7700";
     case 0x7550: return revision == 0xc0 ? "AMD Radeon RX 9070 XT" : revision == 0xc3 ? "AMD Radeon RX 9070" : "AMD Radeon Graphics";
