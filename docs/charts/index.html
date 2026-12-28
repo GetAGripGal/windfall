@@ -26,7 +26,7 @@
   a { color: inherit; }
   .intro { font-size: 17px; margin: 0 0 6px; }
   .intro a { color: var(--link); font-weight: 600; }
-  .lede { color: var(--muted); margin: 0 0 18px; max-width: 75ch; }
+  .lede { color: var(--muted); margin: 0 0 18px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
                    color: var(--fg); cursor: pointer; }
@@ -65,8 +65,7 @@
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
 <h2 class="section">Benchmarks</h2>
-<p class="lede">These charts compare graphics cards running on Windfall in different computers. Gray bars are a computer's
-built-in CPU or GPU, without a card.</p>
+<p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
   <button type="button" id="all">Download all PNGs (3840×2160, zip)</button> <span id="status" class="note" role="status"></span>
