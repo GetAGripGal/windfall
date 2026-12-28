@@ -9,11 +9,14 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
-//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]
+//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
 //                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
+//                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
+//   desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]
+//                         a stock Mac, beside `serve --monitor`: a second display of the Mac's on that monitor, until Ctrl-C
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
@@ -41,6 +44,12 @@
 #elif defined(WINDFALL_MALUM)
 #include "malum_iokit.h"
 #include "kext_bus.hpp"
+#endif
+#ifdef WINDFALL_MAC
+#include "mac_screen.hpp"
+constexpr bool kStockMac = true;
+#else
+constexpr bool kStockMac = false;
 #endif
 
 using namespace windfall::nvidia;
@@ -429,7 +438,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 #ifdef WINDFALL_MALUM
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
 // With a `port` the desktop is also on a monitor there.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port) {
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port, const windfall::Mode &wantMode) {
     uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
     c.start(channels);
@@ -448,7 +457,9 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         screen.reset();
     };
     if (port) {
-        screen = std::make_unique<Screen>(c, display);
+        // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600
+        const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
         try_screen("start", [&] { return display.start(), true; });
     }
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
@@ -461,6 +472,31 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     }
     try_screen("first picture", [&] {
         ScreenHost host;
+#ifdef WINDFALL_MAC
+        MacScreen *const file = MacScreen::open(true);
+        if (!file) fail("%s: %s", MacScreen::kPath, strerror(errno));
+        host.hold = [] {};
+        host.shown = [file](uint32_t rate) { file->millihertz = rate; };
+        host.state = [file](uint64_t) { return ScreenHost::State{file->slot(Screen::kBuffers), 0, 0, false}; };
+        host.taken = [file](uint32_t slot) { MacScreen::put(file->taken, slot); };
+        host.choose = [&](const std::vector<windfall::Mode> &modes) {
+            const auto fit = [&](const windfall::Mode &m) {
+                return !wantMode.hdisplay || (m.hdisplay == wantMode.hdisplay && m.vdisplay == wantMode.vdisplay && (!wantMode.clock || (m.millihertz() + 500) / 1000 == wantMode.clock));
+            };
+            const auto m = std::find_if(modes.begin(), modes.end(), fit);
+            if (m == modes.end()) fail("the monitor has no mode %ux%u here (see `outputs`)", wantMode.hdisplay, wantMode.vdisplay);
+            return size_t(m - modes.begin());
+        };
+        if (!screen->begin(host, *port)) return false;
+        file->vram = uint64_t(screen->vram_mib()) << 20, file->step = screen->buffer_bytes();
+        file->width = screen->width(), file->height = screen->height(), file->pitch = screen->pitch();
+        file->serial = uint32_t(screen->monitor().maker) << 16 | screen->monitor().product, file->product = bus.info.id >> 16;
+        snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
+        file->version = MacScreen::kVersion, file->server = getpid();
+        MacScreen::put(file->magic, MacScreen::kMagic);
+        printf("the monitor is black until 'windfall-mac desktop' runs\n");
+        return true;
+#endif
         host.modes = [&](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
         host.wanted = [&] {
             uint64_t out[2] = {};
@@ -511,7 +547,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
     const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
@@ -534,7 +570,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
 #ifdef WINDFALL_MALUM
-        if (what == "serve") serve(bus, gsp, i, fast, port);
+        if (what == "serve") serve(bus, gsp, i, fast, port, wantMode);
 #else
         if (what == "serve") serve(bus, gsp, i, fast);
 #endif
@@ -561,7 +597,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -569,6 +605,21 @@ int usage() {
 
 int main(int argc, char **argv) try {
     const std::string command = argc > 1 ? argv[1] : "";
+#ifdef WINDFALL_MAC
+    if (command == "desktop" && argc % 2 == 0) {
+        double fps = 60, seconds = 0;
+        bool left = false, cpu = false;
+        for (int i = 2; i < argc; i += 2) {
+            if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
+            else if (!strcmp(argv[i], "--seconds")) seconds = atof(argv[i + 1]);
+            else if (!strcmp(argv[i], "--left")) left = !strcmp(argv[i + 1], "yes");
+            else if (!strcmp(argv[i], "--copy")) cpu = !strcmp(argv[i + 1], "cpu");
+            else return usage();
+        }
+        if (!(fps >= 1 && fps <= 240)) return usage();
+        return run_desktop(fps, seconds, left, cpu);
+    }
+#endif
     if (command == "check" && argc == 4) return check_files(argv[2], argv[3]);
 #if defined(__linux__) || defined(WINDFALL_MALUM)
     if (command == "identify" && argc == 2) {
@@ -587,6 +638,7 @@ int main(int argc, char **argv) try {
         const char *logs = nullptr;
         bool fast = false;
         std::optional<Screen::Port> port;
+        windfall::Mode mode{}; // of --mode: its size, and in the place of the clock its rate in Hz
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
@@ -596,9 +648,11 @@ int main(int argc, char **argv) try {
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "dp")) port = Screen::DisplayPort;
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "any")) port = Screen::Any;
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "none")) port.reset();
+            else if (unsigned w = 0, h = 0, hz = 0; !strcmp(argv[i], "--mode") && sscanf(argv[i + 1], "%ux%u@%u", &w, &h, &hz) >= 2 && w && h && w < 8192 && h < 8192)
+                mode.hdisplay = uint16_t(w), mode.vdisplay = uint16_t(h), mode.clock = hz;
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast, port);
+        return start(argv[2], hold, logs, command, fast, port, mode);
     }
 #endif
     return usage();

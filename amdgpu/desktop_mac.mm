@@ -219,7 +219,7 @@ int run(const Target &target, double fps, bool left) {
             desc.maxPixelsHigh = target.height;
             // About 96 dpi, so macOS picks a 1x scale for the mode.
             desc.sizeInMillimeters = CGSizeMake(target.width * 25.4 / 96.0, target.height * 25.4 / 96.0);
-            desc.vendorID = 0x1002;
+            desc.vendorID = target.vendor;
             desc.productID = target.product;
             desc.terminationHandler = ^(id, id) {
               if (g_leaving) return;

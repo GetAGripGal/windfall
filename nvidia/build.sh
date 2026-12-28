@@ -16,7 +16,8 @@ if [ "$mode" = malum ]; then
     # No stlur, ldapur and eor3: the Altra lacks them, and Malum emulates them. That panics macOS if one touches the card's memory.
     "${ZIG:?set ZIG to zig}" c++ -target aarch64-macos.15.0 -mcpu=apple_m1-rcpc_immo-sha3 -DWINDFALL_MALUM "$@" "$here/../amdgpu/IOKit.tbd"
 elif [ "$mode" = mac ]; then
-    xcrun clang++ -arch arm64 -mmacosx-version-min=26.0 -DWINDFALL_MALUM "$@" -framework IOKit -framework CoreFoundation
+    xcrun clang++ -arch arm64 -mmacosx-version-min=26.0 -DWINDFALL_MALUM -DWINDFALL_MAC -fobjc-arc "$@" "$here/desktop.cpp" "$here/../amdgpu/desktop_mac.mm" \
+        -framework IOKit -framework Foundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit
 else
     ${CXX:-$(command -v clang++ || echo g++)} "$@"
 fi

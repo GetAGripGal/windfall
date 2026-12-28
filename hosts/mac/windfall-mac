@@ -4,8 +4,10 @@
 # windfall-amdgpu, windfall-nvidia, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
 #   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery)
 #   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580
-#   ./windfall-mac start           an Nvidia card: a program that stays in the background. --clocks max: its fastest state
+#   ./windfall-mac start           an Nvidia card: a program that stays in the background. --clocks max: its fastest state;
+#                                  --monitor any|hdmi|dp [--mode 1280x720@60]: also the monitor on it, for `desktop`
 #   ./windfall-mac stop            stops an Nvidia card: before the dock is switched off, too
+#   ./windfall-mac desktop         after start --monitor any: a second display of the Mac's on the Nvidia card's monitor, until Ctrl-C
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
@@ -83,6 +85,10 @@ stop)
     tail -n 5 "$NVIDIA_LOG"
     grep -q '^stopped, the card is as it was' "$NVIDIA_LOG" || die "It did not stop cleanly: switch the dock's power off and on before the next start"
     ;;
+desktop)
+    nvidia_card || die "For an AMD card: WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset, then desktop (README.md)"
+    exec "$HERE/windfall-nvidia" desktop "${@:2}"
+    ;;
 test)
     "$HERE/windfall-metal-test" "$HERE/WindfallMetal.bundle" "${@:2}"
     ;;
@@ -121,5 +127,5 @@ uninstall)
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

@@ -9,14 +9,16 @@ namespace windfall::nvidia {
 namespace {
 bool same(const Mode &a, const Mode &b) { return a.clock == b.clock && a.htotal == b.htotal && a.vtotal == b.vtotal && a.hdisplay == b.hdisplay && a.vdisplay == b.vdisplay; }
 uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as the renderer's
-bool fits(uint32_t width, uint32_t height) { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(Screen::kBufferMiB) << 20; }
 } // namespace
 
-Screen::Screen(Compute &compute, Display &display) : c_(compute), d_(display) {
-    buffers_ = c_.show_area(uint64_t(kBuffers) * kBufferMiB << 20, WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
-    glyph_ = buffers_ + (uint64_t(kBuffers) * kBufferMiB << 20);
+bool Screen::fits(uint32_t width, uint32_t height) const { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(mib_) << 20; }
+uint32_t Screen::pitch() const { return pitch_of(width_); }
+
+Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB) : c_(compute), d_(display), mib_(bufferMiB) {
+    buffers_ = c_.show_area(uint64_t(kBuffers) * mib_ << 20, WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
+    glyph_ = buffers_ + (uint64_t(kBuffers) * mib_ << 20);
 }
-Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint64_t(slot) * kBufferMiB << 20), width_, height_, pitch_of(width_)}; }
+Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint64_t(slot) * mib_ << 20), width_, height_, pitch_of(width_)}; }
 
 bool Screen::set(const Mode &m) {
     if (width_ > m.hdisplay || height_ > m.vdisplay) return false; // the display engine only enlarges
@@ -50,6 +52,14 @@ bool Screen::begin(ScreenHost host, Port port) {
     output_ = *o;
     for (const Mode &m : output_.monitor.modes)
         if (output_.can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
+    if (host_.choose) {
+        if (modes_.empty()) return printf("no picture on the card: %s has no mode that this can send\n", output_.monitor.name), false;
+        const Mode m = modes_[std::min(host_.choose(modes_), modes_.size() - 1)];
+        width_ = m.hdisplay, height_ = m.vdisplay;
+        d_.draw_black(picture(0));
+        d_.pointer_image(glyph_);
+        return set(m);
+    }
     const ScreenHost::Pick pick = host_.wanted();
     served_ = pick.serial;
     width_ = pick.width;
@@ -74,6 +84,8 @@ void Screen::tick() {
         set(now_);
         return;
     }
+    if (host_.taken && shown_ != told_ && (dark_ || d_.settled())) host_.taken(told_ = shown_);
+    if (host_.choose) return;
     if (!shown_ || ticks_ % 16) return;
     if (!offered_) { // only now: macOS draws anew for the monitor's modes, and by now the renderer's frames come here
         offered_ = true;

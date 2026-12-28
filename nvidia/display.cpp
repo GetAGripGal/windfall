@@ -484,9 +484,10 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     width_ = p.width, height_ = p.height;
     pointer(false, 0, 0);
 }
+bool Display::settled() { return c_.bus_.rd32(window_.user + 4) == window_.put * 4; }
 bool Display::flip(const Picture &p) {
     if (sor_ < 0 || p.width != width_ || p.height != height_) fail("a flip to a picture of %ux%u while %ux%u are shown", p.width, p.height, width_, height_);
-    if (c_.bus_.rd32(window_.user + 4) != window_.put * 4) return false;
+    if (!settled()) return false;
     Commands c;
     set(c, 0x260, {uint32_t(p.vram >> 8)});
     set(c, 0x370, {0, 0}); // the core has nothing new
