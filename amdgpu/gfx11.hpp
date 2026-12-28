@@ -33,6 +33,8 @@ int gfx11_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
 int gfx11_display_port(const Bus &bus, const Gfx10Vbios &vbios);
 bool gfx11_sound_connected(const Bus &bus, bool &dp); // for `windfall-amdgpu audio`: a monitor is on the link in use
 bool gfx11_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
+uint32_t gfx11_monitor_id(const Bus &bus, const Gfx10Vbios &vbios); // as gfx12_monitor_id
+void gfx11_flush(const Bus &bus);
 extern const ScreenCalls kGfx11ScreenCalls;
 int gfx11_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds = 0);
 int gfx11_display_status(const Bus &bus);

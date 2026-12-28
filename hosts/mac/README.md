@@ -31,7 +31,8 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 ## A display on the card
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
-frames, 57 a second for full-screen movement at 1280x720. In Terminal on the Mac's desktop, not over SSH:
+frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 has the same commands for a DisplayPort monitor or a
+passive HDMI adapter, not run on a Mac yet. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
 WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
