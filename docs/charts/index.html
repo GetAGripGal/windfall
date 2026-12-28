@@ -83,7 +83,7 @@
   // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
-      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. The Ultra Macs are averages of uploaded results, for reference. The Ampere Altra has no built-in GPU.' },
+      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. Bars marked "average" are Geekbench\'s averages of uploaded results, for reference, with the largest GPU of each chip. The Ampere Altra has no built-in GPU.' },
     { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
     { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
@@ -124,7 +124,8 @@
   // Every computer, in the order of "By system".
   var SYSTEMS = {
     pi5: 'Raspberry Pi 5', altra: 'Ampere Altra', m4mini: 'M4 Mac mini',
-    m5ultra: 'M5 Ultra Mac Studio', m3ultra: 'M3 Ultra Mac Studio', m1ultra: 'M1 Ultra Mac Studio'
+    m6mini: 'M6 Mac mini', m5promini: 'M5 Pro Mac mini', m4promini: 'M4 Pro Mac mini', m2promini: 'M2 Pro Mac mini', m2mini: 'M2 Mac mini', m1mini: 'M1 Mac mini',
+    m5ultra: 'M5 Ultra Mac Studio', m3ultra: 'M3 Ultra Mac Studio', m2ultra: 'M2 Ultra Mac Studio', m1ultra: 'M1 Ultra Mac Studio'
   };
 
   // One entry per card and system. Only measured results: leave out what wasn't run.
@@ -192,8 +193,22 @@
       source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'],
       source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474.' },
+    { card: 'Built-in GPU', system: 'm2ultra', geekbench: [221091, 'average'],
+      source: '76-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
-      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' }
+      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' },
+    { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'],
+      source: '20-core GPU, average from the same page. The 16-core GPU averages 126,421.' },
+    { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'],
+      source: '20-core GPU, average from the same page. The 16-core GPU averages 102,350.' },
+    { card: 'Built-in GPU', system: 'm6mini', geekbench: [89177, 'average'],
+      source: '12-core GPU, average from the same page.' },
+    { card: 'Built-in GPU', system: 'm2promini', geekbench: [82723, 'average'],
+      source: '19-core GPU, average from the same page. The 16-core GPU averages 74,202.' },
+    { card: 'Built-in GPU', system: 'm2mini', geekbench: [43556, 'average'],
+      source: '10-core GPU, average from the same page.' },
+    { card: 'Built-in GPU', system: 'm1mini', geekbench: [28487, 'average'],
+      source: 'Average from the same page.' }
   ];
 
   var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
@@ -302,7 +317,13 @@
       ctx.font = weight + ' ' + size + 'px ' + font;
       return Math.max.apply(null, c.rows.map(function (r) { return ctx.measureText(key(r)).width; }));
     };
-    var labelW = Math.max(width(cardSize, 600, function (r) { return r.card; }), width(systemSize, 400, function (r) { return SYSTEMS[r.system]; }));
+    // With many bars, the card and the system share one line.
+    var oneLine = rowH < 40, gap = 10;
+    if (oneLine) { cardSize = Math.min(20, rowH * 0.66); systemSize = cardSize * 0.85; valueSize = cardSize; }
+    var labelW = oneLine ? Math.max.apply(null, c.rows.map(function (r) {
+      ctx.font = '600 ' + cardSize + 'px ' + font; var w = ctx.measureText(r.card).width;
+      ctx.font = systemSize + 'px ' + font; return w + gap + ctx.measureText(SYSTEMS[r.system]).width;
+    })) : Math.max(width(cardSize, 600, function (r) { return r.card; }), width(systemSize, 400, function (r) { return SYSTEMS[r.system]; }));
     var x0 = 100 + labelW + 26, x1 = W - 120 - width(valueSize, 400, function (r) { return r.text; });
     var X = function (v) { return x0 + (x1 - x0) * v / c.max; };
     ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1.5; ctx.fillStyle = soft;
@@ -314,10 +335,11 @@
     });
     c.rows.forEach(function (r, i) {
       var cy = top + rowH * (i + 0.5);
-      ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.font = '600 ' + cardSize + 'px ' + font;
-      ctx.fillText(r.card, x0 - 26, cy - systemSize * 0.62);
-      ctx.fillStyle = soft; ctx.font = systemSize + 'px ' + font;
-      ctx.fillText(SYSTEMS[r.system], x0 - 26, cy + cardSize * 0.56);
+      ctx.textAlign = 'right'; ctx.fillStyle = soft; ctx.font = systemSize + 'px ' + font;
+      ctx.fillText(SYSTEMS[r.system], x0 - 26, oneLine ? cy : cy + cardSize * 0.56);
+      var systemW = ctx.measureText(SYSTEMS[r.system]).width;
+      ctx.fillStyle = '#fff'; ctx.font = '600 ' + cardSize + 'px ' + font;
+      ctx.fillText(r.card, oneLine ? x0 - 26 - systemW - gap : x0 - 26, oneLine ? cy : cy - systemSize * 0.62);
       var w = Math.max(X(r.value) - x0, 2);
       ctx.fillStyle = VENDORS[r.vendor].color;
       ctx.beginPath(); ctx.roundRect(x0, cy - barH / 2, w, barH, [0, Math.min(6, w), Math.min(6, w), 0]); ctx.fill();
