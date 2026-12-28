@@ -166,7 +166,11 @@ struct obj {
     unsigned declared; /* a buffer: the command buffer that has it in `declared` */
     uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
     const char *looked_as, *came_from;
-    unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE) */
+    unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE); so for a linear texture */
+    int drawn_over; /* ... a linear texture of its bytes has newer ones */
+    unsigned drawn_in, out_in; /* such a texture: the commands that last wrote it and that last sent its texels out */
+    int owed;       /* ... an earlier command than drawn_in wrote it too, and that isn't out yet */
+    struct obj *linear; /* ... the first of those textures; a linear texture: the next one of the same buffer */
     char name[128];
     uint8_t *code;           /* kept: the library reads constants and linked code from it later */
     struct ma_render_pipe *asked; /* a render pipeline: the request it was made from, with the ID 0, and then its code */
@@ -245,6 +249,14 @@ static void frame_drop(struct obj *t);
 #endif
 static void forget(struct obj *o) {
     if (!o) return;
+    if (o->kind == K_BUFFER)
+        for (struct obj *r = o->linear, *next; r; r = next) next = r->linear, r->linear = NULL, r->memory = 0;
+    if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
+        for (struct obj **at = &get(o->memory, K_BUFFER)->linear; *at; at = &(*at)->linear)
+            if (*at == o) {
+                *at = o->linear;
+                break;
+            }
 #ifdef WINDFALL_FRAMES_H
     frame_drop(o);
 #endif
@@ -310,12 +322,14 @@ static const char *reading = "a copy", *writing = "a copy"; /* for tally() */
 static int in_already(const struct obj *o) {
     return o->seen && (o->seen == cb_no || o->hidden || (cb_commit && o->covers && o->waits == waits && (int32_t)(o->covers - cb_commit) >= 0));
 }
+static int linear_out(struct obj *b);
 static uint64_t in_from(const struct obj *o) { return in_already(o) ? o->from : o->size; }
 /* before the first of its bytes are compared */
 static void covering(struct obj *o) {
     if (!in_already(o)) o->covers = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
 }
 static int buf_in(struct obj *o, uint64_t offset) {
+    if (o->drawn_over && linear_out(o)) return -1;
     if (!copies) return 0;
     uint64_t to = in_from(o);
     if (offset >= to) return 0;
@@ -332,6 +346,7 @@ static int buf_in(struct obj *o, uint64_t offset) {
 /* The same for the part from `offset` to `end`, all that a draw fetches: a game may keep all its models in one buffer */
 #define BLOCK 65536
 static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
+    if (o->drawn_over && linear_out(o)) return -1;
     if (!copies) return 0;
     const uint64_t to = in_from(o);
     if (end > to) end = to;
@@ -357,6 +372,7 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
 #define BACK_BYTES (4u << 20) /* of host memory at once for what comes back: the Pi 5 has little that the card can reach */
 /* before the CPU reads or writes it in the middle of a command buffer */
 static int buf_out(struct obj *o) {
+    if (o->drawn_over && linear_out(o)) return -1;
     if (!copies || !o->dirty) return 0;
     o->dirty = 0;
     if (rwa_buffer_out_begin(o->buf, BACK_BYTES)) pending = 1;
@@ -375,11 +391,18 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
     return 0;
 }
 /* the card writes it */
-static void buf_written(struct obj *o) { o->dirty = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static unsigned marks; /* counts what a stage was found to write */
+static const struct obj *in_row; /* the last command was a draw with this pipeline (or a declaration): see draw() */
+static void linear_old(struct obj *b) { /* the textures over it look at its bytes again */
+    for (struct obj *r = b->linear; r; r = r->linear)
+        if (r->seen == cb_no) r->seen = 0;
+}
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
-static void buf_changed(struct obj *o) { o->seen = 0; }
+static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
 static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
+    linear_old(o);
     if (!copies) return 0;
     pending = 1;
     return rwa_buffer_in_part(o->buf, offset, offset + n, why, sizeof why);
@@ -493,6 +516,15 @@ static int tex_rounded(struct obj *r) {
     pending = 1;
     return 0;
 }
+static unsigned commands; /* counts what goes to the card: a texture is marked as written before its command is there */
+/* another texture over the same bytes has newer ones */
+static int others_newer(const struct obj *r) {
+    const struct obj *b = get(r->memory, K_BUFFER);
+    if (!b || !b->drawn_over) return 0;
+    for (const struct obj *o = b->linear; o; o = o->linear)
+        if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
+    return 0;
+}
 static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
@@ -501,9 +533,12 @@ static int tex_in(struct obj *t) {
         if (codes_out(r)) return -1;
         r->seen = 0;
     }
+    if (others_newer(r) && linear_out(get(r->memory, K_BUFFER))) return -1;
     if (r->seen == cb_no) return 0;
     r->seen = cb_no;
     if (r->ahead) return 0;
+    struct obj *b = get(r->memory, K_BUFFER);
+    if (b && buf_out(b)) return -1; /* its own newer texels, too, or the app's would go over them */
     if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
     if (settle()) return -1;
@@ -513,14 +548,55 @@ static int tex_in(struct obj *t) {
 }
 static void tex_dirty(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
-    if (r && r->texels && !unpacked(r)) r->dirty = 1;
+    if (r && r->texels && !unpacked(r)) {
+        struct obj *b = get(r->memory, K_BUFFER);
+        if (r->drawn_in != commands) r->owed = r->dirty, r->drawn_in = commands;
+        r->dirty = 1;
+        if (b && b->buf) b->drawn_over = 1;
+    }
     if (r) free(r->words), r->words = NULL;
 }
 /* by a shader or a draw, which leave finer values than a format of codes has */
 static void tex_drawn(struct obj *t) {
+    marks++;
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && codes_coarse(t->blocks)) r->rough = t->blocks;
     tex_dirty(t);
+}
+/* a linear texture's texels, back to the app's memory */
+static int tex_out(struct obj *r) {
+    if (r->blocks) return codes_out(r);
+    r->dirty = 0;
+    if ((r->ahead = r->keep)) return 0;
+    const unsigned size[3] = {r->shape.width, r->shape.height, 1};
+    const size_t bytes = (size_t)r->stride * r->shape.height;
+    if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) return r->known = 0, -1;
+    struct obj *b = get(r->memory, K_BUFFER);
+    if (b) linear_old(b);
+    if (b && b->seen && buf_changed_at(b, (uint64_t)(r->texels - b->p), bytes)) return -1; /* the card has a copy of them there, too */
+    if (copies && (r->last || (r->last = malloc(bytes)))) memcpy(r->last, r->texels, bytes), r->known = 1;
+    return 0;
+}
+/* before a buffer is used that a texture of its bytes was drawn into. Not for the draws of that very pass: what they would
+ * read is undefined, and other parts of a large buffer may be all they want */
+static int drawing; /* the command is one of a pass */
+static int linear_out(struct obj *b) {
+    for (unsigned i = 0; drawing && i < pass.colors && i < 8; i++) {
+        const struct obj *t = get(pass.color[i].tex, K_TEXTURE), *r = t ? get(t->root, K_TEXTURE) : NULL;
+        if (r && get(r->memory, K_BUFFER) == b) return 0;
+    }
+    b->drawn_over = 0;
+    int rc = buf_out(b); /* what the card wrote there before, first */
+    for (struct obj *r = b->linear; r && !rc; r = r->linear) {
+        if (!r->dirty) continue;
+        const int now = r->drawn_in == commands, later = now || r->lent == cb_no; /* it is written after this, too */
+        if (now ? r->owed : r->out_in != commands) {
+            rc = settle() || tex_out(r) ? -1 : 0;
+            r->owed = 0, r->out_in = commands;
+        }
+        if (later) r->dirty = b->drawn_over = 1;
+    }
+    return rc;
 }
 static int tex_out_all(void) {
     size_t room = copies ? BACK_BYTES : 0;
@@ -533,19 +609,8 @@ static int tex_out_all(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (!r || r->kind != K_TEXTURE || !r->dirty) continue;
-        if (r->blocks) {
-            if (codes_out(r)) rc = -1;
-            continue;
-        }
-        r->dirty = 0;
-        if ((r->ahead = r->keep)) continue;
-        unsigned size[3] = {r->shape.width, r->shape.height, 1};
-        if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) rc = -1, r->known = 0;
-        else if (copies && (r->last || (r->last = malloc((size_t)r->stride * r->shape.height)))) {
-            memcpy(r->last, r->texels, (size_t)r->stride * r->shape.height);
-            r->known = 1;
-        }
+        if (r && r->kind == K_TEXTURE && r->dirty && tex_out(r)) rc = -1;
+        if (r && r->kind == K_BUFFER) r->drawn_over = 0;
     }
     return rc;
 }
@@ -695,7 +760,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         if (h[i].data) {
             reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
-            if (copies && h[i].write && !p->near[stage]) buf_written(o);
+            if ((copies || o->linear) && h[i].write && !p->near[stage]) buf_written(o);
             if (rwa_argbuf_encode_buffer(b->buf, base, h[i].member, o->buf, offset, why, sizeof why)) return -1;
             continue;
         }
@@ -794,7 +859,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (!o && streams >> i & 1) b->vs[i] = (struct rwa_vertex_stream){.buffer = zeros()};
         else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
-        if (copies && !dry && ((streams | p->uses[stage]) >> i & 1)) {
+        if ((copies || o->linear) && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
             if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i) : buf_in(o, s->buf[i].offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
@@ -1118,15 +1183,19 @@ static int encode(const struct ma_encode *m) {
 }
 static int use(const struct ma_use *m) {
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
+    if (b && copies && !b->own && !m->write && b->declared == cb_no) return 0; /* games declare thousands, for each encoder */
     name_no("use of ", m->id);
+    if (t || m->write) in_row = NULL;
     if (b) {
         reading = "useResource";
         if (!copies || b->own ? buf_in(b, 0) : declare_use(b, m->id)) return -1;
-        if (copies && m->write && lend(b, m->id)) return -1;
+        if ((copies || b->linear) && m->write && lend(b, m->id)) return -1;
     }
     if (t) {
+        struct obj *r = get(t->root, K_TEXTURE);
         if (tex_in(t)) return -1;
         if (m->write) tex_drawn(t);
+        if (m->write && r) r->lent = cb_no;
     }
     return 0;
 }
@@ -1221,6 +1290,7 @@ static int dispatch(const struct ma_dispatch *m) {
     }
     struct bound b;
     struct rwa_bindings r;
+    commands++; /* one MA_EXECUTE has many */
     if (bind(&m->s, p, 0, 0, &b, &r, 0)) {
         rwa_dispatch_from(p->cs, NULL, 0);
         return -1;
@@ -1399,6 +1469,10 @@ static int begin_pass(const struct ma_pass *m) {
 struct prep {
     struct rwa_draw d;
     struct bound v, f;
+    int same; /* f is as the last draw's fragment stage left it, and so is `kept` */
+    unsigned marks;
+    struct rwa_bindings kept;
+    struct ma_stage was;
     struct rwa_texture *color[8];
     unsigned level[8], layer[8];
     float vp[4];
@@ -1421,8 +1495,15 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         dp->index_type = m->index_type;
         dp->index_buffer_offset = m->index_offset;
     }
-    if (bind(&m->v, p, 0, p->ri.vertex_stream_mask, &w->v, &dp->vertex, dry) || bind(&m->f, p, 1, 0, &w->f, &dp->fragment, dry))
-        return -1;
+    if (!dry) commands++;
+    if (bind(&m->v, p, 0, p->ri.vertex_stream_mask, &w->v, &dp->vertex, dry)) return -1;
+    if (!w->same) {
+        w->marks = marks;
+        if (bind(&m->f, p, 1, 0, &w->f, &w->kept, dry)) return -1;
+        w->marks = marks - w->marks;
+    }
+    dp->fragment = w->kept;
+    dp->fragment_same = w->same;
     unsigned colors = ps->colors > 8 ? 8 : ps->colors;
     for (unsigned i = 0; i < colors; i++) {
         struct obj *t = get(ps->color[i].tex, K_TEXTURE);
@@ -1565,6 +1646,10 @@ static int draw(const struct ma_draw *m) {
     if (warm_wait(m)) return -1;
     static struct prep w;
     fetches(m);
+    /* Most draws have another mesh with the last one's material: all of that stage was taken in and looked up for this very
+     * command buffer, and nothing has come since that changes it. One that writes is looked at again. */
+    w.same = in_row == p && !w.marks && !(declared.n && p->reaches[1]) && !(lent.n && !p->near[1]) && !memcmp(&w.was, &m->f, sizeof w.was);
+    in_row = NULL;
     int r = prepare(m, &pass, p, 0, &w);
     fetched.on = 0;
     if (r) return r < 0 ? -1 : 0;
@@ -1604,12 +1689,10 @@ static int draw(const struct ma_draw *m) {
         }
         if (f) fclose(f);
     }
-    double t0 = now_ms();
     rwa_same_pass(dev);
     if (render(p, &d)) return -1;
-    /* a slow draw is llvmpipe compiling a shader variant for this state */
-    static unsigned slow_draws;
-    if (now_ms() - t0 > 100 && slow_draws++ < 300) printf("slow draw %s: %.0f ms\n", p->name, now_ms() - t0);
+    if (!w.same) w.was = m->f;
+    in_row = p;
     /* RenderBox's path coverage, saved after each step that makes or reads it */
     if (dump && traced < 400 && (strstr(p->name, "path_") || strstr(p->name, "accumulator")))
         for (unsigned i = 0; i < pass.colors && i < 2; i++) {
@@ -1848,6 +1931,7 @@ static int run_rows(struct obj *f, const struct ma_stage *s, struct rwa_buffer *
     struct bound a;
     struct rwa_bindings in;
     patches = b;
+    commands++;
     int rc = bind(s, f, 0, 0, &a, &in, 0);
     patches = NULL;
     for (unsigned i = 0; i < n && !rc; i++) {
@@ -2573,6 +2657,7 @@ static int copy(const struct ma_copy *of) {
     if ((st && tex_in(st)) || (dt && tex_in(dt))) return -1;
     if (dt && (m->h.type != MA_COPY_BT || !keeps_words(dt))) tex_dirty(dt);
     const int within = m->h.type == MA_COPY_BB || m->h.type == MA_FILL; /* buffers alone: nothing to wait for */
+    if (within && db && db->drawn_over && linear_out(db)) return -1;
     if (!within && ((sb && buf_out(sb)) || (db && buf_out(db)))) return -1;
     if (db && !within) buf_changed(db);
     if (copies) pending = 1;
@@ -2722,6 +2807,7 @@ static int make_texture(const struct ma_texture *m) {
         o->texels = b->p + m->offset;
         b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
+        o->linear = b->linear, b->linear = o;
         o->stride = m->stride;
     } else if (codes_coarse(m->format) && !codes_bytes(m->format, 1) && m->type == 2 && m->levels == 1 && m->samples < 2 &&
                (uint64_t)m->w * m->height < 1u << 22)
@@ -2830,12 +2916,15 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show),
         [MA_MAPPED] = sizeof(struct ma_mapped), [MA_BARRIER] = sizeof *c};
     name_no("command ", c->type);
+    commands++;
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
     const void *v = c;
     switch (c->type) { /* between the draws of a pass; all others may use what it drew */
     case MA_DRAW: case MA_USE: case MA_ENCODE: case MA_VIEWPORTS: case MA_FAR_TEXTURE: break;
     default: rwa_targets_done(dev);
     }
+    if (c->type != MA_DRAW && c->type != MA_USE) in_row = NULL;
+    drawing = c->type == MA_DRAW || c->type == MA_PATCHES || c->type == MA_EXECUTE || c->type == MA_MESHES || c->type == MA_TILE;
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
@@ -3019,7 +3108,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
     if (record) rec_start(atoi(record));
     uint8_t *in = malloc(MA_DATA_SIZE); /* the app can't change a command while it is checked, nor can a reply overwrite it */
     if (!in) return 1;
-    for (unsigned logged = 0, lost = 0, slow = 0;;) {
+    for (unsigned logged = 0, lost = 0, slow = 0, slow_draws = 0;;) {
         uint32_t want = __atomic_load_n(&ctl->req, __ATOMIC_ACQUIRE);
         if (want == done) {
             /* a wait that ran out with a request there: its wake was lost, or it came just then */
@@ -3047,12 +3136,19 @@ static int serve(char **argv, uint32_t id, const char *record) {
                 break;
             }
             why[0] = 0;
-            int failed = run(c, in + at + c->len);
-            const double t1 = now_ms(), took = t1 - t0; /* one reading for each command: many are tiny */
-            t0 = t1;
-            if (took > longest) {
-                longest = took;
-                memcpy(longest_name, named, sizeof named);
+            int failed;
+            if (c->type == MA_USE && c->len >= sizeof(struct ma_use)) /* most of a game's, and shorter than reading the clock */
+                failed = use((const void *)c);
+            else {
+                failed = run(c, in + at + c->len);
+                const double t1 = now_ms(), took = t1 - t0;
+                t0 = t1;
+                if (took > longest) {
+                    longest = took;
+                    memcpy(longest_name, named, sizeof named);
+                }
+                /* llvmpipe compiling a shader variant for this state */
+                if (c->type == MA_DRAW && took > 100 && slow_draws++ < 300) printf("slow %s: %.0f ms\n", named, took);
             }
             if (failed) {
                 if (!refused++) snprintf(ctl->err, sizeof ctl->err, "%s: %s", named, why);

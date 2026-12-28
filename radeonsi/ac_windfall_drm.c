@@ -928,11 +928,17 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    if (d->step[HEAP_VRAM] > d->heap_size)
       d->step[HEAP_VRAM] = 0;
    const uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
-   const uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
-   uint64_t in[2] = {high, ALLOC_HIGH};
-   n = 1;
-   if (high && (info[2] << 20) > d->aperture_size &&
-       !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n)) {
+   uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
+   bool have_high = false;
+   if (high && (info[2] << 20) > d->aperture_size)
+      for (;; high /= 2) { /* other processes have some: less is better than none */
+         uint64_t in[2] = {high, ALLOC_HIGH};
+         n = 1;
+         have_high = !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n);
+         if (have_high || high < (256ull << 20))
+            break;
+      }
+   if (have_high) {
       d->high_size = high;
       high_free_list = calloc(1, sizeof(*high_free_list));
       *high_free_list = (struct range){d->high_offset, high, NULL};
@@ -1518,11 +1524,31 @@ void ac_drm_query_has_vm_always_valid(ac_drm_device *dev, struct radeon_info *in
 /* The Pi 5 has little GTT, and command buffers in VRAM cost the most: stores there that aren't aligned fault and are
  * done again one by one. So the last of it is theirs. mesa-ib.patch says which buffers they are. */
 #define COMMANDS_KEEP (2ull << 20)
+/* Where the CPU's caches are snooped GTT is larger, but copies that wait to be submitted can fill it, and the first of
+ * them needs its shader sent through it: without room for that none ever ends. So some is kept for both. */
+#define CODE_KEEP (4ull << 20)
 static __thread int for_commands; /* 1: in GTT or not at all, as a smaller one may still fit; 2: anywhere */
 void ac_windfall_for_commands(int how);
 void ac_windfall_for_commands(int how) { for_commands = how; }
+/* Draws and dispatches that radeonsi gave up for want of memory (mesa-memory.patch), for who waits for them to say so */
+static unsigned left_out;
+void ac_windfall_left_out(void);
+unsigned ac_windfall_left_outs(void);
+void ac_windfall_left_out(void)
+{
+   __atomic_add_fetch(&left_out, 1, __ATOMIC_RELAXED);
+   LOG_FULL("no memory for a draw or a dispatch: left out\n");
+}
+unsigned ac_windfall_left_outs(void) { return __atomic_load_n(&left_out, __ATOMIC_RELAXED); }
 static bool gtt_left(struct ac_drm_device *d, uint64_t size)
 {
+   if ((d->caps & CAP_COHERENT) && !for_commands && d->gtt_size >= 4 * CODE_KEEP) {
+      reclaim(d, false);
+      while (free_bytes(d, &gtt_free_list) < size + CODE_KEEP)
+         if (!heap_grow(d, HEAP_GTT, size + CODE_KEEP, 0) && !reclaim(d, true))
+            return false;
+      return true;
+   }
    return for_commands || (d->caps & CAP_COHERENT) || d->gtt_size < 4 * COMMANDS_KEEP ||
           free_bytes(d, &gtt_free_list) >= size + COMMANDS_KEEP;
 }
