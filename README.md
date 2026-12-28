@@ -87,10 +87,10 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 |---|:---:|:---:|
 | Metal compute in Windfall's own tests | ✅ | ✅ |
 | llama.cpp, started with `windfall-mac run` | ✅ | ✅ |
-| Connecting the dock while macOS runs | Untested | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ |
 | Geekbench 7, started with `windfall-mac run` | Untested | ✅ |
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | Untested | vkQuake and Godot |
+| 3D in one program, started with `windfall-mac draw` | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested |
 | Desktop and apps drawn by the card | ❌ | ❌ |
 | The card in every app's list of GPUs | ❌ | ❌ |
