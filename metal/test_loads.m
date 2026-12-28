@@ -29,8 +29,9 @@ static const char *kSource =
     "  float4 s = 0; for (int k = 0; k < 6; k++) s = s * 0.5f + float4(*(device const packed_float4 *)(in + (i * a.w + k * a.h + a.r))); out[i * 4] = s.x; out[i * 4 + 1] = s.y; out[i * 4 + 2] = s.z; out[i * 4 + 3] = s.w; }\n"
     /* the same index twice in an address, with a step the arguments give */
     "kernel void twice(device const char *in [[buffer(0)]], device float *out [[buffer(1)]], constant A &a [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
-    "  float4 s = 0; int p = a.r; for (int k = 0; k < 5; k++, p += a.h) { int q = (p * 4 + p) + int(i) * 16, m = p * (p + a.n) + int(i % 64) * 16;\n"
-    "    s = s * 0.5f + float4(*(device const packed_float4 *)(in + q * a.w)) + float4(*(device const packed_float4 *)(in + m * a.w)); } out[i * 4] = s.x; out[i * 4 + 1] = s.y; out[i * 4 + 2] = s.z; out[i * 4 + 3] = s.w; }\n"
+    "  float4 s = 0; for (int k = 0, p = a.r; k < a.w; k++, p += a.h) s = s * 0.5f + float4(*(device const packed_float4 *)(in + p * 4 + p + int(i) * 16)); out[i * 4] = s.x; out[i * 4 + 1] = s.y; out[i * 4 + 2] = s.z; out[i * 4 + 3] = s.w; }\n"
+    "kernel void product(device const char *in [[buffer(0)]], device float *out [[buffer(1)]], constant A &a [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+    "  float4 s = 0; for (int k = 0, p = a.r * int(i & 3); k < a.w; k++, p += a.h) s = s * 0.5f + float4(*(device const packed_float4 *)(in + p * (p + a.n) + int(i) * 16)); out[i * 4] = s.x; out[i * 4 + 1] = s.y; out[i * 4 + 2] = s.z; out[i * 4 + 3] = s.w; }\n"
     /* what one side of a barrier writes to threadgroup memory, the other reads */
     "kernel void exchange(device const float *in [[buffer(0)]], device float *out [[buffer(1)]], constant A &a [[buffer(2)]], threadgroup float *t [[threadgroup(0)]], uint i [[thread_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint n [[threads_per_threadgroup]]) {\n"
     "  float v = in[i % a.n]; for (uint r = 1; r < 9; r++) { t[l] = v; threadgroup_barrier(mem_flags::mem_threadgroup); v = v * 0.5f + t[(l + r * 5) % n]; threadgroup_barrier(mem_flags::mem_threadgroup); } out[i] = v; }\n"
@@ -146,19 +147,20 @@ int main(void)
             check(t, o, w, N * 4);
         }
 
-        const struct A steps[] = {{0, 1, 4, 0}, {0, 1, 4, 4}, {0, 4, 1, 0}, {0, 4, 1, 1}, {0, 1, 16, 0}, {0, 1, 16, 4}, {4, 1, 8, 0}, {4, 1, 8, 4}, {16, 1, 16, 4}, {8, 1, 4, 0}, {1, 4, 4, 0}, {16, 1, 16, 16}};
-        for (int k = 0; k < 12; ++k) {
-            const struct A s = steps[k];
+        const struct A steps[] = {{0, 5, 4, 0}, {0, 5, 4, 4}, {0, 5, 16, 0}, {0, 5, 16, 4}, {16, 5, 2, 2}, {4, 5, 4, 4}, {16, 5, 16, 16}};
+        for (int k = 0; k < 14; ++k) {
+            const struct A s = steps[k / 2];
             char t[64];
-            run("twice", s, MTLSizeMake(2048, 1, 1), MTLSizeMake(64, 1, 1));
+            if (k % 2 ? (s.n | s.h | s.r) & 1 : (s.h | s.r) & 3) continue; /* not at whole words */
+            run(k % 2 ? "product" : "twice", s, MTLSizeMake(2048, 1, 1), MTLSizeMake(64, 1, 1));
             for (int i = 0; i < 2048; ++i)
                 for (int c = 0; c < 4; ++c) {
                     float v = 0;
-                    for (int j = 0, p = s.r; j < 5; j++, p += s.h)
-                        v = v * 0.5f + f[(p * 5 + i * 16) * s.w / 4 + c] + f[(p * (p + s.n) + i % 64 * 16) * s.w / 4 + c];
+                    for (int j = 0, p = k % 2 ? s.r * (i & 3) : s.r; j < 5; j++, p += s.h)
+                        v = v * 0.5f + f[(k % 2 ? p * (p + s.n) : p * 5) / 4 + i * 4 + c];
                     w[i * 4 + c] = v;
                 }
-            snprintf(t, sizeof t, "an index used twice, %d + %d k, %d bytes, + %d", s.r, s.h, s.w, s.n);
+            snprintf(t, sizeof t, "%s, from %d by %d, + %d", k % 2 ? "an index times itself" : "an index used twice", s.r, s.h, s.n);
             check(t, o, w, 2048 * 4);
         }
 
