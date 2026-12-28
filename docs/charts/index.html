@@ -65,7 +65,7 @@
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
 <h2 class="section">Benchmarks</h2>
-<p class="lede">These charts compare graphics cards running on it in different computers. Gray bars are a computer's
+<p class="lede">These charts compare graphics cards running on Windfall in different computers. Gray bars are a computer's
 built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
@@ -298,7 +298,7 @@ built-in CPU or GPU, without a card.</p>
     var n = c.rows.length, top = 250, bottom = H - 130;
     var rowH = Math.min((bottom - top) / n, 150), barH = Math.min(rowH * 0.66, 84);
     top += (bottom - top - rowH * n) / 2; bottom = top + rowH * n;
-    var cardSize = Math.max(20, Math.min(34, rowH * 0.42)), systemSize = Math.max(16, cardSize * 0.68), valueSize = cardSize + 2;
+    var cardSize = Math.max(16, Math.min(34, rowH * 0.42)), systemSize = Math.max(13, cardSize * 0.68), valueSize = cardSize + 4;
     var width = function (size, weight, key) {
       ctx.font = weight + ' ' + size + 'px ' + font;
       return Math.max.apply(null, c.rows.map(function (r) { return ctx.measureText(key(r)).width; }));
