@@ -103,8 +103,10 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
 - Loads take hundreds of cycles, so they start early: loads behind a condition carry it themselves, and small loops around
   loads run four rounds at once. `metal/test_loads.m` compares such kernels with the CPU.
 - `WINDFALL_NV_CHECK=1` finds kernels that write over the launches, and lists what ran when the card stopped.
-- Not done: scratch memory (kernels that spill or index private arrays), GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy
-  engines. A kernel that needs the first fails when its pipeline is made.
+- Registers that don't fit and private arrays of more than 8 words are in scratch memory, 4 KiB per thread at most. Each process
+  has its own area for as many threads as the largest GA10x card runs. Smaller arrays are branches over registers. With 32 words,
+  a stack for walking a tree, those took 1.5 times as long as scratch memory.
+- Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
 
 ### Monitors on the card's own outputs
 

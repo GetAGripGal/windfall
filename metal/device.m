@@ -1362,12 +1362,47 @@ static int batch_reserve_dispatch(const struct paco_header *h, const WfImages *i
     const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
     const uint64_t launches = paco_nv_launches(&g);
     const uint64_t arena = dataBytes + launches * paco_nv_block_bytes(nvidia_table_bytes(h, images));
-    const uint64_t dwords = launches * WF_NV_LAUNCH_DWORDS + WF_NV_BARRIER_DWORDS + WF_NV_TABLES_DWORDS + 3 * WF_NV_FENCE_DWORDS;
+    const uint64_t dwords = launches * WF_NV_LAUNCH_DWORDS + WF_NV_BARRIER_DWORDS + WF_NV_TABLES_DWORDS + WF_NV_SCRATCH_DWORDS + 3 * WF_NV_FENCE_DWORDS;
     if (arena > kArenaBytes || dwords + kListPrefix > kIbBytes / 4) {
         fprintf(stderr, "[WindfallMetal] a grid of %ux%ux%u threadgroups takes too many launches\n", groups[0], groups[1], groups[2]);
         return 0;
     }
     return batch_reserve_commands(arena, dwords);
+}
+/* Scratch memory (register spills, private arrays) on GFX12 and Nvidia: this process's own, for the largest need
+ * so far. The hardware gives each running wave a part of it, waves per shader engine or processor pair at a time. */
+static struct {
+    uint64_t offset, bytes;
+    uint32_t waveBytes, waves;
+} gScratch;
+/* Room for kernels that need waveBytes per wave. Not under gpuLock. */
+static int scratch_reserve(uint32_t waveBytes) {
+    enum { kMinWaves = 32, kMaxWaves = 512 };
+    /* Navi 48 has 4 shader engines with 512 waves each, GA10x up to 42 pairs with 96 warps each */
+    const uint32_t kEngines = gPol.nvidia ? 42 : 4;
+    static const uint64_t kBudget = 256u << 20;
+    if (waveBytes <= gScratch.waveBytes) return 1;
+    if (gPol.nvidia && waveBytes > 128u << 10) return 0;
+    if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
+    else waveBytes = ((waveBytes + 255u) & ~255u) | 256u; /* an odd number of the hardware's 256-byte units, as Mesa has it */
+    uint64_t waves = kBudget / kEngines / waveBytes;
+    waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves;
+    if (gPol.nvidia) waves = 96;
+    const uint64_t bytes = waves * kEngines * waveBytes + (gPol.nvidia ? WF_NV_SCRATCH_ALIGN : 0), old = gScratch.offset, oldBytes = gScratch.bytes;
+    uint64_t offset;
+    int high;
+    if (!heap_alloc_any(bytes, 1, &offset, &high)) return 0;
+    os_unfair_lock_lock(&gPol.gpuLock);
+    gScratch.offset = offset;
+    gScratch.bytes = bytes;
+    gScratch.waveBytes = waveBytes;
+    gScratch.waves = (uint32_t)waves;
+    os_unfair_lock_unlock(&gPol.gpuLock);
+    if (oldBytes) {
+        gpu_wait_idle(); /* kernels that still run use it */
+        heap_free(old, oldBytes);
+    }
+    return 1;
 }
 static const char *gCheckName; /* of the kernel being launched, for nv_check */
 /* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
@@ -1378,12 +1413,19 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     uint32_t block[(WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args) + PACO_TABLE_MAX_BYTES +
                     PACO_MAX_INLINE_SAMPLERS * PACO_SAMPLER_BYTES + 255u) / 256u * 64u];
     const int first = !gBatch.dispatches++;
-    if (first || !gDispatchConcurrent || full_sync())
+    static uint64_t scratchSet; /* the scratch memory this batch has set */
+    if (first) scratchSet = 0;
+    const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
+    if (first || !gDispatchConcurrent || full_sync() || newScratch)
         gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
     /* every batch sets its own: other processes' run in between */
     const uint64_t tables = first ? __atomic_load_n(&gNv.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
         gBatch.n += wf_nv_tables(gBatch.dw + gBatch.n, vram_mc(tables), kNvHeaders, vram_mc(tables + kNvSamplersAt), WF_NV_MAX_SAMPLERS);
+    if (newScratch) {
+        gBatch.n += wf_nv_scratch(gBatch.dw + gBatch.n, (vram_mc(gScratch.offset) + WF_NV_SCRATCH_ALIGN - 1) & ~(uint64_t)(WF_NV_SCRATCH_ALIGN - 1), (uint64_t)gScratch.waves * gScratch.waveBytes);
+        scratchSet = gScratch.offset + 1;
+    }
     uint64_t table = 0;
     for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
         const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
@@ -1404,36 +1446,6 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
         if (!table) table = at + WF_NV_QMD_DWORDS * 4u + sizeof(struct paco_nv_args);
     }
     return table;
-}
-/* Scratch memory (register spills, private arrays) on GFX12: this process's own, for the largest need so far. The
- * hardware gives each running wave a part of it, waves per shader engine at a time. */
-static struct {
-    uint64_t offset, bytes;
-    uint32_t waveBytes, waves;
-} gScratch;
-/* Room for kernels that need waveBytes per wave. Not under gpuLock. */
-static int scratch_reserve(uint32_t waveBytes) {
-    enum { kEngines = 4, kMinWaves = 32, kMaxWaves = 512 }; /* Navi 48 has 4 shader engines with 512 waves each */
-    static const uint64_t kBudget = 256u << 20;
-    if (waveBytes <= gScratch.waveBytes) return 1;
-    waveBytes = ((waveBytes + 255u) & ~255u) | 256u; /* an odd number of the hardware's 256-byte units, as Mesa has it */
-    uint64_t waves = kBudget / kEngines / waveBytes;
-    waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves;
-    const uint64_t bytes = waves * kEngines * waveBytes, old = gScratch.offset, oldBytes = gScratch.bytes;
-    uint64_t offset;
-    int high;
-    if (!heap_alloc_any(bytes, 1, &offset, &high)) return 0;
-    os_unfair_lock_lock(&gPol.gpuLock);
-    gScratch.offset = offset;
-    gScratch.bytes = bytes;
-    gScratch.waveBytes = waveBytes;
-    gScratch.waves = (uint32_t)waves;
-    os_unfair_lock_unlock(&gPol.gpuLock);
-    if (oldBytes) {
-        gpu_wait_idle(); /* kernels that still run use it */
-        heap_free(old, oldBytes);
-    }
-    return 1;
 }
 static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h, const WfBinding table[PACO_TABLE_SLOTS],
                                const WfImages *images, const uint32_t groups[3], const uint32_t partial[3]) {
@@ -3596,11 +3608,11 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
     WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
     p->_tgMask = k->tg_mask;
-    if (k->h.scratch_bytes_per_wave && !gPol.gfx12) {
+    if (k->h.scratch_bytes_per_wave && !gPol.gfx12 && !gPol.nvidia) {
         snprintf(err, errlen, "%s needs %u bytes of scratch per wave (register spills or a private array); "
-                 "scratch memory is supported on RDNA4 only", p->_name, k->h.scratch_bytes_per_wave);
+                 "scratch memory is supported on RDNA4 and Nvidia only", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.scratch_bytes_per_wave && !scratch_reserve(k->h.scratch_bytes_per_wave)) {
-        snprintf(err, errlen, "%s: out of VRAM for %u bytes of scratch per wave", p->_name, k->h.scratch_bytes_per_wave);
+        snprintf(err, errlen, "%s: no room for %u bytes of scratch per wave (VRAM, or the 128 KiB that Nvidia cards allow)", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.lds_bytes > kMaxLds) {
         snprintf(err, errlen, "%s uses %u bytes of threadgroup memory, more than %d", p->_name, k->h.lds_bytes,
                  kMaxLds);

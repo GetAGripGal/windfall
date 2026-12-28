@@ -22,6 +22,7 @@ struct paco_kernel {
    struct paco_header h;
    uint32_t *code; /* h.code_dw dwords, malloc'd */
    bool disasm;    /* print ACO's disassembly to stdout */
+   uint32_t private_bytes; /* out: of h.scratch_bytes_per_wave, what private arrays take, not spills */
    uint32_t tg_mask; /* out: [[threadgroup(n)]] buffer arguments the kernel declares */
    /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
     * which the code relies on it. */
