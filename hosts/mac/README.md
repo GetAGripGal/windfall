@@ -2,8 +2,8 @@
 
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
-Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700 and an RX 6700 XT since 2026-12-28: `start` and `test`
-pass on all three, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. The RX 580 is written for, but has not run on a Mac yet. Pectin and Malum have Windfall's driver in their own kernel;
+Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT and an RX 580 since 2026-12-28: `start` and `test`
+pass on all four, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
@@ -62,6 +62,8 @@ the monitor stayed black. `desktop` says so when that happens; log out and in ag
   `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99`.
 
 ## 3D (unfinished)
+
+Not on an RX 580: there the renderer needs a recording of the card from Linux.
 
 `package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested on an RX 9070 XT and a PRO W7700 with our own programs,
 Godot (Metal) and vkQuake (Vulkan, through MoltenVK), and on an RX 6700 XT with our own programs and Godot in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the

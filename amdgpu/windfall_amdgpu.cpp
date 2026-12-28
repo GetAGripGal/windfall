@@ -68,6 +68,7 @@
 #include "windfall_service.h"
 #include <libkern/OSCacheControl.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include "scanout_damage.h"
 #include "rx_scanout.h"
@@ -322,6 +323,9 @@ void open_hardware(Device &dev) {
         if (path && *path) {
             load_rom(dev, path);
         } else if (polaris_chip(dev.deviceId, dev.revision)) {
+            // Another windfall-amdgpu would read through the same index register: one at a time, until this one exits.
+            const int lock = ::open("/tmp/windfall-polaris.lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+            if (lock < 0 || flock(lock, LOCK_EX)) die("/tmp/windfall-polaris.lock: %s", strerror(errno));
             dev.rom = windfall::polaris_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); });
             if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
             printf("Read the VBIOS from the card\n");
