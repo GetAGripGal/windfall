@@ -2,8 +2,8 @@
 
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
-Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26 and a PRO W7700 since 2026-12-28: `start` and `test`
-pass on both, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. The RX 6700 XT and sleep are untested there. Pectin and Malum have Windfall's driver in their own kernel;
+Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700 and an RX 6700 XT since 2026-12-28: `start` and `test`
+pass on all three, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
@@ -31,8 +31,8 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 ## A display on the card
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
-frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 has the same commands for a DisplayPort monitor or a
-passive HDMI adapter, not run on a Mac yet. In Terminal on the Mac's desktop, not over SSH:
+frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 does the same with a passive HDMI adapter; a DisplayPort
+monitor is untested. The RX 6700 XT can't do this on a Mac yet. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
 WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
@@ -63,7 +63,7 @@ the monitor stayed black. `desktop` says so when that happens; log out and in ag
 ## 3D (unfinished)
 
 `package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested on an RX 9070 XT and a PRO W7700 with our own programs,
-Godot (Metal) and vkQuake (Vulkan, through MoltenVK). With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
+Godot (Metal) and vkQuake (Vulkan, through MoltenVK), and on an RX 6700 XT with our own programs and Godot in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
 card's own monitor. Without vsync it's slower than on the M4: it mostly waits for macOS to give back an image to draw into.
 
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
