@@ -1145,6 +1145,15 @@ diff --git a/air_metal.c b/air_metal.c
  static bool
  clamp_compared(nir_builder *b, nir_tex_instr *tex, void *data)
  {
+@@ -11959,7 +12473,7 @@
+       .depth_clamp = draw->depth_clamp != 0,
+       RWA_POINT_STATE(render),
+    };
+-   if (draw->opengl)
++   if (draw->opengl && !is_zink(pipe->screen))   /* Zink would put a depth from 0 to 1 at 0.5 to 1 */
+       key.clip_halfz = 0;
+    if (draw->line_width > 1.0f)
+       key.line_width = draw->line_width;
 @@ -12302,6 +12816,7 @@
     }
     render->device = device;

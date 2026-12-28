@@ -7,6 +7,7 @@
  * reflection of stitchable functions, and which limits CoreImage reads.
  */
 #include "malum_app_proto.h"
+#include "malum_frame.h"
 #include "malum_app_rates.h"
 
 typedef struct mg_lock AppLock;
@@ -22,13 +23,17 @@ extern int *__error(void);
 extern long read(int fd, void *buf, size_t n);
 extern void *realloc(void *p, size_t n);
 extern void *pthread_self(void);
+extern int pthread_main_np(void);
 extern id dispatch_queue_create(const char *label, id attr);
 extern void dispatch_async(id queue, void (^block)(void));
+extern struct dispatch_queue_s _dispatch_main_q;
 extern void dispatch_sync(id queue, void (^block)(void));
 extern id dispatch_data_create(const void *p, size_t n, id queue, id destructor);
 extern void *IOSurfaceCreate(id properties);
 extern uint32_t IOSurfaceGetPixelFormat(void *surface);
 extern void *IOSurfaceCopyValue(void *surface, void *key);
+extern void IOSurfaceSetValue(void *surface, void *key, void *value);
+extern void IOSurfaceRemoveValue(void *surface, void *key);
 
 @interface NSObject (MalumAppHints)
 + (id)numberWithUnsignedLong:(NSUInteger)v;
@@ -41,6 +46,7 @@ extern void *IOSurfaceCopyValue(void *surface, void *key);
 - (NSUInteger)count;
 - (id)objectAtIndex:(NSUInteger)i;
 - (const void *)bytes;
+- (id)initWithBytes:(const void *)p length:(NSUInteger)n;
 - (NSUInteger)length;
 - (id)bitcodeData;
 - (void)present;
@@ -409,6 +415,8 @@ void objc_destroyWeak(id *at);
     size_t _size, _used, _top;
     id *_all; /* weak references to what was made in it */
     unsigned _n, _room;
+    uint32_t _made, _told; /* how often something was made in it, and what that was when _usedBy used all of it */
+    int _often;            /* ... and whether some of it has to be told each time (usedOften) */
     AppLock _lock;
     NSUInteger _options, _type; /* _type: 1 places what the app says where */
     int _purgeable;
@@ -507,6 +515,23 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
 - (void)copySurface:(int)in;
 @end
 static uint32_t app_show(MalumAppTexture *t, uint32_t how);
+static uint32_t gAppFramed; /* a surface has had a frame's place on it */
+static id app_frame_key(void) {
+    static id key; /* two threads at once: one string too many */
+    if (!key) key = [app_str(MALUM_FRAME_KEY) retain];
+    return key;
+}
+/* In full screen, WindowServer would give the surface itself to the host's display. The card's display never shows that,
+ * and with the frame in VRAM its texels are old: the layer asks to be drawn like any other */
+static void app_compose(id drawable) {
+    id layer = app_o(drawable, "layer");
+    SEL set = sel_registerName("setAllowsDisplayCompositing:");
+    if (!app_b(layer, "allowsDisplayCompositing") || ![layer respondsToSelector:set]) return;
+    static uint32_t told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED)) app_log("app: WindowServer draws its frames, also in full screen");
+    if (pthread_main_np()) ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, set, NO);
+    else dispatch_async((id)&_dispatch_main_q, ^{ ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, set, NO); });
+}
 
 static id app_buffer_of(Class c, MalumAppDevice *dev, size_t len, NSUInteger options) {
     size_t at = 0;
@@ -670,6 +695,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 @implementation MalumAppTexture
 - (const char *)protocols { return "MTLTexture MTLResource MTLAllocation"; }
 - (void)dealloc {
+    if (_kept) app_show(self, MA_SHOW_BACK); /* other programs may still have the surface */
     [_linear release];
     [_parent release];
     if (_surface) CFRelease(_surface);
@@ -788,6 +814,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 /* texels between the app's memory and the texture; write: from src, else to dst */
 /* between the surface and the memory that the renderer sees */
 - (void)copySurface:(int)in {
+    if (!in && __atomic_load_n(&gAppFramed, __ATOMIC_ACQUIRE)) IOSurfaceRemoveValue(_surface, app_frame_key());
     if (IOSurfaceLock(_surface, in ? 1 : 0, NULL)) { app_log("app: a surface that cannot be locked"); return; }
     uint8_t *p = IOSurfaceGetPlaneCount(_surface) ? IOSurfaceGetBaseAddressOfPlane(_surface, _plane)
                                                   : IOSurfaceGetBaseAddress(_surface);
@@ -900,6 +927,7 @@ static MTLAccelerationStructureSizes app_rays_sizes(id desc);
     }
     if (i == _n) objc_initWeak(&_all[_n++], r);
     else objc_storeWeak(&_all[i], r);
+    _made++;
     os_unfair_lock_unlock(&_lock);
 }
 /* what is still in it, in an array */
@@ -1156,10 +1184,15 @@ static void app_region(uint32_t *to, MTLRegion r) {
     AppLock _lock;
     struct { uint64_t at; id queue, block; } _wait[32];
     int _shared, _free;
+    uint32_t _until; /* command buffers committed before this number may find memory that the app wrote after their commit */
 }
 - (void)setSignaledValue:(uint64_t)v;
-- (void)raise:(uint64_t)v;
+- (void)raise:(uint64_t)v until:(uint32_t)n;
 @end
+static void app_until(uint32_t *at, uint32_t n) {
+    uint32_t was = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+    while ((int32_t)(n - was) > 0 && !__atomic_compare_exchange_n(at, &was, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
+}
 /* a shared event listener's block (id event, uint64_t value), through its arm64e invoke pointer */
 static void app_invoke_listener(id blk, id ev, uint64_t v) {
     struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
@@ -1192,12 +1225,14 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
     }
 }
 - (void)setSignaledValue:(uint64_t)v {
+    if (gApp.ctl) app_until(&_until, __atomic_load_n(&gApp.ctl->commits, __ATOMIC_ACQUIRE) + 1);
     __atomic_store_n(&_value, v, __ATOMIC_RELEASE);
     os_sync_wake_by_address_all(&_value, 8, 0);
     [self tell];
 }
 /* by a command buffer: never back */
-- (void)raise:(uint64_t)v {
+- (void)raise:(uint64_t)v until:(uint32_t)n {
+    app_until(&_until, n);
     uint64_t was = [self signaledValue];
     while (was < v && !__atomic_compare_exchange_n(&_value, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
     os_sync_wake_by_address_all(&_value, 8, 0);
@@ -1246,6 +1281,7 @@ static AppLock gOrderLock;
     uint32_t _stalled;
     AppLock _commit;
     int _off, _skip; /* !executionEnabled, skipRender */
+    uint32_t _until, _waited; /* of the last command buffer that ran */
     void *_on[2];    /* the threads that _work and _tell run on */
     uint32_t _open;  /* command buffers that have not completed */
     MalumAppCommands **_line; /* enqueued and not started: they run in this order. One not committed yet is not kept */
@@ -1277,6 +1313,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     MalumAppTexture *_shown; /* on the card's monitor from VRAM: its memory keeps an older picture */
     uint32_t _status, _done;
     uint32_t _commitNo, _waited; /* struct ma_begin */
+    uint32_t _until;             /* as an event's: its own commit, or later with what it waited for */
     uint32_t _copied;            /* memory of the app's own into a buffer, only now that it runs */
     struct ma_order _order;
     struct ma_order_use *_uses;
@@ -1289,6 +1326,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     int _lines, _ready;  /* in its queue's _line; and committed */
     int _slot, _loose; /* counted in its queue's _open; made with unretained references, which it retains all the same */
 }
+- (void)number;
 - (void)keep:(MalumAppObject *)o wrote:(int)w;
 - (void)put:(const void *)p size:(size_t)n;
 - (uint32_t)bytes:(const void *)p length:(size_t)n at:(uint64_t *)at;
@@ -1313,9 +1351,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 - (void)useResource:(id)r usage:(NSUInteger)u {
     if (!r) return;
     MalumAppObject *o = r;
-    static uint64_t buffers;
-    if (!_cb->_serial) _cb->_serial = __atomic_add_fetch(&buffers, 1, __ATOMIC_RELAXED);
-    /* Godot uses heaps of 7000 resources in each of 40 encoders: for what is only read, once does */
+    [_cb number];
+    /* for what is only read, once does */
     if (__atomic_exchange_n(&o->_usedBy, _cb->_serial, __ATOMIC_RELAXED) == _cb->_serial && !(u & 2) && ![o usedOften]) return;
     struct ma_use m = {{MA_USE, sizeof m}, o->_id, u & 2 ? 1 : 0};
     [_cb keep:r wrote:(int)m.write];
@@ -1327,9 +1364,26 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 }
 - (void)useResources:(const id *)r count:(NSUInteger)c usage:(NSUInteger)u stages:(NSUInteger)s { (void)s; [self useResources:r count:c usage:u]; }
 - (void)useHeap:(id)h {
-    id all = [(MalumAppHeap *)h contents];
+    MalumAppHeap *heap = h;
+    if (!heap) return;
+    [_cb number];
+    /* Godot uses heaps of 7000 resources in each of 40 encoders: the walk through them once does too */
+    os_unfair_lock_lock(&heap->_lock);
+    const uint32_t made = heap->_made;
+    const int told = heap->_usedBy == _cb->_serial && heap->_told == made && !heap->_often;
+    os_unfair_lock_unlock(&heap->_lock);
+    if (told) return;
+    id all = [heap contents];
     [_cb keep:h wrote:0];
-    for (NSUInteger i = 0, n = [all count]; i < n; i++) [self useResource:[all objectAtIndex:i] usage:1];
+    int often = 0;
+    for (NSUInteger i = 0, n = [all count]; i < n; i++) {
+        MalumAppObject *o = [all objectAtIndex:i];
+        [self useResource:o usage:1];
+        often |= [o usedOften];
+    }
+    os_unfair_lock_lock(&heap->_lock);
+    heap->_usedBy = _cb->_serial, heap->_told = made, heap->_often = often;
+    os_unfair_lock_unlock(&heap->_lock);
 }
 - (void)useHeap:(id)h stages:(NSUInteger)s { (void)s; [self useHeap:h]; }
 - (void)useHeaps:(const id *)h count:(NSUInteger)c { for (NSUInteger i = 0; i < c; i++) [self useHeap:h[i]]; }
@@ -1614,6 +1668,16 @@ APP_EXECUTE
 @end
 @implementation MalumAppRender
 - (const char *)protocols { return "MTLRenderCommandEncoder MTLCommandEncoder"; }
+/* the draws of a pass don't wait for each other */
+- (void)textureBarrier {
+    struct ma_cmd m = {MA_BARRIER, sizeof m};
+    [_cb put:&m size:sizeof m];
+}
+- (void)memoryBarrierWithScope:(NSUInteger)s afterStages:(NSUInteger)a beforeStages:(NSUInteger)b { (void)s; (void)a; (void)b; [self textureBarrier]; }
+- (void)memoryBarrierWithResources:(const id *)r count:(NSUInteger)c afterStages:(NSUInteger)a beforeStages:(NSUInteger)b {
+    (void)r; (void)c; (void)a; (void)b;
+    [self textureBarrier];
+}
 - (void)setRenderPipelineState:(MalumAppPipeline *)p { _pipe = p; _d.pipe = _t.pipe = p ? p->_id : 0; [_cb keep:p wrote:0]; }
 - (void)setDepthStencilState:(MalumAppObject *)s { _d.depth_state = s ? s->_id : 0; [_cb keep:s wrote:0]; }
 - (void)setViewport:(MTLViewport)v {
@@ -1990,6 +2054,10 @@ APP_EXECUTE
     [_queue release];
     [super dealloc];
 }
+- (void)number {
+    static uint64_t buffers;
+    if (!_serial) _serial = __atomic_add_fetch(&buffers, 1, __ATOMIC_RELAXED);
+}
 - (void)keep:(MalumAppObject *)o wrote:(int)w {
     if (!o) return;
     for (unsigned i = _nrefs; i-- > 0 && i + 64 > _nrefs;) /* most repeats are recent */
@@ -2182,7 +2250,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
-- (void)presentDrawable:(id)d { if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
+- (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
 /* memory that only the app can see: to the renderer before a run, back after it */
@@ -2218,31 +2286,46 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 static int app_direct(void) {
     static int want = -1;
     if (want < 0) want = getenv("WINDFALL_DIRECT") != NULL;
-    return want;
+    return want || (gApp.state == 1 && gApp.ctl->frames); /* or that the desktop takes from VRAM */
 }
 static MalumAppTexture *app_drawn(id drawable) {
     if (![drawable respondsToSelector:@selector(texture)]) return nil;
     id t = [drawable texture];
     return [t isKindOfClass:objc_getClass("MalumAppTexture")] ? [(MalumAppTexture *)t root] : nil;
 }
-- (MalumAppTexture *)toShow { return app_direct() && _npresent == 1 ? app_drawn(_present[0]) : nil; }
+- (MalumAppTexture *)toShow {
+    MalumAppTexture *t = _npresent == 1 ? app_drawn(_present[0]) : nil;
+    return t && (t->_kept || app_direct()) ? t : nil;
+}
 /* MoltenVK never tells the command buffer: it calls the drawable's own present once that is scheduled, when its pixels are
  * there (-execute). From the second frame on they stay on the card, as with presentDrawable:. */
 typedef void (*AppPresent)(id, SEL);
 static AppPresent gAppPresent;
+/* what the renderer said of a frame: the surface tells the desktop where it is, or gets its texels back */
+static void app_shown(MalumAppTexture *t, const struct ma_shown *s) {
+    if (t->_surface && s->at) {
+        const struct malum_frame f = {s->at, (uint32_t)t->_w, (uint32_t)t->_h, s->pitch, (uint32_t)t->_pf, gApp.ctl->server, 0};
+        __atomic_store_n(&gAppFramed, 1, __ATOMIC_RELEASE);
+        id data = [[objc_getClass("NSData") alloc] initWithBytes:&f length:sizeof f];
+        IOSurfaceSetValue(t->_surface, app_frame_key(), data);
+        [data release];
+        if (!IOSurfaceLock(t->_surface, 0, NULL)) IOSurfaceUnlock(t->_surface, 0, NULL); /* new contents, for its readers */
+    } else if (t->_surface && t->_kept && !(s->how & MA_SHOWN)) [t copySurface:0];
+    t->_kept = s->how & MA_SHOWN_KEEPS;
+}
 static uint32_t app_show(MalumAppTexture *t, uint32_t how) {
     const struct { struct ma_cmd begin; struct ma_show show; struct ma_cmd end; } m = {
         {MA_BEGIN, sizeof m.begin}, {{MA_SHOW, sizeof m.show}, t->_id, how}, {MA_END, sizeof m.end}};
     char err[400];
-    uint32_t shown = 0;
+    struct ma_shown shown = {0, 0, 0};
     if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, &shown, sizeof shown)) app_log("app: a frame not shown: %s", err);
-    if (t->_kept && !(shown & MA_SHOWN)) [t copySurface:0]; /* they came back */
-    t->_kept = shown & MA_SHOWN_KEEPS;
-    return shown;
+    app_shown(t, &shown);
+    return shown.how;
 }
 static void app_present(id self, SEL sel) {
     MalumAppTexture *t = app_drawn(self);
-    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL)) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
+    app_compose(self);
+    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL) && (t->_kept || app_direct())) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
     gAppPresent(self, sel);
 }
 static void app_hook_present(void) {
@@ -2262,7 +2345,7 @@ static void app_hook_present(void) {
     const struct ma_cmd end = {MA_END, sizeof end};
     _waited = 0;
     char err[400];
-    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, MA_SHOW_NOW};
+    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, show && show->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW};
     const size_t more = show ? sizeof shows : 0;
     uint8_t *b = malloc(to - from + more + sizeof begin + 8);
     uint8_t *at = b + sizeof begin;
@@ -2270,22 +2353,25 @@ static void app_hook_present(void) {
     memcpy(at, _b + from, to - from);
     memcpy(at + (to - from), &shows, more);
     memcpy(at + (to - from) + more, &end, 8);
-    uint32_t shown = 0;
+    struct ma_shown shown = {0, 0, 0};
     int rc = app_run(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
-    _shown = shown & MA_SHOWN ? show : nil;
-    if (show) show->_kept = 0, __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
+    _shown = shown.how & MA_SHOWN ? show : nil;
+    if (show) app_shown(show, &shown), __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
 }
 - (void)schedule {
-    for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value];
+    for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value until:_until];
     _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
     app_tell(self, &_scheduled);
 }
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
+    _until = _commitNo;
+    app_until(&_until, _queue->_until);
+    _waited = _queue->_waited; /* what one without commands of its own waited for */
     app_hook_present();
     /* An app may present its drawable itself once this is scheduled. Metal's window server then waits for the GPU;
      * ours reads the surface at once, so the pixels have to be there first */
@@ -2300,7 +2386,7 @@ static void app_hook_present(void) {
         [self runFrom:at to:_acts[i].at];
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
-        if (_acts[i].kind) [_acts[i].event raise:_acts[i].value];
+        if (_acts[i].kind) [_acts[i].event raise:_acts[i].value until:_until];
         else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
             int stall = ![_acts[i].event wait:_acts[i].value ms:20];
@@ -2309,12 +2395,16 @@ static void app_hook_present(void) {
             if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
             if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
-            _waited |= _acts[i].event->_shared;
+            /* a signal from a command buffer committed before this one brings nothing new from the app */
+            const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
+            _waited |= !_commitNo || (int32_t)(until - _commitNo) > 0;
+            app_until(&_until, until);
             if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self schedule];
         }
     }
     if (_n > at && !_ran) _ran = app_now();
     [self runFrom:at to:_n];
+    _queue->_until = _until, _queue->_waited = _waited;
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];

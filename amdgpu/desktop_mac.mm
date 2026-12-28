@@ -229,11 +229,14 @@ int run(const Target &target, double fps, bool left) {
             CGVirtualDisplaySettings *settings = [[settingsClass alloc] init];
             settings.hiDPI = 0;
             settings.modes = @[ [[modeClass alloc] initWithWidth:target.width height:target.height refreshRate:60] ];
-            // macOS 27 keeps the display after this process is gone, until the next one exists, and refuses a second with
-            // the same serial number: a new one each time
-            desc.serialNum = uint32_t(time(nullptr));
-            CGVirtualDisplay *display = [[displayClass alloc] initWithDescriptor:desc];
-            if (display && ![display applySettings:settings]) display = nil;
+            // The same number each time: macOS makes a color profile for every new one and never deletes it. But macOS 27 may
+            // keep a display after its process is gone, and refuses a second with its number: then one of the next, or a new one
+            CGVirtualDisplay *display = nil;
+            for (unsigned attempt = 0; !display && attempt < 5; ++attempt) {
+                desc.serialNum = attempt < 4 ? target.serial + attempt : uint32_t(time(nullptr));
+                display = [[displayClass alloc] initWithDescriptor:desc];
+                if (display && ![display applySettings:settings]) display = nil;
+            }
             if (!display) {
                 fprintf(stderr, "WindowServer refused a virtual display of %ux%u\n", target.width, target.height);
                 return 1;

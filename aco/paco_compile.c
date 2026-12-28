@@ -39,6 +39,7 @@
 #include "compiler/glsl_types.h"
 #include "nir.h"
 #include "nir_builder.h"
+#include "nir_range_analysis.h"
 #include "util/ralloc.h"
 
 static nir_shader_compiler_options g_nir_options;
@@ -1035,21 +1036,47 @@ paco_init(char *err, size_t errlen)
 }
 
 /* An Nvidia card stops at a vector that isn't aligned to its whole size. Shaders promise that alignment, but llama.cpp and
- * Apple's MPS read float4 from any multiple of 4, which Apple's and AMD's cards allow: only the element's own is taken.
+ * Apple's MPS read float4 from any multiple of 4, which Apple's and AMD's cards allow. So the promise isn't taken: a vector
+ * is read whole only if the arithmetic of its offset says that it is a multiple, and the caller that its buffer is bound at
+ * one of 16 bytes (paco_kernel.aligned). Otherwise only the element's own alignment counts.
  * Kernels with _windfall in their name are written for this and keep their promises (metal/llama.cpp/nvidia.metal): their
  * vectors are read whole, which is faster. */
+struct buffer_align {
+   uint32_t aligned; /* buffers bound at a multiple of 16 bytes */
+   uint32_t used;    /* those for which that matters */
+   struct hash_table *lsb;
+};
+
 static bool
 distrust_buffer_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
    (void)b;
-   (void)data;
-   if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo &&
-       in->intrinsic != nir_intrinsic_store_ssbo)
+   struct buffer_align *st = data;
+   const bool store = in->intrinsic == nir_intrinsic_store_ssbo;
+   if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo && !store)
       return false;
-   const unsigned bits = in->intrinsic == nir_intrinsic_store_ssbo ? in->src[0].ssa->bit_size : in->def.bit_size;
-   if (nir_intrinsic_align(in) <= bits / 8)
-      return false;
-   nir_intrinsic_set_align(in, bits / 8, 0);
+   const unsigned bytes = (store ? in->src[0].ssa->bit_size : in->def.bit_size) / 8;
+   const nir_src slot = in->src[store];
+   nir_scalar at = nir_get_scalar(in->src[store + 1].ssa, 0);
+   unsigned mul = bytes, offset = 0;
+   if (nir_src_is_const(slot) && nir_src_as_uint(slot) < 32 && (st->aligned & BITFIELD_BIT(nir_src_as_uint(slot)))) {
+      uint64_t c = 0;
+      at = nir_scalar_chase_movs(at);
+      while (nir_scalar_is_alu(at) && nir_scalar_alu_op(at) == nir_op_iadd) {
+         const nir_scalar l = nir_scalar_chase_alu_src(at, 0), r = nir_scalar_chase_alu_src(at, 1);
+         if (!nir_scalar_is_const(l) && !nir_scalar_is_const(r))
+            break;
+         c += nir_scalar_as_uint(nir_scalar_is_const(r) ? r : l);
+         at = nir_scalar_is_const(r) ? l : r;
+      }
+      const unsigned proven = 1u << MIN2(nir_def_num_lsb_zero(st->lsb, at), 4);
+      if (proven > bytes) {
+         mul = proven;
+         offset = c % proven;
+         st->used |= BITFIELD_BIT(nir_src_as_uint(slot));
+      }
+   }
+   nir_intrinsic_set_align(in, mul, offset);
    return true;
 }
 
@@ -1065,7 +1092,9 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
 {
    if (!paco_init(err, errlen))
       return false;
+   const uint32_t aligned = out->aligned, constants = out->constants;
    memset(out, 0, sizeof(*out));
+   out->constants = constants;
    struct mf_air_varyings varyings;
    struct mf_air_info air;
    memset(&varyings, 0, sizeof(varyings));
@@ -1084,8 +1113,14 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
       ralloc_free(s);
       return false;
    }
-   if (is_nvidia() && !strstr(kernel, "_windfall")) /* nor Windfall's own blits, which see to it */
-      NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_buffer_align, nir_metadata_all, NULL);
+   if (is_nvidia() && !strstr(kernel, "_windfall")) { /* nor Windfall's own blits, which see to it */
+      struct buffer_align st = {.aligned = aligned, .lsb = _mesa_pointer_hash_table_create(NULL)};
+      NIR_PASS(_, s, nir_opt_copy_prop);
+      NIR_PASS(_, s, nir_opt_constant_folding);
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_buffer_align, nir_metadata_all, &st);
+      _mesa_hash_table_destroy(st.lsb, NULL);
+      out->aligned = st.used;
+   }
    return compile_nir(s, kernel, local, tg_len, &air, print_nir, disasm, out, err, errlen);
 }
 
@@ -1556,11 +1591,12 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                     size_t errlen)
 {
+   const uint32_t aligned = out->aligned, constants = out->constants;
    if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
                           err, errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave; way++) {
-      struct paco_kernel other;
+      struct paco_kernel other = {.aligned = aligned, .constants = constants};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,

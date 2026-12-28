@@ -44,18 +44,35 @@ struct app_handlers { id *b; int n, ran; };
 - (void)present { note(gOrder.first ? "present(others still wait)" : "present"); }
 @end
 /* signaled by an app that first waits for the command buffer to be scheduled */
-@interface Event : Thing { @public uint32_t _shared; }
-- (void)raise:(uint64_t)v;
+@interface Event : Thing { @public uint32_t _shared, _until; }
+- (void)raise:(uint64_t)v until:(uint32_t)n;
 @end
 @implementation Event
 - (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return v == 0 || strstr(seen, "scheduled") != NULL; }
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
-- (void)raise:(uint64_t)v { note("signal"); }
+- (void)raise:(uint64_t)v until:(uint32_t)n { _until = n, note("signal"); }
 @end
 
 /* what direct mode uses: the app's drawable, its texture and the renderer */
 #include "../metal/malum_app_proto.h"
-@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; } @end
+#include "../metal/malum_frame.h"
+static struct ma_ctl control = {.server = 5};
+static struct { int state; struct ma_ctl *ctl; } gApp = {1, &control};
+@interface NSData : Object { @public struct malum_frame _frame; } @end
+@implementation NSData
++ (id)alloc { return class_createInstance(self, 0); }
+- (id)initWithBytes:(const void *)p length:(NSUInteger)n { return memcpy(&_frame, p, n == sizeof _frame ? n : 0), self; }
+- (void)release { }
+@end
+static uint32_t gAppFramed;
+static id app_frame_key(void) { return nil; }
+static int IOSurfaceLock(void *s, uint32_t how, uint32_t *seed) { return 0; }
+static int IOSurfaceUnlock(void *s, uint32_t how, uint32_t *seed) { return note("changed"), 0; }
+static void IOSurfaceSetValue(void *s, id key, id v) {
+    const struct malum_frame *f = &((NSData *)v)->_frame;
+    note(f->at == 77 && f->w == 3 && f->h == 2 && f->pitch == 256 && f->format == 80 && f->pid == 5 ? "placed" : "misplaced");
+}
+@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; NSUInteger _w, _h, _pf; } @end
 @implementation MalumAppTexture
 - (void)copySurface:(int)in { note(in ? "in" : "back"); }
 - (id)root { return self; }
@@ -67,21 +84,22 @@ struct app_handlers { id *b; int n, ran; };
 - (BOOL)respondsToSelector:(SEL)s { return sel_isEqual(s, @selector(texture)); }
 - (void)present { note("present"); }
 @end
-static uint32_t reply;
+static struct ma_shown reply;
 static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
     const struct ma_cmd *begin = (const void *)b;
     const struct ma_show *show = (const void *)(b + begin->len);
     const struct ma_cmd *end = (const void *)((const uint8_t *)show + show->h.len);
     const int ok = begin->type == MA_BEGIN && show->h.type == MA_SHOW && show->tex == 9 && end->type == MA_END &&
-                   (const uint8_t *)end + end->len == b + len && outlen == 4;
+                   (const uint8_t *)end + end->len == b + len && outlen == sizeof reply;
     note(!ok ? "malformed" : show->how == MA_SHOW_KEEP ? "keep" : "show");
-    memcpy(out, &reply, 4);
+    memcpy(out, &reply, sizeof reply);
     return 0;
 }
 typedef IMP MalumIMP;
+#define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface Queue : Object { @public uint32_t _stalled; id _tell; pthread_t _on[2]; int _slots; }
+@interface Queue : Object { @public uint32_t _stalled, _until, _waited; id _tell; pthread_t _on[2]; int _slots; }
 - (void)close;
 @end
 @implementation Queue
@@ -94,7 +112,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     pthread_t _thread;
     double _start, _end, _ran;
     int _status, _npresent, _done, _freed, _slot, _gone;
-    uint32_t _waited;
+    uint32_t _commitNo, _waited, _until;
     unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;
@@ -142,6 +160,23 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     printf("%s ... then waited for: %s\n", ok ? "ok  " : "FAIL", seen);
     failed |= !ok;
 }
+/* whether the app may have written memory after the commit of a command buffer that waited for an event */
+static void check_event(const char *name, uint32_t commit, uint32_t until, uint32_t waited, uint32_t want) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    Event *e = make("Event"), *next = make("Event");
+    c->_status = 2, c->_n = 16, c->_commitNo = commit, c->_queue = make("Queue"), c->_queue->_waited = waited;
+    c->_nacts = 1, c->_acts[0] = (struct app_act){8, 0, e, 0};
+    e->_until = until;
+    [c execute];
+    MalumAppCommands *after = make("MalumAppCommands"); /* on the same queue, so it passes on what this one waited for */
+    after->_status = 2, after->_n = 16, after->_commitNo = commit + 1, after->_queue = c->_queue;
+    after->_nacts = 1, after->_acts[0] = (struct app_act){16, 1, next, 1};
+    [after execute];
+    const uint32_t last = (int32_t)(until - commit) > 1 ? until : commit + 1;
+    const int ok = c->_waited == want && after->_waited == want && next->_until == last;
+    printf("%s %s: waited %u, next signal until %u\n", ok ? "ok  " : "FAIL", name, c->_waited, next->_until);
+    failed |= !ok;
+}
 int main(void) {
     [make("CAMetalDrawable") texture]; /* GCC's libobjc can only hook a class that has been used */
     check("draws into a surface", 1, 1, -1, 0, "run scheduled present completed");
@@ -150,6 +185,10 @@ int main(void) {
     check("waits for a past event", 1, 1, 0, 0, "run run scheduled present completed");
     check("waits for an app that waits for it", 1, 1, 0, 1, "run scheduled run(scheduled) present completed");
     check("signals an event", 1, 1, 1, 1, "run signal run scheduled present completed");
+    check_event("signaled by an earlier command buffer", 5, 3, 0, 0);
+    check_event("signaled by the app or a later command buffer", 5, 9, 0, 1);
+    check_event("the same past the numbers' end", 0xfffffffe, 4, 0, 1);
+    check_event("an earlier one waited", 5, 3, 1, 1);
     /* an app that calls the drawable's own present, as MoltenVK does */
     const int direct = getenv("WINDFALL_DIRECT") != NULL;
     for (int sent = 0; sent < 2; sent++) {
@@ -171,16 +210,29 @@ int main(void) {
         int ok = !strcmp(seen, want);
         printf("%s presents by itself, direct %d, sent %d: %s\n", ok ? "ok  " : "FAIL", direct, sent, seen);
         failed |= !ok;
-        if (!direct) continue;
+        control.frames = !direct, app_hook_present(); /* either has the plug-in ask */
         t->_surface = t; /* a surface whose texels stay on the card, twice, and come back when the monitor has no use for them */
         seen[0] = 0;
-        reply = MA_SHOWN_KEEPS, [d present];
-        reply = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
+        reply.how = MA_SHOWN_KEEPS, [d present];
+        reply.how = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
         ok = t->_kept != 0;
-        reply = 0, [d present];
+        reply.how = 0, [d present];
+        control.frames = 0;
         [d present];
-        ok &= !t->_kept && !strcmp(seen, "keep present keep present keep back present keep present");
+        ok &= !t->_kept && !strcmp(seen, direct ? "keep present keep present keep back present keep present"
+                                                       : "keep present keep present keep back present present");
         printf("%s ... kept on the card: %s\n", ok ? "ok  " : "FAIL", seen);
+        failed |= !ok;
+        seen[0] = 0; /* the desktop takes them from VRAM, then no longer */
+        reply = (struct ma_shown){MA_SHOWN | MA_SHOWN_KEEPS, 256, 77};
+        t->_w = 3, t->_h = 2, t->_pf = 80, control.frames = 1;
+        [d present];
+        control.frames = 0, reply = (struct ma_shown){0, 0, 0};
+        [d present];
+        [d present];
+        ok = !t->_kept && !strcmp(seen, direct ? "keep placed changed present keep back present keep present"
+                                               : "keep placed changed present keep back present present");
+        printf("%s ... for the desktop: %s\n", ok ? "ok  " : "FAIL", seen);
         failed |= !ok;
     }
     return failed;

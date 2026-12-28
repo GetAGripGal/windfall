@@ -50,11 +50,16 @@ struct paco_nv_args {
    uint32_t zero3[4];
 };
 
+/* What the card's constant cache is given to read a buffer at a multiple of 64 bytes, and 64 KiB from there on */
+static inline uint64_t paco_nv_constants(uint64_t address) {
+   return address >> 4 | (uint64_t)((64u << 10) / 16u) << 45;
+}
+
 struct paco_header {
    uint32_t magic;
    uint32_t version;
    uint32_t rsrc1;          /* COMPUTE_PGM_RSRC1; Nvidia: control barriers */
-   uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2 */
+   uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2; Nvidia: slots whose table entry has a paco_nv_constants in place of the size */
    uint32_t code_dw;
    uint32_t local[3];       /* threadgroup size the kernel was compiled for */
    uint32_t user_sgprs;

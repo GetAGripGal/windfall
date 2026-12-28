@@ -1,0 +1,142 @@
+Buffer addresses in uniform registers inside divergent blocks. A load or store of global memory can add a 64-bit uniform
+base and a 32-bit offset by itself, but NAK used that only where all threads run: elsewhere it can't put a pair of uniform
+registers together, and added the two halves by hand for every access. Addresses that come straight from the arguments are
+now loaded once in the first block and pinned there (OpPin, which NAK has for bindless constant buffers). The offset is
+only taken where the shader itself extends 32 bits with zeros, so the sum is the same.
+
+diff --git a/src/nouveau/compiler/nak_nir.c b/src/nouveau/compiler/nak_nir.c
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -1357,6 +1357,109 @@
+    return progress;
+ }
+ 
++/* Buffer addresses that a kernel gets as arguments, for divergent blocks: a
++ * uniform register pair can't be put together there, so each is loaded in the
++ * first block and pinned. Its last use frees it: only uniform blocks write
++ * uniform registers, so no other thread can lose it before that. */
++struct pinned_bases {
++   nir_function_impl *impl;
++   unsigned count;
++   struct {
++      nir_intrinsic_instr *ldc;
++      nir_def *pinned;
++   } bases[16]; /* half of the 63 uniform registers */
++};
++
++static nir_def *
++pin_base(nir_builder *b, struct pinned_bases *p, nir_def *base)
++{
++   if (base->bit_size != 64 || base->num_components != 1)
++      return NULL;
++
++   /* nir_lower_mem_access_bit_sizes() makes it two halves */
++   nir_alu_instr *pack = nir_def_as_alu_or_null(base);
++   if (pack) {
++      if (pack->op != nir_op_pack_64_2x32 || pack->src[0].swizzle[0] != 0 ||
++          pack->src[0].swizzle[1] != 1)
++         return NULL;
++      base = pack->src[0].src.ssa;
++   }
++
++   nir_intrinsic_instr *ldc = nir_def_as_intrinsic_or_null(base);
++   if (!ldc || ldc->intrinsic != nir_intrinsic_ldc_nv ||
++       ldc->def.num_components * ldc->def.bit_size != 64 ||
++       !nir_src_is_const(ldc->src[0]) || !nir_src_is_const(ldc->src[1]))
++      return NULL;
++
++   if (p->impl != b->impl) {
++      p->impl = b->impl;
++      p->count = 0;
++   }
++
++   const uint32_t at = nir_intrinsic_base(ldc) + nir_src_as_uint(ldc->src[1]);
++   for (unsigned i = 0; i < p->count; i++) {
++      nir_intrinsic_instr *other = p->bases[i].ldc;
++      if (nir_src_as_uint(other->src[0]) == nir_src_as_uint(ldc->src[0]) &&
++          nir_intrinsic_base(other) + nir_src_as_uint(other->src[1]) == at)
++         return p->bases[i].pinned;
++   }
++   if (p->count == ARRAY_SIZE(p->bases))
++      return NULL;
++
++   const nir_cursor old = b->cursor;
++   b->cursor = nir_before_impl(b->impl);
++   nir_def *pinned = nir_ldc_nv(b, 1, 64, nir_imm_int(b, nir_src_as_uint(ldc->src[0])),
++                                nir_imm_int(b, 0), .base = at,
++                                .align_mul = nir_intrinsic_align_mul(ldc),
++                                .align_offset = nir_intrinsic_align_offset(ldc));
++   nir_pin_cx_handle_nv(b, pinned);
++   b->cursor = old;
++
++   p->bases[p->count].ldc = ldc;
++   p->bases[p->count++].pinned = pinned;
++   return pinned;
++}
++
++static bool
++use_pinned_base(nir_builder *b, struct pinned_bases *p, nir_src *offset_src,
++                nir_src *uniform_offset_src)
++{
++   nir_def *offset = offset_src->ssa;
++   nir_def *pinned = pin_base(b, p, offset);
++   if (pinned) {
++      nir_src_rewrite(offset_src, uniform_offset_src->ssa); /* 0 */
++      nir_src_rewrite(uniform_offset_src, pinned);
++      return true;
++   }
++
++   nir_alu_instr *iadd = nir_def_as_alu_or_null(offset);
++   if (!iadd || iadd->op != nir_op_iadd)
++      return false;
++
++   for (unsigned i = 0; i < 2; i++) {
++      if (iadd->src[i].swizzle[0] != 0)
++         continue;
++
++      /* Only with an offset of 32 bits, which the card extends with zeros:
++       * two registers less to keep */
++      nir_alu_instr *u2u64 = nir_def_as_alu_or_null(iadd->src[!i].src.ssa);
++      if (!u2u64 || u2u64->op != nir_op_u2u64 ||
++          nir_src_bit_size(u2u64->src[0].src) != 32 ||
++          iadd->src[!i].swizzle[0] != 0)
++         continue;
++
++      pinned = pin_base(b, p, iadd->src[i].src.ssa);
++      if (!pinned)
++         continue;
++
++      b->cursor = nir_before_instr(nir_src_use_instr(offset_src));
++      nir_src_rewrite(offset_src, nir_ssa_for_alu_src(b, u2u64, 0));
++      nir_src_rewrite(uniform_offset_src, pinned);
++      return true;
++   }
++   return false;
++}
++
+ static bool
+ nak_nir_opt_uniform_address_impl(struct nir_builder *b,
+                                  nir_intrinsic_instr *intr, void *cb_data)
+@@ -1382,7 +1485,7 @@
+       /* Nak can't collect vectors in non uniform control flow, so don't
+        * even try */
+       if (offset->bit_size == 64 && nak_block_is_divergent(use_block))
+-         return false;
++         return use_pinned_base(b, cb_data, offset_src, uniform_offset_src);
+ 
+       /* We ignore any constant offset */
+       if (nir_src_is_const(*offset_src))
+@@ -1441,11 +1544,12 @@
+    if (nak_debug_no_ugpr())
+       return false;
+    nir_divergence_analysis(nir);
++   struct pinned_bases bases = {0};
+    return nir_shader_intrinsics_pass(
+       nir,
+       nak_nir_opt_uniform_address_impl,
+       nir_metadata_control_flow,
+-      NULL
++      &bases
+    );
+ }
+ 

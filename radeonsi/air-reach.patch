@@ -1,0 +1,75 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3775,7 +3775,26 @@
+    return handles_of(&compute->info, out, most);
+ }
+ 
++/* through a pointer in memory, a function table, or an argument buffer that only an encoder wrote */
++static bool
++reaches_of(const struct air_shader_info *info)
++{
++   for (unsigned i = 0; i < info->num_resources; i++) {
++      const struct air_resource *r = &info->resources[i];
++      if (r->argbuf_set < 32 && !r->argbuf_place && !r->unused &&
++          (r->kind == AIR_RESOURCE_CONSTANT_BUFFER || r->kind == AIR_RESOURCE_DEVICE_BUFFER))
++         return true;
++   }
++   return info->reads_addresses;
++}
++
+ int
++rwa_compute_reaches(const struct rwa_compute *compute)
++{
++   return reaches_of(&compute->info);
++}
++
++int
+ rwa_compute_stores_near(const struct rwa_compute *compute)
+ {
+    return compute->info.stores_near;
+@@ -12818,6 +12837,12 @@
+    if (!fragment && render->generated_vertex)
+       return 0;
+    return handles_of(fragment ? &render->finfo : &render->vinfo, out, most);
++}
++
++int
++rwa_render_reaches(const struct rwa_render *render, int fragment)
++{
++   return fragment ? reaches_of(&render->finfo) : render->generated_vertex || reaches_of(&render->vinfo);
+ }
+ 
+ int
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -160,6 +160,9 @@
+ /* the buffer indices a pipeline's shader uses, or with `written` those it writes, one bit each */
+ unsigned rwa_compute_buffers(const struct rwa_compute *compute, int written);
+ unsigned rwa_render_buffers(const struct rwa_render *render, int fragment, int written);
++/* whether it can read buffers that neither those are nor rwa_compute_handles tells of */
++int rwa_compute_reaches(const struct rwa_compute *compute);
++int rwa_render_reaches(const struct rwa_render *render, int fragment);
+ /* whether those are all it writes: nothing through the members of an argument buffer, whatever the app says of them */
+ int rwa_compute_stores_near(const struct rwa_compute *compute);
+ int rwa_render_stores_near(const struct rwa_render *render, int fragment);
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -1373,7 +1373,7 @@
+ air_global_address(struct air_ctx *c, struct air_ptr ptr, unsigned bytes, bool write)
+ {
+    nir_builder *b = &c->b;
+-   c->info->names_buffers = c->info->reads_pointers = true;
++   c->info->names_buffers = c->info->reads_pointers = c->info->reads_addresses = true;
+    nir_def *base[2], *entry = table_entry(b, ptr.index, 3, base);
+    nir_def *offset = ptr.offset ? ptr.offset : nir_imm_int(b, 0), *size = nir_channel(b, entry, AIR_TABLE_SIZE);
+    nir_def *fits = nir_iand(b, nir_uge_imm(b, size, bytes), nir_uge(b, nir_iadd_imm(b, size, -(int64_t)bytes), offset));
+--- a/nir_air.h
++++ b/nir_air.h
+@@ -335,6 +335,7 @@
+    /* ... and the table there, for pointers that it reads from memory */
+    bool reads_pointers;
+    bool reads_handles; /* ... and textures' and samplers' */
++   bool reads_addresses; /* ... and follows one to a buffer's bytes: any buffer's */
+ 
+    /* the shader compares two buffer arguments (AIR_BUFFER_ID_INPUT) */
+    bool compares_buffers;
