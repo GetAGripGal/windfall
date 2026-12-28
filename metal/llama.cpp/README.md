@@ -34,6 +34,9 @@ environment variables:
   kernels for Q4_K, Q6_K and Q8_0. Flash attention with 16-bit keys and values uses the matrix instruction too, for heads of 64
   to 128 values, and heads of 64 or 128 have a kernel of their own for one query at a time, as when a model writes. Mixtures
   of experts keep the stock kernels for the experts. Other cards refuse the matrix instruction.
+  On an RTX 3060 with its clocks held high, Llama 3.2 3B Q4_K_M reads a prompt of 512 tokens at 1706 tokens per second and
+  writes 113, and Llama 3.2 1B Q8_0 4460 and 171. Before these kernels, and the compiler changes that came with them, it was
+  656 and 59, and 1649 and 128.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
