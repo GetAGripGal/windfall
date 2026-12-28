@@ -127,9 +127,11 @@ static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
 static inline void wf_nv_qmd(uint32_t q[WF_NV_QMD_DWORDS], const struct wf_nv_dispatch *d) {
     const uint32_t shared = (d->sharedBytes + 255u) & ~255u;
     const uint32_t warps = (d->local[0] * d->local[1] * d->local[2] + 31u) / 32u; /* of a threadgroup */
-    uint32_t most = 65536u / (((d->registers + 7u) & ~7u) * 32u), together; /* warps on one processor: 64 Ki registers, */
-    if (most > 16u) most = 16u;                                            /* and never more than 16 */
+    /* What one processor holds at once, measured: 48 warps with 64 Ki registers between them, in up to 16 threadgroups */
+    uint32_t most = 65536u / (((d->registers + 7u) & ~7u) * 32u), together;
+    if (most > 48u) most = 48u;
     together = most / warps;
+    if (together > 16u) together = 16u;
     if (shared && together > WF_NV_MAX_SHARED / shared) together = WF_NV_MAX_SHARED / shared;
     if (!together) together = 1;
     for (uint32_t i = 0; i < WF_NV_QMD_DWORDS; i++) q[i] = 0;
