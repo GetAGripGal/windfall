@@ -129,7 +129,7 @@ DpChannel Display::aux(uint32_t display) {
         a.size = length ? length - 1 : 0;
         const bool reads = command & 0x10;
         if (length && !reads) memcpy(a.data, data, length);
-        if (const uint32_t status = c_.try_control(kClient, kCommonHandle, rm::kAuxChannel, &a, sizeof a)) {
+        if (c_.try_control(kClient, kCommonHandle, rm::kAuxChannel, &a, sizeof a)) {
             if (a.retryMs) c_.bus_.delay_us(std::min(a.retryMs, 100u) * 1000);
             return {};
         }
