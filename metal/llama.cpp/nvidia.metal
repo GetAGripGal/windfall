@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// ggml's matrix multiplication for Nvidia's cards: matrix times matrix with their matrix instruction (HMMA), through
-// Windfall's own function windfall_matmul16x8, and matrix times vector for q4_K and q6_K.
+// ggml's matrix multiplication for Nvidia's cards: matrix times matrix and flash attention with their matrix instruction
+// (HMMA), through Windfall's own function windfall_matmul16x8, and matrix times vector for q4_K and q6_K.
 #include "common.h"
 #include "dequantize.h"
 
@@ -110,6 +110,132 @@ kernel void kernel_mul_mm_hmma(
         HMMA_ALL(HMMA_STOREE)
     }
 }
+
+// Flash attention with F16 keys and values: one head's 32 queries in one SIMD-group, 64 keys at a time. Neither bias,
+// softcap, sinks nor a padded cache. Sums s and o are laid out as windfall_matmul16x8's: thread 4*q + c/2 has queries
+// 16*g + q and 16*g + q + 8, of each 8 keys or columns c and c + 1. As a piece of the next product's a that is right already.
+constant bool FC_nv_fa_has_mask [[function_constant(FC_FLASH_ATTN_EXT + 0)]];
+static_assert(OP_FLASH_ATTN_EXT_NCPSG == 64, "the pass over the mask's blocks counts in 64 keys");
+
+template<short DK> // head size of keys and values, up to 128
+kernel void kernel_flash_attn_ext_hmma(
+        constant ggml_metal_kargs_flash_attn_ext & args,
+        device const char * src0,
+        device const char * k,
+        device const char * v,
+        device const char * mask,
+        device const char * sinks,
+        device const char * pad,
+        device const char * blk,
+        device       char * dst,
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiitg[[thread_index_in_threadgroup]]) {
+    threadgroup uint4 sq[DK/8*32]; // the queries, which each thread keeps here for itself
+
+    const int t = tiitg, q = t/4, c = t%4*2, iq1 = tgpig.x*32, iq2 = tgpig.y, iq3 = tgpig.z;
+
+    src0 += iq2*args.nb02 + iq3*args.nb03;
+#define FA_QUERY(g, r) ((device const float *) (src0 + min(iq1 + 16*g + q + r, args.ne01 - 1)*args.nb01))
+#define FA_PAIR(p, i) as_type<uint>(half2(half(p[i]), half(p[i + 1])))
+    for (short g = 0; g < 2; g++) {
+        device const float * a = FA_QUERY(g, 0);
+        device const float * b = FA_QUERY(g, 8);
+        for (short i = 0; i < DK/16; i++) {
+            const int j = 16*i + c;
+            sq[(2*i + g)*32 + t] = uint4(FA_PAIR(a, j), FA_PAIR(b, j), FA_PAIR(a, j + 8), FA_PAIR(b, j + 8));
+        }
+    }
+
+    const uint64_t ikv2 = iq2/(args.ne02/args.ne_12_2), ikv3 = iq3/(args.ne03/args.ne_12_3);
+    k += ikv2*args.nb12 + ikv3*args.nb13 + q*args.nb11 + 2*c;
+    v += ikv2*args.nb22 + ikv3*args.nb23 + c*args.nb21 + 2*q;
+    mask += (iq2%args.ne32)*args.nb32 + (iq3%args.ne33)*args.nb33;
+    blk += (((iq3%args.ne33)*args.ne32 + (iq2%args.ne32))*((args.ne01 + 31)/32) + iq1/32)*((args.ne11 + 63)/64);
+
+#define FA_G(X, i) X(0, i) X(1, i)
+#define FA_KEYS(X) FA_G(X, 0) FA_G(X, 1) FA_G(X, 2) FA_G(X, 3) FA_G(X, 4) FA_G(X, 5) FA_G(X, 6) FA_G(X, 7)
+#define FA_COLS2(X, i) if (DK > 8*(i)) { X(i) X((i) + 1) }
+#define FA_COLS(X) FA_COLS2(X, 0) FA_COLS2(X, 2) FA_COLS2(X, 4) FA_COLS2(X, 6) FA_COLS2(X, 8) FA_COLS2(X, 10) FA_COLS2(X, 12) FA_COLS2(X, 14)
+    float4 o[16][2]; // sums of values, up to the factor 1/S
+#define FA_O0(d) o[d][0] = 0.0f; o[d][1] = 0.0f;
+    FA_COLS(FA_O0)
+    float2 S[2] = { 0.0f, 0.0f }, M[2] = { -FLT_MAX/2, -FLT_MAX/2 };
+
+    for (int ic = 0; ic < args.ne11; ic += 64) {
+        const char blk_cur = FC_nv_fa_has_mask ? blk[ic/64] : char(2); // 0: all masked, 2: nothing masked
+        if (blk_cur == 0) {
+            continue;
+        }
+
+        // s = Q*K^T
+        float4 s[8][2];
+#define FA_S0(g, i) s[i][g] = 0.0f;
+        FA_KEYS(FA_S0)
+        for (short p = 0; p < DK/16; p++) {
+            const uint4 a0 = sq[2*p*32 + t], a1 = sq[(2*p + 1)*32 + t];
+#define FA_QK(i) { \
+            device const packed_uint2 * kt = (device const packed_uint2 *) (k + (ic + 8*i)*args.nb11 + 32*p); \
+            const half4 b = as_type<half4>(uint2(kt[0].x, kt[2].x)); \
+            s[i][0] = windfall_matmul16x8(s[i][0], as_type<half4>(a0.xy), as_type<half4>(a0.zw), b); \
+            s[i][1] = windfall_matmul16x8(s[i][1], as_type<half4>(a1.xy), as_type<half4>(a1.zw), b); }
+            FA_QK(0) FA_QK(1) FA_QK(2) FA_QK(3) FA_QK(4) FA_QK(5) FA_QK(6) FA_QK(7)
+        }
+
+#define FA_SCALE(g, i) s[i][g] *= args.scale;
+        FA_KEYS(FA_SCALE)
+        if (blk_cur != 2) {
+#define FA_MASK2(g, i, r) float2(*(device const packed_half2 *) (mask + min(iq1 + 16*g + q + r, args.ne01 - 1)*args.nb31 + (ic + 8*i + c)*2))
+#define FA_MASK(g, i) s[i][g] += float4(FA_MASK2(g, i, 0), FA_MASK2(g, i, 8));
+            FA_KEYS(FA_MASK)
+        }
+
+        // softmax so far: each new maximum scales what is there down. A query's keys are in 4 threads.
+        float2 ms[2];
+#define FA_MAX(g) { \
+            float4 m4 = max(max(max(s[0][g], s[1][g]), max(s[2][g], s[3][g])), max(max(s[4][g], s[5][g]), max(s[6][g], s[7][g]))); \
+            const float2 m = max(M[g], quad_max(float2(max(m4.x, m4.y), max(m4.z, m4.w)))); \
+            ms[g] = exp(M[g] - m); \
+            M[g]  = m; }
+        FA_MAX(0) FA_MAX(1)
+#define FA_EXP(g, i) s[i][g] = exp(s[i][g] - M[g].xxyy);
+        FA_KEYS(FA_EXP)
+#define FA_SUM(g) { \
+            const float4 s4 = s[0][g] + s[1][g] + s[2][g] + s[3][g] + s[4][g] + s[5][g] + s[6][g] + s[7][g]; \
+            S[g] = S[g]*ms[g] + quad_sum(float2(s4.x + s4.y, s4.z + s4.w)); }
+        FA_SUM(0) FA_SUM(1)
+#define FA_RESCALE(d) o[d][0] *= ms[0].xxyy; o[d][1] *= ms[1].xxyy;
+        FA_COLS(FA_RESCALE)
+
+        // o += s*V
+#define FA_V(j, d) *(device const half *) (vt + (j)*args.nb21 + 16*(d))
+#define FA_PV(d) { \
+            const half4 b = half4(FA_V(0, d), FA_V(1, d), FA_V(8, d), FA_V(9, d)); \
+            o[d][0] = windfall_matmul16x8(o[d][0], a0, a1, b); \
+            o[d][1] = windfall_matmul16x8(o[d][1], a2, a3, b); }
+#define FA_VALUES(i) { \
+            device const char * vt = v + (ic + 16*i)*args.nb21; \
+            const half4 a0 = half4(s[2*i][0]), a1 = half4(s[2*i + 1][0]), a2 = half4(s[2*i][1]), a3 = half4(s[2*i + 1][1]); \
+            FA_COLS(FA_PV) }
+        FA_VALUES(0) FA_VALUES(1) FA_VALUES(2) FA_VALUES(3)
+    }
+
+    S[0] = select(1.0f/S[0], float2(0.0f), S[0] == 0.0f);
+    S[1] = select(1.0f/S[1], float2(0.0f), S[1] == 0.0f);
+    device float * d = (device float *) dst + ((ulong) iq3*args.ne2*args.ne1 + iq2)*DK + c;
+#define FA_STORE1(i, g, r, x0, x1) { const int row = iq1 + 16*g + q + r; \
+        if (row < args.ne01) { device float * e = d + (ulong) row*args.ne1*DK + 8*(i); e[0] = x0; e[1] = x1; } }
+#define FA_STORE(i) { \
+        const float4 o0 = o[i][0]*S[0].xxyy, o1 = o[i][1]*S[1].xxyy; \
+        FA_STORE1(i, 0, 0, o0.x, o0.y) FA_STORE1(i, 0, 8, o0.z, o0.w) FA_STORE1(i, 1, 0, o1.x, o1.y) FA_STORE1(i, 1, 8, o1.z, o1.w) }
+    FA_COLS(FA_STORE)
+}
+
+typedef decltype(kernel_flash_attn_ext_hmma<64>) flash_attn_ext_hmma_t;
+template [[host_name("kernel_flash_attn_ext_hmma_f16_dk64_dv64")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<64>;
+template [[host_name("kernel_flash_attn_ext_hmma_f16_dk80_dv80")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<80>;
+template [[host_name("kernel_flash_attn_ext_hmma_f16_dk96_dv96")]]   kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<96>;
+template [[host_name("kernel_flash_attn_ext_hmma_f16_dk112_dv112")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<112>;
+template [[host_name("kernel_flash_attn_ext_hmma_f16_dk128_dv128")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<128>;
 
 typedef decltype(kernel_mul_mm_hmma<block_q4_K, QK_NL, dequantize_q4_K>) mul_mm_hmma_t;
 #define HMMA_KERNELS(type, nl) \

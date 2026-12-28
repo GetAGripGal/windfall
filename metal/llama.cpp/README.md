@@ -31,8 +31,8 @@ environment variables:
   tokens at 1989 (927).
 - `GGML_METAL_NVIDIA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, use `nvidia.metal`: matrix products of every quantized type with
   the matrix instruction of Nvidia's cards (weights and activations are rounded to 16-bit floats), and matrix-vector
-  kernels for Q4_K and Q6_K. Attention and mixtures of experts keep the stock kernels. Other cards refuse the
-  matrix instruction.
+  kernels for Q4_K and Q6_K. Flash attention with 16-bit keys and values uses the matrix instruction too, for heads of 64
+  to 128 values. Mixtures of experts keep the stock kernels for the experts. Other cards refuse the matrix instruction.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \

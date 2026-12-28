@@ -84,7 +84,7 @@ index e5d2a85..dc1b963 100644
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -2029,12 +2083,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -2029,12 +2083,18 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
      // do bounds checks for the mask?
      const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
  
@@ -94,9 +94,10 @@ index e5d2a85..dc1b963 100644
              dk,
              dv);
  
-+    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal
-+    if (nsg == 2) {
-+        snprintf(base, 256, "kernel_flash_attn_ext_wmma_%s_dk%d_dv%d", type, dk, dv);
++    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal;
++    // 1 only with GGML_METAL_NVIDIA=1: the one in nvidia.metal
++    if (nsg <= 2) {
++        snprintf(base, 256, "kernel_flash_attn_ext_%s_%s_dk%d_dv%d", nsg == 1 ? "hmma" : "wmma", type, dk, dv);
 +    }
 +
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
@@ -187,25 +188,27 @@ index 33cc74e..2ebb626 100644
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4100,6 +4100,11 @@
+@@ -4100,6 +4100,13 @@
      } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
          // 8x8 simdgroup kernel
 -        const int nqptg = OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
-+        // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal has a kernel for the usual case, 32 queries at a time
++        // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal has a kernel for the usual case, 32 queries at a time.
++        // GGML_METAL_NVIDIA=1: so has kernels/nvidia.metal
 +        static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+        const bool wmma = use_wmma && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
++        static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++        const bool wmma = (use_wmma || use_nvidia) && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
 +            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && ne00 >= 64 && ne00 <= 128 && ne00 % 16 == 0;
 +
 +        const int nqptg = wmma ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
          const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
  
          GGML_ASSERT(nqptg <= 32);
-@@ -4195,13 +4200,13 @@
+@@ -4195,13 +4202,13 @@
          };
  
          // simdgroups per threadgroup (a.k.a. warps)
 -        int32_t nsg = ne00 >= 512 ? 8 : 4;
-+        int32_t nsg = wmma ? 2 : ne00 >= 512 ? 8 : 4;
++        int32_t nsg = wmma ? (use_nvidia ? 1 : 2) : ne00 >= 512 ? 8 : 4;
  
          // the quantized KV scratch can exceed the threadgroup limit for large heads
 -        if (fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
