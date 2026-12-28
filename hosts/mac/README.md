@@ -29,6 +29,17 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
 `csrutil status` should say `enabled`.
 
+## An Nvidia card (not run on a Mac yet)
+
+An RTX 3060 needs no VBIOS file and no password: `./windfall-mac start` downloads Nvidia's firmware the first time (61 MiB, from
+linux-firmware) and leaves `windfall-nvidia serve` ([nvidia/README.md](../../nvidia/README.md)) running in the background, because the
+card's firmware wants somebody to answer it. Metal compute only: no display, no 3D.
+
+- Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
+  stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
+- The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
+- `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
+
 ## A display on the card
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
@@ -77,9 +88,10 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 
 ## Files
 
-- [accel.hpp](accel.hpp): the ring, the fences and the allocator, as in `kernel/windfall_accel.cpp`, without DriverKit.
+- [accel.hpp](accel.hpp): the ring, the fences and the allocator, as in `kernel/windfall_accel.cpp`, without DriverKit. For an Nvidia card, its channels.
   [test.sh](test.sh) runs it against a made-up card on any computer.
-- [dext/](dext/): the driver around it: BARs, host window, bus mastering (off until `gfx-init` hands over the ring).
+- [dext/](dext/): the driver around it: BARs, host window, bus mastering (off until `gfx-init` hands over the ring; an Nvidia card
+  has it from the start, because its firmware works from the host window).
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).

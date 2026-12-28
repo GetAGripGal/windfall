@@ -5,6 +5,7 @@
 #include "polaris_rom.hpp"
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 using namespace windfall::mac;
@@ -229,6 +230,117 @@ void card_rom() {
     image[0] = 0;
     check(windfall::polaris_rom(rd, wr).empty() && bus == 0x12 && cntl == 0x40, "nor without a ROM");
 }
+// An Nvidia card: channels whose entries lead to commands in VRAM, and a doorbell
+struct NvidiaCard {
+    static constexpr uint64_t kRing = 0x10000, kStride = 0x10000, kFence = 0x8000, kUserd = 0x100000, kBase = 1ull << 37;
+    static constexpr uint32_t kDoorbell = 5u << 16 | 3u, kCount = 3;
+    std::vector<uint32_t> vram = std::vector<uint32_t>(4 * kMiB / 4);
+    uint32_t get[kCount] = {}, dma = 0;
+    std::vector<uint64_t> ran[kCount]; // the clients' entries
+    bool run = true, unplugged = false, bad = false;
+    void kick(uint32_t channel) {
+        while (run && get[channel] != vram[(kUserd + channel * kStride + WF_NV_GP_PUT) / 4]) {
+            const uint64_t at = (kRing + channel * kStride + get[channel] * 8) / 4, entry = uint64_t(vram[at + 1]) << 32 | vram[at];
+            const uint64_t from = (entry & ((1ull << 40) - 1)) - kBase;
+            get[channel] = (get[channel] + 1) % WF_NV_RING_ENTRIES;
+            if (from < kRing || from >= kRing + kCount * kStride) { ran[channel].push_back(entry); continue; }
+            const uint32_t *p = &vram[from / 4];
+            const uint64_t to = (uint64_t(p[2]) << 32 | p[1]) - kBase;
+            bad |= p[0] != wf_nv_method(WF_NV_HOST, 0x005c, 5) || entry >> 42 != WF_NV_FENCE_DWORDS || to != kRing + channel * kStride + kFence;
+            if (to / 4 < vram.size()) vram[to / 4] = p[3];
+        }
+    }
+};
+NvidiaCard *nvidia(void *ctx) { return static_cast<NvidiaCard *>(ctx); }
+const Io kNvidiaIo = {
+    nullptr,
+    [](void *c, uint64_t at) { return nvidia(c)->unplugged ? 0xffffffffu : at ? 0u : 0xb76000a1u; },
+    [](void *c, uint64_t at, uint32_t v) {
+        const uint32_t channel = v - NvidiaCard::kDoorbell;
+        if (at != WF_NV_DOORBELL || channel >= NvidiaCard::kCount) nvidia(c)->bad = true;
+        else nvidia(c)->kick(channel);
+    },
+    [](void *c, uint64_t at) { return nvidia(c)->unplugged ? 0xffffffffu : nvidia(c)->vram[at / 4]; },
+    [](void *c, uint64_t at, uint32_t v) { nvidia(c)->vram[at / 4] = v; },
+    [](void *c) { ++nvidia(c)->dma; },
+    [](void *) {}, [](void *) {}, [](void *, uint64_t) {},
+};
+
+void channels() {
+    using N = NvidiaCard;
+    N hw;
+    auto a = std::make_unique<Accel>();
+    a->io = kNvidiaIo, a->io.ctx = &hw;
+    a->vramBytes = 4 * kMiB, a->regsBytes = 16 * kMiB, a->hostBus = 0x80400000, a->hostBytes = 16 * kMiB;
+    a->device = 0x2503, a->nvidia = true;
+    a->caps = WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS;
+    const std::vector<uint64_t> good = {N::kRing, 2 * WF_NV_RING_ENTRIES, 0, N::kRing + N::kFence, 0, N::kBase, 2 * kMiB, 2 * kMiB, WF_NV_CARD,
+                                        N::kUserd, N::kDoorbell, kMiB, WF_NV_CHANNELS(N::kCount, N::kStride), 64};
+    int one = 0, two = 0, three = 0;
+    uint64_t out[9] = {};
+    const auto call = [&](const void *client, uint64_t selector, std::vector<uint64_t> in, std::vector<uint64_t> entries = {}) {
+        uint32_t room = selector == WF_SEL_INFO ? 9 : selector == WF_SEL_HANDOFF || selector == WF_SEL_FREE ? 0 : 1;
+        return windfall::mac::call(*a, client, selector, in.data(), uint32_t(in.size()), out, &room, entries.data(), entries.size() * 8);
+    };
+    const auto refused = [&](unsigned i, uint64_t v) {
+        auto in = good;
+        in[i] = v;
+        return call(&one, WF_SEL_HANDOFF, in) != kSuccess && !a->ready;
+    };
+    check(refused(8, 12) && refused(1, 512) && refused(2, 512) && refused(11, 17 * kMiB) && refused(13, 0), "Nvidia: bad handoffs");
+    check(refused(12, WF_NV_CHANNELS(33, N::kStride)) && refused(12, WF_NV_CHANNELS(3, 0x1000)) && refused(12, WF_NV_CHANNELS(32, 1 << 20)), "and channels");
+    check(refused(0, 4 * kMiB) && refused(3, 0) && refused(9, 4 * kMiB) && refused(9, ~3ull) && refused(6, 3 * kMiB), "and places in VRAM");
+    check(call(&one, WF_SEL_INFO, {}) == kSuccess && !(out[8] & WF_CAP_NVIDIA), "INFO before HANDOFF");
+    hw.vram[(N::kRing + N::kStride + N::kFence) / 4] = 41; // where the second channel stands
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && !hw.dma, "an Nvidia card's HANDOFF");
+    check(call(&one, WF_SEL_INFO, {}) == kSuccess && !out[0] && out[8] & WF_CAP_NVIDIA && out[8] & WF_CAP_CHANNELS && out[3] == N::kBase, "INFO hides it from AMD's clients");
+    check(call(&one, WF_SEL_ALLOC, {kMiB, WF_ALLOC_HOST}) == kSuccess && out[0] == WF_HOST_OFFSET + kMiB, "windfall-nvidia keeps the host window's start");
+
+    bool fine = true;
+    for (uint32_t i = 1; i <= 1000; ++i) { // SUBMIT, around the ring
+        fine = fine && call(&one, WF_SEL_SUBMIT, {N::kBase + 2 * kMiB + i * 16, 4}) == kSuccess && out[0] == i;
+        fine = fine && call(&one, WF_SEL_WAIT, {i, 1000}) == kSuccess && out[0] == i;
+    }
+    check(fine && hw.ran[0].size() == 1000 && hw.ran[0].back() == wf_nv_entry(N::kBase + 2 * kMiB + 16000, 4), "SUBMIT and WAIT");
+    const uint64_t entry = wf_nv_entry(N::kBase + 3 * kMiB, 8);
+    for (uint32_t i = 1; i <= 1000; ++i) { // PUSH counts for itself
+        fine = fine && call(&two, WF_SEL_PUSH, {0}, {entry, entry | WF_NV_ENTRY_WAIT}) == kSuccess && out[0] == i;
+        fine = fine && call(&two, WF_SEL_WAIT, {i, 1000}) == kSuccess && out[0] == i;
+    }
+    check(fine && hw.ran[1].size() == 2000 && !hw.bad, "PUSH and WAIT");
+    check(call(&two, WF_SEL_SUBMIT, {N::kBase + 2 * kMiB, 4}) == kBadArgument, "no SUBMIT after a PUSH");
+    check(call(&two, WF_SEL_PUSH, {0}, {}) == kBadArgument && call(&two, WF_SEL_PUSH, {0}, {entry | 1}) == kBadArgument && call(&two, WF_SEL_PUSH, {0}, {N::kBase}) == kBadArgument &&
+              call(&two, WF_SEL_PUSH, {0}, std::vector<uint64_t>(WF_PUSH_MAX + 1, entry)) == kBadArgument, "odd PUSHes");
+    check(call(&three, WF_SEL_PUSH, {0}, {entry}) == kSuccess && out[0] == 1, "another client gets the third channel");
+    check(call(&one, WF_SEL_PUSH, {0}, {entry}) == kNoResources, "and then there is none");
+
+    hw.run = false;
+    unsigned filled = 0;
+    while (filled < 600 && call(&one, WF_SEL_SUBMIT, {N::kBase + 2 * kMiB, 4}) == kSuccess) ++filled;
+    check(filled == 255, "SUBMIT says busy when the ring is full");
+    for (filled = 0; filled < 600 && call(&two, WF_SEL_PUSH, {0}, {entry}) == kSuccess;) ++filled;
+    check(filled > 250 && filled < 256, "PUSH too");
+    check(call(&two, WF_SEL_WAIT, {1000 + filled, 100}) == kTimeout, "WAIT times out");
+    check(call(&two, WF_SEL_ALLOC, {kMiB}) == kSuccess, "ALLOC");
+    const uint32_t blocks = a->blockCount;
+    client_closed(*a, &two);
+    check(a->blockCount == blocks && call(&one, WF_SEL_PUSH, {0}, {entry}) == kBusy, "the card still uses what a client left");
+    hw.run = true;
+    for (uint32_t i = 0; i < N::kCount; ++i) hw.kick(i);
+    check(call(&one, WF_SEL_PUSH, {0}, {entry}) == kSuccess && out[0] == 1 && a->blockCount == blocks - 1, "and gives it back afterwards");
+
+    hw.vram[(N::kRing + 2 * N::kStride + N::kFence + WF_NV_LOST) / 4] = 1;
+    check(call(&three, WF_SEL_PUSH, {0}, {entry}) == kNotReady && call(&three, WF_SEL_WAIT, {99, 100}) != kNotAttached, "a channel off the card");
+    check(call(&one, WF_SEL_PUSH, {0}, {entry}) == kSuccess && !hw.bad, "leaves the others alone");
+
+    auto stop = good;
+    stop[1] = 0;
+    check(call(&one, WF_SEL_HANDOFF, stop) == kSuccess && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotReady, "windfall-nvidia stops the card");
+    hw.vram[(N::kRing + 2 * N::kStride + N::kFence + WF_NV_LOST) / 4] = 0;
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && !a->blockCount && call(&one, WF_SEL_PUSH, {0}, {entry}) == kSuccess, "and starts it again");
+    hw.unplugged = true;
+    check(call(&one, WF_SEL_WAIT, {5, 1000000}) == kNotAttached && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotAttached, "WAIT and PUSH end when it is unplugged");
+}
 } // namespace
 
 int main() {
@@ -237,6 +349,7 @@ int main() {
     memory();
     windows();
     card_rom();
+    channels();
     printf("%d of %d checks passed\n", checks - failures, checks);
     return failures != 0;
 }
