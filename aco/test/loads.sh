@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
 # other come in whole words at any alignment, vectors element by element, plain loads may use the processor's cache, volatile ones may not, and
-# a barrier empties that cache. No GPU needed.
+# a barrier empties that cache. And small integers become floats without the unit for that. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -102,6 +102,8 @@ expect() { # kernel, what to count in its code, how often
 }
 expect row 'ld\.global.*\.[us](8|16) ' 0      # the scale and 8 values: 3 words
 expect row 'ld\.global.*weak\.b32 ' 11      # and 8 floats
+expect row 'ld\.global.*weak\.b32 .*wr:' 11    
+expect row 'i2f' 0 # small integers don't need the conversion unit
 expect plain 'ld\.global.*weak\.b32 ' 2
 expect plain 'cctl\.global' 2 # writes back, then empties
 expect plain 'membar\.sc\.+gpu' 1

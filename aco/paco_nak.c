@@ -174,6 +174,79 @@ read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The card converts integers to floats in a unit of its own, slowly, and the shader has to wait for each result. Small ones
+ * can do without it: with the exponent of 2^23 above its bits an integer is the float 2^23 + x, and subtracting 2^23 is
+ * exact. For signed ones 1.5 * 2^23, so that negative ones don't change the exponent. */
+struct small_integers {
+   struct hash_table *range;
+   nir_def *zero; /* that the compiler doesn't know to be 0 */
+};
+
+/* |x| < 2^22 */
+static bool
+is_small(nir_builder *b, nir_scalar x, struct hash_table *range, bool *is_signed)
+{
+   *is_signed = false;
+   if (x.def->bit_size < 32 || nir_unsigned_upper_bound(b->shader, range, x) < 1u << 22)
+      return true;
+   if (!nir_scalar_is_alu(x))
+      return false;
+   *is_signed = true;
+   const nir_op op = nir_scalar_alu_op(x);
+   if (op == nir_op_i2i32 || op == nir_op_extract_i8 || op == nir_op_extract_i16)
+      return op != nir_op_i2i32 || nir_scalar_chase_alu_src(x, 0).def->bit_size <= 16;
+   if (op != nir_op_iadd)
+      return false;
+   const nir_scalar c = nir_scalar_chase_alu_src(x, 1);
+   return nir_scalar_is_const(c) && llabs(nir_scalar_as_int(c)) < 1 << 21 &&
+          nir_unsigned_upper_bound(b->shader, range, nir_scalar_chase_alu_src(x, 0)) < 1u << 21;
+}
+
+static bool
+convert_small_integers(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   struct small_integers *st = data;
+   if ((alu->op != nir_op_u2f32 && alu->op != nir_op_i2f32) || alu->def.num_components != 1)
+      return false;
+   nir_scalar src = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+   const unsigned bits = src.def->bit_size;
+   bool is_signed;
+   if (bits > 32 || !is_small(b, nir_scalar_chase_movs(src), st->range, &is_signed) || (is_signed && alu->op == nir_op_u2f32))
+      return false;
+   if (bits < 32)
+      is_signed = alu->op == nir_op_i2f32;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_mov_scalar(b, src);
+   x = is_signed ? nir_iadd_imm(b, nir_i2i32(b, x), 0x4b400000) : nir_ior_imm(b, nir_u2u32(b, x), 0x4b000000);
+   const unsigned old = b->fp_math_ctrl;
+   b->fp_math_ctrl = nir_fp_no_fast_math; /* or the constant would be added to the next one */
+   nir_def *f = nir_fadd_imm(b, x, is_signed ? -12582912.0 : -8388608.0);
+   b->fp_math_ctrl = old;
+   nir_def_replace(&alu->def, f);
+   return true;
+}
+
+/* An instruction has room for one constant. (x & 15) | exponent has two, so NAK would load the second one into a register
+ * every time; this has it loaded once, at the start. */
+static bool
+share_exponents(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   struct small_integers *st = data;
+   if (alu->op != nir_op_ior || alu->def.num_components != 1 || alu->def.bit_size != 32)
+      return false;
+   const nir_scalar c = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, 0), 1);
+   if (!nir_scalar_is_const(c) || !(nir_scalar_as_uint(c) & 0x7f800000) || nir_scalar_as_uint(c) & 0x807fffff)
+      return false;
+   if (!st->zero) {
+      b->cursor = nir_before_impl(b->impl);
+      st->zero = nir_ushr_imm(b, nir_load_subgroup_invocation(b), 5);
+   }
+   b->cursor = nir_after_instr(nir_def_instr(st->zero));
+   nir_src_rewrite(&alu->src[1].src, nir_ior_imm(b, st->zero, nir_scalar_as_uint(c)));
+   alu->src[1].swizzle[0] = 0;
+   return true;
+}
+
 /* What barriers are for. nak_preprocess_nir ends with nir_opt_barrier_modes, which looks for the memory's variables: there
  * are none left, so it would take every kind of memory off every barrier. Loads would then move across them, and NAK would
  * neither wait for global memory nor empty the processor's cache, where plain loads may come from
@@ -228,6 +301,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
+   struct small_integers small = {.range = _mesa_pointer_hash_table_create(NULL)};
+   NIR_PASS(_, s, nir_shader_alu_pass, convert_small_integers, nir_metadata_control_flow, &small);
+   _mesa_hash_table_destroy(small.range, NULL);
+   NIR_PASS(_, s, nir_shader_alu_pass, share_exponents, nir_metadata_control_flow, &small);
    nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,

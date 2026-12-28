@@ -8,7 +8,7 @@ index 587ff56..0011e76 100644
      kernels/mul_mm.metal
 +    kernels/mul_mm_gcn.metal
 +    kernels/mul_mm_wmma.metal
-+    kernels/mul_mm_hmma.metal
++    kernels/nvidia.metal
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
@@ -35,9 +35,9 @@ index e5d2a85..dc1b963 100644
 +        return res;
 +    }
 +
-+    // GGML_METAL_MUL_MM_HMMA=1: kernels/mul_mm_hmma.metal, for the matrix instruction of Nvidia's cards
-+    static const bool use_hmma = getenv("GGML_METAL_MUL_MM_HMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_HMMA"));
-+    if (use_hmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
++    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal, for the matrix instruction of Nvidia's cards
++    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_hmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
@@ -69,7 +69,22 @@ index e5d2a85..dc1b963 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -2029,12 +2075,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -1306,6 +1352,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     const int16_t r2 = (int16_t) (ne12 / ne02);
+     const int16_t r3 = (int16_t) (ne13 / ne03);
+ 
++    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has these two
++    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K)) {
++        nsg = 2;
++        nr0 = 4; // NV_ROWS
++        suffix = "_nv";
++    }
++
+     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
+ 
+@@ -2029,12 +2083,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
      // do bounds checks for the mask?
      const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
  
@@ -97,7 +112,7 @@ index 33cc74e..2ebb626 100644
      X(MUL_MM,          mul_mm)         \
 +    X(MUL_MM_GCN,      mul_mm_gcn)     \
 +    X(MUL_MM_WMMA,     mul_mm_wmma)    \
-+    X(MUL_MM_HMMA,     mul_mm_hmma)    \
++    X(NVIDIA,          nvidia)         \
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
@@ -111,8 +126,8 @@ index 33cc74e..2ebb626 100644
 +    if (getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
 +    }
-+    if (getenv("GGML_METAL_MUL_MM_HMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_HMMA"))) {
-+        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_HMMA"]; // the same for mul_mm_hmma.metal
++    if (getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"))) {
++        [prep setObject:@"1" forKey:@"GGML_METAL_NVIDIA"]; // the same for nvidia.metal
 +    }
 +    if ([[(id<MTLDevice>) ggml_metal_device_get_obj(dev) name] containsString:@"NVIDIA"]) {
 +        [prep setObject:@"1" forKey:@"MUL_MM_GCN_ALIGNED"]; // these cards stop at a word that isn't at a multiple of 4

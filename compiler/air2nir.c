@@ -4554,7 +4554,7 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
  * whose waves have 64 lanes (metal/llama.cpp/mul_mm_wmma.metal explains the arguments). The 64 threads of a wave compute one
  * 16 x 16 piece of a product together. paco_compile.c finishes it: 'pick' waits in neg_hi_amd, which float inputs leave free. */
 /* float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b): the matrix unit of Nvidia's cards, whose warps have 32
- * lanes (metal/llama.cpp/mul_mm_hmma.metal explains the arguments). 16 x 16 times 16 x 8. */
+ * lanes (metal/llama.cpp/nvidia.metal explains the arguments). 16 x 16 times 16 x 8. */
 static void
 emit_warp_matmul(struct ctx *c, LLVMValueRef inst)
 {

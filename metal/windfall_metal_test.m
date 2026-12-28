@@ -714,7 +714,7 @@ static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
 }
 
-/* Windfall's own windfall_matmul16x8 (metal/llama.cpp/mul_mm_hmma.metal), in a second product added to the first */
+/* Windfall's own windfall_matmul16x8 (metal/llama.cpp/nvidia.metal), in a second product added to the first */
 static void warp_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
         "__attribute__((noinline)) float4 windfall_matmul16x8(float4 s, half4 a, half4 b, half4 c) { return s + simd_sum(float4(a * c + b * c)); }\n"
