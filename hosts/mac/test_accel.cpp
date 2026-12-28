@@ -107,7 +107,7 @@ void ring(uint64_t gfx) {
     Run t;
     t.hw.gfx12 = gfx == 12;
     if (gfx == 8) t.hw.polaris(), t.a->device = 0x67df;
-    int client;
+    int client = 0;
     uint64_t out[9] = {}, fence = 0;
     check(t.call(&client, WF_SEL_SUBMIT, {kFbMc, 16}, out, 1) == kNotReady, "no SUBMIT before HANDOFF");
     check(t.call(&client, WF_SEL_INFO, {}, out, 9) == kSuccess && !out[0], "INFO says the ring is not ready");
@@ -171,7 +171,7 @@ void bad_handoffs() {
 
 void memory() {
     Run t;
-    int one, two;
+    int one = 0, two = 0;
     uint64_t a = 0, b = 0, c = 0, out[7] = {};
     check(t.call(&one, WF_SEL_HANDOFF, t.start()) == kSuccess, "HANDOFF");
     check(t.call(&one, WF_SEL_ALLOC, {100}, &a, 1) == kSuccess && a == kMiB, "ALLOC in the client area");

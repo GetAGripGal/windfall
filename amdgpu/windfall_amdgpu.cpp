@@ -3101,6 +3101,26 @@ int pm_atom_cmd(void *a, int index, uint8_t *f, uint8_t *c) {
     return atom::command_revision(static_cast<atom::Context *>(a), index, f, c) ? 1 : 0;
 }
 
+// Without a recording: what amdgpu computes for Polaris 10 (gfx_v8_0_tiling_mode_table_init, v6.18, MIT). Textures name
+// GB_TILE_MODE8, linear aligned, which holds something else after ASIC_Init.
+void default_tiling(const Device &dev) {
+    static const uint32_t tile[32] = {
+        0x00800310, 0x00800b10, 0x00801310, 0x00801b10, 0x00802b10, 0x00802b08, 0x00802b14, 0x00802954,
+        0x00000304, 0x02000308, 0x02000310, 0x06000314, 0x06000154, 0x02400308, 0x02400310, 0x02400330,
+        0x06400314, 0x06400154, 0x0040030c, 0x0100030c, 0x0100031c, 0x01000334, 0x01000324, 0x01000164,
+        0x0040031c, 0x01000320, 0x01000338, 0x02c00308, 0x02c00310, 0x06c00314, 0x06c00154, 0x00000000,
+    };
+    static const uint32_t macro[16] = {
+        0x000000e8, 0x000000e8, 0x000000e8, 0x000000e8, 0x000000d4, 0x000000c0, 0x000000c0, 0x00000000,
+        0x000000ec, 0x000000e8, 0x000000d4, 0x000000d0, 0x00000080, 0x00000040, 0x00000040, 0x00000000,
+    };
+    unsigned changed = 0;
+    for (unsigned i = 0; i < 32; ++i) changed += dev.rd(0x2644 + i) != tile[i], dev.wr(0x2644 + i, tile[i]);
+    for (unsigned i = 0; i < 16; ++i)
+        if (i != 7) changed += dev.rd(0x2664 + i) != macro[i], dev.wr(0x2664 + i, macro[i]);
+    printf("Tiling tables: amdgpu's for Polaris 10, %u registers changed\n", changed);
+}
+
 // gfx-init --tiling FILE: the tiling tables amdgpu programs (GB_TILE_MODE0-31, GB_MACROTILE_MODE0-15), from a
 // recording of its answers (radeonsi/test/si_probe.c's AC_DRM_RECORD): the query_gpu_info line holds libdrm's
 // struct amdgpu_gpu_info, with gb_addr_cfg at byte 96, gb_tile_mode[32] at 100 and gb_macro_tile_mode[16] at 228.
@@ -3866,6 +3886,7 @@ int main(int argc, char **argv) {
         const int r = windfall::amdgpu::gfx_init(bus, fwDir, chip, directLoad, h);
         atom::destroy(ctx);
         if (r) return r;
+        if (!tilingRec && windfall::amdgpu::is_polaris10(dev.deviceId, dev.revision)) default_tiling(dev);
         hand_off(h);
         if (tilingRec && !program_tiling(dev, tilingRec)) return 1;
         if (pcieGen >= 0) pcie_retrain(dev, pcieGen);
