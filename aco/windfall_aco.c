@@ -45,7 +45,7 @@ read_file(const char *path, size_t *size)
    return p;
 }
 
-/* --aligned: as if every buffer were bound at a multiple of 16 bytes (paco_kernel.aligned) */
+/* --aligned: as if every buffer were bound at a multiple of 64 bytes (paco_kernel.aligned, .constants) */
 static uint32_t g_aligned;
 
 /* --all: compile every kernel listed in the file's !air.kernel, one line each.
@@ -74,7 +74,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
       if (!name || !*name)
          continue;
       char err[512] = "";
-      struct paco_kernel k = {.aligned = g_aligned};
+      struct paco_kernel k = {.aligned = g_aligned, .constants = g_aligned};
       if (paco_compile(bitcode, size, name, local, tg_len, false, false, &k, err, sizeof(err))) {
          printf("OK   %s: %u dwords, %u SGPRs, %u VGPRs, scratch %u\n", name, k.h.code_dw, k.h.num_sgprs,
                 k.h.num_vgprs, k.h.scratch_bytes_per_wave);
@@ -195,7 +195,7 @@ main(int argc, char **argv)
    }
 
    char err[512] = "";
-   struct paco_kernel k = {.aligned = g_aligned};
+   struct paco_kernel k = {.aligned = g_aligned, .constants = g_aligned};
    if (!(plane ? paco_compile_plane_copy(local, print_nir, disasm, &k, err, sizeof(err))
                : paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
                                      sizeof(err)))) {

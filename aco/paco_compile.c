@@ -1092,8 +1092,9 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
 {
    if (!paco_init(err, errlen))
       return false;
-   const uint32_t aligned = out->aligned;
+   const uint32_t aligned = out->aligned, constants = out->constants;
    memset(out, 0, sizeof(*out));
+   out->constants = constants;
    struct mf_air_varyings varyings;
    struct mf_air_info air;
    memset(&varyings, 0, sizeof(varyings));
@@ -1590,12 +1591,12 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                     size_t errlen)
 {
-   const uint32_t aligned = out->aligned;
+   const uint32_t aligned = out->aligned, constants = out->constants;
    if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
                           err, errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave; way++) {
-      struct paco_kernel other = {.aligned = aligned};
+      struct paco_kernel other = {.aligned = aligned, .constants = constants};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,

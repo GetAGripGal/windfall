@@ -292,6 +292,82 @@ swap_barrier_modes(nir_builder *b, nir_intrinsic_instr *in, void *restore)
    return true;
 }
 
+/* Metal's constant buffers: read through the card's constant cache, straight into an instruction, rather than as global
+ * memory, where every value is a round trip to the L1 cache that the threads wait for. The cache takes an address that is a
+ * multiple of 64 and up to 64 KiB behind it. Nobody writes them while the kernel runs, and every barrier and every batch
+ * empties the cache (wf_nv_barrier). The driver puts what the cache is given (paco_nv_constants) where the size is in the
+ * binding table: working it out in each thread costs a short kernel more than the cache saves. */
+struct constant_buffers {
+   uint32_t bound; /* paco_kernel.constants, less those whose size the kernel reads */
+   uint32_t used;
+   nir_def *handle[32];
+};
+
+static bool
+keep_sizes(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   struct constant_buffers *st = data;
+   if (in->intrinsic != nir_intrinsic_ldc_nv)
+      return false;
+   if (!nir_src_is_const(in->src[0]) || !nir_src_is_const(in->src[1])) {
+      st->bound = 0; /* any buffer's */
+      return false;
+   }
+   const uint32_t from = nir_intrinsic_base(in) + nir_src_as_uint(in->src[1]);
+   const uint32_t end = from + in->def.bit_size / 8 * in->def.num_components;
+   for (uint32_t slot = 0; slot < PACO_TABLE_SLOTS && !nir_src_as_uint(in->src[0]); slot++) {
+      const uint32_t size = sizeof(struct paco_nv_args) + slot * PACO_TABLE_ENTRY_BYTES + 8;
+      if (from < size + 8 && end > size)
+         st->bound &= ~BITFIELD_BIT(slot);
+   }
+   return false;
+}
+
+/* each takes two of the 63 uniform registers in divergent blocks, beside those of nak-uniform-bases.patch */
+enum { MAX_CONSTANT_BUFFERS = 10 };
+
+static bool
+read_constant_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct constant_buffers *st = data;
+   if (in->intrinsic != nir_intrinsic_load_global_constant)
+      return false;
+   nir_scalar at = nir_scalar_chase_movs(nir_get_scalar(in->src[0].ssa, 0));
+   uint64_t offset = 0;
+   while (nir_scalar_is_alu(at) && nir_scalar_alu_op(at) == nir_op_iadd) {
+      const nir_scalar l = nir_scalar_chase_alu_src(at, 0), r = nir_scalar_chase_alu_src(at, 1);
+      if (!nir_scalar_is_const(l) && !nir_scalar_is_const(r))
+         return false;
+      offset += nir_scalar_as_uint(nir_scalar_is_const(r) ? r : l);
+      at = nir_scalar_is_const(r) ? l : r;
+   }
+   const unsigned bytes = in->def.bit_size / 8 * in->def.num_components;
+   if (offset > (64 << 10) - bytes || offset % MIN2(bytes, 4))
+      return false;
+   if (!nir_scalar_is_intrinsic(at) || nir_scalar_intrinsic_op(at) != nir_intrinsic_ldc_nv)
+      return false;
+   nir_intrinsic_instr *ldc = nir_def_as_intrinsic(at.def);
+   if (ldc->def.bit_size != 64 || ldc->def.num_components != 1 || !nir_src_is_const(ldc->src[0]) ||
+       nir_src_as_uint(ldc->src[0]) || !nir_src_is_const(ldc->src[1]))
+      return false;
+   const uint32_t from = nir_intrinsic_base(ldc) + nir_src_as_uint(ldc->src[1]) - sizeof(struct paco_nv_args);
+   const uint32_t slot = from / PACO_TABLE_ENTRY_BYTES;
+   if (from % PACO_TABLE_ENTRY_BYTES || slot >= 32 || !(st->bound & BITFIELD_BIT(slot)))
+      return false;
+   if (!st->handle[slot]) {
+      if (util_bitcount(st->used) == MAX_CONSTANT_BUFFERS)
+         return false;
+      b->cursor = nir_before_impl(b->impl);
+      st->handle[slot] = paco_nak_argument(b, 1, 64, nir_imm_int(b, sizeof(struct paco_nv_args) + from + 8));
+      st->used |= BITFIELD_BIT(slot);
+   }
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def_replace(&in->def, nir_ldcx_nv(b, in->def.num_components, in->def.bit_size, st->handle[slot], nir_imm_int(b, 0),
+                                         .base = offset, .align_mul = 64, .align_offset = offset % 64));
+   return true;
+}
+
 /* air.windfall_matmul16x8 (air2nir.c): 16-bit floats in, 32-bit sums */
 static bool
 set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
@@ -326,6 +402,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){.modes = nir_var_mem_global, .callback = merge_loads});
+   struct constant_buffers constants = {.bound = out->constants};
+   nir_shader_intrinsics_pass(s, keep_sizes, nir_metadata_all, &constants);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, read_constant_buffers, nir_metadata_control_flow, &constants);
+   out->constants = constants.used;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
    nir_validate_shader(s, "paco_nak");
@@ -343,6 +423,7 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    h->code_dw = bin->code_size / 4;
    h->num_vgprs = bin->info.num_gprs;
    h->rsrc1 = bin->info.num_control_barriers;
+   h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
    out->code = malloc(bin->code_size);
