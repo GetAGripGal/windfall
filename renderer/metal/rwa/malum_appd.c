@@ -167,6 +167,7 @@ struct obj {
     uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
     const char *looked_as, *came_from;
     unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE); so for a linear texture */
+    uint32_t late;  /* a linear texture or its buffer: texels on their way to its memory, ma_ctl.later's number */
     int drawn_over; /* ... a linear texture of its bytes has newer ones */
     unsigned drawn_in, out_in; /* such a texture: the commands that last wrote it and that last sent its texels out */
     int owed;       /* ... an earlier command than drawn_in wrote it too, and that isn't out yet */
@@ -244,11 +245,56 @@ static int settle(void) {
 }
 /* before the CPU touches what the renderer may still use; with copies it touches only the app's side */
 static int settle_in_place(void) { return copies ? 0 : settle(); }
+/* ---- command buffers that the app was answered for before the card was done ----
+ * Another thread waits for the card and puts the picture into the app's memory. Until then `late` marks that memory. */
+#define LATES 3 /* on their way at once, each with a picture in host memory */
+static struct late {
+    struct rwa_picture *pic;
+    uint8_t *to, *last;
+    size_t stride, bytes;
+} lates[LATES];
+static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t late_change = PTHREAD_COND_INITIALIZER;
+static uint32_t late_sent, late_came, late_ended; /* numbers; the last is only this thread's */
+static int late_on = -1, late_may;                /* the command buffer's struct ma_begin allows it */
+static void *late_thread(void *arg) {
+    pthread_mutex_lock(&late_lock);
+    for (;;) {
+        while (late_came == late_sent) pthread_cond_wait(&late_change, &late_lock);
+        const uint32_t n = late_came + 1;
+        struct late *l = &lates[n % LATES];
+        pthread_mutex_unlock(&late_lock);
+        char err[sizeof ctl->bad_err];
+        if (rwa_picture_wait(l->pic, l->to, l->stride, err, sizeof err)) {
+            memcpy(ctl->bad_err, err, sizeof err);
+            ctl->bad[n % 8] = n;
+        } else if (l->last) memcpy(l->last, l->to, l->bytes);
+        __atomic_store_n(&ctl->came, n, __ATOMIC_RELEASE);
+        wake_word(&ctl->came);
+        pthread_mutex_lock(&late_lock);
+        late_came = n;
+        pthread_cond_broadcast(&late_change);
+    }
+    return arg;
+}
+/* until that number is there */
+static void late_wait(uint32_t n) {
+    pthread_mutex_lock(&late_lock);
+    while ((int32_t)(late_came - n) < 0) pthread_cond_wait(&late_change, &late_lock);
+    const uint32_t came = late_came;
+    pthread_mutex_unlock(&late_lock);
+    while (late_ended != came) rwa_picture_end(lates[++late_ended % LATES].pic);
+}
+static void arrive(struct obj *o) {
+    if (o && o->late) late_wait(o->late), o->late = 0;
+}
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
 #endif
 static void forget(struct obj *o) {
     if (!o) return;
+    arrive(o);
+    if (o->kind == K_ARENA) late_wait(late_sent);
     if (o->kind == K_BUFFER)
         for (struct obj *r = o->linear, *next; r; r = next) next = r->linear, r->linear = NULL, r->memory = 0;
     if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
@@ -329,6 +375,7 @@ static void covering(struct obj *o) {
     if (!in_already(o)) o->covers = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
 }
 static int buf_in(struct obj *o, uint64_t offset) {
+    arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
     if (!copies) return 0;
     uint64_t to = in_from(o);
@@ -346,6 +393,7 @@ static int buf_in(struct obj *o, uint64_t offset) {
 /* The same for the part from `offset` to `end`, all that a draw fetches: a game may keep all its models in one buffer */
 #define BLOCK 65536
 static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
+    arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
     if (!copies) return 0;
     const uint64_t to = in_from(o);
@@ -372,6 +420,7 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
 #define BACK_BYTES (4u << 20) /* of host memory at once for what comes back: the Pi 5 has little that the card can reach */
 /* before the CPU reads or writes it in the middle of a command buffer */
 static int buf_out(struct obj *o) {
+    arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
     if (!copies || !o->dirty) return 0;
     o->dirty = 0;
@@ -529,6 +578,7 @@ static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
     if (!r || !r->texels) return 0;
+    arrive(r), arrive(get(r->memory, K_BUFFER));
     if (r->dirty && r->texels2) { /* drawn by an earlier pass */
         if (codes_out(r)) return -1;
         r->seen = 0;
@@ -565,6 +615,7 @@ static void tex_drawn(struct obj *t) {
 }
 /* a linear texture's texels, back to the app's memory */
 static int tex_out(struct obj *r) {
+    arrive(r);
     if (r->blocks) return codes_out(r);
     r->dirty = 0;
     if ((r->ahead = r->keep)) return 0;
@@ -613,6 +664,45 @@ static int tex_out_all(void) {
         if (r && r->kind == K_BUFFER) r->drawn_over = 0;
     }
     return rc;
+}
+
+/* The same after the answer, for a command buffer that wrote one linear texture, or nothing that the app sees: a game's frame.
+ * 0 if this isn't one */
+static int out_later(void) {
+    struct obj *t = NULL;
+    if (!late_may || !pending || late_on <= 0) return 0;
+    for (uint32_t i = 1; i < n_objs; i++) {
+        struct obj *r = objs[i];
+        if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
+        if (r->kind == K_BUFFER || t || r->blocks || r->keep || r->shape.type != 2) return 0;
+        t = r;
+    }
+    struct obj *b = t ? get(t->memory, K_BUFFER) : NULL;
+    if (b && b->seen) return 0; /* the card has a copy of those bytes, too */
+    if (!late_sent) {
+        pthread_t thread;
+        for (int i = 0; i < LATES; i++)
+            if (!lates[i].pic && !(lates[i].pic = rwa_picture_create(dev))) return 0;
+        if (pthread_create(&thread, NULL, late_thread, NULL)) return late_on = 0;
+        pthread_detach(thread);
+    }
+    late_wait(late_sent + 1 - LATES); /* the one that had this place */
+    struct late *l = &lates[(late_sent + 1) % LATES];
+    if (t) arrive(t);
+    const size_t bytes = t ? (size_t)t->stride * t->shape.height : 0;
+    if (t && !t->last) t->last = malloc(bytes);
+    if (rwa_picture_begin(l->pic, t ? t->tex : NULL)) return 0;
+    l->to = t ? t->texels : NULL, l->last = t ? t->last : NULL, l->stride = t ? t->stride : 0, l->bytes = bytes;
+    pending = 0;
+    pthread_mutex_lock(&late_lock);
+    ctl->later = ++late_sent;
+    pthread_cond_broadcast(&late_change);
+    pthread_mutex_unlock(&late_lock);
+    if (t) t->dirty = t->ahead = 0, t->known = t->last != NULL, t->late = late_sent;
+    if (b) b->late = late_sent;
+    for (uint32_t i = 1; i < n_objs; i++)
+        if (objs[i] && objs[i]->kind == K_BUFFER) objs[i]->drawn_over = 0;
+    return 1;
 }
 
 /* The buffers that cost an app the most: comparing them to find what it wrote, and reading them back from the card */
@@ -2996,6 +3086,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         const int all = c->len >= sizeof *m;
         cb_commit = all ? m->commit : 0;
         if (all && m->waited) waits++;
+        late_may = all && m->later;
         cb_no++, lent.n = declared.n = 0;
         return count_end();
     }
@@ -3015,7 +3106,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_TEX_READ: return tex_io(v, end);
     case MA_END: {
         int rc = count_end();
-        if (tex_out_all()) rc = -1;
+        if (rc || !out_later()) rc |= tex_out_all();
         if (copies && (cb_no == 300 || cb_no == 3000 || cb_no == 30000)) tally(cb_no == 300 ? 300 : cb_no * 9 / 10);
         return rc;
     }
@@ -3106,6 +3197,8 @@ static int serve(char **argv, uint32_t id, const char *record) {
     wake_word(&ctl->claimed);
     printf("app %d: ready on %s\n", (int)app, rwa_device_name(dev));
     if (record) rec_start(atoi(record));
+    const char *want_late = getenv("WINDFALL_APP_LATER"); /* 1 from windfall-mac: elsewhere there is little host memory for the pictures */
+    late_on = !record && copies && want_late && atoi(want_late);
     uint8_t *in = malloc(MA_DATA_SIZE); /* the app can't change a command while it is checked, nor can a reply overwrite it */
     if (!in) return 1;
     for (unsigned logged = 0, lost = 0, slow = 0, slow_draws = 0;;) {
@@ -3114,13 +3207,13 @@ static int serve(char **argv, uint32_t id, const char *record) {
             /* a wait that ran out with a request there: its wake was lost, or it came just then */
             if (wait_word(&ctl->req, done) && __atomic_load_n(&ctl->req, __ATOMIC_ACQUIRE) != done && lost++ < 50)
                 printf("app %d: found a request without a wake, up to 500 ms late\n", (int)app);
-            if (kill(app, 0) && errno == ESRCH) return 0;
+            if (kill(app, 0) && errno == ESRCH) return late_wait(late_sent), 0;
             continue;
         }
         double began = now_ms(), cpu = clock_ms(CLOCK_PROCESS_CPUTIME_ID);
         unsigned cmds = 0;
         uint32_t len = ctl->len, refused = 0;
-        ctl->out_len = 0;
+        ctl->out_len = ctl->later = 0;
         ctl->err[0] = 0;
         if (len > MA_DATA_SIZE) len = 0;
         memcpy(in, data, len);

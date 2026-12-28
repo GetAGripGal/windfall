@@ -4,6 +4,8 @@
  * All memory is global IOSurfaces, the one kind of shared memory that app sandboxes allow. The app creates a control
  * surface and posts MA_HELLO; the daemon finds the surface by its size and magic and starts a renderer for it.
  * One request at a time: the app fills `data`, raises `req` and waits until `rep` has the same value.
+ * Where ma_begin allows it, that answer may come before the card is done: `later` is then a number, and once `came` has
+ * reached it, what the command buffer wrote is in the app's memory. The numbers come in order.
  */
 #ifndef MALUM_APP_PROTO_H
 #define MALUM_APP_PROTO_H
@@ -13,7 +15,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 13u
+#define MA_VERSION 14u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -37,6 +39,10 @@ struct ma_ctl {
     uint32_t frames;   /* 1: the desktop takes frames from VRAM, so a present sends MA_SHOW */
     uint32_t commits;  /* command buffers that the app has committed */
     char err[1000];
+    uint32_t later;    /* in the reply: 0, or the number to wait for in `came` */
+    uint32_t came;     /* waited on, too */
+    uint32_t bad[8];   /* a number that went wrong, at itself modulo 8; bad_err has the last one's reason */
+    char bad_err[300];
 };
 
 /* every command starts on 8 bytes with this; len covers the whole command */
@@ -47,6 +53,8 @@ struct ma_begin {
     struct ma_cmd cmd;
     uint32_t commit; /* what ma_ctl.commits was once the app committed it; 0: not a command buffer of the app's */
     uint32_t waited; /* for an event that came after the app may have written more */
+    uint32_t later;  /* ma_ctl.later may be used */
+    uint32_t pad;
 };
 
 enum {

@@ -1,0 +1,212 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -138,6 +138,7 @@
+ 
+ struct rwa_device {
+    uint64_t waits;   /* for all the work so far (finish_or_say_why) */
++   uint64_t asked;                  /* ... and flushes with a fence, some of which rwa_picture_wait still waits for */
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
+ #if defined(GALLIUM_V3D) || defined(GALLIUM_RADEONSI) || defined(WINDFALL_ZINK) || defined(WINDFALL_NVC0)
+@@ -1478,7 +1479,7 @@
+ static void
+ card_wrote(struct rwa_buffer *buffer)
+ {
+-   buffer->written = buffer->device->waits + 1;
++   buffer->written = buffer->device->asked + 1;
+ }
+ 
+ /* A part of a buffer as the shader will find it, for an offset that the card can't fetch from: copied by the card if it may have
+@@ -6977,7 +6978,22 @@
+ 
+ #ifdef GALLIUM_RADEONSI
+ unsigned ac_windfall_left_outs(void); /* ac_windfall_drm.c */
++#endif
++
++/* on any thread */
++static int
++none_left_out(const char *what, char *why, size_t why_size)
++{
++#ifdef GALLIUM_RADEONSI
++   static unsigned known;
++   const unsigned left_out = ac_windfall_left_outs(), before = p_atomic_xchg(&known, left_out);
++   if (left_out != before) {
++      say(why, why_size, "no memory: %u draws or dispatches of the %s were left out", left_out - before, what);
++      return -1;
++   }
+ #endif
++   return 0;
++}
+ 
+ static int
+ finish_or_say_why(struct rwa_device *device, bool required, const char *what,
+@@ -6985,6 +7001,7 @@
+ {
+    struct pipe_fence_handle *fence = NULL;
+    device->pipe->flush(device->pipe, &fence, 0);
++   device->asked++;
+    if (!fence) {
+       if (!required)
+          return 0;
+@@ -6997,7 +7014,8 @@
+    bool done = device->screen->fence_finish(device->screen, NULL, fence,
+                                             RWA_FENCE_TIMEOUT_NS);
+    device->screen->fence_reference(device->screen, &fence, NULL);
+-   device->waits += done;
++   if (done)
++      device->waits = device->asked;
+    if (!done) {
+       say(why, why_size, "the GPU did not finish the %s within two seconds. Anything in "
+                          "the buffers is what was put there, not what the shader "
+@@ -7012,16 +7030,7 @@
+    }
+    while (device->num_names_old)
+       let_go(device, &device->names_old[--device->num_names_old]);
+-#ifdef GALLIUM_RADEONSI
+-   static unsigned known;
+-   const unsigned left_out = ac_windfall_left_outs();
+-   if (left_out != known) {
+-      say(why, why_size, "no memory: %u draws or dispatches of the %s were left out", left_out - known, what);
+-      known = left_out;
+-      return -1;
+-   }
+-#endif
+-   return 0;
++   return none_left_out(what, why, why_size);
+ }
+ 
+ /* What the shader calls a texture slot, in the words a Metal programmer wrote it in,
+@@ -9666,6 +9675,115 @@
+ {
+    rwa_targets_done(device);
+    return finish_or_say_why(device, false, "work", why, why_size);
++}
++
++struct rwa_picture {
++   struct rwa_device *device;
++   struct pipe_resource *res;       /* linear, in host memory, mapped for as long as it lives */
++   struct pipe_transfer *xfer;
++   const uint8_t *map;
++   bool holds;                      /* this time there are texels */
++   struct pipe_fence_handle *fence;
++   uint64_t asked;
++   struct pipe_resource *names[64]; /* the device's names_old until then */
++   unsigned num_names;
++};
++
++static void
++picture_drop(struct rwa_picture *p)
++{
++   if (p->xfer)
++      p->device->pipe->texture_unmap(p->device->pipe, p->xfer);
++   p->xfer = NULL;
++   let_go(p->device, &p->res);
++}
++
++struct rwa_picture *
++rwa_picture_create(struct rwa_device *device)
++{
++   struct rwa_picture *p = calloc(1, sizeof *p);
++   if (p)
++      p->device = device;
++   return p;
++}
++
++void
++rwa_picture_destroy(struct rwa_picture *p)
++{
++   if (!p)
++      return;
++   rwa_picture_end(p);
++   picture_drop(p);
++   free(p);
++}
++
++int
++rwa_picture_begin(struct rwa_picture *p, struct rwa_texture *texture)
++{
++   struct rwa_device *device = p->device;
++   struct pipe_context *pipe = device->pipe;
++   struct pipe_resource *from = texture ? texture->res : NULL;
++
++   rwa_targets_done(device);
++   if (from) {
++      if (from->target != PIPE_TEXTURE_2D || from->nr_samples > 1 || texture->view_level || texture->view_slice ||
++          format_is_depth_stencil(from->format) || util_format_get_blockheight(from->format) != 1)
++         return -1;
++      if (p->res && (p->res->format != from->format || p->res->width0 != from->width0 || p->res->height0 != from->height0))
++         picture_drop(p);
++      struct pipe_box box;
++      u_box_2d(0, 0, from->width0, from->height0, &box);
++      if (!p->res) {
++         struct pipe_resource like = {
++            .target = PIPE_TEXTURE_2D, .format = from->format, .width0 = from->width0, .height0 = from->height0,
++            .depth0 = 1, .array_size = 1, .usage = PIPE_USAGE_STAGING, .bind = PIPE_BIND_LINEAR,
++         };
++         p->res = device->screen->resource_create(device->screen, &like);
++         p->map = p->res ? pipe->texture_map(pipe, p->res, 0, PIPE_MAP_READ, &box, &p->xfer) : NULL;
++         if (!p->map) {
++            picture_drop(p);
++            return -1;
++         }
++      }
++      pipe->resource_copy_region(pipe, p->res, 0, 0, 0, 0, from, 0, &box);
++   }
++   pipe->flush(pipe, &p->fence, PIPE_FLUSH_ASYNC);
++   if (!p->fence)
++      return -1;
++   p->holds = from != NULL;
++   p->asked = ++device->asked;
++   memcpy(p->names, device->names_old, sizeof p->names);
++   p->num_names = device->num_names_old;
++   device->num_names_old = 0;
++   return 0;
++}
++
++int
++rwa_picture_wait(struct rwa_picture *p, void *bytes, size_t stride, char *why, size_t why_size)
++{
++   struct pipe_screen *screen = p->device->screen;
++   if (!screen->fence_finish(screen, NULL, p->fence, RWA_FENCE_TIMEOUT_NS)) {
++      say(why, why_size, "the GPU did not finish the work within two seconds");
++      return -1;
++   }
++   if (p->holds) {
++      const size_t line = util_format_get_stride(p->res->format, p->res->width0);
++      for (unsigned y = 0; y < p->res->height0; y++)
++         memcpy((uint8_t *)bytes + y * stride, p->map + (size_t)y * p->xfer->stride, line);
++   }
++   return none_left_out("work", why, why_size);
++}
++
++void
++rwa_picture_end(struct rwa_picture *p)
++{
++   struct rwa_device *device = p->device;
++   if (!p->fence)
++      return;
++   device->screen->fence_reference(device->screen, &p->fence, NULL);
++   device->waits = MAX2(device->waits, p->asked);
++   while (p->num_names)
++      let_go(device, &p->names[--p->num_names]);
+ }
+ 
+ void
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -845,6 +845,15 @@
+ void rwa_targets_done(struct rwa_device *device);
+ /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
+ int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
++/* The same without waiting here. rwa_picture_begin sends off all work so far and, if there is a texture, a copy of its texels
++ * (-1: not for this one, nothing was sent). rwa_picture_wait, on any thread, waits for them and copies them to `bytes`;
++ * rwa_picture_end, on the device's thread after that, lets go of what the card needed. Then it can begin again. */
++struct rwa_picture;
++struct rwa_picture *rwa_picture_create(struct rwa_device *device);
++int rwa_picture_begin(struct rwa_picture *picture, struct rwa_texture *texture);
++int rwa_picture_wait(struct rwa_picture *picture, void *bytes, size_t stride, char *why, size_t why_size);
++void rwa_picture_end(struct rwa_picture *picture);
++void rwa_picture_destroy(struct rwa_picture *picture);
+ /* Hand what was recorded so far to the GPU, without waiting: it starts while the rest of the frame comes in */
+ void rwa_flush(struct rwa_device *device);
+ /* The same, back once the driver has submitted it: its fence is the last one */

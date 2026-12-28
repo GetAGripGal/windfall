@@ -65,7 +65,7 @@ draw)
     if ! pgrep -qf "$HERE/malum_gpud --apps"; then # one renderer for each program, on the card
         mkdir -p "$HERE/shader-cache"
         AC_WINDFALL_CARD="$HERE/gpu.card" AC_WINDFALL_HEAP_MB=8 AC_WINDFALL_HIGH_MB=4096 AC_WINDFALL_GTT_MB=${AC_WINDFALL_GTT_MB:-160} \
-            AC_WINDFALL_GTT_STEP_MB=16 \
+            AC_WINDFALL_GTT_STEP_MB=16 WINDFALL_APP_LATER="${WINDFALL_APP_LATER:-1}" \
             RWA_RADEONSI=/dev/null MESA_SHADER_CACHE_DIR="$HERE/shader-cache" \
             nohup "$HERE/malum_gpud" --apps >/tmp/windfall-3d.log 2>&1 </dev/null &
         sleep 1
