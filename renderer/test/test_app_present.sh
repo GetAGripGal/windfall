@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-sed -n '/^static void app_handler/,/^- (void)__waitUntilCompletedAsync/p' ../metal/MalumAppMetal.m > "$out/execute.inc"
+sed -n '/^static void app_until/,/^}/p' ../metal/MalumAppMetal.m > "$out/execute.inc"
+sed -n '/^static void app_handler/,/^- (void)__waitUntilCompletedAsync/p' ../metal/MalumAppMetal.m >> "$out/execute.inc"
 sed -n '/^- (void)schedule {/,/^- (void)enqueue/p' ../metal/MalumAppMetal.m | sed '$d' >> "$out/execute.inc"
 sed -n '/^static int app_direct/,/^static void app_hook_present/p' ../metal/MalumAppMetal.m | sed '$d; /^- (MalumAppTexture \*)toShow/d' > "$out/direct.inc"
 sed -n '/^static void app_hook_present/,/^}/p' ../metal/MalumAppMetal.m >> "$out/direct.inc"
