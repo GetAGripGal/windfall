@@ -119,6 +119,7 @@ exports:
       - _dlopen
       - _dlsym
       - _pthread_self
+      - _pthread_main_np
       - _notify_register_check
       - _notify_set_state
       - _notify_get_state
@@ -126,6 +127,7 @@ exports:
       - _os_sync_wait_on_address_with_timeout
       - _os_sync_wake_by_address_all
       - _dispatch_async
+      - __dispatch_main_q
       - _dispatch_sync
       - _dispatch_apply
       - _dispatch_queue_create

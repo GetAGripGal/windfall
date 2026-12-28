@@ -75,6 +75,7 @@ extern void *CFRetain(void *cf);
 extern void CFRelease(void *cf);
 
 #include "malum_gpu_proto.h"
+#include "malum_frame.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -3369,6 +3370,7 @@ extern long read(int, void *, size_t);
 extern void *mmap(void *, size_t, int, int, int, long);
 extern int munmap(void *, size_t);
 extern int *__error(void);
+extern int kill(int pid, int sig);
 extern int fcntl(int, int, ...);
 extern int poll(void *, unsigned, int);
 extern uint64_t clock_gettime_nsec_np(int);
@@ -3726,7 +3728,7 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     uint32_t caps = MG_CAP_TEX_RELEASE
 #if TARGET_ALTRA
-                    | MG_CAP_SAME | (gRingBad ? 0 : MG_CAP_RING)
+                    | MG_CAP_SAME | MG_CAP_FRAMES | (gRingBad ? 0 : MG_CAP_RING)
 #endif
         ;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
@@ -3912,6 +3914,36 @@ static int malum_gpu_own(RavynV3DMTLTexture *t) {
 }
 #endif
 
+#if TARGET_ALTRA
+/* An app's frame that is still on the card, whose surface has old texels: 1 when it went to the renderer, 0 when the
+ * surface's own are to go, -1 for an error */
+static int malum_gpu_frame(RavynV3DMTLTexture *t) {
+    static id key;
+    if (!(gGpuCaps & MG_CAP_FRAMES)) return 0;
+    if (!key) key = [[NSString stringWithUTF8String:MALUM_FRAME_KEY] retain];
+    id v = (id)IOSurfaceCopyValue(t->_iosurface, key);
+    if (!v) return 0;
+    struct malum_frame f = {0};
+    if ([v isKindOfClass:objc_getClass("NSData")] && [v length] == sizeof f) memcpy(&f, [v bytes], sizeof f);
+    CFRelease(v);
+    /* its renderer has gone, and its memory with it: the old texels are all there is */
+    if (!f.at || (kill((int)f.pid, 0) && *__error() == 3 /* ESRCH */)) return 0;
+    struct mg_frame m;
+    memset(&m, 0, sizeof m);
+    m.id = malum_gpu_id(t);
+    m.w = (uint32_t)t->_width;
+    m.h = (uint32_t)t->_height;
+    m.fmt = (uint32_t)t->_pixelFormat;
+    m.pitch = f.pitch;
+    m.sw = t->_swizzle;
+    const uint32_t texel = malum_frame_texel(m.fmt);
+    const int fits = texel && texel == malum_frame_texel(f.format) && m.w <= f.w && m.h <= f.h;
+    m.at = fits ? f.at : 0;
+    if (malum_gpu_msg(MG_FRAME, &m, sizeof m, NULL, 0)) return -1;
+    return fits;
+}
+#endif
+
 static int malum_gpu_texture(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
     if (t->_level) return malum_gpu_own(t);
@@ -3951,13 +3983,15 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     m.sw = t->_swizzle;
     m.len = (uint32_t)t->_bytesLen;
 #if TARGET_ALTRA
-    uint32_t *rgb = malum_gpu_ycbcr(t);
+    const int framed = t->_iosurface ? malum_gpu_frame(t) : 0;
+    if (framed < 0) return 0;
+    uint32_t *rgb = framed ? NULL : malum_gpu_ycbcr(t);
     if (rgb) {
         m.fmt = t->_pixelFormat == 505 ? 90 : 80;
         m.pitch = m.w * 4;
         m.len = m.pitch * m.h;
     }
-    int bad = malum_gpu_msg(MG_TEX, &m, sizeof m, rgb ? (const void *)rgb : t->_contents, m.len);
+    int bad = !framed && malum_gpu_msg(MG_TEX, &m, sizeof m, rgb ? (const void *)rgb : t->_contents, m.len);
     free(rgb);
     if (bad) return 0;
 #else

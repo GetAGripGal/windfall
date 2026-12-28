@@ -3390,6 +3390,7 @@ static pthread_mutex_t gCompileLock = PTHREAD_MUTEX_INITIALIZER; /* paco_compile
     NSUInteger _maxThreads;
     uint32_t _lds;
     uint32_t _tgMask; /* [[threadgroup(n)]] buffer arguments */
+    BOOL _commands; /* the descriptor asked for supportIndirectCommandBuffers */
 }
 @end
 
@@ -3586,7 +3587,9 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 - (NSUInteger)threadExecutionWidth { return 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _lds; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { (void)d; return 0; }
-- (BOOL)supportIndirectCommandBuffers { return YES; }
+/* Only what was asked for: Geekbench 7 puts any pipeline that says YES into indirect command buffers, also one with
+ * textures, which they cannot bind. */
+- (BOOL)supportIndirectCommandBuffers { return _commands; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
 WF_FORWARDING("MTLComputePipelineState")
 @end
@@ -4808,6 +4811,15 @@ static int wf_drawn_by_card(const char *prog) {
     return 0;
 }
 
+/* A game draws, whether `windfall apps` names it or not: by its bundle's own word, as Launch Services reads it */
+static int wf_game(void) {
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    id kind = [info objectForKey:@"LSApplicationCategoryType"], mode = [info objectForKey:@"LSSupportsGameMode"];
+    if (!mode) mode = [info objectForKey:@"GCSupportsGameMode"];
+    return ([kind isKindOfClass:[NSString class]] && [kind hasPrefix:@"public.app-category."] && [kind hasSuffix:@"games"]) ||
+           ([mode respondsToSelector:@selector(boolValue)] && [mode boolValue]);
+}
+
 /* Apple's own programs (icon services, the Dock, Safari, ...) get no device: their frameworks take any device they
  * find, then need textures and render pipelines this compute-only device lacks, and icon services crashed with it
  * (boot 58). WINDFALL_SYSTEM=1 lists it there anyway, =0 hides it everywhere. */
@@ -4821,7 +4833,7 @@ static int wf_for_this_process(void) {
     static const char *const kApple[] = {"/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/"};
     for (size_t i = 0; i < sizeof kApple / sizeof kApple[0]; ++i)
         if (!strncmp(path, kApple[i], strlen(kApple[i]))) return 0;
-    return !wf_drawn_by_card(getprogname());
+    return !wf_drawn_by_card(getprogname()) && !wf_game();
 }
 
 @interface WindfallDevice : _MTLDevice {
@@ -4937,8 +4949,10 @@ static int wf_for_this_process(void) {
                                  reflection:(id *)refl error:(NSError **)err {
     (void)opts;
     if (refl) *refl = nil;
-    return new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
-                                [desc maxTotalThreadsPerThreadgroup], err);
+    WindfallComputePipeline *p = new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
+                                                      [desc maxTotalThreadsPerThreadgroup], err);
+    if (p) p->_commands = [desc supportIndirectCommandBuffers];
+    return p;
 }
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)desc error:(NSError **)err {
     return [self newComputePipelineStateWithDescriptor:desc options:0 reflection:NULL error:err];

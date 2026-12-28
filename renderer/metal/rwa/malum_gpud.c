@@ -414,6 +414,7 @@ struct tex {
 #if TARGET_ALTRA
     unsigned mips;
 #endif
+    uint32_t sw; /* the swizzle that its reads have; an MG_TEX's is in the texels */
     int rt;
     unsigned next; /* 1 + the next one in its bucket */
     uint64_t last_use;
@@ -918,7 +919,7 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
         }
     }
     struct tex *e = tex_find(m->id);
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt)) {
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt || e->sw)) {
         tex_drop(e);
         e = NULL;
     }
@@ -937,6 +938,11 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     if (rwa_texture_write(e->t, 0, 0, o3, s3, src, pitch, why, sizeof why)) note("texture write", why);
     free(baked);
 }
+
+#if TARGET_ALTRA && defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR)
+#define DESK_FRAMES 1
+#include "malum_desk_frames.h"
+#endif
 
 static struct rwa_sampler *dflt_sampler(void) {
     static struct rwa_sampler *s;
@@ -1883,6 +1889,9 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     n_draws = n_ok = n_refused = 0;
     struct tex *e = tex_find(m->id);
     frame_no++;
+#ifdef DESK_FRAMES
+    if ((client_caps & MG_CAP_FRAMES) && !(frame_no & 255)) frames_offer(1); /* macOS cleans the file away once the clock is set */
+#endif
 #if TARGET_ALTRA
     dump_textures();
 #endif
@@ -2367,7 +2376,12 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
+#ifdef DESK_FRAMES
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES;
+        if (!frames_offer((client_caps & MG_CAP_FRAMES) != 0)) client_caps &= ~MG_CAP_FRAMES;
+#else
         client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING;
+#endif
         memset(same_len, 0, sizeof same_len); /* MG_SAME starts again with each client */
         printf("client hello (texture release %s, unchanged constants %s)\n", client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
                client_caps & MG_CAP_SAME ? "as a flag" : "sent");
@@ -2418,6 +2432,11 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
     case MG_COPY:
         if (h->len == sizeof(struct mg_copy)) on_copy((const struct mg_copy *)buf);
         break;
+#ifdef DESK_FRAMES
+    case MG_FRAME:
+        if (h->len == sizeof(struct mg_frame)) on_frame((const struct mg_frame *)buf);
+        break;
+#endif
     case MG_MIPS: {
         uint64_t id;
         if (h->len != sizeof id) return -1;
