@@ -590,7 +590,7 @@ static int unseen(struct side *s, int copied) {
 /* frames that the card's monitor shows (app_direct.h): with MA_SHOW_KEEP the app's memory keeps an older one, the card draws
  * on into its own, and the texels come back when a frame isn't shown, or on request */
 static int kept(struct side *s) {
-    enum { LOOK = 3, CLEAR = 4 }; /* besides MA_SHOW's `how` */
+    enum { PLACE = 4096, LOOK = 3, CLEAR = 4 }; /* besides MA_SHOW's `how` */
     static const struct { int how, monitor, fill, from; uint32_t reply; int app, card, below; } steps[] = {
         /* step, monitor, the value drawn (-1: nothing) from this row on, the reply; then the app's first row, the card's first and last */
         {LOOK, 1, 10, 0, 0, 10, 10, 10},
@@ -610,6 +610,9 @@ static int kept(struct side *s) {
         {LOOK, 1, 60, 0, 0, 60, 60, 60},
         {MA_SHOW_NOW, 1, 70, 0, MA_SHOWN, 60, 70, 70}, /* in the command buffer that draws, as presentDrawable: */
         {LOOK, 1, 80, H / 2, 0, 70, 70, 80},
+        {MA_SHOW_KEEP, 3, 90, 0, MA_SHOWN | MA_SHOWN_KEEPS, 70, 90, 90}, /* to the desktop, not the monitor */
+        {MA_SHOW_KEEP, 3, 100, H / 2, MA_SHOWN | MA_SHOWN_KEEPS, 70, 90, 100},
+        {MA_SHOW_KEEP, 0, -1, 0, 0, 90, 90, 100}, /* the desktop's renderer has gone */
     };
     uint8_t *mem = s->mem + at[WINDOW] + 128;
     for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++) {
@@ -631,7 +634,7 @@ static int kept(struct side *s) {
         }
         add(MA_END, sizeof(struct ma_cmd));
         if (post(s)) return 1;
-        uint32_t reply = 0;
+        struct ma_shown reply = {0, 0, 0};
         if (steps[i].how < LOOK) memcpy(&reply, s->data, sizeof reply);
         const uint8_t app = mem[0];
         len = 0;
@@ -639,8 +642,8 @@ static int kept(struct side *s) {
         r->tex = LINEAR, r->stride = W * 4, r->size[0] = W, r->size[1] = H, r->size[2] = 1;
         if (post(s)) return 1;
         const uint8_t card = s->data[0], below = s->data[W * 4 * (H - 1)];
-        if (reply != steps[i].reply || app != steps[i].app || card != steps[i].card || below != steps[i].below)
-            return printf("kept frames, step %u: reply %u, app %u, card %u and %u\n", i, reply, app, card, below), 1;
+        if (reply.how != steps[i].reply || (reply.at == PLACE) != (steps[i].monitor == 3 && steps[i].how < MA_SHOW_BACK) || app != steps[i].app || card != steps[i].card || below != steps[i].below)
+            return printf("kept frames, step %u: reply %u at %llu, app %u, card %u and %u\n", i, reply.how, (unsigned long long)reply.at, app, card, below), 1;
     }
     return 0;
 }
