@@ -14,6 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| M4 Mac mini | Untested | Untested | Untested | Untested | ✅ | Untested |
 
 Other cards may work but are not yet verified.
 
