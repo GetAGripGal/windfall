@@ -1,0 +1,105 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -281,6 +281,7 @@
+    struct rwa_argbuf_slot *slot;
+ };
+ 
++#define RWA_RECENT 256
+ struct rwa_buffer {
+    struct rwa_device *device;
+    struct pipe_resource *res;
+@@ -307,8 +308,10 @@
+     */
+    struct rwa_argbuf_encoding *encodings;
+    struct hash_table_u64 *encoding_at;   /* the same by offset: Godot keeps thousands in one buffer */
++   struct rwa_argbuf_encoding **recent;  /* RWA_RECENT of them, found last: a draw asks again for each member */
+    struct rwa_buffer *next_encoded;
+    bool listed;
++   bool encoded;                 /* some record named it once (argbuf_scrub) */
+ };
+ 
+ /* A texture, with the shape Metal asked for kept as it was given rather than as it was
+@@ -346,6 +349,7 @@
+    unsigned view_slice, view_slices; /* a view of some slices, for shaders (rwa_texture_view_slices); 0 slices: all */
+    uint32_t swizzle;                /* what shaders read (rwa_texture_swizzle), with SWIZZLED; 0: the texel as it is */
+    struct rwa_texture_handle *handles;      /* made when a shader first takes it by handle, then kept (texture_handle) */
++   bool encoded;                    /* some record named it once (argbuf_scrub) */
+ };
+ 
+ /* a texture for shaders with more textures than slots: its view, or a level of it as an image */
+@@ -385,6 +389,7 @@
+    uint32_t name;
+    struct pipe_sampler_state state;
+    uint64_t handles[2]; /* without the comparison and with it, once a shader takes samplers by name */
++   bool encoded;        /* some record named it once (argbuf_scrub) */
+ };
+ 
+ /* What a kernel does with texture slot n, from both of the frontend's answers.
+@@ -5869,7 +5874,15 @@
+ static struct rwa_argbuf_encoding *
+ argbuf_find(const struct rwa_buffer *dest, size_t offset)
+ {
+-   return dest && dest->encoding_at ? _mesa_hash_table_u64_search(dest->encoding_at, offset) : NULL;
++   if (!dest || !dest->encoding_at)
++      return NULL;
++   struct rwa_argbuf_encoding **recent = dest->recent ? &dest->recent[(offset >> 4 ^ offset >> 12) % RWA_RECENT] : NULL;
++   if (recent && *recent && (*recent)->offset == offset)
++      return *recent;
++   struct rwa_argbuf_encoding *e = _mesa_hash_table_u64_search(dest->encoding_at, offset);
++   if (recent && e)
++      *recent = e;
++   return e;
+ }
+ 
+ /* The encoding at `offset`, made if it is not there, with room for `id`.
+@@ -5889,6 +5902,8 @@
+    if (!e) {
+       if (!dest->encoding_at)
+          dest->encoding_at = _mesa_hash_table_u64_create(NULL);
++      if (!dest->recent)
++         dest->recent = calloc(RWA_RECENT, sizeof *dest->recent);
+       e = dest->encoding_at ? calloc(1, sizeof(*e)) : NULL;
+       if (!e) {
+          say(why, why_size, "out of memory recording an argument buffer");
+@@ -5988,6 +6003,7 @@
+    }
+    if (!e->slot[id].set)
+       e->members++;
++   buffer->encoded = true;
+    e->slot[id] = (struct rwa_argbuf_slot){ .set = true, .kind = RWA_ARGBUF_BUFFER,
+                                            .buffer = buffer, .offset = offset };
+    return 0;
+@@ -6010,6 +6026,7 @@
+    }
+    if (!e->slot[id].set)
+       e->members++;
++   texture->encoded = true;
+    e->slot[id] = (struct rwa_argbuf_slot){ .set = true, .kind = RWA_ARGBUF_TEXTURE,
+                                            .texture = texture };
+    return 0;
+@@ -6032,6 +6049,7 @@
+    }
+    if (!e->slot[id].set)
+       e->members++;
++   sampler->encoded = true;
+    e->slot[id] = (struct rwa_argbuf_slot){ .set = true, .kind = RWA_ARGBUF_SAMPLER,
+                                            .sampler = sampler };
+    return 0;
+@@ -6058,6 +6076,8 @@
+ argbuf_scrub(struct rwa_device *device, const struct rwa_buffer *buffer,
+              const struct rwa_texture *texture, const struct rwa_sampler *sampler)
+ {
++   if (!((buffer && buffer->encoded) || (texture && texture->encoded) || (sampler && sampler->encoded)))
++      return; /* most were never in a record, and Godot has thousands of records */
+    for (struct rwa_buffer *b = device ? device->encoded : NULL; b; b = b->next_encoded) {
+       for (struct rwa_argbuf_encoding *e = b->encodings; e; e = e->next) {
+          for (unsigned i = 0; i < e->slots; i++) {
+@@ -6097,6 +6117,8 @@
+    if (dest->encoding_at)
+       _mesa_hash_table_u64_destroy(dest->encoding_at);
+    dest->encoding_at = NULL;
++   free(dest->recent);
++   dest->recent = NULL;
+    if (dest->listed) {
+       struct rwa_buffer **link = &dest->device->encoded;
+ 
