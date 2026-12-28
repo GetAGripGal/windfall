@@ -1,0 +1,17 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -2514,14 +2514,6 @@
+       if (nir->info.stage != MESA_SHADER_FRAGMENT) {
+          bool gfx12 = strstr(screen->get_name(screen), "navi4") || strstr(screen->get_name(screen), "gfx12");
+          NIR_PASS(_, nir, nir_shader_tex_pass, si_lod_query, nir_metadata_control_flow, &gfx12);
+-      }
+-      /* radeonsi uploads the descriptors of images 0 to num_images - 1, and its finalize_nir counts
+-       * num_images from the variables: a kernel that writes only image 2 would get none uploaded */
+-      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+-      for (unsigned i = 0; i < BITSET_LAST_BIT(nir->info.images_used); i++) {
+-         if (!BITSET_TEST(nir->info.images_used, i))
+-            si_binding_var(nir, nir_var_image, glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), i,
+-                           "rwa_img");
+       }
+       NIR_PASS(_, nir, nir_lower_atomics, si_atomic_supported);
+       bool shifted = false;
