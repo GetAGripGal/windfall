@@ -46,7 +46,7 @@
 +            struct pipe_memory_info memory = { 0 };
 +            if (device->screen->query_memory_info)
 +               device->screen->query_memory_info(device->screen, &memory);
-+            most_sent = MAX2((size_t)memory.total_staging_memory * 1024 / 8, 2 * RWA_COPY_BYTES);
++            most_sent = CLAMP((size_t)memory.total_staging_memory * 1024 / 8, 2 * RWA_COPY_BYTES, 32 * RWA_COPY_BYTES);
 +         }
 +         if (to_texture && sent && sent + bytes_in > most_sent) {
 +            struct pipe_fence_handle *now = NULL;
