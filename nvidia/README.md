@@ -82,7 +82,8 @@ device through `WindfallMetal.bundle` ([metal/README.md](../metal/README.md)). W
 and macOS must be restarted before the card is used again if it did not stop cleanly.
 
 `--clocks max` asks the firmware for the card's fastest state while `serve` runs, which costs power. The default, `auto`, leaves the
-state to the firmware. Both print the state at the start and at the end. Not run on a card yet.
+state to the firmware. Both print the state at the start and at the end. With `auto` the
+RTX 3060 goes to its fastest state (P0) by itself under load; `max` hasn't been run on a card.
 
 - The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
 - Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the
@@ -90,8 +91,12 @@ state to the firmware. Both print the state at the start and at the end. Not run
 - Textures have the card's own tiled layout (blocks of 512-byte pieces, `aco/paco_texture.h`), as Mesa's NIL lays them out. Only
   a 2D texture on a buffer has rows. The card wants tiled memory mapped as a kind of its own, so `serve` maps VRAM a second time
   for them (`WF_NV_TILED`). Shaders name textures and samplers by their places in two tables in VRAM. Each app has its own and
-  sets them in every submission, since all apps share the channel. Blits use a kernel that knows the layout (`copy_plane`).
+  sets them in every submission. Blits use a kernel that knows the layout (`copy_plane`).
   The plug-in needs a `windfall-nvidia` that is as new as itself.
+- Each program has a channel of its own while there are free ones, so a kernel that stops the card takes only its program off it.
+- The card stops at a load that isn't aligned to its size. Neighboring bytes and halves are read as whole words, and vectors in
+  buffers element by element, because llama.cpp and Apple's MPS don't keep to Metal's alignment (`aco/test/loads.sh`).
+- `WINDFALL_NV_CHECK=1` finds kernels that write over the launches, and lists what ran when the card stopped.
 - Not done: scratch memory (kernels that spill or index private arrays), GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy
   engines. A kernel that needs the first fails when its pipeline is made.
 

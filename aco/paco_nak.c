@@ -13,7 +13,7 @@
 
 #ifndef PACO_NO_NAK
 
-#include "nak.h"
+#include "nak_private.h"
 #include "nv_device_info.h"
 
 /* NAK wants these from its driver, for fragment shaders and printf */
@@ -126,17 +126,99 @@ add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* Loads that are not of whole words merge whatever their alignment: read_whole_words follows. The rest as NAK does it. */
+static bool
+merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components, int64_t hole_size,
+            nir_intrinsic_instr *low, nir_intrinsic_instr *high, void *data)
+{
+   (void)data;
+   const unsigned bytes = bit_size / 8 * num_components;
+   if (hole_size > 0 || bytes > 16 || !nir_num_components_valid(num_components))
+      return false;
+   if (low->intrinsic == nir_intrinsic_load_global && high->intrinsic == nir_intrinsic_load_global && bit_size < 32)
+      return true;
+   return (num_components <= 4 || util_is_power_of_two_nonzero(num_components)) &&
+          bytes <= nir_combined_align(align_mul, align_offset);
+}
+
+/* The card stops at a load that isn't aligned to its size, so NAK would read llama.cpp's quantized blocks byte by byte.
+ * This reads the words that hold the bytes and shifts them into place. No word is read that holds none of them: it could
+ * be on a page that isn't there. */
+static bool
+read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)data;
+   if (in->intrinsic != nir_intrinsic_load_global || in->def.bit_size >= 32 ||
+       (nir_intrinsic_access(in) & (ACCESS_COHERENT | ACCESS_VOLATILE)))
+      return false;
+   const unsigned bytes = in->def.bit_size / 8 * in->def.num_components, align = nir_intrinsic_align(in);
+   if (bytes < 3 || align >= 4)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   const unsigned words = DIV_ROUND_UP(bytes, 4), reads = DIV_ROUND_UP(bytes + 4 - align, 4);
+   nir_def *address = in->src[0].ssa, *first = nir_iand_imm(b, address, ~3ull);
+   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, nir_u2u32(b, address), 3), 3);
+   nir_def *read[5], *word[4];
+   assert(words <= ARRAY_SIZE(word) && reads <= ARRAY_SIZE(read));
+   for (unsigned i = 0; i < reads; i++) {
+      nir_def *at = i && i == reads - 1 ? nir_iand_imm(b, nir_iadd_imm(b, address, bytes - 1), ~3ull)
+                                        : nir_iadd_imm(b, first, 4 * i);
+      read[i] = nir_load_global(b, 1, 32, at, .align_mul = 4, .access = nir_intrinsic_access(in));
+   }
+   for (unsigned i = 0; i < words; i++) {
+      word[i] = i + 1 < reads
+                   ? nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, read[i], read[i + 1]), shift))
+                   : nir_ushr(b, read[i], shift);
+   }
+   nir_def_replace(&in->def, nir_extract_bits(b, word, words, 0, in->def.num_components, in->def.bit_size));
+   return true;
+}
+
+/* What barriers are for. nak_preprocess_nir ends with nir_opt_barrier_modes, which looks for the memory's variables: there
+ * are none left, so it would take every kind of memory off every barrier. Loads would then move across them, and NAK would
+ * neither wait for global memory nor empty the processor's cache, where plain loads may come from
+ * (mesa/patches/nak-weak-loads.patch). So other names go in, and the right ones come back after it. */
+static const struct {
+   nir_variable_mode memory, stand_in;
+} k_barrier_modes[] = {
+   {nir_var_mem_shared, nir_var_mem_task_payload},
+   {nir_var_mem_ssbo | nir_var_mem_global, nir_var_mem_push_const}, /* air2nir.c says ssbo, NAK global */
+   {nir_var_image, nir_var_mem_ubo},
+};
+
+static bool
+swap_barrier_modes(nir_builder *b, nir_intrinsic_instr *in, void *restore)
+{
+   (void)b;
+   if (in->intrinsic != nir_intrinsic_barrier)
+      return false;
+   const nir_variable_mode old = nir_intrinsic_memory_modes(in);
+   nir_variable_mode modes = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(k_barrier_modes); i++) {
+      if (old & (restore ? k_barrier_modes[i].stand_in : k_barrier_modes[i].memory))
+         modes |= restore ? k_barrier_modes[i].memory : k_barrier_modes[i].stand_in;
+   }
+   nir_intrinsic_set_memory_modes(in, modes);
+   return true;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
 {
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
+   nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
+   NIR_PASS(_, s, nir_opt_load_store_vectorize,
+            &(nir_load_store_vectorize_options){.modes = nir_var_mem_global, .callback = merge_loads});
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
    nir_validate_shader(s, "paco_nak");
    if (print_nir)

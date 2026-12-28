@@ -84,7 +84,7 @@ index 33cc74e..2ebb626 100644
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-@@ -467,6 +469,12 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -467,6 +469,15 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      if (ggml_metal_device_get_props(dev)->has_tensor) {
          [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR"];
      }
@@ -94,10 +94,13 @@ index 33cc74e..2ebb626 100644
 +    if (getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
 +    }
++    if ([[(id<MTLDevice>) ggml_metal_device_get_obj(dev) name] containsString:@"NVIDIA"]) {
++        [prep setObject:@"1" forKey:@"MUL_MM_GCN_ALIGNED"]; // these cards stop at a word that isn't at a multiple of 4
++    }
  #if GGML_METAL_EMBED_LIBRARY
      [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
  #endif
-@@ -1150,6 +1158,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1150,6 +1161,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
          if (dev->mtl_device == nil) {
              dev->mtl_device = MTLCreateSystemDefaultDevice();
  
@@ -120,7 +123,7 @@ index 33cc74e..2ebb626 100644
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1169,10 +1193,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1169,10 +1196,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
@@ -149,7 +152,7 @@ index 33cc74e..2ebb626 100644
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4100,6 +4100,12 @@
+@@ -4100,6 +4100,11 @@
      } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
          // 8x8 simdgroup kernel
 -        const int nqptg = OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
@@ -162,7 +165,7 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-m
          const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
  
          GGML_ASSERT(nqptg <= 32);
-@@ -4195,16 +4201,16 @@
+@@ -4195,13 +4200,13 @@
          };
  
          // simdgroups per threadgroup (a.k.a. warps)

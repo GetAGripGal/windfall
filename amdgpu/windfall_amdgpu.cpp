@@ -357,6 +357,7 @@ void open_hardware(Device &dev) {
     }
     IOObjectRelease(it);
     if (!gpu) die("no PCIe1 display controller with a WindfallVBIOS property");
+    dev.unposted = true; // the Pi has no UEFI
     auto pci_id = [&](CFStringRef key) -> uint32_t {
         uint32_t v = 0;
         CFTypeRef d = IORegistryEntryCreateCFProperty(gpu, key, kCFAllocatorDefault, 0);
@@ -3517,8 +3518,8 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 // Navi 48: posting, the state of its blocks, and the graphics engine's first tests (gfx12.cpp).
 int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir,
                const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz, int profile, const char *path, const char *check,
-               const char *card, const char *modeName, [[maybe_unused]] const Video &video, [[maybe_unused]] bool left,
-               [[maybe_unused]] bool cpuCopy) {
+               const char *card, const char *modeName, const Video &video, [[maybe_unused]] bool left,
+               [[maybe_unused]] bool cpuCopy, bool scanout, bool fullFrames) {
     windfall::amdgpu::Bus bus = navi_bus(dev);
     const Rom rom{dev.rom};
     windfall::amdgpu::Gfx10Vbios vbios{};
@@ -3542,7 +3543,7 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         atom::command_revision(ctx, 0, &f, &c);
         printf("Navi 48 VBIOS: firmware information %u.%u, capabilities 0x%x, %u KiB reserved, timer %u kHz; ASIC_Init %u.%u\n",
                frev, crev, vbios.capability, vbios.reservedKb, vbios.refClock * 10, f, c);
-        return dev.offline ? 0 : windfall::amdgpu::gfx12_status(bus);
+        return dev.offline ? 0 : windfall::amdgpu::gfx12_display_port(bus, vbios); // desk-auto.sh asks every few seconds
     }
     if (cmd == "gfx-status") return windfall::amdgpu::gfx12_status(bus);
     if (cmd == "gfx-test") return windfall::amdgpu::gfx12_ring_test(bus, fwDir, vbios, power);
@@ -3557,7 +3558,10 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         if (const int r = windfall::amdgpu::gfx12_init(bus, fwDir, vbios, power, h)) return r;
         return start_done(h, !card || windfall::amdgpu::gfx12_write_card(bus, fwDir, vbios, card));
     }
-    if (cmd == "modeset") return windfall::amdgpu::gfx12_modeset(bus, fwDir, vbios, wanted_mode(modeName));
+    if (cmd == "modeset") {
+        const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
+        return set_navi_mode([&](wf_display *follow) { return windfall::amdgpu::gfx12_modeset(bus, fwDir, vbios, want, follow); });
+    }
 #ifdef WINDFALL_MALUM
     if (cmd == "mirror-off") return mirror(dev, false);
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx12_display_watch);
@@ -3583,6 +3587,11 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         target.seconds = video.seconds;
         return windfall_desktop::run(target, video.fps, left);
     }
+#else
+    if (cmd == "desktop") {
+        windfall::amdgpu::Gfx10Screen screen;
+        return windfall::amdgpu::gfx12_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, windfall::amdgpu::kGfx12ScreenCalls, video, scanout, fullFrames) : 1;
+    }
 #endif
     if (cmd == "display-status") return windfall::amdgpu::gfx12_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx12_display_edid(bus, vbios);
@@ -3591,7 +3600,7 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         return windfall::amdgpu::gfx12_write_card(bus, fwDir, vbios, card) ? 0 : 1;
     }
     if (cmd == "gfx-reset") return windfall::amdgpu::gfx12_reset(bus);
-    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init, describe and gfx-reset)", cmd.c_str());
+    if (cmd != "post") die("'%s' does not support Navi 48 yet (only info, regs, post, modeset, desktop --scanout, or desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init, describe and gfx-reset)", cmd.c_str());
     return post_navi(dev, ctx, scratch7);
 }
 
@@ -3757,7 +3766,7 @@ int main(int argc, char **argv) {
 
     if (navi48) {
         const int r = run_navi48(dev, ctx, cmd, fwDir, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
-                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, video.path, check, cardFile, modeName, video, left, cpuCopy);
+                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, video.path, check, cardFile, modeName, video, left, cpuCopy, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
     }

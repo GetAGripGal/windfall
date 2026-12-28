@@ -61,4 +61,5 @@ refused 11 32,1,1
 refused 8 64,1,1
 refused 10 64,1,1
 refused 12 64,1,1
+grep -q /libnak.a "$ROOT/mesa.libs" && refused sm86 64,1,1
 exit "$FAILED"

@@ -6,5 +6,5 @@ install-name: "/System/Library/Frameworks/Foundation.framework/Versions/C/Founda
 exports:
   - targets: [ arm64-macos ]
     symbols: [ _NSLocalizedDescriptionKey, _NSClassFromString ]
-    objc-classes: [ NSArray, NSBundle, NSMutableDictionary, NSData, NSDictionary, NSError, NSMethodSignature, NSMutableArray, NSString ]
+    objc-classes: [ NSArray, NSBundle, NSMutableDictionary, NSData, NSDictionary, NSError, NSMethodSignature, NSMutableArray, NSMutableString, NSString ]
 ...

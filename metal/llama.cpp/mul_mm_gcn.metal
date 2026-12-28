@@ -28,6 +28,16 @@ struct mm_args { // ggml_metal_kargs_mul_mm
     short r2, r3;
 };
 
+// Blocks of q6_K and q8_0 can start 2 bytes off a multiple of 4. AMD's cards read words from there, Nvidia's stop.
+#ifdef MUL_MM_GCN_ALIGNED
+static inline uint word(device const uint *q, int i) {
+    device const ushort *h = (device const ushort *)q + 2 * i;
+    return h[0] | uint(h[1]) << 16;
+}
+#else
+static inline uint word(device const uint *q, int i) { return q[i]; }
+#endif
+
 // One thread's share of a row's BK values: VA of them from k0 on, in the block at p
 #define VA (BM * BK / NT)
 #define VB (BN * BK / NT)
@@ -68,7 +78,7 @@ struct q6_K {
         device const uint *l = (device const uint *)(p + 64 * g + 32 * (row & 1) + col);
         device const uint *h = (device const uint *)(p + 128 + 32 * g + col);
         UNROLL (int i = 0; i < VA / 4; i++)
-            x[i] = ((l[i] >> (row & 2 ? 4 : 0)) & 0x0f0f0f0f) | (((h[i] >> 2 * row) & 0x03030303) << 4);
+            x[i] = ((word(l, i) >> (row & 2 ? 4 : 0)) & 0x0f0f0f0f) | (((word(h, i) >> 2 * row) & 0x03030303) << 4);
         x[VA / 4] = uint(int(*(device const char *)(p + 192 + k / 16)));
     }
     void unpack(thread const uint *x, uint k, thread float *v) {
@@ -83,7 +93,7 @@ struct q8_0 {
     void fetch(device const uchar *p, uint k, thread uint *x) {
         p += 34 * (k / 32);
         device const uint *q = (device const uint *)(p + 2 + k % 32);
-        UNROLL (int i = 0; i < VA / 4; i++) x[i] = q[i] ^ 0x80808080;
+        UNROLL (int i = 0; i < VA / 4; i++) x[i] = word(q, i) ^ 0x80808080;
         x[VA / 4] = uint(*(device const ushort *)p);
     }
     void unpack(thread const uint *x, uint k, thread float *v) {
