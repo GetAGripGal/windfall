@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // WindfallAccelerator for a stock Mac: the part of the driver extension that needs no DriverKit, so that
 // test_accel.cpp runs it against a made-up card. The same interface (windfall_abi.h) and the same ring code as
-// kernel/windfall_accel.cpp, for the Navi cards only: no display, and nothing that takes physical addresses.
+// kernel/windfall_accel.cpp, for the Navi cards and Polaris 10: no display, and nothing that takes physical addresses.
 #pragma once
 #include "windfall_abi.h"
 #include "windfall_blocks.h"
@@ -41,6 +41,12 @@ struct Accel {
     wf_block blocks[WF_MAX_BLOCKS];
 };
 
+// GFX8's registers (dword offsets) and packets, as kernel/windfall_accel.cpp has them
+constexpr uint32_t kHdpDebug0 = 0xbcc, kHdpFlush = 0x1520, kRb0Rptr = 0x21c0, kRb0Wptr = 0x3045, kConfigMemsize = 0x150a;
+constexpr uint32_t kAgpTop = 0x80a, kAgpBot = 0x80b, kAgpBase = 0x80c, kApertureLow = 0x80d, kApertureHigh = 0x80e;
+constexpr uint32_t kEopFlush = 1u << 15 | 1u << 16 | 1u << 17 | 0x14u | 5u << 8;
+constexpr bool polaris(uint16_t device) { return device == 0x67df; }
+
 inline uint32_t rd(Accel &a, uint32_t reg) { return a.io.regRead(a.io.ctx, uint64_t(reg) * 4); }
 inline void wr(Accel &a, uint32_t reg, uint32_t v) { a.io.regWrite(a.io.ctx, uint64_t(reg) * 4, v); }
 
@@ -72,8 +78,12 @@ inline Result alloc(Accel &a, const void *client, uint64_t bytes, uint64_t flags
     return wf_blocks_alloc(a.blocks, &a.blockCount, client, size, lo, hi, top, offset) ? kSuccess : kNoMemory;
 }
 
-inline Result handoff(Accel &a, const uint64_t *in, uint32_t inputs) {
-    if (inputs < 14 || in[8] < 10 || in[8] > 12) return kUnsupported; // Polaris needs the AGP aperture's registers
+inline Result handoff(Accel &a, const uint64_t *given, uint32_t inputs) {
+    const bool gfx8 = polaris(a.device);
+    if (gfx8 ? inputs != 8 : inputs < 14 || given[8] < 10 || given[8] > 12) return kUnsupported;
+    uint64_t in[14] = {};
+    for (unsigned i = 0; i < (gfx8 ? 8u : 14u); ++i) in[i] = given[i];
+    if (gfx8) in[8] = 8, in[9] = kRb0Rptr, in[10] = kRb0Wptr, in[11] = kHdpFlush, in[12] = kHdpDebug0, in[13] = rd(a, kConfigMemsize);
     const uint64_t dwords = in[1];
     for (unsigned i = 9; i <= 12; ++i)
         if (in[i] * 4 + 8 > a.regsBytes || in[i] >= 0xffff) return kBadArgument;
@@ -83,6 +93,7 @@ inline Result handoff(Accel &a, const uint64_t *in, uint32_t inputs) {
     const auto inside = [bar](uint64_t at, uint64_t bytes) { return bytes <= bar && at <= bar - bytes; };
     if (in[0] % 4 || in[3] % 4 || !inside(in[0], dwords * 4) || !inside(in[3], 4) || !inside(in[6], in[7]))
         return kBadArgument;
+    if (gfx8 && a.hostBytes && in[5] < a.hostBus + a.hostBytes) return kBadArgument; // VRAM is above any host window
     a.ready = false;
     a.ringOffset = in[0], a.ringMask = uint32_t(dwords - 1), a.wptr = in[2];
     a.fenceOffset = in[3], a.seq = uint32_t(in[4]), a.fbMc = in[5];
@@ -91,9 +102,18 @@ inline Result handoff(Accel &a, const uint64_t *in, uint32_t inputs) {
     a.hdpFlushReg = uint32_t(in[11]), a.hdpInvalidateReg = uint32_t(in[12]);
     a.vramMiB = uint32_t(in[13]), a.vramBytes = bar;
     a.blockCount = 0; // a new GPU start: earlier allocations are gone
-    a.caps = (a.caps & ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12)) | WF_CAP_GFX10 |
+    a.caps = (a.caps & ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12)) | (gfx8 ? 0u : WF_CAP_GFX10) |
              (in[8] == 11 ? WF_CAP_GFX11 : in[8] == 12 ? WF_CAP_GFX12 : 0u);
     if (lost(a)) return kNotAttached;
+    if (gfx8) { // no page table: the AGP aperture shows the host window at its bus address, in units of 4 MiB
+        if (a.hostBytes) {
+            wr(a, kAgpBase, uint32_t(a.hostBus >> 22));
+            wr(a, kAgpBot, uint32_t(a.hostBus >> 22));
+            wr(a, kAgpTop, uint32_t((a.hostBus + a.hostBytes - 1) >> 22));
+        }
+        wr(a, kApertureLow, 0); // all 40 bits: what misses VRAM and the window goes to the scratch page, not to the Mac
+        wr(a, kApertureHigh, 0x0fffffffu);
+    }
     a.io.startDma(a.io.ctx);
     a.ready = true;
     return kSuccess;
@@ -109,23 +129,37 @@ inline Result submit(Accel &a, uint64_t ib, uint64_t dwords, uint64_t *seq) {
     const auto emit = [&a](uint32_t v) {
         a.io.vramWrite(a.io.ctx, a.ringOffset + uint64_t(uint32_t(a.wptr++) & a.ringMask) * 4, v);
     };
+    const bool gfx10 = a.caps & WF_CAP_GFX10;
     uint32_t packet[WF10_PACKET_DWORDS];
-    unsigned n = wf10_acquire(packet, 1); // the CP reads IBs through L2, which may hold what was there before
+    unsigned n = gfx10 ? wf10_acquire(packet, 1) : 0; // the CP reads IBs through L2, which may hold what was there before
     for (unsigned i = 0; i < n; ++i) emit(packet[i]);
     emit(3u << 30 | 2u << 16 | 0x3fu << 8); // INDIRECT_BUFFER
     emit(uint32_t(ib));
     emit(uint32_t(ib >> 32) & 0xffff);
-    emit(uint32_t(dwords) | uint32_t(WF10_VMID) << 24);
+    emit(uint32_t(dwords) | (gfx10 ? uint32_t(WF10_VMID) << 24 : 0u));
     *seq = ++a.seq;
-    n = (a.caps & WF_CAP_GFX12 ? wf12_release : wf10_release)(packet, WF10_CACHE_FLUSH_AND_INV_TS, 1,
-                                                              a.fbMc + a.fenceOffset, a.seq);
-    for (unsigned i = 0; i < n; ++i) emit(packet[i]);
+    const uint64_t fence = a.fbMc + a.fenceOffset;
+    if (gfx10) {
+        n = (a.caps & WF_CAP_GFX12 ? wf12_release : wf10_release)(packet, WF10_CACHE_FLUSH_AND_INV_TS, 1, fence, a.seq);
+        for (unsigned i = 0; i < n; ++i) emit(packet[i]);
+    } else {
+        emit(3u << 30 | 4u << 16 | 0x47u << 8); // EVENT_WRITE_EOP
+        emit(kEopFlush);
+        emit(uint32_t(fence));
+        emit((uint32_t(fence >> 32) & 0xffff) | 1u << 29); // DATA_SEL 1: 32-bit value
+        emit(a.seq);
+        emit(0);
+    }
     while (a.wptr & 7) emit(3u << 30 | 0x3fffu << 16 | 0x10u << 8); // NOP
     // The client wrote the IB, and we the ring, through the BAR: drain the HDP before the CP reads them.
     wr(a, a.hdpFlushReg, 1);
     (void)rd(a, a.hdpFlushReg);
-    wr(a, a.wptrReg, uint32_t(a.wptr));
-    wr(a, a.wptrReg + 1, uint32_t(a.wptr >> 32));
+    if (gfx10) {
+        wr(a, a.wptrReg, uint32_t(a.wptr));
+        wr(a, a.wptrReg + 1, uint32_t(a.wptr >> 32));
+    } else {
+        wr(a, a.wptrReg, uint32_t(a.wptr) & a.ringMask);
+    }
     return kSuccess;
 }
 
@@ -203,10 +237,11 @@ inline void client_closed(Accel &a, const void *client) {
     a.io.unlock(a.io.ctx);
 }
 
-// The part of one DMA segment the card's page table can map (soc15.hpp's fill_client_table): whole 2 MiB pages below
-// 512 GiB. at: its offset in the segment. 0 bytes when nothing is left.
+constexpr uint64_t kHostPage = 4u << 20;
+// The part of one DMA segment the card can map: 4 MiB pieces (Polaris' AGP aperture; soc15.hpp's fill_client_table
+// takes 2 MiB pages) below 512 GiB. at: its offset in the segment. 0 bytes when nothing is left.
 inline uint64_t host_window(uint64_t bus, uint64_t bytes, uint64_t &at) {
-    constexpr uint64_t page = 2u << 20, most = uint64_t(1) << 39;
+    constexpr uint64_t page = kHostPage, most = uint64_t(1) << 39;
     const uint64_t start = (bus + page - 1) & ~(page - 1), end = (bus + bytes) & ~(page - 1);
     if (!bus || end <= start || end > most) return 0;
     at = start - bus;

@@ -12,9 +12,9 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
+| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| M4 Mac mini | Untested | Untested | Untested | Untested | ✅ | Untested |
+| M4 Mac mini | Untested | ✅ | ✅ | ✅ | ✅ | Untested |
 
 Other cards may work but are not yet verified.
 
@@ -40,7 +40,7 @@ Other cards may work but are not yet verified.
 | DVI | Untested | Untested | – | – | – | – |
 | Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | Untested | ❌ |
+| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ✅ | ❌ |
 | **Graphics and compute** | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -64,45 +64,49 @@ Other cards may work but are not yet verified.
 
 ## Benchmark results
 
-| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | Not yet <sup>2</sup> |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 1360.6 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 109.8 | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
-| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
+The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and computers, with each computer's built-in CPU or GPU as the baseline. To add a result, see [their README](docs/charts/README.md#add-or-update-a-result).
+
+| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134627](https://browser.geekbench.com/v7/gpu/554611) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [74222](https://browser.geekbench.com/v7/gpu/553600) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
+| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
-<sup>2</sup> Geekbench's Path Tracer fails on this card, the first from Nvidia, so there is no score yet.
+<sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.
 
-- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_NVIDIA=1` on the RTX 3060).
-- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it.
+- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT in the Pi 5, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX 3060).
+- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it. The RTX 3060 ran with [`--clocks max`](nvidia/README.md).
 - **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
 - **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT.
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 580, an RX 6700 XT, a PRO W7700 and an RX 9070 XT.
 
-| | |
-|---|:---:|
-| Metal compute in Windfall's own tests | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ |
-| Connecting the dock while macOS runs | ✅ |
-| A second Mac display on the card's HDMI port, drawn by the Mac's GPU | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ |
-| 3D in one program, on its own monitor | Our own tests and vkQuake |
-| RX 6700 XT and PRO W7700 | Untested |
-| Sleep | Untested |
-| Desktop and apps drawn by the card | ❌ |
-| The card in every app's list of GPUs | ❌ |
-| System Integrity Protection on | ❌ |
+| | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
+|---|:---:|:---:|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ |
+| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | ❌ | Godot | vkQuake and Godot | vkQuake and Godot |
+| Sleep | Untested | Untested | Untested | Untested |
+| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ |
+| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ |
+| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ |
 
-| Benchmark on the M4 Mac mini | RX 9070 XT | M4's own GPU (10 cores) |
-|---|---:|---:|
-| Geekbench 7 Metal GPU | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 2557.8 | 549.8 |
-| Llama 3.2 3B token generation (tokens/s) | 190.9 | 46.6 |
-| vkQuake at 1920x1080, full screen (fps) | 95 | 211 |
+| Benchmark on the M4 Mac mini | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
+|---|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 424.1 | 1180 | 2268 | 2584.1 | 555.1 |
+| Llama 3.2 3B token generation (tokens/s) | 64.1 | 127.7 | 147.6 | 199.4 | 45.9 |
+| vkQuake at 1920x1080, full screen (fps) | ❌ | Untested | Untested | 95 | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | 69 | 66 | 79 | 100 |
+
+<sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
 ## Nvidia GPU Support
 
@@ -120,7 +124,7 @@ See the [Nvidia README](nvidia/README.md) for more details.
 
 You need:
 
-- A Polaris card, an RX 6700 XT or a PRO W7700
+- A Polaris card, an RX 6700 XT, a PRO W7700 or an RX 9070 XT
 - macOS 27.2.1 (26B131) on a Pectin or Malum main branch from Dec 22, 2026 or later
 - For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026 or later the port can stay empty, and the desktop takes the resolution of the monitor on the card ([details](amdgpu/README.md#mirroring-the-pis-desktop))
 
@@ -148,7 +152,7 @@ Metal compute apps can now use the card. Check it with `/usr/local/windfall/wind
 | Put it back after a Pectin or Malum update | `sudo windfall install`, then restart |
 | Show the desktop on the card's HDMI port | `sudo windfall mirror on` |
 | Let the card draw the desktop (needs a [recording](#card-recording); keep the mirror on) | `sudo windfall desktop card.rec pipelines.bin`, then restart |
-| The same on an RX 6700 XT or PRO W7700, which need no recording | `sudo windfall desktop on`, then restart |
+| The same on an RX 6700 XT, PRO W7700 or RX 9070 XT, which need no recording | `sudo windfall desktop on`, then restart |
 | Let the card draw an app, such as Maps | `sudo windfall apps Maps`, then open it again |
 | Encode video on a PRO W7700 or RX 9070 XT | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | The same, decoding on the card too | `windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |

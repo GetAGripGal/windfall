@@ -2432,7 +2432,17 @@ static void app_hook_present(void) {
     for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value until:_until];
     _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
-    app_tell(self, &_scheduled);
+    os_unfair_lock_lock(&_handlers);
+    const int none = !_scheduled.n;
+    if (none) _scheduled.ran = 1;
+    os_unfair_lock_unlock(&_handlers);
+    if (none) return;
+    /* not here: a handler may wait for what this queue does next */
+    dispatch_async(_queue->_tell, ^{
+        _queue->_on[1] = pthread_self();
+        app_tell(self, &_scheduled);
+        _queue->_on[1] = 0;
+    });
 }
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
@@ -2518,7 +2528,7 @@ static void app_hook_present(void) {
     if (_slot) _slot = 0, [_queue close];
     _thread = 0; /* as in -execute */
     dispatch_async(_queue->_tell, ^{
-        _thread = _queue->_on[1] = pthread_self();
+        _queue->_on[1] = pthread_self();
         app_tell(self, &_completed);
         _queue->_on[1] = 0;
         [self letGo];
@@ -2602,7 +2612,11 @@ static void app_hook_present(void) {
 - (BOOL)commitAndWaitUntilSubmittedWithDeadline:(uint64_t)t { (void)t; [self commit]; return YES; }
 - (void)waitUntilScheduled { while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2) os_sync_wait_on_address_with_timeout(&_status, 2, 4, 0, 32, 2000000); }
 - (void)waitUntilCompleted {
-    if (_thread == pthread_self()) return; /* from one of its own handlers */
+    if (_thread == pthread_self()) return; /* from a block of the app's that its own work called */
+    if (_queue->_on[1] == pthread_self()) { /* in a handler of its queue: _done comes only after that */
+        for (uint32_t s; (s = __atomic_load_n(&_status, __ATOMIC_ACQUIRE)) < 4;) os_sync_wait_on_address_with_timeout(&_status, s, 4, 0, 32, 2000000);
+        return;
+    }
     while (!__atomic_load_n(&_done, __ATOMIC_ACQUIRE)) os_sync_wait_on_address_with_timeout(&_done, 0, 4, 0, 32, 500000000);
 }
 - (NSUInteger)status { return __atomic_load_n(&_status, __ATOMIC_ACQUIRE); }
