@@ -60,6 +60,11 @@ qwen-off) # IQ2_XXS and IQ3_XXS need the whole card: `windfall desktop off` and 
   bench ppl-qwen $P -m $QM-IQ2_XXS-00001-of-00002.gguf # on the W7700: 3.156 to 3.174
   bench ppl-qwen-overlap WINDFALL_CONCURRENT=1 $P -m $QM-IQ2_XXS-00001-of-00002.gguf
   for i in 1 2; do bench qwen-iq3xxs-$i $L -m $QM-IQ3_XXS-00001-of-00002.gguf $Q -ncmoe 13 -p 512 -n 128 -r 1; done;;
-*) echo "llama, llama-full GCN3B GCN1B, qwen, qwen-off, accuracy or overlap"; exit 1;;
+last) # what did not fit before: perplexity with one sequence at a time, IQ3_XXS with more expert layers on the CPU
+  O=$O/desk-off
+  P="./build2/bin/llama-perplexity -f README.md -c 512 -b 512 -ngl 99 -fa off -ot per_layer_token_embd=CPU --no-op-offload"
+  for c in 0 1; do bench ppl-qwen-b512-c$c WINDFALL_CONCURRENT=$c $P -m $QM-IQ2_XXS-00001-of-00002.gguf; done
+  for m in 15 17; do bench qwen-iq3xxs-ncmoe$m $L -m $QM-IQ3_XXS-00001-of-00002.gguf $Q -ncmoe $m -p 512 -n 32 -r 1; done;;
+*) echo "llama, llama-full GCN3B GCN1B, qwen, qwen-off, accuracy, overlap or last"; exit 1;;
 esac
 echo "$1 DONE"; uptime
