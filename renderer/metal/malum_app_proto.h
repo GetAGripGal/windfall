@@ -13,7 +13,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 12u
+#define MA_VERSION 13u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -46,7 +46,7 @@ struct ma_cmd {
 struct ma_begin {
     struct ma_cmd cmd;
     uint32_t commit; /* what ma_ctl.commits was once the app committed it; 0: not a command buffer of the app's */
-    uint32_t waited; /* for an event, which the app may signal after it wrote more */
+    uint32_t waited; /* for an event that came after the app may have written more */
 };
 
 enum {
@@ -78,7 +78,8 @@ enum {
     MA_RESOLVE, /* a depth or stencil of several samples into textures of one */
     MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is struct ma_shown */
     MA_MAPPED,  /* struct ma_mapped */
-    MA_LAST = MA_MAPPED,
+    MA_BARRIER, /* a barrier in a pass: the next draws see what the earlier ones wrote */
+    MA_LAST = MA_BARRIER,
 };
 
 /* IDs are the app's, unique over all kinds, never 0 */

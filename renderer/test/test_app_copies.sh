@@ -68,9 +68,9 @@ int main(int c, char **v) {
     return malum_appd(c, v);
 }
 C
-# rwa_dispatch_from is in air-views.patch, which comes after the patch for Nvidia's drivers; on the CPU it would say 0 too
+# From patches after the one for Nvidia's drivers. On the CPU rwa_dispatch_from would say 0 too, and the others do nothing
 for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$here/test_app_streams.c" "$here/test_app_reflection.c"; do
-    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DWINDFALL_FRAMES_H='<stdint.h>' -DTARGET_ALTRA=1 '-Drwa_dispatch_from(kernel, buffer, at)=0' -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
+    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DWINDFALL_FRAMES_H='<stdint.h>' -DTARGET_ALTRA=1 '-Drwa_dispatch_from(kernel, buffer, at)=0' '-Drwa_same_pass(device)=(void)0' '-Drwa_targets_done(device)=(void)0' -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 llvm="$("$LLVM_CONFIG" --libdir)"
 # Mesa uses libdrm where it is installed

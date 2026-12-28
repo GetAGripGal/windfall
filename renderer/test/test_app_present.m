@@ -44,13 +44,13 @@ struct app_handlers { id *b; int n, ran; };
 - (void)present { note(gOrder.first ? "present(others still wait)" : "present"); }
 @end
 /* signaled by an app that first waits for the command buffer to be scheduled */
-@interface Event : Thing { @public uint32_t _shared; }
-- (void)raise:(uint64_t)v;
+@interface Event : Thing { @public uint32_t _shared, _until; }
+- (void)raise:(uint64_t)v until:(uint32_t)n;
 @end
 @implementation Event
 - (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return v == 0 || strstr(seen, "scheduled") != NULL; }
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
-- (void)raise:(uint64_t)v { note("signal"); }
+- (void)raise:(uint64_t)v until:(uint32_t)n { _until = n, note("signal"); }
 @end
 
 /* what direct mode uses: the app's drawable, its texture and the renderer */
@@ -99,7 +99,7 @@ typedef IMP MalumIMP;
 #define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface Queue : Object { @public uint32_t _stalled; id _tell; pthread_t _on[2]; int _slots; }
+@interface Queue : Object { @public uint32_t _stalled, _until, _waited; id _tell; pthread_t _on[2]; int _slots; }
 - (void)close;
 @end
 @implementation Queue
@@ -112,7 +112,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     pthread_t _thread;
     double _start, _end, _ran;
     int _status, _npresent, _done, _freed, _slot, _gone;
-    uint32_t _waited;
+    uint32_t _commitNo, _waited, _until;
     unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;
@@ -160,6 +160,23 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     printf("%s ... then waited for: %s\n", ok ? "ok  " : "FAIL", seen);
     failed |= !ok;
 }
+/* whether the app may have written memory after the commit of a command buffer that waited for an event */
+static void check_event(const char *name, uint32_t commit, uint32_t until, uint32_t waited, uint32_t want) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    Event *e = make("Event"), *next = make("Event");
+    c->_status = 2, c->_n = 16, c->_commitNo = commit, c->_queue = make("Queue"), c->_queue->_waited = waited;
+    c->_nacts = 1, c->_acts[0] = (struct app_act){8, 0, e, 0};
+    e->_until = until;
+    [c execute];
+    MalumAppCommands *after = make("MalumAppCommands"); /* on the same queue, so it passes on what this one waited for */
+    after->_status = 2, after->_n = 16, after->_commitNo = commit + 1, after->_queue = c->_queue;
+    after->_nacts = 1, after->_acts[0] = (struct app_act){16, 1, next, 1};
+    [after execute];
+    const uint32_t last = (int32_t)(until - commit) > 1 ? until : commit + 1;
+    const int ok = c->_waited == want && after->_waited == want && next->_until == last;
+    printf("%s %s: waited %u, next signal until %u\n", ok ? "ok  " : "FAIL", name, c->_waited, next->_until);
+    failed |= !ok;
+}
 int main(void) {
     [make("CAMetalDrawable") texture]; /* GCC's libobjc can only hook a class that has been used */
     check("draws into a surface", 1, 1, -1, 0, "run scheduled present completed");
@@ -168,6 +185,10 @@ int main(void) {
     check("waits for a past event", 1, 1, 0, 0, "run run scheduled present completed");
     check("waits for an app that waits for it", 1, 1, 0, 1, "run scheduled run(scheduled) present completed");
     check("signals an event", 1, 1, 1, 1, "run signal run scheduled present completed");
+    check_event("signaled by an earlier command buffer", 5, 3, 0, 0);
+    check_event("signaled by the app or a later command buffer", 5, 9, 0, 1);
+    check_event("the same past the numbers' end", 0xfffffffe, 4, 0, 1);
+    check_event("an earlier one waited", 5, 3, 1, 1);
     /* an app that calls the drawable's own present, as MoltenVK does */
     const int direct = getenv("WINDFALL_DIRECT") != NULL;
     for (int sent = 0; sent < 2; sent++) {
