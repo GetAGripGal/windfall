@@ -45,6 +45,9 @@ read_file(const char *path, size_t *size)
    return p;
 }
 
+/* --aligned: as if every buffer were bound at a multiple of 16 bytes (paco_kernel.aligned) */
+static uint32_t g_aligned;
+
 /* --all: compile every kernel listed in the file's !air.kernel, one line each.
  * For finding what the compiler can't translate yet without running anything. */
 static int
@@ -71,7 +74,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
       if (!name || !*name)
          continue;
       char err[512] = "";
-      struct paco_kernel k;
+      struct paco_kernel k = {.aligned = g_aligned};
       if (paco_compile(bitcode, size, name, local, tg_len, false, false, &k, err, sizeof(err))) {
          printf("OK   %s: %u dwords, %u SGPRs, %u VGPRs, scratch %u\n", name, k.h.code_dw, k.h.num_sgprs,
                 k.h.num_vgprs, k.h.scratch_bytes_per_wave);
@@ -93,7 +96,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
 static void
 usage(void)
 {
-   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--nir] "
+   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--aligned] [--nir] "
                    "[--disasm] [--gfx 8|10|11|12|sm86] -o OUT.paco\n"
                    "       windfall-aco --air FILE --all   (compile every kernel in FILE, report each)\n");
    exit(2);
@@ -141,7 +144,9 @@ main(int argc, char **argv)
          if (strcmp(gfx, "8") && strcmp(gfx, "10") && strcmp(gfx, "11") && strcmp(gfx, "12") && strcmp(gfx, "sm86"))
             usage();
          paco_set_gfx(!strcmp(gfx, "sm86") ? PACO_SM86 : (uint32_t)atoi(gfx));
-      } else if (!strcmp(argv[i], "--nir"))
+      } else if (!strcmp(argv[i], "--aligned"))
+         g_aligned = ~0u;
+      else if (!strcmp(argv[i], "--nir"))
          print_nir = true;
       else if (!strcmp(argv[i], "--disasm"))
          disasm = true;
@@ -190,7 +195,7 @@ main(int argc, char **argv)
    }
 
    char err[512] = "";
-   struct paco_kernel k;
+   struct paco_kernel k = {.aligned = g_aligned};
    if (!(plane ? paco_compile_plane_copy(local, print_nir, disasm, &k, err, sizeof(err))
                : paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
                                      sizeof(err)))) {
