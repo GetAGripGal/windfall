@@ -1035,7 +1035,9 @@ paco_init(char *err, size_t errlen)
 }
 
 /* An Nvidia card stops at a vector that isn't aligned to its whole size. Shaders promise that alignment, but llama.cpp and
- * Apple's MPS read float4 from any multiple of 4, which Apple's and AMD's cards allow: only the element's own is taken. */
+ * Apple's MPS read float4 from any multiple of 4, which Apple's and AMD's cards allow: only the element's own is taken.
+ * Kernels with _windfall in their name are written for this and keep their promises (metal/llama.cpp/nvidia.metal): their
+ * vectors are read whole, which is faster. */
 static bool
 distrust_buffer_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -1082,7 +1084,7 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
       ralloc_free(s);
       return false;
    }
-   if (is_nvidia()) /* not Windfall's own blits, which see to it */
+   if (is_nvidia() && !strstr(kernel, "_windfall")) /* nor Windfall's own blits, which see to it */
       NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_buffer_align, nir_metadata_all, NULL);
    return compile_nir(s, kernel, local, tg_len, &air, print_nir, disasm, out, err, errlen);
 }
@@ -1273,7 +1275,20 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       return false;
    }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_shared_align, nir_metadata_all, NULL);
-   bool matmul = false;
+   bool matmul = false, warp_matmul = false;
+   nir_foreach_function_impl(impl, s) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block)
+            warp_matmul |= instr->type == nir_instr_type_intrinsic &&
+                           nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_cmat_muladd_nv;
+      }
+   }
+   if (warp_matmul && (!is_nvidia() || wg % 32)) {
+      snprintf(err, errlen, is_nvidia() ? "%s uses matrix instructions, which need whole SIMD-groups of 32 threads"
+                                        : "%s uses matrix instructions that only Nvidia cards have", kernel);
+      ralloc_free(s);
+      return false;
+   }
    if (is_nvidia()) {
       NIR_PASS(matmul, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
       if (!matmul)

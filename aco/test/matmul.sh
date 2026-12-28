@@ -33,8 +33,24 @@ H="<4 x half>"
     echo "  store <4 x float> $sum, ptr addrspace(1) %p0, align 16"
     echo '  ret void'
     echo '}'
+    # Nvidia's: 16 x 16 times 16 x 8 by a SIMD-group of 32
+    echo "define <4 x float> @_Z19windfall_matmul16x8(<4 x float> %s, $H, $H, $H) noinline convergent {"
+    echo "  ret <4 x float> %s"
+    echo "}"
+    echo 'define void @matmul8(ptr addrspace(1) %b, i32 %i) {'
+    echo '  %n = zext i32 %i to i64'
+    for k in 0 1 2 3; do
+        printf '  %%p%d = getelementptr inbounds [32 x %s], ptr addrspace(1) %%b, i64 %%n, i64 %d\n' "$k" "$H" "$k"
+        printf '  %%v%d = load %s, ptr addrspace(1) %%p%d, align 8\n' "$k" "$H" "$k"
+    done
+    echo "  %s = call <4 x float> @_Z19windfall_matmul16x8(<4 x float> zeroinitializer, $H %v0, $H %v1, $H %v2)"
+    echo "  %t = call <4 x float> @_Z19windfall_matmul16x8(<4 x float> %s, $H %v0, $H %v1, $H %v3)"
+    echo '  store <4 x float> %t, ptr addrspace(1) %p0, align 16'
+    echo '  ret void'
+    echo '}'
     cat <<'LL'
-!air.kernel = !{!1}
+!air.kernel = !{!1, !5}
+!5 = !{ptr @matmul8, !0, !2}
 !0 = !{}
 !1 = !{ptr @matmul, !0, !2}
 !2 = !{!3, !4}
@@ -43,7 +59,7 @@ H="<4 x half>"
 LL
 } > "$OUT/matmul.ll"
 "$BIN/llvm-as" "$OUT/matmul.ll" -o "$OUT/matmul.air"
-compile() { "$ROOT/windfall-aco" --gfx "$1" --air "$OUT/matmul.air" --kernel matmul --local "$2" --disasm -o "$OUT/k.paco" > "$OUT/code" 2>&1; }
+compile() { "$ROOT/windfall-aco" --gfx "$1" --air "$OUT/matmul.air" --kernel "${3:-matmul}" --local "$2" --disasm -o "$OUT/k.paco" > "$OUT/code" 2>&1; }
 
 if compile 11 64,1,1; then
     # 8 registers an input: a and b from lanes 16-31 and 48-63 (permlanex16), 32-47 and 48-63 (permlane64)
@@ -54,12 +70,18 @@ else
     echo "matmul (GFX11): FAIL"; tail -n 3 "$OUT/code"; FAILED=1
 fi
 refused() {
-    if ! compile "$1" "$2" && grep -q 'matrix instructions' "$OUT/code"; then echo "matmul (GFX$1, $2 threads) refused: PASS"
-    else echo "matmul (GFX$1, $2 threads) refused: FAIL"; FAILED=1; fi
+    if ! compile "$@" && grep -q 'matrix instructions' "$OUT/code"; then echo "${3:-matmul} (GFX$1, $2 threads) refused: PASS"
+    else echo "${3:-matmul} (GFX$1, $2 threads) refused: FAIL"; FAILED=1; fi
 }
 refused 11 32,1,1
 refused 8 64,1,1
 refused 10 64,1,1
 refused 12 64,1,1
-grep -q /libnak.a "$ROOT/mesa.libs" && refused sm86 64,1,1
+refused 11 64,1,1 matmul8
+if grep -q /libnak.a "$ROOT/mesa.libs"; then
+    refused sm86 64,1,1
+    refused sm86 48,1,1 matmul8
+    if compile sm86 64,1,1 matmul8 && [ "$(grep -c 'hmma.*16.*8.*16' "$OUT/code")" = 2 ]; then echo "matmul8 (sm86): PASS"
+    else echo "matmul8 (sm86): FAIL"; tail -n 60 "$OUT/code"; FAILED=1; fi
+fi
 exit "$FAILED"

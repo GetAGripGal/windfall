@@ -13,7 +13,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 10u
+#define MA_VERSION 12u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -35,12 +35,18 @@ struct ma_ctl {
     uint32_t out_len;  /* bytes of reply in data */
     uint32_t server;   /* the renderer's process ID */
     uint32_t frames;   /* 1: the desktop takes frames from VRAM, so a present sends MA_SHOW */
+    uint32_t commits;  /* command buffers that the app has committed */
     char err[1000];
 };
 
 /* every command starts on 8 bytes with this; len covers the whole command */
 struct ma_cmd {
     uint32_t type, len;
+};
+struct ma_begin {
+    struct ma_cmd cmd;
+    uint32_t commit; /* what ma_ctl.commits was once the app committed it; 0: not a command buffer of the app's */
+    uint32_t waited; /* for an event, which the app may signal after it wrote more */
 };
 
 enum {
@@ -71,13 +77,16 @@ enum {
     MA_FAR_TEXTURE, /* a texture past the first MA_TEXS */
     MA_RESOLVE, /* a depth or stencil of several samples into textures of one */
     MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is struct ma_shown */
-    MA_LAST = MA_SHOW,
+    MA_MAPPED,  /* struct ma_mapped */
+    MA_LAST = MA_MAPPED,
 };
 
 /* IDs are the app's, unique over all kinds, never 0 */
 struct ma_arena { struct ma_cmd h; uint32_t id, surface; uint64_t size; };
 struct ma_buffer { struct ma_cmd h; uint32_t id, arena; uint64_t offset, size; uint32_t hidden, pad; }; /* hidden: private storage, which the app never reads or writes */
 struct ma_free { struct ma_cmd h; uint32_t id, pad; };
+/* whether the app has asked where a shared buffer's memory is. Until then it is hidden too; then what the card wrote comes back */
+struct ma_mapped { struct ma_cmd h; uint32_t id, mapped; };
 /* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT), or while ma_ctl.frames is set. With MA_SHOW_KEEP, for an app that presents after
  * the command buffer that draws, the texels of the next frames stay on the card until their own MA_SHOW: MA_SHOWN_KEEPS in
  * the reply. MA_SHOW_BACK only brings them back. */
