@@ -1632,18 +1632,8 @@ int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbi
     return display_watch(bus, fwDir, vbios, host, rounds);
 }
 bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
-uint32_t gfx12_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) {
-    Gpu g(bus);
-    Port port{};
-    uint8_t edid[128];
-    if (!open_gpu(g, false) || !open_port(g, vbios, port) || !read_edid(g, port, 0, edid) || !windfall::edid_block_ok(edid)) return 0;
-    uint32_t id = 0x811c9dc5;
-    for (const uint8_t b : edid) id = (id ^ b) * 0x01000193;
-    return id;
-}
+uint32_t gfx12_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) { return monitor_id(bus, vbios); }
 const ScreenCalls kGfx12ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
-void gfx12_flip(const Bus &bus, const Gfx10Screen &s, uint64_t mc) { screen_flip(bus, s, mc); }
-bool gfx12_flip_pending(const Bus &bus, const Gfx10Screen &s) { return screen_flip_pending(bus, s); }
 void gfx12_flush(const Bus &bus) { Gpu(bus).flush(); }
 int gfx12_display_status(const Bus &bus) { return display_status(bus); }
 int gfx12_display_edid(const Bus &bus, const Gfx10Vbios &vbios) { return display_edid(bus, vbios); }
