@@ -102,13 +102,23 @@ int main(int argc, char **argv) {
 
         /* a queue's handler that waits for another queue's, committed later: with a kernel, and with only a copy */
         for (int kernel = 1; kernel >= 0; kernel--) { __block int waited = 0; int ends = 0; id<MTLCommandQueue> other = [dev newCommandQueue]; a = zeros();
-          for (int r = 0; r < 20; r++) { dispatch_semaphore_t s = dispatch_semaphore_create(0), end = dispatch_semaphore_create(0);
+          for (int r = 0; r < 20; r++) { dispatch_semaphore_t s = dispatch_semaphore_create(0), end = dispatch_semaphore_create(0); id<MTLBuffer> z = zeros(); /* before c: it waits */
             id<MTLCommandBuffer> c = [queue commandBuffer]; encode(c, add, a, 1);
             [c addCompletedHandler:^(id<MTLCommandBuffer> d) { waited += !dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)); dispatch_semaphore_signal(end); }]; [c commit];
-            id<MTLCommandBuffer> e = [other commandBuffer]; if (kernel) encode(e, add, zeros(), 1); else copy(e, zeros(), out);
+            id<MTLCommandBuffer> e = [other commandBuffer]; if (kernel) encode(e, add, z, 1); else copy(e, z, out);
             [e addCompletedHandler:^(id<MTLCommandBuffer> d) { dispatch_semaphore_signal(s); }]; [e commit];
             ends += !dispatch_semaphore_wait(end, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)); if (waited != r + 1) break; }
           check(waited == 20 && ends == 20, [NSString stringWithFormat:@"a handler waits for another queue's, %s: %d of 20", kernel ? "a kernel" : "a copy", waited]); }
+
+        /* a copy's handler that waits for what the same thread commits next: read back by the CPU, or not */
+        for (int back = 0; back < 2; back++) { __block int waited = 0; int ends = 0; id<MTLCommandQueue> other = [dev newCommandQueue]; id<MTLBuffer> z = zeros(), y = zeros();
+          for (int r = 0; r < 20; r++) { dispatch_semaphore_t s = dispatch_semaphore_create(0), end = dispatch_semaphore_create(0);
+            id<MTLCommandBuffer> c = [queue commandBuffer]; copy(c, z, back ? out : y);
+            [c addCompletedHandler:^(id<MTLCommandBuffer> d) { waited += !dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)); dispatch_semaphore_signal(end); }]; [c commit];
+            id<MTLCommandBuffer> e = [other commandBuffer]; copy(e, z, a);
+            [e addCompletedHandler:^(id<MTLCommandBuffer> d) { dispatch_semaphore_signal(s); }]; [e commit];
+            ends += !dispatch_semaphore_wait(end, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)); if (waited != r + 1) break; }
+          check(waited == 20 && ends == 20, [NSString stringWithFormat:@"a copy's handler waits for the next commit%s: %d of 20", back ? ", read back" : "", waited]); }
 
         /* one queue's kernels and small copies, committed by several threads: a handler at a time */
         { __block _Atomic int in = 0, overlap = 0, ran = 0; enum { T = 4, K = 100 };
