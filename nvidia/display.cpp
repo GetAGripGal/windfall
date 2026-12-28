@@ -356,6 +356,18 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
             name_memory(*c, kAllMemory, 0, last, false);
         }
         name_memory(window_, kPictureMemory, 0, last, true);
+
+        // UEFI's picture goes off in an update of its own, before anything touches its link: a change from its DisplayPort mode
+        // straight to ours never ended. The SORs' armed settings say what is still on.
+        Commands off;
+        set(off, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
+        const size_t none = off.size();
+        for (uint32_t i = 0; i < 4; i++)
+            if (c_.bus_.rd32(0x688300 + i * 0x20) & 0xff) set(off, 0x300 + i * 0x20, {0});
+        if (off.size() > none) {
+            push(core_, off);
+            update(false);
+        }
     }
 
     if (pointerImage_ && !pointerOpen_) {

@@ -13,6 +13,7 @@ uint64_t screenMemory = 0;
 std::map<uint32_t, uint32_t> infoframe;
 uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
 DpMonitor dp; // on 0x200, if it's plugged in; the firmware trains its link when told
+uint32_t uefiSor = 0; // what UEFI left on: 0x901 on number 1 when it had a picture on DisplayPort
 uint32_t streams = 0, repeaters = 0, repeatersTrained = 0; // repeaters: on the way to it
 uint8_t repeaterMode = 0;
 uint32_t dpBusy = 0; // so many trainings are put off
@@ -38,6 +39,7 @@ static Bytes monitor_edid() {
 static constexpr uint32_t kDisplays = 0xf00;
 void train_link(uint32_t command, uint32_t data) {
     const uint32_t lanes = data & 31, rate = data >> 8 & 0xff, target = data >> 19;
+    CHECK(!uefiSor); // a link that still carries a picture: the RTX 3060's display engine got stuck
     CHECK((command & ~0x80u) == 0x2003 && !(data & 0x7e0e0));
     if (!lanes) { // off, and only once nothing is shown
         CHECK(!picture && !target && !(command & 0x80));
@@ -218,6 +220,7 @@ bool display_read(uint32_t r, uint32_t &v) {
     else if (r == 0x680004) v = screenCore.get;
     else if (r == 0x690004) v = screenWindow.get;
     else if (r == 0x6d8008) v = pointerOpen ? pointerRoom : 0;
+    else if (r >= 0x688300 && r < 0x688380 && !(r & 31)) v = r == 0x688300 + sorNumber * 0x20 ? (uefiSor ? uefiSor : screenCore.used[0x300 + sorNumber * 0x20]) : 0x100;
     else if (r == 0x616330) v = picture ? uint32_t(time / 20 % 750) : 0;
     else if (r == 0x6f0000) v = infoframe[r];
     else return false;
@@ -304,6 +307,11 @@ void display_check(bool together) {
     auto &w = screenWindow.used;
     const uint32_t sor = s[0x300 + sorNumber * 0x20];
     CHECK(!s[0x300]);
+    if (uefiSor) { // its picture goes off first, and nothing else changes with it
+        CHECK(!sor && !together && s.count(0x300 + sorNumber * 0x20) && !s.count(0x2064));
+        uefiSor = 0;
+        return;
+    }
     if (!sor) { // taken off
         CHECK(together && !w[0x240] && !w[0x444] && !s[0x2288] && !(s[0x209c] >> 31) && !s[0x2088]);
         picture = false;

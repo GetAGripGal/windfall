@@ -128,7 +128,9 @@ Dragging a window runs at 57 frames a second at 1080p60 (17.4 ms each; 33.5 ms b
 In a drag of 300 frames, 5 to 8 took over 25 ms and the longest 100 ms. The mode
 changes were made with a command-line tool, not in System Settings.
 
-DisplayPort is written, but has only run in the simulator so far. `--monitor dp` puts the desktop there, and `--monitor any` on the
+DisplayPort ran on the RTX 3060 in macOS from boot on 2026-12-28, with an LG Ultra HD: `serve` trained four lanes at 5.4 Gbit/s and set 1920x1080,
+then 3840x2160, both at 60 Hz. UEFI's own picture on that port must go off first, in an update of its own: without that, the display engine
+got stuck. Slower links, repeaters and a monitor that is switched off have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
 firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
 seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.

@@ -1321,7 +1321,7 @@ void run_port(const PortCase &k, const Files &files) {
     card.load = files.load;
     card.unload = files.unload;
     card.dp.edid = Card::monitor_edid();
-    card.dp.plugged = true;
+    card.dp.plugged = true, card.uefiSor = 0x901;
     card.dp.goodRate = k.goodRate, card.dp.goodLanes = k.goodLanes, card.dp.deaf = k.deaf;
     card.repeaters = k.repeaters, card.dpBusy = k.busy;
     if (k.adapterAlone) card.dp.dpcd[5] = 1, card.dp.dpcd[0x80] = 3, card.dp.dpcd[0x200] = 0;
@@ -1375,7 +1375,7 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
-    card.dp.plugged = port == Screen::DisplayPort;
+    card.dp.plugged = port == Screen::DisplayPort, card.uefiSor = port == Screen::DisplayPort ? 0x901 : 0x101;
     card.dp.edid = Card::monitor_edid();
     const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
     Gsp gsp(card, pci, files.fw, read_rom(card));
