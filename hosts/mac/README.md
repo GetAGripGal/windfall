@@ -2,12 +2,12 @@
 
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
-Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT and an RX 580 since 2026-12-28: `start` and `test`
-pass on all four, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
+Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580 and an RX 460 since 2026-12-28: `start` and `test`
+pass on all five, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
-**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT or RX 580, and a dock that passes PCIe through (an ADT-UT3G
+**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580 or RX 460, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
 ## Install
@@ -22,7 +22,7 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
    Extensions.
 3. Switch the dock's power on, then connect it. `./windfall-mac status` says whether the driver has the card.
 4. Run `./windfall-mac start VBIOS`. The Mac doesn't run the card's VBIOS, so this needs a copy. On Linux:
-   `cd /sys/bus/pci/devices/ADDRESS; echo 1 >rom; cat rom >/root/vbios.bin; echo 0 >rom` (as root). An RX 580 needs no copy: leave VBIOS out, and
+   `cd /sys/bus/pci/devices/ADDRESS; echo 1 >rom; cat rom >/root/vbios.bin; echo 0 >rom` (as root). An RX 580 or 460 needs no copy: leave VBIOS out, and
    `start` reads it from the card.
 5. Run `./windfall-mac test`.
 
@@ -63,7 +63,7 @@ the monitor stayed black. `desktop` says so when that happens; log out and in ag
 
 ## 3D (unfinished)
 
-Not on an RX 580: there the renderer needs a recording of the card from Linux.
+Not on an RX 580 or 460: there the renderer needs a recording of the card from Linux.
 
 `package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested on an RX 9070 XT and a PRO W7700 with our own programs,
 Godot (Metal) and vkQuake (Vulkan, through MoltenVK), and on an RX 6700 XT with our own programs and Godot in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
