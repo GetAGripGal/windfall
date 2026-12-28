@@ -126,7 +126,7 @@ add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
-/* Loads that are not of whole words merge whatever their alignment: read_whole_words follows. The rest as NAK does it. */
+/* Loads that are not of whole words, or not at one, merge whatever their alignment: read_whole_words follows. The rest as NAK does it. */
 static bool
 merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components, int64_t hole_size,
             nir_intrinsic_instr *low, nir_intrinsic_instr *high, void *data)
@@ -135,7 +135,8 @@ merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsign
    const unsigned bytes = bit_size / 8 * num_components;
    if (hole_size > 0 || bytes > 16 || !nir_num_components_valid(num_components))
       return false;
-   if (low->intrinsic == nir_intrinsic_load_global && high->intrinsic == nir_intrinsic_load_global && bit_size < 32)
+   if (low->intrinsic == nir_intrinsic_load_global && high->intrinsic == nir_intrinsic_load_global &&
+       (bit_size < 32 || nir_combined_align(align_mul, align_offset) < 4))
       return true;
    return (num_components <= 4 || util_is_power_of_two_nonzero(num_components)) &&
           bytes <= nir_combined_align(align_mul, align_offset);
@@ -148,7 +149,7 @@ static bool
 read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
    (void)data;
-   if (in->intrinsic != nir_intrinsic_load_global || in->def.bit_size >= 32 ||
+   if (in->intrinsic != nir_intrinsic_load_global ||
        (nir_intrinsic_access(in) & (ACCESS_COHERENT | ACCESS_VOLATILE)))
       return false;
    const unsigned bytes = in->def.bit_size / 8 * in->def.num_components, align = nir_intrinsic_align(in);
@@ -240,7 +241,7 @@ convert_small_integers(nir_builder *b, nir_alu_instr *alu, void *data)
 }
 
 /* An instruction has room for one constant. (x & 15) | exponent has two, so NAK would load the second one into a register
- * every time; this has it loaded once, at the start. */
+ * every time; this has it loaded once, at the start. The same for two 16-bit floats. */
 static bool
 share_exponents(nir_builder *b, nir_alu_instr *alu, void *data)
 {
@@ -248,7 +249,10 @@ share_exponents(nir_builder *b, nir_alu_instr *alu, void *data)
    if (alu->op != nir_op_ior || alu->def.num_components != 1 || alu->def.bit_size != 32)
       return false;
    const nir_scalar c = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, 0), 1);
-   if (!nir_scalar_is_const(c) || !(nir_scalar_as_uint(c) & 0x7f800000) || nir_scalar_as_uint(c) & 0x807fffff)
+   if (!nir_scalar_is_const(c))
+      return false;
+   const uint32_t v = nir_scalar_as_uint(c);
+   if (!v || (v & 0x807fffff && (v >> 16 != (v & 0xffff) || v & 0x83ff83ff)))
       return false;
    if (!st->zero) {
       b->cursor = nir_before_impl(b->impl);
