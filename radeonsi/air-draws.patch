@@ -1,0 +1,108 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -212,6 +212,10 @@
+    bool software;
+    struct pipe_framebuffer_state targets; /* of the last draw, still bound: rwa_targets_done. The context holds the references */
+    bool targets_bound, same_pass;
++   struct {
++      const struct rwa_render *render; /* NULL: nothing */
++      unsigned num_views, num_images, num_samplers;
++   } kept; /* the fragment stage's, still bound for a draw with the same: fragment_done */
+    bool threaded; /* rwa_threaded, when it was opened */
+    bool plain_srgb_writes;       /* the card stores what a shader writes to an sRGB image without the curve */
+ 
+@@ -6928,12 +6932,30 @@
+ rwa_same_pass(struct rwa_device *device)
+ {
+    device->same_pass = true;
++}
++
++static void
++fragment_done(struct rwa_device *device)
++{
++   struct pipe_context *pipe = device->pipe;
++   if (!device->kept.render)
++      return;
++   device->kept.render = NULL;
++   if (device->kept.num_views)
++      pipe->set_sampler_views(pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_views, NULL);
++   if (device->kept.num_images)
++      pipe->set_shader_images(pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_images, NULL);
++   if (device->kept.num_samplers) {
++      void *none[RWA_MAX_SAMPLERS + 8] = { 0 };
++      pipe->bind_sampler_states(pipe, MESA_SHADER_FRAGMENT, 0, device->kept.num_samplers, none);
++   }
+ }
+ 
+ void
+ rwa_targets_done(struct rwa_device *device)
+ {
+    device->same_pass = false;
++   fragment_done(device);
+    if (!device->targets_bound)
+       return;
+    device->targets_bound = false;
+@@ -7586,6 +7608,7 @@
+  */
+ struct rwa_bound {
+    unsigned num_ssbo, num_views, num_images, num_samplers;
++   bool names; /* buffer_names, which follow the buffers */
+    unsigned num_handles, num_image_handles; /* resident for the draw: the textures', then the images' */
+    uint32_t handles[AIR_HANDLES + 1];
+    /* `device` buffers bound at an offset this GPU cannot fetch from and written by the shader:
+@@ -7960,6 +7983,7 @@
+                                                       .buffer_size = PIPE_MAX_SHADER_BUFFERS * 16 };
+          num_ssbo = MAX2(num_ssbo, r->index + 1);
+          copies[num_copies++] = names;
++         bound->names = true;
+          continue;
+       }
+ 
+@@ -14247,7 +14271,10 @@
+ 
+ 
+    /* Everything each stage declares has to be bound, the same check a dispatch makes. */
+-   if (check_bindings(&render->finfo, render->frag_slots, &draw->fragment,
++   if (!draw->fragment_same || device->kept.render != render)
++      fragment_done(device);
++   if (!device->kept.render &&
++       check_bindings(&render->finfo, render->frag_slots, &draw->fragment,
+                       draw->fragment_buffer_table, draw->fragment_buffer_table_count, fname, why,
+                       why_size) != 0)
+       return -1;
+@@ -14499,7 +14526,7 @@
+    }
+ 
+    memcpy(device->sw_fetch, fetch_views, sizeof(fetch_views));
+-   int bound_fragment = bind_stage(device, MESA_SHADER_FRAGMENT, &render->finfo, render->frag_slots, render->frag_own_sampler,
++   int bound_fragment = device->kept.render ? 0 : bind_stage(device, MESA_SHADER_FRAGMENT, &render->finfo, render->frag_slots, render->frag_own_sampler,
+                                    render->frag_compare_sampler, render->frag_sw_pair,
+                                    &draw->fragment, draw->fragment_buffer_table,
+                                    draw->fragment_buffer_table_count, fname, &fbound, why, why_size);
+@@ -14677,7 +14704,14 @@
+    rc = rwa_draws_waited ? finish_or_say_why(device, true, "draw", why, why_size) : 0;
+ 
+ unbind:
+-   unbind_stage(device, MESA_SHADER_FRAGMENT, &fbound);
++   if (keeps && !rc && !device->kept.render && !fbound.num_back && !fbound.names && !render->finfo.handles) {
++      device->kept.render = render;
++      device->kept.num_views = fbound.num_views;
++      device->kept.num_images = fbound.num_images;
++      device->kept.num_samplers = fbound.num_samplers;
++   } else {
++      unbind_stage(device, MESA_SHADER_FRAGMENT, &fbound); /* (nothing, where it was kept from the last draw) */
++   }
+    for (unsigned i = 0; i < 8; i++)
+       pipe_sampler_view_reference(&fetch_views[i], NULL);
+    if (!render->generated_vertex)
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -1502,6 +1502,8 @@
+ 	const float *depth_range;      /* NULL, or { znear, zfar } */
+ 	struct rwa_bindings vertex;
+ 	struct rwa_bindings fragment;
++	int fragment_same;             /* `fragment` and its table, and all that they lead to, are the last draw's, and
++	                                * nothing but draws came between: it may stay bound */
+ 	unsigned primitive;
+ 	unsigned vertex_start, vertex_count;
+ 

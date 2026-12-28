@@ -361,7 +361,9 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
     return 0;
 }
 /* the card writes it */
-static void buf_written(struct obj *o) { o->dirty = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static unsigned marks; /* counts what a stage was found to write */
+static const struct obj *in_row; /* the last command was a draw with this pipeline (or a declaration): see draw() */
+static void buf_written(struct obj *o) { marks++, o->dirty = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -504,6 +506,7 @@ static void tex_dirty(struct obj *t) {
 }
 /* by a shader or a draw, which leave finer values than a format of codes has */
 static void tex_drawn(struct obj *t) {
+    marks++;
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && codes_coarse(t->blocks)) r->rough = t->blocks;
     tex_dirty(t);
@@ -1106,6 +1109,7 @@ static int use(const struct ma_use *m) {
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
     if (b && copies && !b->own && !m->write && b->declared == cb_no) return 0; /* games declare thousands, for each encoder */
     name_no("use of ", m->id);
+    if (t || m->write) in_row = NULL;
     if (b) {
         reading = "useResource";
         if (!copies || b->own ? buf_in(b, 0) : declare_use(b, m->id)) return -1;
@@ -1386,6 +1390,10 @@ static int begin_pass(const struct ma_pass *m) {
 struct prep {
     struct rwa_draw d;
     struct bound v, f;
+    int same; /* f is as the last draw's fragment stage left it, and so is `kept` */
+    unsigned marks;
+    struct rwa_bindings kept;
+    struct ma_stage was;
     struct rwa_texture *color[8];
     unsigned level[8], layer[8];
     float vp[4];
@@ -1408,8 +1416,14 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         dp->index_type = m->index_type;
         dp->index_buffer_offset = m->index_offset;
     }
-    if (bind(&m->v, p, 0, p->ri.vertex_stream_mask, &w->v, &dp->vertex, dry) || bind(&m->f, p, 1, 0, &w->f, &dp->fragment, dry))
-        return -1;
+    if (bind(&m->v, p, 0, p->ri.vertex_stream_mask, &w->v, &dp->vertex, dry)) return -1;
+    if (!w->same) {
+        w->marks = marks;
+        if (bind(&m->f, p, 1, 0, &w->f, &w->kept, dry)) return -1;
+        w->marks = marks - w->marks;
+    }
+    dp->fragment = w->kept;
+    dp->fragment_same = w->same;
     unsigned colors = ps->colors > 8 ? 8 : ps->colors;
     for (unsigned i = 0; i < colors; i++) {
         struct obj *t = get(ps->color[i].tex, K_TEXTURE);
@@ -1552,6 +1566,10 @@ static int draw(const struct ma_draw *m) {
     if (warm_wait(m)) return -1;
     static struct prep w;
     fetches(m);
+    /* Most draws have another mesh with the last one's material: all of that stage was taken in and looked up for this very
+     * command buffer, and nothing has come since that changes it. One that writes is looked at again. */
+    w.same = in_row == p && !w.marks && !(declared.n && p->reaches[1]) && !(lent.n && !p->near[1]) && !memcmp(&w.was, &m->f, sizeof w.was);
+    in_row = NULL;
     int r = prepare(m, &pass, p, 0, &w);
     fetched.on = 0;
     if (r) return r < 0 ? -1 : 0;
@@ -1593,6 +1611,8 @@ static int draw(const struct ma_draw *m) {
     }
     rwa_same_pass(dev);
     if (render(p, &d)) return -1;
+    if (!w.same) w.was = m->f;
+    in_row = p;
     /* RenderBox's path coverage, saved after each step that makes or reads it */
     if (dump && traced < 400 && (strstr(p->name, "path_") || strstr(p->name, "accumulator")))
         for (unsigned i = 0; i < pass.colors && i < 2; i++) {
@@ -2813,6 +2833,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_DRAW: case MA_USE: case MA_ENCODE: case MA_VIEWPORTS: case MA_FAR_TEXTURE: break;
     default: rwa_targets_done(dev);
     }
+    if (c->type != MA_DRAW && c->type != MA_USE) in_row = NULL;
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
