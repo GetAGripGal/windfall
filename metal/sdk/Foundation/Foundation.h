@@ -32,10 +32,7 @@ typedef struct _NSRange { NSUInteger location, length; } NSRange;
 #define NS_ENUM(type, name) type name; enum
 #define NS_OPTIONS(type, name) type name; enum
 #define API_AVAILABLE(...)
-// libdispatch, in libSystem: only what device.m calls.
-typedef struct dispatch_queue_s *dispatch_queue_t;
-dispatch_queue_t dispatch_get_global_queue(intptr_t identifier, uintptr_t flags);
-void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t iteration));
+#include <dispatch/dispatch.h> // libdispatch, in libSystem: zig has its headers
 #define NS_RETURNS_RETAINED __attribute__((ns_returns_retained))
 
 extern const CFAllocatorRef kCFAllocatorDefault;

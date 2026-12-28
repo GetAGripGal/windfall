@@ -1031,6 +1031,7 @@ paco_init(char *err, size_t errlen)
    mf_air_global_size(true);        /* lower_grid_size */
    mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
    mf_air_constant_tables(!is_nvidia()); /* ACO puts them behind the code */
+   mf_air_private_words(is_nvidia() ? 8 : UINT32_MAX); /* paco_nak.c puts the larger ones into scratch memory */
    ready = true;
    return true;
 }
@@ -1595,7 +1596,7 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
    if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
                           err, errlen))
       return false;
-   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave; way++) {
+   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes; way++) {
       struct paco_kernel other = {.aligned = aligned, .constants = constants};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;

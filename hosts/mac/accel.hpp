@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // WindfallAccelerator for a stock Mac: the part of the driver extension that needs no DriverKit, so that
 // test_accel.cpp runs it against a made-up card. The same interface (windfall_abi.h) and the same ring code as
-// kernel/windfall_accel.cpp, for the Navi cards and Polaris 10: no display, and nothing that takes physical addresses.
+// kernel/windfall_accel.cpp, for the Navi cards and Polaris 10 and 11: no display, and nothing that takes physical addresses.
 #pragma once
 #include "windfall_abi.h"
 #include "windfall_blocks.h"
@@ -45,7 +45,7 @@ struct Accel {
 constexpr uint32_t kHdpDebug0 = 0xbcc, kHdpFlush = 0x1520, kRb0Rptr = 0x21c0, kRb0Wptr = 0x3045, kConfigMemsize = 0x150a;
 constexpr uint32_t kAgpTop = 0x80a, kAgpBot = 0x80b, kAgpBase = 0x80c, kApertureLow = 0x80d, kApertureHigh = 0x80e;
 constexpr uint32_t kEopFlush = 1u << 15 | 1u << 16 | 1u << 17 | 0x14u | 5u << 8;
-constexpr bool polaris(uint16_t device) { return device == 0x67df; }
+constexpr bool polaris(uint16_t device) { return device == 0x67df || device == 0x67ef || device == 0x67ff; }
 
 inline uint32_t rd(Accel &a, uint32_t reg) { return a.io.regRead(a.io.ctx, uint64_t(reg) * 4); }
 inline void wr(Accel &a, uint32_t reg, uint32_t v) { a.io.regWrite(a.io.ctx, uint64_t(reg) * 4, v); }

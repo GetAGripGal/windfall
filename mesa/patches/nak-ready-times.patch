@@ -1,0 +1,22 @@
+The scheduler before register allocation worked out when each instruction can run and then read the graph's own field, which
+stays 0: every latency was ignored, and loads stayed right before their first use, each waited for before the next began.
+
+--- a/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
+@@ -579,8 +579,14 @@
+                 );
+                 dep_instr.num_uses -= 1;
+                 if dep_instr.num_uses <= 0 {
+-                    future_ready_instrs
+-                        .insert(FutureReadyInstr::new(g, edge.head_idx));
++                    let label = &g.nodes[edge.head_idx].label;
++                    let ready_cycle = dep_instr
++                        .ready_cycle
++                        .saturating_sub(label.exec_latency);
++                    future_ready_instrs.insert(FutureReadyInstr {
++                        ready_cycle: Reverse(ready_cycle),
++                        index: edge.head_idx,
++                    });
+                 }
+             }
+ 

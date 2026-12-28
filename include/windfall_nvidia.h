@@ -92,6 +92,21 @@ static inline uint32_t wf_nv_tables(uint32_t *p, uint64_t headers, uint32_t head
     p[11] = 0;
     return WF_NV_TABLES_DWORDS;
 }
+/* Where shaders keep what doesn't fit into registers: each processor pair (TPC) has bytes, a multiple of
+ * WF_NV_SCRATCH_STEP, from address on. After a barrier; the channel remembers it. */
+#define WF_NV_SCRATCH_STEP 0x8000u
+#define WF_NV_SCRATCH_ALIGN 0x20000u /* of the address */
+#define WF_NV_SCRATCH_DWORDS 7u
+static inline uint32_t wf_nv_scratch(uint32_t *p, uint64_t address, uint64_t bytes) {
+    p[0] = wf_nv_method(WF_NV_COMPUTE, 0x0790, 2); /* SET_SHADER_LOCAL_MEMORY_A..B */
+    p[1] = (uint32_t)(address >> 32);
+    p[2] = (uint32_t)address;
+    p[3] = wf_nv_method(WF_NV_COMPUTE, 0x02e4, 3); /* SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A..C */
+    p[4] = (uint32_t)(bytes >> 32);
+    p[5] = (uint32_t)bytes;
+    p[6] = 0xff; /* for all processors */
+    return WF_NV_SCRATCH_DWORDS;
+}
 /* Starts the launch described at address, which is a multiple of 256 */
 #define WF_NV_LAUNCH_DWORDS 4u
 static inline uint32_t wf_nv_launch(uint32_t *p, uint64_t address) {
@@ -107,6 +122,7 @@ struct wf_nv_dispatch {
     uint32_t constantBytes;       /* up to 64 KiB, a multiple of 16 */
     uint32_t registers, barriers; /* what the compiler says the shader needs */
     uint32_t sharedBytes;         /* threadgroup memory */
+    uint32_t scratchBytes;        /* per thread, a multiple of 16 */
     uint32_t local[3], groups[3];
 };
 #define WF_NV_MAX_GROUPS_YZ 65535u /* in one launch; x takes 32 bits */
@@ -127,9 +143,11 @@ static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
 static inline void wf_nv_qmd(uint32_t q[WF_NV_QMD_DWORDS], const struct wf_nv_dispatch *d) {
     const uint32_t shared = (d->sharedBytes + 255u) & ~255u;
     const uint32_t warps = (d->local[0] * d->local[1] * d->local[2] + 31u) / 32u; /* of a threadgroup */
-    uint32_t most = 65536u / (((d->registers + 7u) & ~7u) * 32u), together; /* warps on one processor: 64 Ki registers, */
-    if (most > 16u) most = 16u;                                            /* and never more than 16 */
+    /* What one processor holds at once, measured: 48 warps with 64 Ki registers between them, in up to 16 threadgroups */
+    uint32_t most = 65536u / (((d->registers + 7u) & ~7u) * 32u), together;
+    if (most > 48u) most = 48u;
     together = most / warps;
+    if (together > 16u) together = 16u;
     if (shared && together > WF_NV_MAX_SHARED / shared) together = WF_NV_MAX_SHARED / shared;
     if (!together) together = 1;
     for (uint32_t i = 0; i < WF_NV_QMD_DWORDS; i++) q[i] = 0;
@@ -149,6 +167,7 @@ static inline void wf_nv_qmd(uint32_t q[WF_NV_QMD_DWORDS], const struct wf_nv_di
     wf_nv_set(q, 640, 1, 1); /* constant buffer 0 */
     wf_nv_set(q, 648, 9, d->registers);
     wf_nv_set(q, 657, 6, wf_nv_shared_step(shared * together)); /* better for as many as can run on it */
+    wf_nv_set(q, 736, 24, d->scratchBytes);
     wf_nv_set(q, 763, 5, d->barriers);
     wf_nv_set(q, 1024, 40, d->constants);
     wf_nv_set(q, 1075, 13, d->constantBytes / 16u);

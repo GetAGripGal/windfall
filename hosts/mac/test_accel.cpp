@@ -160,8 +160,10 @@ void bad_handoffs() {
     auto in = t.start();
     in.resize(8);
     check(t.call(nullptr, WF_SEL_HANDOFF, in) == kUnsupported, "a GFX8 card's, on another card");
-    t.a->device = 0x67df;
-    check(t.call(nullptr, WF_SEL_HANDOFF, t.start()) == kUnsupported, "a Navi card's, on Polaris");
+    for (const uint16_t device : {0x67ef, 0x67ff, 0x67df}) {
+        t.a->device = device;
+        check(t.call(nullptr, WF_SEL_HANDOFF, t.start()) == kUnsupported, "a Navi card's, on Polaris");
+    }
     check(t.call(nullptr, WF_SEL_HANDOFF, t.start(8)) == kBadArgument, "Polaris without its VRAM's size");
     t.hw.polaris();
     in = t.start(8), in[5] = 0x80000000;

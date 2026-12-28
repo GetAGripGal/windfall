@@ -1,0 +1,173 @@
+Global loads that a condition guards (value = in bounds ? load : 0) carry that condition themselves: the card's load can return
+zero without reading. Behind a branch each was waited for at the end of its block, so several in a row took their latency
+one after the other.
+
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -1730,8 +1730,151 @@
+ 
+          nak_optimize_nir(nir, nak);
+          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++      }
++   }
++}
++
++/* Whether a block can run where its condition is false, once its global loads carry the condition: arithmetic and loads
++ * that can't fault, not many of them. Counts the global loads.
++ */
++static bool
++can_flatten_block(nir_block *block, unsigned *loads)
++{
++   unsigned alu = 0;
++   nir_foreach_instr(instr, block) {
++      switch (instr->type) {
++      case nir_instr_type_load_const:
++      case nir_instr_type_undef:
++         break;
++      case nir_instr_type_alu:
++         if (++alu > 16)
++            return false;
++         break;
++      case nir_instr_type_intrinsic: {
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         switch (intr->intrinsic) {
++         case nir_intrinsic_load_global_nv:
++            if (++*loads > 4)
++               return false;
++            break;
++         case nir_intrinsic_ldc_nv:
++         case nir_intrinsic_ldcx_nv:
++         case nir_intrinsic_load_ubo:
++            break;
++         default:
++            return false;
++         }
++         break;
++      }
++      default:
++         return false;
++      }
++   }
++   return true;
++}
++
++static void
++flatten_block(nir_builder *b, nir_block *block, nir_def *cond)
++{
++   nir_foreach_instr_safe(instr, block) {
++      nir_instr_remove(instr);
++      nir_builder_instr_insert(b, instr);
++      if (instr->type == nir_instr_type_intrinsic) {
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_load_global_nv) {
++            b->cursor = nir_before_instr(instr);
++            nir_src_rewrite(&intr->src[2], nir_iand(b, intr->src[2].ssa, cond));
++            b->cursor = nir_after_instr(instr);
++         }
++      }
++   }
++}
++
++static bool
++is_zero_behind_load(nir_def *load, nir_def *other, nir_block *block)
++{
++   if (nir_def_instr_type(load) != nir_instr_type_intrinsic || nir_def_block(load) != block ||
++       nir_def_as_intrinsic(load)->intrinsic != nir_intrinsic_load_global_nv)
++      return false;
++   if (nir_def_is_undef(other))
++      return true;
++   nir_src src = nir_src_for_ssa(other);
++   if (!nir_src_is_const(src))
++      return false;
++   for (unsigned c = 0; c < other->num_components; c++) {
++      if (nir_src_comp_as_uint(src, c))
++         return false;
++   }
++   return true;
++}
++
++static bool
++flatten_guarded_loads(nir_builder *b, struct exec_list *list)
++{
++   bool progress = false;
++   nir_cf_node *next;
++   for (nir_cf_node *node = exec_node_data(nir_cf_node, exec_list_get_head(list), node); node; node = next) {
++      next = nir_cf_node_next(node);
++      if (node->type == nir_cf_node_loop) {
++         progress |= flatten_guarded_loads(b, &nir_cf_node_as_loop(node)->body);
++         continue;
++      }
++      if (node->type != nir_cf_node_if)
++         continue;
++      nir_if *nif = nir_cf_node_as_if(node);
++      progress |= flatten_guarded_loads(b, &nif->then_list);
++      progress |= flatten_guarded_loads(b, &nif->else_list);
++
++      nir_block *then_block = nir_if_first_then_block(nif);
++      nir_block *else_block = nir_if_first_else_block(nif);
++      unsigned loads = 0;
++      if (then_block != nir_if_last_then_block(nif) || else_block != nir_if_last_else_block(nif) ||
++          !can_flatten_block(then_block, &loads) || !can_flatten_block(else_block, &loads) || !loads)
++         continue;
++
++      nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(&nif->cf_node));
++      nir_block *after = nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
++      nir_def *cond = nif->condition.ssa;
++
++      nir_foreach_phi_safe(phi, after) {
++         nir_def *t = nir_phi_get_src_from_block(phi, then_block)->src.ssa;
++         nir_def *e = nir_phi_get_src_from_block(phi, else_block)->src.ssa;
++         /* Found before anything moves; the loads already return the zero. */
++         bool then_only = is_zero_behind_load(t, e, then_block);
++         bool else_only = !then_only && is_zero_behind_load(e, t, else_block);
++         b->cursor = nir_after_phis(after);
++         nir_def *v = then_only ? t : else_only ? e : nir_bcsel(b, cond, t, e);
++         nir_def_rewrite_uses(&phi->def, v);
++         nir_instr_remove(&phi->instr);
+       }
++
++      b->cursor = nir_after_block(before);
++      flatten_block(b, then_block, cond);
++      nir_instr *last = nir_block_last_instr(else_block);
++      if (last) {
++         nir_def *not_cond = nir_inot(b, cond);
++         flatten_block(b, else_block, not_cond);
++      }
++      nir_cf_node_remove(&nif->cf_node);
++      /* The blocks around it are one now. */
++      next = nir_cf_node_next(&before->cf_node);
++      progress = true;
++   }
++   return progress;
++}
++
++/* if (in bounds) value = load; else value = 0; turns into one load that carries the condition. A load behind a branch
++ * is waited for at the end of its block, so several in a row took their latency one after the other.
++ */
++static bool
++nak_nir_opt_guarded_loads(nir_shader *nir)
++{
++   bool progress = false;
++   nir_foreach_function_impl(impl, nir) {
++      nir_builder b = nir_builder_create(impl);
++      progress |= nir_progress(flatten_guarded_loads(&b, &impl->body), impl, nir_metadata_none);
+    }
++   return progress;
+ }
+ 
+ void
+@@ -1896,7 +2039,14 @@
+ 
+    if (OPT(nir, nak_nir_lower_load_store, nak))
+       OPT(nir, nir_opt_constant_folding);
++
++   if (nak->sm >= 73 && OPT(nir, nak_nir_opt_guarded_loads)) {
++      OPT(nir, nir_opt_copy_prop);
++      OPT(nir, nir_opt_dce);
++      OPT(nir, nir_opt_cse);
++   }
+ 
++
+    struct nir_opt_offsets_options nak_offset_options = {
+       .max_offset_cb = nak_nir_max_imm_offset,
+       .cb_data = nak,
