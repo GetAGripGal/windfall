@@ -154,9 +154,9 @@
             reg[REG(DMU, DMCUB_SCRATCH0)] = 3;
             reg[REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL)] = 0x1002; // the firmware does that
         }
-        if (r == REG(DMU, DMCUB_INBOX1_WPTR) && v) {
+        if (r == REG(DMU, DMCUB_INBOX1_WPTR) && v != reg[REG(DMU, DMCUB_INBOX1_RPTR)]) {
             const uint64_t box = uint64_t(reg[REG(DMU, DMCUB_REGION3_CW4_OFFSET_HIGH)]) << 32 | reg[REG(DMU, DMCUB_REGION3_CW4_OFFSET)];
-            const uint32_t *c = at(box + v - 64);
+            const uint32_t *c = at(box + (v ? v : 0x2000) - 64); // 0: at the end of the ring
             if (reg[REG(DMU, DMCUB_SCRATCH0)] != 3 || (c[0] & 0xff) != 128) bad("odd display command", c[0]);
             for (const uint32_t d : {c[0] >> 8 & 0xff, c[0] >> 24, c[1], c[2], c[3]}) display.push_back(d);
             if (DCN41 && (c[0] >> 8 & 0xff) == 1 && (c[1] & 0xffff) == kHdmiLink && reg[REG(DMU, OTG0_OTG_CONTROL)] >> 16 & 1)
@@ -429,6 +429,11 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
     if (NAVI(display_watch)(bus, dir, vbios, host, 30) || wrong || held != 1 || offered != 2 || !c.dp.receives())
         return fail("the monitor that comes back does not get the desktop");
     if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60})) return false;
+    // The adapter gets the picture while the monitor stays: it goes to sleep, and wakes up when its turn comes again
+    Gfx10Vbios second = vbios;
+    second.connector = 1;
+    if (NAVI(modeset)(bus, dir, second, {1920, 1080, 60}) || c.dp.on || c.dp.dpcd[0x600] != 2) return fail("the monitor without a picture stays awake");
+    if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60}) || !c.dp.receives() || c.dp.dpcd[0x600] != 1) return fail("the monitor does not wake up");
     plug(false);
     if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60})) return false; // the adapter again
     // Without the adapter it finds the DisplayPort connector by itself
