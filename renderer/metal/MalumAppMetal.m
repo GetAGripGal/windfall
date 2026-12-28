@@ -1614,6 +1614,16 @@ APP_EXECUTE
 @end
 @implementation MalumAppRender
 - (const char *)protocols { return "MTLRenderCommandEncoder MTLCommandEncoder"; }
+/* the draws of a pass don't wait for each other */
+- (void)textureBarrier {
+    struct ma_cmd m = {MA_BARRIER, sizeof m};
+    [_cb put:&m size:sizeof m];
+}
+- (void)memoryBarrierWithScope:(NSUInteger)s afterStages:(NSUInteger)a beforeStages:(NSUInteger)b { (void)s; (void)a; (void)b; [self textureBarrier]; }
+- (void)memoryBarrierWithResources:(const id *)r count:(NSUInteger)c afterStages:(NSUInteger)a beforeStages:(NSUInteger)b {
+    (void)r; (void)c; (void)a; (void)b;
+    [self textureBarrier];
+}
 - (void)setRenderPipelineState:(MalumAppPipeline *)p { _pipe = p; _d.pipe = _t.pipe = p ? p->_id : 0; [_cb keep:p wrote:0]; }
 - (void)setDepthStencilState:(MalumAppObject *)s { _d.depth_state = s ? s->_id : 0; [_cb keep:s wrote:0]; }
 - (void)setViewport:(MTLViewport)v {

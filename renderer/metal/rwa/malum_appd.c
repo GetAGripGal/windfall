@@ -1468,6 +1468,7 @@ static int draw(const struct ma_draw *m) {
         if (f) fclose(f);
     }
     double t0 = now_ms();
+    rwa_same_pass(dev);
     if (render(p, &d)) return -1;
     /* a slow draw is llvmpipe compiling a shader variant for this state */
     static unsigned slow_draws;
@@ -2684,10 +2685,14 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_MESHES] = sizeof(struct ma_meshes), [MA_VIEWPORTS] = sizeof(struct ma_viewports),
         [MA_RATES] = sizeof(struct ma_rates),
         [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show),
-        [MA_MAPPED] = sizeof(struct ma_mapped)};
+        [MA_MAPPED] = sizeof(struct ma_mapped), [MA_BARRIER] = sizeof *c};
     name_no("command ", c->type);
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
     const void *v = c;
+    switch (c->type) { /* between the draws of a pass; all others may use what it drew */
+    case MA_DRAW: case MA_USE: case MA_ENCODE: case MA_VIEWPORTS: case MA_FAR_TEXTURE: break;
+    default: rwa_targets_done(dev);
+    }
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
@@ -2783,6 +2788,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         return rc;
     }
     case MA_SHOW: return show(v);
+    case MA_BARRIER: return 0;
     case MA_MAPPED: {
         const struct ma_mapped *m = v;
         struct obj *o = get(m->id, K_BUFFER);
