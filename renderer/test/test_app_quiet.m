@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // test_app_quiet [SEED [SECONDS]]: a kernel reads words of a 48 MB and a 6 MB shared buffer that nobody changes for up to
 // 200 frames; then one word changes, through a pointer from long ago. Does the next command buffer see it, and all later ones?
-// It reads them bound, named in an argument buffer, through a pointer in memory, or set by an argument encoder; in some frames
+// It reads them bound, named in an argument buffer, through a pointer in memory, set by an argument encoder, or in a visible function; in some frames
 // the app only declares them (useResource:). Frames overlap, three command buffers each, so that a renderer that looks for changes early does it while the app writes.
 #import <Metal/Metal.h>
 #include <fcntl.h>
@@ -17,10 +17,14 @@ static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;"
     " uint i [[thread_position_in_grid]]) { o[i] = s.b[at[i]]; }"
     "kernel void pointer(const device Set *s [[buffer(0)]], const device uint *at [[buffer(1)]], device uint *o [[buffer(2)]],"
     " constant uint &k [[buffer(3)]], uint i [[thread_position_in_grid]]) { o[i] = s[k + (at[i] >> 31)].b[at[i]]; }"
+    "[[visible]] uint fetch(const device Set *s, uint k, uint at) { return s[k].b[at]; }"
+    "kernel void table(visible_function_table<uint(const device Set *, uint, uint)> t [[buffer(4)]],"
+    " const device Set *s [[buffer(0)]], const device uint *at [[buffer(1)]], device uint *o [[buffer(2)]],"
+    " constant uint &k [[buffer(3)]], uint i [[thread_position_in_grid]]) { o[i] = t[at[i] >> 31](s, k, at[i]); }"
     "kernel void put(device uint *b [[buffer(0)]], constant uint2 &w [[buffer(1)]]) { b[w.x] = w.y; }";
-enum { PROBES = 64, FRAMES = 3, WAYS = 6, READS = 5 };
+enum { PROBES = 64, FRAMES = 3, WAYS = 6, READS = 6 };
 static const char *const ways[WAYS] = {"the main thread", "a second thread", "read()", "the CPU between two commits", "a kernel", "a blit"};
-static const char *const reads[READS] = {"bound", "named in an argument buffer", "through a pointer in memory", "set by an argument encoder", "only declared"};
+static const char *const reads[READS] = {"bound", "named in an argument buffer", "through a pointer in memory", "set by an argument encoder", "read in a visible function", "only declared"};
 static struct { pthread_mutex_t lock; pthread_cond_t go, done; uint32_t *to, value; } other = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0};
 static void *second(void *unused) {
     (void)unused;
@@ -60,7 +64,13 @@ int main(int argc, char **argv) {
         id<MTLFunction> named = [l newFunctionWithName:@"member"];
         id<MTLComputePipelineState> member = l ? [d newComputePipelineStateWithFunction:named error:&e] : nil;
         id<MTLComputePipelineState> pointer = l ? [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"pointer"] error:&e] : nil;
-        if (!get || !put || !member || !pointer) return printf("FAIL no pipeline: %s\n", e.description.UTF8String), 1;
+        id<MTLFunction> fetch = [l newFunctionWithName:@"fetch"];
+        MTLComputePipelineDescriptor *td = [MTLComputePipelineDescriptor new];
+        td.computeFunction = [l newFunctionWithName:@"table"];
+        td.linkedFunctions = [MTLLinkedFunctions linkedFunctions];
+        if (fetch) td.linkedFunctions.functions = @[fetch];
+        id<MTLComputePipelineState> table = fetch ? [d newComputePipelineStateWithDescriptor:td options:0 reflection:nil error:&e] : nil;
+        if (!get || !put || !member || !pointer || !table) return printf("FAIL no pipeline: %s\n", e.description.UTF8String), 1;
         id<MTLCommandQueue> q = [d newCommandQueue];
         const uint32_t words[2] = {12u << 20, 3u << 19};
         id<MTLBuffer> b[2], at[FRAMES][2], out[FRAMES][2];
@@ -79,6 +89,10 @@ int main(int argc, char **argv) {
             [encoder setArgumentBuffer:encoded[k] offset:0];
             [encoder setBuffer:b[k] offset:0 atIndex:0];
         }
+        MTLVisibleFunctionTableDescriptor *vd = [MTLVisibleFunctionTableDescriptor visibleFunctionTableDescriptor];
+        vd.functionCount = 1;
+        id<MTLVisibleFunctionTable> functions = [table newVisibleFunctionTableWithDescriptor:vd];
+        [functions setFunction:[table functionHandleWithFunction:fetch] atIndex:0];
         pthread_t t;
         pthread_create(&t, NULL, second, NULL);
         if (pipe(fds)) return 1;
@@ -96,7 +110,7 @@ int main(int argc, char **argv) {
                     if (flying[f].error) return printf("FAIL %s\n", flying[f].error.description.UTF8String), 1;
                     for (int k = 0; k < 2; k++) {
                         const uint32_t *o = out[f][k].contents;
-                        for (int i = 0; i < PROBES && how_read[f][k] < 4; i++) if (o[i] != want[f][k][i]) wrong[way[f]]++, missed[how_read[f][k]]++;
+                        for (int i = 0; i < PROBES && how_read[f][k] < READS - 1; i++) if (o[i] != want[f][k][i]) wrong[way[f]]++, missed[how_read[f][k]]++;
                     }
                     [flying[f] release];
                     flying[f] = nil;
@@ -146,14 +160,15 @@ int main(int argc, char **argv) {
                     const int how_now = how_read[f][j] = (int)rnd(READS);
                     times[how_now]++;
                     if (how_now) [en useResource:b[j] usage:MTLResourceUsageRead];
-                    if (how_now == 4) { /* the next frame that reads it has to see all of the changes until then */
+                    if (how_now == READS - 1) { /* the next frame that reads it has to see all of the changes until then */
                         [en endEncoding];
                         continue;
                     }
-                    [en setComputePipelineState:how_now == 0 ? get : how_now == 2 ? pointer : member];
+                    [en setComputePipelineState:how_now == 0 ? get : how_now == 2 ? pointer : how_now == 4 ? table : member];
                     if (how_now == 0) [en setBuffer:b[j] offset:0 atIndex:0];
                     if (how_now == 1) [en setBuffer:addresses offset:16 * j atIndex:0];
-                    if (how_now == 2) [en setBuffer:addresses offset:0 atIndex:0], [en setBytes:&(uint32_t){2 * j} length:4 atIndex:3];
+                    if (how_now == 4) [en setVisibleFunctionTable:functions atBufferIndex:4];
+                    if (how_now == 2 || how_now == 4) [en setBuffer:addresses offset:0 atIndex:0], [en setBytes:&(uint32_t){2 * j} length:4 atIndex:3];
                     if (how_now == 3) [en setBuffer:encoded[j] offset:0 atIndex:0];
                     [en setBuffer:at[f][j] offset:0 atIndex:1];
                     [en setBuffer:out[f][j] offset:0 atIndex:2];
@@ -169,7 +184,7 @@ int main(int argc, char **argv) {
         int bad = 0;
         for (int f = 0; f < FRAMES; f++) if (flying[f]) {
             [flying[f] waitUntilCompleted];
-            for (int k = 0; k < 2; k++) for (int i = 0; i < PROBES && how_read[f][k] < 4; i++) wrong[way[f]] += ((uint32_t *)out[f][k].contents)[i] != want[f][k][i];
+            for (int k = 0; k < 2; k++) for (int i = 0; i < PROBES && how_read[f][k] < READS - 1; i++) wrong[way[f]] += ((uint32_t *)out[f][k].contents)[i] != want[f][k][i];
         }
         [q release];
         for (int k = 0; k < 2; k++) for (uint32_t i = 0; i < words[k]; i++) bad += p[k][i] != m[k][i];
