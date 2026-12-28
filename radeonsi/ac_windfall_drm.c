@@ -331,6 +331,7 @@ static uint8_t *cpu_of(const struct ac_drm_device *d, uint64_t offset)
 }
 enum heap { HEAP_VRAM, HEAP_GTT, HEAP_HIGH, HEAP_LOW };
 #define LOW_MOST (512ull << 20)
+#define HEAP_LEAST (96ull << 20) /* Maps runs out of memory with 64 MiB */
 static struct range **list_of(const struct ac_drm_device *d, uint64_t offset)
 {
    return offset >= HOST_OFFSET ? &gtt_free_list : offset >= d->aperture_size ? &high_free_list : &free_list;
@@ -927,7 +928,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
       d->heap_size = 16ull << 20; /* a stock Mac's dock: 32 MiB of the window for every process; what is mapped can be GTT */
    if (d->step[HEAP_VRAM] > d->heap_size)
       d->step[HEAP_VRAM] = 0;
-   const uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
+   uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
    uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
    bool have_high = false;
    if (high && (info[2] << 20) > d->aperture_size)
@@ -1039,7 +1040,15 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
       program_tiling(d);
    }
    d->split = d->low_vram && info[4] + info[5] > d->low_vram;
-   if (!kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset)) {
+   bool have = kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset);
+   /* Other processes have most of the window (on the Pi 5 with the third app): a smaller heap is better than no card */
+   for (const uint64_t less = first / 8; !have && !d->step[HEAP_VRAM] && first - less >= HEAP_LEAST;) {
+      first -= less;
+      have = kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset);
+   }
+   if (!d->step[HEAP_VRAM])
+      d->heap_size = first;
+   if (!have) {
       LOG("no %llu MiB of VRAM for this process\n", (unsigned long long)(first >> 20));
       return -ENOMEM;
    }
