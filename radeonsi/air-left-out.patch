@@ -1,0 +1,100 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -138,6 +138,7 @@ struct rwa_named {
+ 
+ struct rwa_device {
+    uint64_t waits;   /* for all the work so far (finish_or_say_why) */
++   unsigned left_out;               /* of the work that finish_or_say_why waits for */
+    uint64_t asked;                  /* ... and flushes with a fence, some of which rwa_picture_wait still waits for */
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
+@@ -6981,19 +6982,38 @@ rwa_targets_done(struct rwa_device *device)
+ unsigned ac_windfall_left_outs(void); /* ac_windfall_drm.c */
+ #endif
+ 
+-/* on any thread */
+-static int
+-none_left_out(const char *what, char *why, size_t why_size)
++/* Into *data, how many draws and dispatches were left out since the last call. The driver runs it after the work so far and
++ * before what comes next (count_left_outs), so that whoever waits for that work hears of its own only. */
++static void
++take_left_outs(void *data)
+ {
+ #ifdef GALLIUM_RADEONSI
+    static unsigned known;
+-   const unsigned left_out = ac_windfall_left_outs(), before = p_atomic_xchg(&known, left_out);
+-   if (left_out != before) {
+-      say(why, why_size, "no memory: %u draws or dispatches of the %s were left out", left_out - before, what);
+-      return -1;
+-   }
++   const unsigned left_out = ac_windfall_left_outs();
++   *(unsigned *)data = left_out - known;
++   known = left_out;
++#else
++   *(unsigned *)data = 0;
+ #endif
+-   return 0;
++}
++
++/* before a flush; *count is there once the flush's fence is */
++static void
++count_left_outs(struct rwa_device *device, unsigned *count)
++{
++   if (device->pipe->callback) /* a thread of the driver's does the work */
++      device->pipe->callback(device->pipe, take_left_outs, count, false);
++   else
++      take_left_outs(count);
++}
++
++static int
++none_left_out(unsigned count, const char *what, char *why, size_t why_size)
++{
++   if (!count)
++      return 0;
++   say(why, why_size, "no memory: %u draws or dispatches of the %s were left out", count, what);
++   return -1;
+ }
+ 
+ static int
+@@ -7001,6 +7021,7 @@ finish_or_say_why(struct rwa_device *device, bool required, const char *what,
+                   char *why, size_t why_size)
+ {
+    struct pipe_fence_handle *fence = NULL;
++   count_left_outs(device, &device->left_out);
+    device->pipe->flush(device->pipe, &fence, 0);
+    device->asked++;
+    if (!fence) {
+@@ -7031,7 +7052,7 @@ finish_or_say_why(struct rwa_device *device, bool required, const char *what,
+    }
+    while (device->num_names_old)
+       let_go(device, &device->names_old[--device->num_names_old]);
+-   return none_left_out(what, why, why_size);
++   return none_left_out(device->left_out, what, why, why_size);
+ }
+ 
+ /* What the shader calls a texture slot, in the words a Metal programmer wrote it in,
+@@ -9691,6 +9712,7 @@ struct rwa_picture {
+    bool holds;                      /* this time there are texels */
+    struct pipe_fence_handle *fence;
+    uint64_t asked;
++   unsigned left_out;               /* draws and dispatches of its work */
+    struct pipe_resource *names[64]; /* the device's names_old until then */
+    unsigned num_names;
+ };
+@@ -9753,6 +9775,7 @@ rwa_picture_begin(struct rwa_picture *p, struct rwa_texture *texture)
+       }
+       pipe->resource_copy_region(pipe, p->res, 0, 0, 0, 0, from, 0, &box);
+    }
++   count_left_outs(device, &p->left_out);
+    pipe->flush(pipe, &p->fence, PIPE_FLUSH_ASYNC);
+    if (!p->fence)
+       return -1;
+@@ -9777,7 +9800,7 @@ rwa_picture_wait(struct rwa_picture *p, void *bytes, size_t stride, char *why, s
+       for (unsigned y = 0; y < p->res->height0; y++)
+          memcpy((uint8_t *)bytes + y * stride, p->map + (size_t)y * p->xfer->stride, line);
+    }
+-   return none_left_out("work", why, why_size);
++   return none_left_out(p->left_out, "work", why, why_size);
+ }
+ 
+ void
