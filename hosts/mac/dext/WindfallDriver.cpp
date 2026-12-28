@@ -59,6 +59,7 @@ constexpr Io kIo = {
 
 const char *model(uint16_t device, uint8_t revision) {
     switch (device) {
+    case 0x67df: return revision == 0xe7 ? "AMD Radeon RX 580" : "AMD Radeon RX 400/500 Series";
     case 0x73df: return revision == 0xc1 ? "AMD Radeon RX 6700 XT" : "AMD Radeon Graphics";
     case 0x7470: return "AMD Radeon PRO W7700";
     case 0x7550: return revision == 0xc0 ? "AMD Radeon RX 9070 XT" : revision == 0xc3 ? "AMD Radeon RX 9070" : "AMD Radeon Graphics";
@@ -88,12 +89,11 @@ void WindfallDriver::free() {
 // The card may use one piece of the Mac's memory: contiguous for it, and at an address its page table can map.
 // Without one, clients copy with the CPU.
 void WindfallDriver::MakeHostWindow() {
-    constexpr uint64_t kPage = 2u << 20;
     for (uint64_t bytes = 256u << 20; bytes >= 16u << 20; bytes >>= 1) {
         IOBufferMemoryDescriptor *memory = nullptr;
         IODMACommand *dma = nullptr;
         IOMemoryDescriptor *view = nullptr;
-        const uint64_t capacity = bytes + kPage; // room to start at a 2 MiB page
+        const uint64_t capacity = bytes + kHostPage; // room to start at a 4 MiB piece
         if (IOBufferMemoryDescriptor::Create(kIOMemoryDirectionInOut, capacity, IOVMPageSize, &memory)) continue;
         memory->SetLength(capacity);
         IODMACommandSpecification spec = {};

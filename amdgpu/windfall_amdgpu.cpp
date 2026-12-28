@@ -29,6 +29,7 @@
 #include "hda.hpp"
 #include "sound_mac.hpp"
 #include "gfx8.hpp"
+#include "polaris_rom.hpp"
 #include "pm/windfall_pm.h"
 #include "video_server.hpp"
 #include "windfall_abi.h"
@@ -318,8 +319,15 @@ void open_hardware(Device &dev) {
         dev.rom.assign(rom, rom + std::min<uint64_t>(romSize, ids[4]));
     } else { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
         const char *path = getenv("WINDFALL_ROM");
-        if (!path) die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
-        load_rom(dev, path);
+        if (path && *path) {
+            load_rom(dev, path);
+        } else if (polaris_chip(dev.deviceId, dev.revision)) {
+            dev.rom = windfall::polaris_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); });
+            if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
+            printf("Read the VBIOS from the card\n");
+        } else {
+            die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
+        }
         dev.offline = false;
         if (dev.deviceId != ids[0]) die("%s is the VBIOS of card 0x%04x, not of this one (0x%04x)", path, dev.deviceId, unsigned(ids[0]));
         dev.unposted = true;
@@ -3810,7 +3818,13 @@ int main(int argc, char **argv) {
         return r;
     }
     if (!dev.offline) {
-        const uint32_t memsize = dev.rd(mmCONFIG_MEMSIZE);
+        uint32_t memsize = dev.rd(mmCONFIG_MEMSIZE);
+        if (!memsize && dev.unposted && cmd == "gfx-init") { // hosts/mac: nothing else does it there
+            const int r = atom::asic_init(ctx);
+            printf("ASIC_Init %s (%d): %u tables, %u problems\n", r ? "failed" : "finished", r, atom::tables_run(ctx), atom::errors(ctx));
+            if (r) return 1;
+            memsize = dev.rd(mmCONFIG_MEMSIZE);
+        }
         printf("CONFIG_MEMSIZE %u MiB, FB at MC 0x%llx\n", memsize, (unsigned long long)fb_base(dev));
         if (!memsize || memsize == 0xffffffffu) die("the GPU is not posted; boot a kernel with AtomBIOS post support");
     }
