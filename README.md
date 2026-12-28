@@ -10,10 +10,10 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 
 ## Compatibility
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Other cards may work but are not yet verified.
 
@@ -31,27 +31,27 @@ Other cards may work but are not yet verified.
 
 ## Supported features
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **Displays** | | | | | |
-| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ |
-| DVI | Untested | Untested | – | – | – |
-| Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ |
-| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ❌ |
-| **Graphics and compute** | | | | | |
-| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ |
-| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ |
-| Metal mesh shaders in apps | – | – | Untested | ✅ | Untested |
-| **Video** | | | | | |
-| Hardware video encoder (VCE on Polaris, VCN on newer cards) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ |
-| Hardware video decoder (UVD on Polaris, VCN on newer cards) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ |
-| **Power** | | | | | |
-| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Displays** | | | | | | |
+| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | Untested |
+| DVI | Untested | Untested | – | – | – | – |
+| Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ❌ | ❌ |
+| **Graphics and compute** | | | | | | |
+| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
+| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | Untested |
+| Metal mesh shaders in apps | – | – | Untested | ✅ | Untested | Untested |
+| **Video** | | | | | | |
+| Hardware video encoder (VCE on Polaris, VCN on newer AMD cards, NVENC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Hardware video decoder (UVD on Polaris, VCN on newer AMD cards, NVDEC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| **Power** | | | | | | |
+| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ✅ works, ❌ not supported by Windfall yet, – not on this card.
 
