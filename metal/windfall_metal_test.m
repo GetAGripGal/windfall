@@ -1442,6 +1442,37 @@ static NSString *const kPerfSource = @
     "kernel void copy4(device const float4 *a [[buffer(0)]], device float4 *b [[buffer(1)]],\n"
     "                  uint i [[thread_position_in_grid]]) {\n"
     "    b[i] = a[i];\n"
+    "}\n"
+    /* 32768 multiplications with an addition per thread, on 32 independent values */
+    "kernel void fmas(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+    "    const float4 m = 1.0f - float4(1, 2, 3, 4) * 1e-6f * float(i & 7), a = 1e-6f * float(i & 3);\n"
+    "    float4 v0 = i, v1 = i + 1, v2 = i + 2, v3 = i + 3, v4 = i + 4, v5 = i + 5, v6 = i + 6, v7 = i + 7;\n"
+    "    for (int j = 0; j < 256; ++j) {\n"
+    "#define F v0 = fma(v0, m, a); v1 = fma(v1, m, a); v2 = fma(v2, m, a); v3 = fma(v3, m, a); \\\n"
+    "          v4 = fma(v4, m, a); v5 = fma(v5, m, a); v6 = fma(v6, m, a); v7 = fma(v7, m, a);\n"
+    "        F F F F\n"
+    "    }\n"
+    "    const float4 s = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7;\n"
+    "    if (s.x + s.y + s.z + s.w == 12345.0f) out[i & 1023] = 1;\n"
+    "}\n";
+/* 2048 of the matrix instructions that only Nvidia cards have, per SIMD-group: 2048 multiplications each */
+static NSString *const kPerfMatrixSource = @
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "__attribute__((noinline)) float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b) {\n"
+    "    return sum + simd_sum(float4(a0*b + a1*b));\n"
+    "}\n"
+    "kernel void matrix(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+    "    const half4 a = half4(1, 2, 3, 4) * half(i & 7), b = half4(4, 3, 2, 1) * half(i & 3);\n"
+    "    float4 v0 = i, v1 = i + 1, v2 = i + 2, v3 = i + 3, v4 = i + 4, v5 = i + 5, v6 = i + 6, v7 = i + 7;\n"
+    "    for (int j = 0; j < 256; ++j) {\n"
+    "        v0 = windfall_matmul16x8(v0, a, b, a); v1 = windfall_matmul16x8(v1, a, b, a);\n"
+    "        v2 = windfall_matmul16x8(v2, a, b, a); v3 = windfall_matmul16x8(v3, a, b, a);\n"
+    "        v4 = windfall_matmul16x8(v4, a, b, a); v5 = windfall_matmul16x8(v5, a, b, a);\n"
+    "        v6 = windfall_matmul16x8(v6, a, b, a); v7 = windfall_matmul16x8(v7, a, b, a);\n"
+    "    }\n"
+    "    const float4 s = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7;\n"
+    "    if (s.x + s.y + s.z + s.w == 12345.0f) out[i & 1023] = 1;\n"
     "}\n";
 
 /* --perf: dispatch overhead and VRAM bandwidth, for tuning the driver.
@@ -1450,7 +1481,11 @@ static int perf(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:kPerfSource options:nil error:&err];
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *p = [NSMutableDictionary dictionary];
-    for (NSString *n in @[ @"empty", @"read4", @"read4u", @"copy4" ]) {
+    for (NSString *n in @[ @"empty", @"read4", @"read4u", @"copy4", @"fmas", @"matrix" ]) {
+        if ([n isEqual:@"matrix"]) {
+            if (!strstr(dev.name.UTF8String, "NVIDIA")) continue;
+            lib = [dev newLibraryWithSource:kPerfMatrixSource options:nil error:&err];
+        }
         id<MTLFunction> f = [lib newFunctionWithName:n];
         id<MTLComputePipelineState> ps = f ? [dev newComputePipelineStateWithFunction:f error:&err] : nil;
         if (!ps) {
@@ -1528,6 +1563,17 @@ static int perf(id<MTLDevice> dev, id<MTLCommandQueue> q) {
                 [e dispatchThreads:MTLSizeMake(n4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         });
         printf("PERF copy4 4 x 256 MiB: %.1f GB/s (read + write)\n", 4.0 * 2 * size / (t - one) / 1e9);
+    }
+    for (NSString *k in @[ @"fmas", @"matrix" ]) {
+        if (!p[k]) continue;
+        const NSUInteger groups = 4096;
+        const double t = best(^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p[k]];
+            [e setBuffer:out offset:0 atIndex:0];
+            [e dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        });
+        const double each = [k isEqual:@"fmas"] ? 256 * 32768.0 : 8 * 2048 * 2048.0; /* per threadgroup */
+        printf("PERF %-6s %.2f trillion multiplications and additions per second\n", k.UTF8String, groups * each * 2 / (t - one) / 1e12);
     }
     return 0;
 }
