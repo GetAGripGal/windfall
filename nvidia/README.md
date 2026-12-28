@@ -71,9 +71,13 @@ sudo ./windfall-nvidia.mac compute FWDIR
 It takes its memory from the kernel's host window, which nothing else uses while this card is in. macOS can't reset the card
 yet: if a run ends with "NOT stopped cleanly" or is killed, restart the machine before the next one.
 
-On the Raspberry Pi 5 the [package](../package/README.md#nvidia-cards) has the tool (`nvidia/build.sh macos`). The Pi's PCIe doesn't
+On the Raspberry Pi 5 the [package](../package/README.md#nvidia-cards) has the tool (`nvidia/build.sh pi5`). The Pi's PCIe doesn't
 see the CPU's caches, so there the tool writes them back before the card reads its memory and drops them before it reads the
-card's answers (`Bus::sync`). The simulator runs that case too. Not run with a real card yet.
+card's answers (`Bus::sync`). The simulator runs that case too. It hasn't run on a Pi with a real card yet.
+
+On a stock Mac with the card in a dock, [hosts/mac](../hosts/mac/README.md)'s driver extension stands in for the kernel part
+(`nvidia/build.sh mac`). `compute` and `serve` passed on the RTX 3060 in an M4 Mac mini's USB4 dock on 2026-12-28, and the card started
+again after each stop.
 
 ### Metal compute
 

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The card on macOS, through the kernel's WindfallAccelerator (include/windfall_abi.h): it maps the registers for root, and
 // its host window is memory that belongs to the card alone, so a firmware that is still running can't hurt anything else.
-// The kernel turned the card's DMA on at boot. The includer declares IOKit (amdgpu/malum_iokit.h).
+// The kernel turned the card's DMA on at boot, or hosts/mac's driver extension when it opened the card. The includer declares IOKit (amdgpu/malum_iokit.h).
 #pragma once
 #include "gsp.hpp"
-#include "windfall_abi.h"
+#include "windfall_service.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -17,7 +17,7 @@ namespace windfall::nvidia {
 class KextBus final : public Bus {
 public:
     KextBus() {
-        const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(WF_SERVICE_CLASS));
+        const io_service_t service = wf_find_accelerator();
         if (!service) fail("the kernel has no " WF_SERVICE_CLASS ": was it made for this card?");
         const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &connection_);
         IOObjectRelease(service);
@@ -50,7 +50,7 @@ public:
 
     // 0: the kernel has the card's channels, so apps can use it. 1: it hasn't yet. 2: no Nvidia card. Not only for root
     static int state() {
-        const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(WF_SERVICE_CLASS));
+        const io_service_t service = wf_find_accelerator();
         io_connect_t c = 0;
         if (!service) return 2;
         const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &c);

@@ -7,6 +7,7 @@
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IOMemoryDescriptor.h>
 #include <DriverKit/IOUserClient.h>
+#include <DriverKit/OSData.h>
 #include <DriverKit/OSDictionary.h>
 #include <DriverKit/OSString.h>
 #include <PCIDriverKit/PCIDriverKit.h>
@@ -66,6 +67,8 @@ const char *model(uint16_t device, uint8_t revision) {
                                                                                             : "AMD Radeon RX 400/500 Series";
     case 0x67ff: return revision == 0xc1 || revision == 0xcf || revision == 0xef ? "AMD Radeon RX 560" : "AMD Radeon RX 400/500 Series";
     case 0x73df: return revision == 0xc1 ? "AMD Radeon RX 6700 XT" : "AMD Radeon Graphics";
+    case 0x2503:
+    case 0x2504: return "NVIDIA GeForce RTX 3060";
     case 0x7470: return "AMD Radeon PRO W7700";
     case 0x7550: return revision == 0xc0 ? "AMD Radeon RX 9070 XT" : revision == 0xc3 ? "AMD Radeon RX 9070" : "AMD Radeon Graphics";
     default: return "AMD Radeon Graphics";
@@ -130,7 +133,7 @@ void WindfallDriver::MakeHostWindow() {
 kern_return_t WindfallDriver::OpenCard() {
     IOPCIDevice *const pci = ivars->pci;
     Accel &a = ivars->accel;
-    set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster); // no DMA before HANDOFF
+    set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster); // no DMA before HANDOFF on AMD's
     uint16_t vendor = 0, subsystemVendor = 0, subsystem = 0;
     pci->ConfigurationRead16(kIOPCIConfigurationOffsetVendorID, &vendor);
     pci->ConfigurationRead16(kIOPCIConfigurationOffsetDeviceID, &a.device);
@@ -139,12 +142,14 @@ kern_return_t WindfallDriver::OpenCard() {
     pci->ConfigurationRead16(kIOPCIConfigurationOffsetSubSystemID, &subsystem);
     a.subsystem = subsystemVendor | uint32_t(subsystem) << 16;
     uint8_t type = 0;
-    kern_return_t r = pci->GetBARInfo(0, &ivars->vramIndex, &a.vramBytes, &type);
-    if (!r) r = pci->GetBARInfo(5, &ivars->regsIndex, &a.regsBytes, &type);
-    LOG("card %04x:%04x rev %02x: BAR0 %llu MiB, BAR5 %llu KiB (0x%x)", vendor, a.device, a.revision, a.vramBytes >> 20,
-        a.regsBytes >> 10, r);
+    a.nvidia = vendor == 0x10de;
+    kern_return_t r = pci->GetBARInfo(a.nvidia ? 1 : 0, &ivars->vramIndex, &a.vramBytes, &type);
+    if (!r) r = pci->GetBARInfo(a.nvidia ? 0 : 5, &ivars->regsIndex, &a.regsBytes, &type);
+    LOG("card %04x:%04x rev %02x: %llu MiB of VRAM in reach, %llu KiB of registers (0x%x)", vendor, a.device, a.revision,
+        a.vramBytes >> 20, a.regsBytes >> 10, r);
     if (r) return r;
-    if (a.vramBytes < 224u << 20 || a.regsBytes < 256u << 10) { // what windfall-amdgpu needs
+    // What windfall-amdgpu or windfall-nvidia needs
+    if (a.nvidia ? a.vramBytes < 128u << 20 || a.regsBytes < 16u << 20 : a.vramBytes < 224u << 20 || a.regsBytes < 256u << 10) {
         LOG("macOS gave the card too little address space");
         return kIOReturnNoSpace;
     }
@@ -152,6 +157,8 @@ kern_return_t WindfallDriver::OpenCard() {
     a.io.ctx = ivars;
     MakeHostWindow();
     a.caps = WF_CAP_IDS | WF_CAP_COHERENT | (a.hostBytes ? WF_CAP_HOST_WINDOW : 0u);
+    // Nvidia's firmware works from the host window before HANDOFF. The IOMMU keeps the card from everything else.
+    if (a.nvidia) set_command(pci, kIOPCICommandBusMaster, 0);
     return kIOReturnSuccess;
 }
 
@@ -220,8 +227,9 @@ kern_return_t IMPL(WindfallDriver, NewUserClient) {
 }
 
 kern_return_t WindfallDriver::Call(const void *client, uint64_t selector, IOUserClientMethodArguments *args) {
+    OSData *const data = args->structureInput;
     return call(ivars->accel, client, selector, args->scalarInput, args->scalarInputCount, args->scalarOutput,
-                &args->scalarOutputCount);
+                &args->scalarOutputCount, data ? data->getBytesNoCopy() : nullptr, data ? data->getLength() : 0);
 }
 
 void WindfallDriver::Closed(const void *client) { client_closed(ivars->accel, client); }

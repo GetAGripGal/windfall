@@ -18,7 +18,7 @@ mkdir -p "$OBJ" "$DEXT" "$APP/Contents/MacOS"
 
 FLAGS=(-isysroot "$SDK" -std=gnu++20 -fno-exceptions -fno-rtti
        -isystem "$SDK/System/DriverKit/Runtime/usr/include" -isystem "$SDK/System/DriverKit/usr/include"
-       -F"$SDK/System/DriverKit/System/Library/Frameworks" -I"$OBJ" -I"$HERE" -I"$PROJECT/include")
+       -F"$SDK/System/DriverKit/System/Library/Frameworks" -I"$OBJ" -I"$HERE" -I"$PROJECT/include" -I"$PROJECT/kernel")
 TARGET=(-target arm64-apple-driverkit24.0) # iig refuses it, and takes --deployment-target
 for class in WindfallDriver WindfallUserClient; do
     xcrun --sdk driverkit iig --def "$HERE/dext/$class.iig" --header "$OBJ/$class.h" --impl "$OBJ/$class.iig.cpp" \

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Builds the package for a stock Mac on an Apple silicon Mac: build/windfall-mac.tar.gz. Needs Xcode, and Homebrew's
-# llvm, lld, meson, ninja and python mako, pyyaml, packaging. --3d: also the renderer (radeonsi) and the device that draws.
+# llvm, lld, meson, ninja and python mako, pyyaml, packaging; for Nvidia cards also rust, bindgen and cbindgen. --3d: also the renderer (radeonsi) and the device that draws.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -11,6 +11,7 @@ rm -rf "${PROJECT:?}/build/windfall-mac"
 mkdir -p "$OUT"
 "$HERE/build.sh"
 "$PROJECT/amdgpu/build.sh" mac "$OUT/windfall-amdgpu"
+"$PROJECT/nvidia/build.sh" mac "$OUT/windfall-nvidia"
 "$PROJECT/aco/build.sh"
 "$PROJECT/metal/build.sh"
 cp -R "$PROJECT/build/mac/Windfall.app" "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$OUT/"
@@ -18,7 +19,9 @@ xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fob
     -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -install_name @rpath/windfall-metal-devices.dylib \
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
 cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/README.md" "$PROJECT/LICENSE" \
-    "$PROJECT/LICENSE-MIT" "$OUT/"
+    "$PROJECT/LICENSE-MIT" "$HERE/firmware-nvidia.sha256" "$OUT/"
+grep -q /libnak.a "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/mesa.libs" ||
+    echo "Metal in this package leaves Nvidia cards alone: that needs rustc, bindgen and cbindgen (aco/build.sh)" >&2
 if [ "${1:-}" = --3d ]; then
     MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
     "$PROJECT/renderer/build.sh" mac

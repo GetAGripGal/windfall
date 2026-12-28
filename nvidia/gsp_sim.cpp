@@ -47,6 +47,7 @@ struct {
     int open = 0;
 } kernel;
 const char *IOServiceMatching(const char *name) { return name; }
+const char *IOServiceNameMatching(const char *) { return ""; }
 io_service_t IOServiceGetMatchingService(unsigned, const char *name) { return std::string(name) == "WindfallAccelerator" ? 7 : 0; }
 kern_return_t IOServiceOpen(io_service_t, unsigned, unsigned, io_connect_t *c) { kernel.open++, *c = 9; return 0; }
 void IOServiceClose(io_connect_t) { kernel.open--; }
@@ -67,6 +68,7 @@ kern_return_t IOConnectMapMemory64(io_connect_t, uint32_t type, unsigned, mach_v
     return 0;
 }
 #include "kext_bus.hpp"
+#include "../hosts/mac/accel.hpp"
 
 using namespace windfall::nvidia;
 using Bytes = std::vector<uint8_t>;
@@ -1559,6 +1561,37 @@ const ComputeCase kComputeCases[] = {
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
     {WRONG_RESULT, "a wrong result", "1 of 64 results are wrong, the first at 27: 0x6f0001, want 0x6f0000"},
 };
+// The stock Mac's driver (hosts/mac/accel.hpp) takes the card over and puts clients' work into its channels
+void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
+    using namespace windfall::mac;
+    auto a = std::make_unique<Accel>();
+    a->io = {&bus,
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->rd32(uint32_t(at)); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
+             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+    a->nvidia = true, a->vramBytes = bus.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
+    handoff[2] = bus.bar1_rd32(handoff[9] + WF_NV_GP_PUT); // the tests before this one used the channel
+    const uint64_t at = handoff[6];
+    uint32_t commands[WF_NV_BARRIER_DWORDS];
+    const uint32_t n = wf_nv_barrier(commands, 1);
+    for (uint32_t i = 0; i < n; i++) bus.bar1_wr32(at + i * 4, commands[i]);
+    const uint64_t entry = wf_nv_entry(handoff[5] + at, n), in[2] = {handoff[5] + at, n}, zero = 0;
+    int client[2];
+    uint64_t out = 0;
+    const auto run = [&](const void *who, uint64_t selector, const uint64_t *values, uint32_t count, const void *data = nullptr, uint64_t bytes = 0) {
+        uint32_t room = selector == WF_SEL_HANDOFF ? 0 : 1;
+        return call(*a, who, selector, values, count, &out, &room, data, bytes);
+    };
+    CHECK(run(client, WF_SEL_HANDOFF, handoff.data(), uint32_t(handoff.size())) == kSuccess);
+    for (uint64_t i = 1; i <= 600; i++) { // around both rings
+        const uint64_t wait[2] = {i, 100000};
+        CHECK(run(client, WF_SEL_SUBMIT, in, 2) == kSuccess && out == i && run(client, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
+        CHECK(run(client + 1, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry) == kSuccess && out == i && run(client + 1, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
+    }
+}
+
 void run_compute(const ComputeCase &c, const Files &files) {
     current = c.name;
     Card card(c.fault, files);
@@ -1586,6 +1619,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
             test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
+            test_mac_driver(card, handoff);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {

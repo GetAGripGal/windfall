@@ -1255,7 +1255,7 @@ static uint32_t nvidia_table_bytes(const struct paco_header *h, const WfImages *
 }
 
 /* --- Nvidia: textures and samplers. Shaders find them by their places in two tables in VRAM (paco_texture.h), which this
- * process makes with its first texture. A texture keeps its places until it is freed, which is after every command buffer
+ * process makes when it opens the card. A texture keeps its places until it is freed, which is after every command buffer
  * that uses it; samplers with the same settings share one, for good. --- */
 enum { kNvHeaders = 1u << 16, kNvSamplersAt = kNvHeaders * WF_NV_HEADER_BYTES, kNvTablesBytes = kNvSamplersAt + WF_NV_MAX_SAMPLERS * WF_NV_HEADER_BYTES };
 static struct {
@@ -2101,6 +2101,13 @@ static int wf_open(io_service_t service) {
         return 0;
     }
     vram_barrier();
+    /* Nvidia: now, because an app's own buffers can fill the CPU's window into VRAM before its first texture, which is only
+     * 256 MiB in a Mac's dock. The tables can't go above it. Without them only textures fail. */
+    if (gPol.nvidia) {
+        os_unfair_lock_lock(&gNv.lock);
+        nv_tables_locked();
+        os_unfair_lock_unlock(&gNv.lock);
+    }
     gPol.service = service;
     IOObjectRetain(service);
     snprintf(gPol.model, sizeof gPol.model, gPol.nvidia ? "NVIDIA GeForce Graphics" : "AMD Radeon Graphics");

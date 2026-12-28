@@ -25,7 +25,7 @@
 	<key>OSMinimumDriverKitVersion</key>
 	<string>24.0</string>
 	<key>OSBundleUsageDescription</key>
-	<string>Runs an AMD graphics card in a Thunderbolt or USB4 dock.</string>
+	<string>Runs an AMD or Nvidia graphics card in a Thunderbolt or USB4 dock.</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>Windfall</key>
@@ -39,7 +39,7 @@
 			<key>IOMatchCategory</key>
 			<string>WindfallDriver</string>
 			<key>IOPCIMatch</key>
-			<string>0x67df1002 0x67ef1002 0x67ff1002 0x73df1002 0x74701002 0x75501002</string>
+			<string>0x67df1002 0x67ef1002 0x67ff1002 0x73df1002 0x74701002 0x75501002 0x250310de 0x250410de</string>
 			<key>IOPCITunnelCompatible</key>
 			<true/>
 			<key>IOProviderClass</key>
