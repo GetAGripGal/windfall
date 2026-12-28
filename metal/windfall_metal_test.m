@@ -714,6 +714,52 @@ static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
 }
 
+/* Windfall's own windfall_matmul16x8 (metal/llama.cpp/mul_mm_hmma.metal), in a second product added to the first */
+static void warp_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "__attribute__((noinline)) float4 windfall_matmul16x8(float4 s, half4 a, half4 b, half4 c) { return s + simd_sum(float4(a * c + b * c)); }\n"
+        "kernel void matmul(device const half4 *a [[buffer(0)]], device const half4 *b [[buffer(1)]], device float4 *c [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const float4 s = windfall_matmul16x8(float4(float(i & 31u)), a[i * 4], a[i * 4 + 1], b[i * 2]);\n"
+        "    c[i] = windfall_matmul16x8(s, a[i * 4 + 2], a[i * 4 + 3], b[i * 2 + 1]); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"matmul"] error:&err] : nil;
+    if (!p && strstr(err.description.UTF8String ?: "", "matrix instructions"))
+        return; /* not an Nvidia card */
+    enum { WARPS = 64, N = WARPS * 32 };
+    id<MTLBuffer> a = [dev newBufferWithLength:N * 32 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> c = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
+    __fp16 *x = a.contents, *y = b.contents;
+    for (uint32_t i = 0; i < N * 16; ++i) x[i] = (__fp16)((int)((i * 2654435761u) >> 27) - 16); /* small whole numbers */
+    for (uint32_t i = 0; i < N * 8; ++i) y[i] = (__fp16)((int)((i * 2246822519u) >> 27) - 15);
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:a offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:c offset:0 atIndex:2];
+        [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    float off = 0;
+    const float *v = c.contents;
+    for (uint32_t i = 0; i < N; ++i)
+        for (uint32_t j = 0; j < 4; ++j) {
+            const uint32_t warp = i / 32 * 32, row = i % 32 / 4 + j / 2 * 8, col = i % 4 * 2 + j % 2;
+            float want = (float)(i % 32);
+            for (uint32_t k = 0; k < 32; ++k) { /* the thread and the place in it that hold value k of the row and of the column */
+                const uint32_t pair = k % 16 / 2, half = pair / 4, at = pair % 4;
+                want += (float)x[(warp + row % 8 * 4 + at) * 16 + k / 16 * 8 + half * 4 + row / 8 * 2 + k % 2] *
+                        (float)y[(warp + col * 4 + at) * 8 + k / 16 * 4 + half * 2 + k % 2];
+            }
+            const float d = fabsf(v[i * 4 + j] - want);
+            if (d < 0.01f) off = fmaxf(off, d);
+            else ++wrong;
+        }
+    check(ran && !wrong, [NSString stringWithFormat:@"16x16 by 16x8 matrix instructions (%u of %u wrong, the others at most %g off)%s", wrong,
+                          N * 4, off, p ? "" : err.description.UTF8String]);
+}
+
 /* Windfall's own windfall_matmul16 (metal/llama.cpp/mul_mm_wmma.metal): each choice of the 16 threads that hold the inputs */
 static void wave_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2359,6 +2405,7 @@ int main(int argc, char **argv) {
             constant_table_checks(dev, q);
             bfloat_checks(dev, q);
             wave_matmul_checks(dev, q);
+            warp_matmul_checks(dev, q);
             large_shared_checks(dev, q);
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);

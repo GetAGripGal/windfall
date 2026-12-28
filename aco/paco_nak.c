@@ -202,10 +202,24 @@ swap_barrier_modes(nir_builder *b, nir_intrinsic_instr *in, void *restore)
    return true;
 }
 
+/* air.windfall_matmul16x8 (air2nir.c): 16-bit floats in, 32-bit sums */
+static bool
+set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b, (void)data;
+   if (in->intrinsic != nir_intrinsic_cmat_muladd_nv)
+      return false;
+   const struct nak_nir_cmat_mul_add_flags flags = {
+      .cmat_type = NAK_CMAT_TYPE_M16N8K16_FLOAT, .a_type = GLSL_TYPE_FLOAT16, .b_type = GLSL_TYPE_FLOAT16};
+   nir_intrinsic_set_flags(in, NAK_AS_U32(flags));
+   return true;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
 {
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
