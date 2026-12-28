@@ -432,7 +432,7 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -573,6 +573,8 @@ static int tex_in(struct obj *t) {
     if (r->seen == cb_no) return 0;
     r->seen = cb_no;
     if (r->ahead) return 0;
+    struct obj *b = get(r->memory, K_BUFFER);
+    if (b && buf_out(b)) return -1; /* its own newer texels, too, or the app's would go over them */
     if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
     if (settle()) return -1;
@@ -834,7 +836,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         if (h[i].data) {
             reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
-            if (copies && h[i].write && !p->near[stage]) buf_written(o);
+            if ((copies || o->linear) && h[i].write && !p->near[stage]) buf_written(o);
             if (rwa_argbuf_encode_buffer(b->buf, base, h[i].member, o->buf, offset, why, sizeof why)) return -1;
             continue;
         }
@@ -933,7 +935,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (!o && streams >> i & 1) b->vs[i] = (struct rwa_vertex_stream){.buffer = zeros()};
         else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
-        if (copies && !dry && ((streams | p->uses[stage]) >> i & 1)) {
+        if ((copies || o->linear) && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
             if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i) : buf_in(o, s->buf[i].offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
@@ -1263,7 +1265,7 @@ static int use(const struct ma_use *m) {
     if (b) {
         reading = "useResource";
         if (!copies || b->own ? buf_in(b, 0) : declare_use(b, m->id)) return -1;
-        if (copies && m->write && lend(b, m->id)) return -1;
+        if ((copies || b->linear) && m->write && lend(b, m->id)) return -1;
     }
     if (t) {
         struct obj *r = get(t->root, K_TEXTURE);
