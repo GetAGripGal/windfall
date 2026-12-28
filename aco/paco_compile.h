@@ -23,6 +23,9 @@ struct paco_kernel {
    uint32_t *code; /* h.code_dw dwords, malloc'd */
    bool disasm;    /* print ACO's disassembly to stdout */
    uint32_t tg_mask; /* out: [[threadgroup(n)]] buffer arguments the kernel declares */
+   /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
+    * which the code relies on it. */
+   uint32_t aligned;
    /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
     * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
 #define PACO_MAX_INLINE_SAMPLERS 32

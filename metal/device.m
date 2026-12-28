@@ -3365,11 +3365,13 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
 /* Compute pipelines                                                         */
 /* ------------------------------------------------------------------------- */
 /* paco_compile fixes the threadgroup size, so a pipeline keeps one compiled
- * variant per threadgroup size it is dispatched with. */
-enum { kMaxVariants = 32, kMaxLds = 65536 };
+ * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
+ * aren't bound at a multiple of 16 bytes (paco_kernel.aligned). */
+enum { kMaxVariants = 64, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
+    uint32_t aligned; /* buffers that must be bound at a multiple of 16 bytes */
     uint64_t codeOffset, codeBytes; /* heap allocation */
     uint32_t inlineCount; /* Nvidia: constexpr samplers, and their places in the card's table */
     uint16_t inlinePlace[PACO_MAX_INLINE_SAMPLERS];
@@ -3464,7 +3466,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
-    WfVariant v = {.h = k->h, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
+    WfVariant v = {.h = k->h, .aligned = k->aligned, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
     p->_tgMask = k->tg_mask;
     if (k->h.scratch_bytes_per_wave && !gPol.gfx12) {
@@ -3500,19 +3502,22 @@ static void dump_file(const char *path, const void *bytes, size_t n) {
 }
 
 /* The variant for a threadgroup size, compiled on first use. NULL with a
- * reason in err if it doesn't compile. */
+ * reason in err if it doesn't compile. odd: the buffers that aren't bound at a multiple of 16 bytes, one bit each. */
 static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint32_t local[3],
-                                              const uint32_t *tgLenIn, char *err, size_t errlen) {
+                                              const uint32_t *tgLenIn, uint32_t odd, char *err, size_t errlen) {
     pthread_mutex_lock(&gCompileLock);
     /* only the kernel's own threadgroup buffers matter, rounded as laid out */
     uint32_t tgLen[PACO_MAX_TG_BUFFERS] = {0};
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
         if (p->_tgMask & (1u << i)) tgLen[i] = (tgLenIn[i] + 15u) & ~15u;
     const WfVariant *found = NULL;
-    for (uint32_t i = 0; i < p->_variantCount && !found; ++i)
-        if (!memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) &&
-            !memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen))
-            found = &p->_variants[i];
+    struct paco_kernel k = {.aligned = ~odd};
+    for (uint32_t i = 0; i < p->_variantCount && !found; ++i) {
+        if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen))
+            continue;
+        if (p->_variants[i].aligned & odd) k.aligned = 0; /* the second one for this size is for any offsets */
+        else found = &p->_variants[i];
+    }
     if (found || p->_variantCount == kMaxVariants) {
         if (!found) snprintf(err, errlen, "%s: more than %d threadgroup sizes", p->_name, kMaxVariants);
         pthread_mutex_unlock(&gCompileLock);
@@ -3523,7 +3528,6 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
         pthread_mutex_unlock(&gCompileLock);
         return NULL;
     }
-    struct paco_kernel k = {0};
     const CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
     wf_log("compiling %s for %ux%ux%u", p->_name, local[0], local[1], local[2]);
     const unsigned l[3] = {local[0], local[1], local[2]};
@@ -3645,7 +3649,7 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     p->_name = strdup([nm UTF8String]);
     copy_linked_functions(p, linked);
     static const uint32_t kProbe[3] = {64, 1, 1};
-    const WfVariant *v = pipeline_variant(p, kProbe, NULL, err, sizeof err);
+    const WfVariant *v = pipeline_variant(p, kProbe, NULL, 0, err, sizeof err);
     if (!v) {
         fprintf(stderr, "WindfallMetal: %s\n", err);
         for (uint32_t i = 0; i < p->_linkedCount; ++i)
@@ -3942,7 +3946,10 @@ static int record_dispatch(const WfOp *op) {
         snprintf(err, sizeof err, "%s: threadgroup %ux%ux%u is outside 1..%lu threads", _pso->_name, local[0],
                  local[1], local[2], (unsigned long)_pso->_maxThreads);
     } else {
-        v = pipeline_variant(_pso, local, _tgLen, err, sizeof err);
+        uint32_t odd = 0; /* setBytes: data is copied to a multiple of 256 */
+        for (uint32_t i = 0; i < kSlots; ++i)
+            if (_buf[i] && (vram_mc(_buf[i]->_offset + _off[i]) & 15)) odd |= 1u << i;
+        v = pipeline_variant(_pso, local, _tgLen, odd, err, sizeof err);
     }
     if (!groups[0] || !groups[1] || !groups[2]) return; /* an empty grid does nothing */
     if (!v) {
