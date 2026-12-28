@@ -409,6 +409,8 @@ void objc_destroyWeak(id *at);
     size_t _size, _used, _top;
     id *_all; /* weak references to what was made in it */
     unsigned _n, _room;
+    uint32_t _made, _told; /* how often something was made in it, and what that was when _usedBy used all of it */
+    int _often;            /* ... and whether some of it has to be told each time (usedOften) */
     AppLock _lock;
     NSUInteger _options, _type; /* _type: 1 places what the app says where */
     int _purgeable;
@@ -900,6 +902,7 @@ static MTLAccelerationStructureSizes app_rays_sizes(id desc);
     }
     if (i == _n) objc_initWeak(&_all[_n++], r);
     else objc_storeWeak(&_all[i], r);
+    _made++;
     os_unfair_lock_unlock(&_lock);
 }
 /* what is still in it, in an array */
@@ -1156,10 +1159,15 @@ static void app_region(uint32_t *to, MTLRegion r) {
     AppLock _lock;
     struct { uint64_t at; id queue, block; } _wait[32];
     int _shared, _free;
+    uint32_t _until; /* command buffers committed before this number may find memory that the app wrote after their commit */
 }
 - (void)setSignaledValue:(uint64_t)v;
-- (void)raise:(uint64_t)v;
+- (void)raise:(uint64_t)v until:(uint32_t)n;
 @end
+static void app_until(uint32_t *at, uint32_t n) {
+    uint32_t was = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+    while ((int32_t)(n - was) > 0 && !__atomic_compare_exchange_n(at, &was, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
+}
 /* a shared event listener's block (id event, uint64_t value), through its arm64e invoke pointer */
 static void app_invoke_listener(id blk, id ev, uint64_t v) {
     struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
@@ -1192,12 +1200,14 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
     }
 }
 - (void)setSignaledValue:(uint64_t)v {
+    if (gApp.ctl) app_until(&_until, __atomic_load_n(&gApp.ctl->commits, __ATOMIC_ACQUIRE) + 1);
     __atomic_store_n(&_value, v, __ATOMIC_RELEASE);
     os_sync_wake_by_address_all(&_value, 8, 0);
     [self tell];
 }
 /* by a command buffer: never back */
-- (void)raise:(uint64_t)v {
+- (void)raise:(uint64_t)v until:(uint32_t)n {
+    app_until(&_until, n);
     uint64_t was = [self signaledValue];
     while (was < v && !__atomic_compare_exchange_n(&_value, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
     os_sync_wake_by_address_all(&_value, 8, 0);
@@ -1246,6 +1256,7 @@ static AppLock gOrderLock;
     uint32_t _stalled;
     AppLock _commit;
     int _off, _skip; /* !executionEnabled, skipRender */
+    uint32_t _until, _waited; /* of the last command buffer that ran */
     void *_on[2];    /* the threads that _work and _tell run on */
     uint32_t _open;  /* command buffers that have not completed */
     MalumAppCommands **_line; /* enqueued and not started: they run in this order. One not committed yet is not kept */
@@ -1277,6 +1288,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     MalumAppTexture *_shown; /* on the card's monitor from VRAM: its memory keeps an older picture */
     uint32_t _status, _done;
     uint32_t _commitNo, _waited; /* struct ma_begin */
+    uint32_t _until;             /* as an event's: its own commit, or later with what it waited for */
     uint32_t _copied;            /* memory of the app's own into a buffer, only now that it runs */
     struct ma_order _order;
     struct ma_order_use *_uses;
@@ -1289,6 +1301,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     int _lines, _ready;  /* in its queue's _line; and committed */
     int _slot, _loose; /* counted in its queue's _open; made with unretained references, which it retains all the same */
 }
+- (void)number;
 - (void)keep:(MalumAppObject *)o wrote:(int)w;
 - (void)put:(const void *)p size:(size_t)n;
 - (uint32_t)bytes:(const void *)p length:(size_t)n at:(uint64_t *)at;
@@ -1313,9 +1326,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 - (void)useResource:(id)r usage:(NSUInteger)u {
     if (!r) return;
     MalumAppObject *o = r;
-    static uint64_t buffers;
-    if (!_cb->_serial) _cb->_serial = __atomic_add_fetch(&buffers, 1, __ATOMIC_RELAXED);
-    /* Godot uses heaps of 7000 resources in each of 40 encoders: for what is only read, once does */
+    [_cb number];
+    /* for what is only read, once does */
     if (__atomic_exchange_n(&o->_usedBy, _cb->_serial, __ATOMIC_RELAXED) == _cb->_serial && !(u & 2) && ![o usedOften]) return;
     struct ma_use m = {{MA_USE, sizeof m}, o->_id, u & 2 ? 1 : 0};
     [_cb keep:r wrote:(int)m.write];
@@ -1327,9 +1339,26 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 }
 - (void)useResources:(const id *)r count:(NSUInteger)c usage:(NSUInteger)u stages:(NSUInteger)s { (void)s; [self useResources:r count:c usage:u]; }
 - (void)useHeap:(id)h {
-    id all = [(MalumAppHeap *)h contents];
+    MalumAppHeap *heap = h;
+    if (!heap) return;
+    [_cb number];
+    /* Godot uses heaps of 7000 resources in each of 40 encoders: the walk through them once does too */
+    os_unfair_lock_lock(&heap->_lock);
+    const uint32_t made = heap->_made;
+    const int told = heap->_usedBy == _cb->_serial && heap->_told == made && !heap->_often;
+    os_unfair_lock_unlock(&heap->_lock);
+    if (told) return;
+    id all = [heap contents];
     [_cb keep:h wrote:0];
-    for (NSUInteger i = 0, n = [all count]; i < n; i++) [self useResource:[all objectAtIndex:i] usage:1];
+    int often = 0;
+    for (NSUInteger i = 0, n = [all count]; i < n; i++) {
+        MalumAppObject *o = [all objectAtIndex:i];
+        [self useResource:o usage:1];
+        often |= [o usedOften];
+    }
+    os_unfair_lock_lock(&heap->_lock);
+    heap->_usedBy = _cb->_serial, heap->_told = made, heap->_often = often;
+    os_unfair_lock_unlock(&heap->_lock);
 }
 - (void)useHeap:(id)h stages:(NSUInteger)s { (void)s; [self useHeap:h]; }
 - (void)useHeaps:(const id *)h count:(NSUInteger)c { for (NSUInteger i = 0; i < c; i++) [self useHeap:h[i]]; }
@@ -2000,6 +2029,10 @@ APP_EXECUTE
     [_queue release];
     [super dealloc];
 }
+- (void)number {
+    static uint64_t buffers;
+    if (!_serial) _serial = __atomic_add_fetch(&buffers, 1, __ATOMIC_RELAXED);
+}
 - (void)keep:(MalumAppObject *)o wrote:(int)w {
     if (!o) return;
     for (unsigned i = _nrefs; i-- > 0 && i + 64 > _nrefs;) /* most repeats are recent */
@@ -2289,13 +2322,16 @@ static void app_hook_present(void) {
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
 }
 - (void)schedule {
-    for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value];
+    for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value until:_until];
     _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
     app_tell(self, &_scheduled);
 }
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
+    _until = _commitNo;
+    app_until(&_until, _queue->_until);
+    _waited = _queue->_waited; /* what one without commands of its own waited for */
     app_hook_present();
     /* An app may present its drawable itself once this is scheduled. Metal's window server then waits for the GPU;
      * ours reads the surface at once, so the pixels have to be there first */
@@ -2310,7 +2346,7 @@ static void app_hook_present(void) {
         [self runFrom:at to:_acts[i].at];
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
-        if (_acts[i].kind) [_acts[i].event raise:_acts[i].value];
+        if (_acts[i].kind) [_acts[i].event raise:_acts[i].value until:_until];
         else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
             int stall = ![_acts[i].event wait:_acts[i].value ms:20];
@@ -2319,12 +2355,16 @@ static void app_hook_present(void) {
             if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
             if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
-            _waited |= _acts[i].event->_shared;
+            /* a signal from a command buffer committed before this one brings nothing new from the app */
+            const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
+            _waited |= !_commitNo || (int32_t)(until - _commitNo) > 0;
+            app_until(&_until, until);
             if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self schedule];
         }
     }
     if (_n > at && !_ran) _ran = app_now();
     [self runFrom:at to:_n];
+    _queue->_until = _until, _queue->_waited = _waited;
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];
