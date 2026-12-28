@@ -232,7 +232,7 @@ static void app_setup(const void *cmd, size_t len) {
     os_unfair_lock_unlock(&gApp.setup_lock);
 }
 /* the whole stream, cut between commands where it is too long. The first failure goes to err; out gets the last reply */
-static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
+static int app_run_later(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen, uint32_t *later) {
     int rc = 0;
     len = (len + 7) & ~7ul; /* commands count in 8 bytes: a remainder would wrap `left` below, endlessly */
     if (errlen) err[0] = 0;
@@ -273,8 +273,27 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
         if (errlen) snprintf(err, errlen, "a reply of %u bytes instead of %zu: is the renderer from another build?", gApp.ctl->out_len, outlen);
         rc = 1;
     }
+    if (later) *later = rc >= 0 ? gApp.ctl->later : 0;
     os_unfair_lock_unlock(&gApp.lock);
     return rc;
+}
+static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
+    return app_run_later(b, len, err, errlen, out, outlen, NULL);
+}
+/* until the results with that number (ma_ctl.later) are in our memory; 0, or -1 with the reason that they are not */
+static int app_came(uint32_t n, char *err, size_t errlen) {
+    struct ma_ctl *c = gApp.ctl;
+    uint32_t came;
+    while ((int32_t)((came = __atomic_load_n(&c->came, __ATOMIC_ACQUIRE)) - n) < 0) {
+        os_sync_wait_on_address_with_timeout(&c->came, came, 4, 1, 32, 500000000);
+        if ((int32_t)(__atomic_load_n(&c->came, __ATOMIC_ACQUIRE) - n) < 0 && kill((int)c->server, 0) && *__error() == 3 /* ESRCH */) {
+            snprintf(err, errlen, "the renderer is gone");
+            return -1;
+        }
+    }
+    if (c->bad[n % 8] != n) return 0;
+    snprintf(err, errlen, "%s", c->bad_err);
+    return -1;
 }
 
 static struct app_arena *app_alloc(size_t len, size_t *at) {
@@ -1257,7 +1276,9 @@ static AppLock gOrderLock;
     AppLock _commit;
     int _off, _skip; /* !executionEnabled, skipRender */
     uint32_t _until, _waited; /* of the last command buffer that ran */
-    void *_on[2];    /* the threads that _work and _tell run on */
+    id _back;        /* finishes, in order, command buffers whose results are still on their way (ma_ctl.later) */
+    uint32_t _coming; /* how many are in it */
+    void *_on[3];    /* the threads that _work, _tell and _back run on */
     uint32_t _open;  /* command buffers that have not completed */
     MalumAppCommands **_line; /* enqueued and not started: they run in this order. One not committed yet is not kept */
     unsigned _lined, _lineRoom;
@@ -2296,12 +2317,26 @@ static void app_hook_present(void) {
     gAppPresent = (AppPresent)method_getImplementation(m); /* before a present on another thread can need it */
     method_setImplementation(m, (MalumIMP)app_present);
 }
-- (void)runFrom:(size_t)from to:(size_t)to {
+/* Whether its results may come after the answer: nothing of what it wrote needs more than its own surfaces' copies. Memory of
+ * the app's own is compared as a whole, and the next command buffer reads it again */
+- (int)mayComeLater {
+    for (unsigned i = 0; i < _nrefs; i++) {
+        MalumAppObject *o = _refs[i];
+        MalumAppBuffer *b = nil;
+        if (!_wrote[i]) continue;
+        if ([o respondsToSelector:@selector(gpuAddress)]) b = (MalumAppBuffer *)o;
+        else if ([o respondsToSelector:@selector(iosurfacePlane)] && !((MalumAppTexture *)o)->_surface) b = ((MalumAppTexture *)o)->_buffer;
+        if (b && b->_user) return 0;
+    }
+    return 1;
+}
+/* later: NULL, or set to the number to wait for (app_came) before its copyIn:0 */
+- (void)runFrom:(size_t)from to:(size_t)to later:(uint32_t *)later {
     if (_idle) return;
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
     if (from == to && !show) return;
     [self copyIn:1];
-    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited};
+    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited, later && !show && [self mayComeLater], 0};
     const struct ma_cmd end = {MA_END, sizeof end};
     _waited = 0;
     char err[400];
@@ -2314,10 +2349,10 @@ static void app_hook_present(void) {
     memcpy(at + (to - from), &shows, more);
     memcpy(at + (to - from) + more, &end, 8);
     uint32_t shown = 0;
-    int rc = app_run(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
+    int rc = app_run_later(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0, later);
     _shown = shown & MA_SHOWN ? show : nil;
     if (show) show->_kept = 0, __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
-    [self copyIn:0];
+    if (!later || !*later) [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
 }
@@ -2340,17 +2375,23 @@ static void app_hook_present(void) {
     int first = _nacts && !_acts[0].kind && !_acts[0].at; /* Metal schedules it once what it starts with waiting for has come */
     if (!late && !first) [self schedule];
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
+    if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && ma_order_behind(&_order)) dispatch_sync(_queue->_back, ^{ });
     size_t at = 0;
-    for (unsigned i = 0; i < _nacts; i++) {
+    unsigned last = _nacts; /* the signals after all of its work, which wait for the results */
+    while (last && _acts[last - 1].kind && _acts[last - 1].at == _n) last--;
+    for (unsigned i = 0; i < last; i++) {
         if (_acts[i].at > at && !_ran) _ran = app_now();
-        [self runFrom:at to:_acts[i].at];
+        [self runFrom:at to:_acts[i].at later:NULL];
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
         if (_acts[i].kind) [_acts[i].event raise:_acts[i].value until:_until];
         else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
             int stall = ![_acts[i].event wait:_acts[i].value ms:20];
-            if (stall) ma_order_stall(&_queue->_stalled, 1);
+            if (stall) {
+                dispatch_sync(_queue->_back, ^{ }); /* others stop waiting for this queue: nothing of it may still be on its way */
+                ma_order_stall(&_queue->_stalled, 1);
+            }
             /* the app may signal it only once this is scheduled */
             if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
             if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
@@ -2363,8 +2404,34 @@ static void app_hook_present(void) {
         }
     }
     if (_n > at && !_ran) _ran = app_now();
-    [self runFrom:at to:_n];
+    uint32_t later = 0;
+    [self runFrom:at to:_n later:&later];
     _queue->_until = _until, _queue->_waited = _waited;
+    if (!later && !__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) {
+        [self finish:0 from:last schedule:late];
+        _queue->_on[0] = 0;
+        return;
+    }
+    _queue->_on[0] = 0;
+    __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
+    dispatch_async(_queue->_back, ^{
+        MalumAppQueue *q = _queue;
+        q->_on[2] = pthread_self();
+        [self finish:later from:last schedule:late];
+        q->_on[2] = 0;
+        __atomic_sub_fetch(&q->_coming, 1, __ATOMIC_ACQ_REL);
+    });
+}
+/* its results are in the renderer, or come with that number: what the app sees of it, from the first of _acts that is left */
+- (void)finish:(uint32_t)later from:(unsigned)first schedule:(int)late {
+    char err[400];
+    _thread = pthread_self();
+    if (later) {
+        if (app_came(later, err, sizeof err) && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
+        [self copyIn:0];
+    }
+    for (unsigned i = first; i < _nacts; i++)
+        if (_acts[i].kind == 1) [_acts[i].event raise:_acts[i].value until:_until];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];
@@ -2373,7 +2440,6 @@ static void app_hook_present(void) {
     __atomic_store_n(&_status, _error ? 5 : 4, __ATOMIC_RELEASE);
     [self busy:-1];
     if (_slot) _slot = 0, [_queue close];
-    _queue->_on[0] = 0;
     dispatch_async(_queue->_tell, ^{
         _thread = _queue->_on[1] = pthread_self();
         app_tell(self, &_completed);
@@ -2485,16 +2551,18 @@ static void app_hook_present(void) {
 
 @implementation MalumAppQueue
 - (const char *)protocols { return "MTLCommandQueue"; }
-- (void)dealloc { [_work release]; [_tell release]; free(_line); [super dealloc]; }
+- (void)dealloc { [_work release]; [_back release]; [_tell release]; free(_line); [super dealloc]; }
 /* waits while as many as the queue may have are not finished; not in a handler, which would wait for itself */
 - (void)open {
+    void *const me = pthread_self();
+    const int own = _on[0] == me || _on[1] == me || _on[2] == me;
     const uint32_t most = _max ? (uint32_t)_max : 64;
     const uint64_t end = clock_gettime_nsec_np(8) + 30000000000ull;
     uint32_t n = __atomic_load_n(&_open, __ATOMIC_ACQUIRE);
     for (;;) {
-        const int late = _on[0] == pthread_self() || _on[1] == pthread_self() || clock_gettime_nsec_np(8) >= end;
+        const int late = own || clock_gettime_nsec_np(8) >= end;
         if (n < most || late) {
-            if (n >= most && _on[0] != pthread_self() && _on[1] != pthread_self()) app_log("app: gave up waiting for a command buffer's slot");
+            if (n >= most && !own) app_log("app: gave up waiting for a command buffer's slot");
             if (__atomic_compare_exchange_n(&_open, &n, n + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
             continue;
         }
@@ -2528,8 +2596,9 @@ static void app_hook_present(void) {
 }
 - (void)insertDebugCaptureBoundary { }
 - (void)finish { /* every command buffer so far, with its handlers; not from one of them */
-    if (_on[0] == pthread_self() || _on[1] == pthread_self()) return;
+    if (_on[0] == pthread_self() || _on[1] == pthread_self() || _on[2] == pthread_self()) return;
     dispatch_sync(_work, ^{ });
+    dispatch_sync(_back, ^{ });
     dispatch_sync(_tell, ^{ });
 }
 - (BOOL)executionEnabled { return !_off; }
@@ -3133,6 +3202,7 @@ RAVYN_RESOLVE_FALLBACK
     q->_behind = 2;
     q->_work = dispatch_queue_create("org.malum.gpu.queue", nil);
     /* completion handlers on their own queue: one may wait for a later command buffer, as on a GPU */
+    q->_back = dispatch_queue_create("org.malum.gpu.back", nil);
     q->_tell = dispatch_queue_create("org.malum.gpu.done", nil);
     return q;
 }
