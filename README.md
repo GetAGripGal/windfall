@@ -36,7 +36,7 @@ Other cards may work but are not yet verified.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Displays** | | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | Untested |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | – | – | – | – |
 | Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -110,7 +110,7 @@ In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code sta
 
 App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
 
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort is written but not tested ([#241](https://github.com/geerlingguy/windfall/pull/241)). What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
 
 See the [Nvidia README](nvidia/README.md) for more details.
 

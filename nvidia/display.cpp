@@ -27,6 +27,11 @@ constexpr uint32_t pair(uint32_t x, uint32_t y) { return y << 16 | x; }
 } // namespace
 
 bool Display::Output::hdmi_port() const { return connector == rm::kHdmi; }
+bool Display::Output::display_port() const { return protocol == rm::kDpA || protocol == rm::kDpB; }
+bool Display::Output::can_send(const Mode &m) const {
+    if (display_port()) return m.clock <= dp_capacity(sink.rate, sink.lanes) && (!sink.adapterClock || m.clock <= sink.adapterClock);
+    return m.clock <= kMostClock;
+}
 std::string Display::Output::name() const {
     if (connector == rm::kHdmi) return "HDMI";
     if (connector == rm::kDisplayPort) return "DisplayPort";
@@ -64,6 +69,9 @@ void Display::start() {
     started_ = true;
     windows_ = ask_internal(rm::kDisplayStaticInfo, rm::DisplayStaticInfo{}).windows;
     ask(rm::kManualDisplayPort, rm::SubdeviceOnly{});
+    rm::DisplayPortCaps caps{};
+    caps.sor = ~0u;
+    moreWatermark_ = ask(rm::kDisplayPortCaps, caps).moreWatermark;
     heads_ = ask(rm::kHeadCount, rm::HeadCount{}).heads;
     headMask_ = ask(rm::kHeadMask, rm::HeadMask{}).mask;
 }
@@ -85,13 +93,14 @@ std::vector<Display::Output> Display::outputs() {
         o.protocol = info.protocol;
         o.connector = connector.count ? connector.entry[0].type : ~0u;
         o.connected = ask(rm::kConnected, rm::Connected{0, 0, id, 0}).mask & id;
-        if (o.connected) try {
+        if (o.connected && o.display_port()) look_at_sink(o);
+        else if (o.connected) try {
             rm::Edid edid{};
             edid.display = id;
             edid = ask(rm::kEdid, edid);
             memcpy(o.edid, edid.bytes, sizeof o.edid);
             o.monitorKnown = read_monitor(edid.bytes, std::min<size_t>(edid.size, sizeof edid.bytes), o.monitor);
-        } catch (const Error &) { // refused: the monitor doesn't answer, or DisplayPort's has to be read in another way
+        } catch (const Error &) { // refused: the monitor doesn't answer
         }
         all.push_back(o);
     }
@@ -99,10 +108,134 @@ std::vector<Display::Output> Display::outputs() {
 }
 const Mode *Display::best_mode(const Output &o) {
     for (const Mode &m : o.monitor.modes)
-        if (can_send(m)) return &m;
+        if (o.can_send(m)) return &m;
     return nullptr;
 }
-bool Display::can_send(const Mode &m) { return m.clock <= kMostClock; }
+
+// ---------------------------------------------------------------------------
+// DisplayPort. The firmware sends the requests and trains the link; which link, and what is read, is decided here
+// ---------------------------------------------------------------------------
+DpChannel Display::aux(uint32_t display) {
+    DpChannel channel;
+    channel.wait = [this](uint32_t us) { c_.bus_.delay_us(us); };
+    channel.send = [this, display](uint8_t command, uint32_t address, uint8_t *data, uint32_t length) -> DpReply {
+        rm::AuxChannel a{};
+        a.display = display;
+        a.addressOnly = !length;
+        a.command = command >> 4;
+        a.address = address;
+        a.size = length ? length - 1 : 0;
+        const bool reads = command & 0x10;
+        if (length && !reads) memcpy(a.data, data, length);
+        if (const uint32_t status = c_.try_control(kClient, kCommonHandle, rm::kAuxChannel, &a, sizeof a)) {
+            if (a.retryMs) c_.bus_.delay_us(std::min(a.retryMs, 100u) * 1000);
+            return {};
+        }
+        if (a.reply == rm::kAuxTimeout || a.reply > 15) return {};
+        const uint32_t count = std::min(a.size, length);
+        if (reads && !a.reply) memcpy(data, a.data, count);
+        return {true, uint8_t(a.reply), count};
+    };
+    return channel;
+}
+void Display::look_at_sink(Output &o) {
+    const DpChannel channel = aux(o.id);
+    // Repeaters on the way answer for themselves. In their transparent mode they'd follow the monitor's training; each is trained
+    // on its own instead, as nouveau does
+    uint8_t way[8] = {};
+    if (dp_read(channel, 0xf0000, way, sizeof way) && way[0] >= 0x14 && way[2]) {
+        for (uint32_t i = 0; i < 8; i++)
+            if (way[2] == 0x80 >> i) o.repeaters = i + 1;
+        dp_write(channel, 0xf0003, uint8_t(0x55)); // transparent
+        if (o.repeaters && !dp_write(channel, 0xf0003, uint8_t(0xaa))) o.repeaters = 0, dp_write(channel, 0xf0003, uint8_t(0x55));
+    }
+    if (!dp_read_sink(channel, o.sink) || !o.sink.monitor) {
+        o.connected = false; // or an adapter with nothing behind it
+        return;
+    }
+    if (o.repeaters && way[4] & 0x1f) o.sink.lanes = std::min<uint8_t>(o.sink.lanes, way[4] & 0x1f);
+    if (o.repeaters)
+        while (o.sink.rate > way[1] && o.sink.rate > kDpRates[0]) o.sink.rate = o.sink.rate == kDpRates[2] ? kDpRates[1] : kDpRates[0];
+    uint8_t blocks[256];
+    if (!dp_read_edid(channel, 0, blocks)) return;
+    memcpy(o.edid, blocks, sizeof o.edid);
+    const bool more = blocks[126] && dp_read_edid(channel, 1, blocks + 128);
+    uint32_t most = dp_capacity(o.sink.rate, o.sink.lanes);
+    if (o.sink.adapterClock) most = std::min(most, o.sink.adapterClock);
+    o.monitorKnown = read_monitor(blocks, more ? 256 : 128, o.monitor, most);
+}
+// Target 0 is the monitor, and the repeaters count from its side on. No lanes: the link goes off
+bool Display::train(const Output &o, uint32_t target, DpLink link) {
+    rm::TrainLink t{};
+    for (int tries = 0; tries < 3; tries++) { // again only if the firmware asks for time
+        t = {};
+        t.display = o.id;
+        t.command = rm::kSetLanes | rm::kSetRate | rm::kTrainRepeater | (o.sink.enhanced ? uint32_t(rm::kEnhancedFraming) : 0);
+        t.data = link.lanes | uint32_t(link.rate) << 8 | target << 19;
+        const uint32_t status = c_.try_control(kClient, kCommonHandle, rm::kTrainLink, &t, sizeof t);
+        if (!status) return !t.error;
+        if (!t.retryMs) return false;
+        c_.bus_.delay_us(std::min(t.retryMs, 1000u) * 1000);
+    }
+    return false;
+}
+void Display::start_link(const Output &o, const Mode &m) {
+    linkDisplay_ = o.id;
+    const DpChannel channel = aux(o.id);
+    for (uint32_t attempt = 0; attempt < 4 && !link_.lanes; attempt++) {
+        if (attempt) { // some monitors only listen after a sleep
+            dp_write(channel, 0x600, uint8_t(2));
+            c_.bus_.delay_us(50000 + attempt * 50000);
+        }
+        dp_write(channel, 0x600, uint8_t(1)); // SET_POWER: awake
+        c_.bus_.delay_us(1000);
+        // The fastest first: a cable that doesn't carry it gets a slower one
+        for (uint8_t lanes = o.sink.lanes; lanes && !link_.lanes; lanes /= 2)
+            for (size_t i = std::size(kDpRates); i-- && !link_.lanes;) {
+                const DpLink link{kDpRates[i], lanes};
+                if (link.rate > o.sink.rate || m.clock > dp_capacity(link.rate, lanes)) continue;
+                bool good = true;
+                for (uint32_t target = o.repeaters + 1; good && target--;) good = train(o, target, link);
+                if (good) link_ = link;
+            }
+    }
+    if (!link_.lanes) fail("%s: the link doesn't train", o.name().c_str());
+
+    // How full a unit of 64 symbols is before it is sent, and what fits into the blanks (nouveau's nv50_sor_dp_watermark_sst)
+    constexpr uint64_t kOne = 100000, kDepth = 24;
+    const uint64_t pixels = m.clock * 1000ull, symbols = link_.rate * 27000000ull, lanes = link_.lanes;
+    const uint64_t full = pixels * kDepth * kOne / (8 * symbols * lanes);
+    const uint64_t unit = full * 64 * (kOne - full) / kOne;
+    const uint64_t watermark = (moreWatermark_ ? 8 : 2) + (2 * (kDepth * kOne / (8 * lanes)) + unit) / kOne;
+    if (watermark > 39 || watermark > m.hdisplay * kDepth / (8 * lanes)) fail("%s: a watermark of %u", o.name().c_str(), uint32_t(watermark));
+    const uint64_t steering = m.hdisplay % lanes ? (lanes - m.hdisplay % lanes) * kDepth : 0;
+    const uint64_t blankBits = 24 * lanes * (o.sink.enhanced ? 2 : 1) + 24 * 4 + steering;
+    const uint64_t least = blankBits * kOne / (8 * lanes) * pixels / symbols / kOne + 12, blank = m.htotal - m.hdisplay;
+    if (least > blank) fail("%s: the mode's lines leave no room for the link's own symbols", o.name().c_str());
+    const int64_t horizontal = int64_t((blank - least) * symbols / pixels) - 4 - (lanes == 1 ? 9 : lanes == 2 ? 6 : 3);
+    const int64_t vertical = int64_t((m.hdisplay - 40) * symbols / pixels) - 1 - (lanes == 1 ? 39 : lanes == 2 ? 21 : 12);
+    rm::ConfigureStream s{};
+    s.sor = uint32_t(sor_);
+    s.linkB = o.protocol == rm::kDpB;
+    s.override_ = 1;
+    s.horizontalBlank = uint32_t(std::max<int64_t>(horizontal, 0));
+    s.verticalBlank = uint32_t(std::max<int64_t>(vertical, 0));
+    s.enhancedFraming = o.sink.enhanced;
+    s.unit = 64;
+    s.watermark = std::max(uint32_t(watermark), moreWatermark_ ? 22u : 20u);
+    ask(rm::kConfigureStream, s);
+}
+void Display::end_link() {
+    if (!linkDisplay_) return;
+    Output o;
+    o.id = linkDisplay_;
+    train(o, 0, {link_.rate ? link_.rate : kDpRates[0], 0});
+    link_ = {}, linkDisplay_ = 0;
+}
+bool Display::lost(const Output &o) {
+    bool answered = false;
+    return o.display_port() && !dp_link_ok(aux(o.id), answered) && answered;
+}
 
 // ---------------------------------------------------------------------------
 // Channels
@@ -204,13 +337,12 @@ uint32_t Display::line() { return c_.bus_.rd32(0x616330) & 0xffff; }
 
 void Display::show(const Output &o, const Mode &m, const Picture &p) {
     if (!o.connected) fail("%s: no monitor", o.name().c_str());
-    if ((o.protocol != rm::kTmdsA && o.protocol != rm::kTmdsB && o.protocol != rm::kDualTmds)) fail("%s: only HDMI and DVI are written so far", o.name().c_str());
-    if (m.clock > kMostClock) fail("%u kHz: this output goes to %u without scrambling", m.clock, kMostClock);
+    if (o.protocol != rm::kTmdsA && o.protocol != rm::kTmdsB && o.protocol != rm::kDualTmds && !o.display_port()) fail("%s: protocol %u isn't written", o.name().c_str(), o.protocol);
+    if (!o.can_send(m)) fail("%s: %u kHz is more than it can send", o.name().c_str(), m.clock);
     if (!p.width || !p.height || p.width > m.hdisplay || p.height > m.vdisplay) fail("a picture of %ux%u for a mode of %ux%u", p.width, p.height, m.hdisplay, m.vdisplay);
     if (!(headMask_ & 1) || !(windows_ & 1)) fail("head 0 or window 0 is missing (heads 0x%x, windows 0x%x)", headMask_, windows_);
     if (sor_ >= 0) hide();
-    const bool first = !opened_;
-    if (first) {
+    if (!opened_) {
         c_.alloc(kClient, kDeviceHandle, kRootHandle, rm::kAmpereDisplay, nullptr, 0);
         notifier_ = c_.vram_alloc(4096, 4096, true);
         inputLut_ = make_lut(true);
@@ -224,6 +356,18 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
             name_memory(*c, kAllMemory, 0, last, false);
         }
         name_memory(window_, kPictureMemory, 0, last, true);
+
+        // UEFI's picture goes off in an update of its own, before anything touches its link: a change from its DisplayPort mode
+        // straight to ours never ended. The SORs' armed settings say what is still on.
+        Commands off;
+        set(off, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
+        const size_t none = off.size();
+        for (uint32_t i = 0; i < 4; i++)
+            if (c_.bus_.rd32(0x688300 + i * 0x20) & 0xff) set(off, 0x300 + i * 0x20, {0});
+        if (off.size() > none) {
+            push(core_, off);
+            update(false);
+        }
     }
 
     if (pointerImage_ && !pointerOpen_) {
@@ -245,7 +389,15 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
 
     Bus &bus = c_.bus_;
     bus.wr32(0x6f0000, bus.rd32(0x6f0000) & ~1u); // no AVI infoframe
-    if (o.monitor.hdmi) {
+    if (o.display_port()) {
+        try {
+            start_link(o, m);
+        } catch (const Error &) { // nothing is shown, and the next show() starts anew
+            end_link();
+            sor_ = -1;
+            throw;
+        }
+    } else if (o.monitor.hdmi) {
         ask(rm::kHdmiSink, rm::HdmiSink{0, o.id, 0}); // no scrambling
         rm::HdmiEnable enable{};
         enable.display = o.id;
@@ -269,7 +421,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     }
 
     Commands c;
-    if (first) {
+    if (!prepared_) {
         set(c, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
         for (uint32_t i = 0; i < 8; i++) {
             set(c, 0x1004 + i * 0x80, {0xf, 0});                                   // formats of 1 to 8 bytes a pixel; none rotated
@@ -277,7 +429,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
         }
     }
     const uint32_t blankEndX = m.htotal - m.hsync_start - 1u, blankEndY = m.vtotal - m.vsync_start - 1u; // counted from the sync's second pixel and line
-    set(c, 0x300 + uint32_t(sor_) * 0x20, {(o.protocol == rm::kTmdsB ? 2u : 1u) << 8 | 1}); // SOR_SET_CONTROL: head 0
+    set(c, 0x300 + uint32_t(sor_) * 0x20, {(o.display_port() ? o.protocol : o.protocol == rm::kTmdsB ? 2u : 1u) << 8 | 1}); // SOR_SET_CONTROL: head 0
     set(c, 0x2020, {o.id});
     set(c, 0x204c, {pair(p.width, p.height)}); // the viewport, in and out: the head enlarges
     set(c, 0x2058, {pair(m.hdisplay, m.vdisplay)});
@@ -290,9 +442,10 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     set(c, 0x2018, {0});                             // no dithering
     set(c, 0x2000, {0});                             // RGB, all levels
     set(c, 0x2004, {(m.nhsync ? 1u << 2 : 0) | (m.nvsync ? 1u << 3 : 0) | 4 << 4 | 0x3fu << 26}); // 24 bits a pixel
-    if (first)
+    if (!prepared_)
         for (uint32_t i = 0; i < 8; i++) set(c, 0x1000 + i * 0x80, {i / 2}); // which head a window is for: alone in an update
     push(core_, c);
+    prepared_ = true;
     update(false);
 
     c.clear();
@@ -359,6 +512,7 @@ void Display::hide() {
     push(core_, c);
     update(true);
     c_.bus_.wr32(0x6f0000, c_.bus_.rd32(0x6f0000) & ~1u);
+    end_link();
     sor_ = -1;
 }
 
@@ -369,7 +523,7 @@ void Display::stop() {
     if (opened_)
         for (const uint32_t object : {window_.cls << 16, core_.cls << 16, kRootHandle}) c_.free(kClient, object);
     for (const uint32_t object : {kCommonHandle, kSubdeviceHandle, kDeviceHandle, kClient}) c_.free(kClient, object);
-    started_ = opened_ = pointerOpen_ = false;
+    started_ = opened_ = prepared_ = pointerOpen_ = false;
 }
 
 } // namespace windfall::nvidia

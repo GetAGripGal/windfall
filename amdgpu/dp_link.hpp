@@ -65,6 +65,7 @@ struct DpSink {
     uint8_t rate = 0, lanes = 0;     // the fastest link: `rate` in steps of 0.27 Gbit/s a lane
     uint8_t pattern = 2;             // the training pattern for the second phase
     bool spread = false;
+    bool enhanced = false;           // it wants enhanced framing
     uint32_t clockUs = 100, settleUs = 400; // before a look at the link in the first phase, and in the second
     bool adapter = false;            // an active one, to HDMI, DVI or VGA
     bool monitor = true;             // there is one behind the adapter
@@ -86,6 +87,7 @@ inline bool dp_read_sink(const DpChannel &c, DpSink &s) {
         if (r <= d[1]) s.rate = r;
     if (s.revision < 0x10 || !s.rate || (s.lanes != 1 && s.lanes != 2 && s.lanes != 4)) return false;
     s.spread = d[3] & 1;
+    s.enhanced = d[2] & 0x80;
     s.pattern = d[3] & 0x80 ? 4 : d[2] & 0x40 ? 3 : 2;
     if (const uint8_t n = d[14] & 0x7f; n && s.revision >= 0x12) {
         s.settleUs = n < 5 ? n * 4000u : n == 5 ? 32000 : n == 6 ? 64000 : 400;

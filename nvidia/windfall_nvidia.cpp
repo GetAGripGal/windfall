@@ -9,11 +9,11 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
-//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|none]
+//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
-//                         --monitor hdmi (macOS) also shows the desktop on the card's HDMI
+//                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #ifdef __linux__
@@ -328,7 +329,7 @@ void list(const std::vector<Display::Output> &outputs) {
     fflush(stdout);
 }
 // "outputs" looks for monitors; "picture" also shows a test picture on the first one, for `hold` seconds
-void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, double hold) {
+void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, Screen::Port port, double hold) {
     Compute c(bus, gsp, info);
     Display d(c);
     d.start();
@@ -336,9 +337,10 @@ void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, doubl
     const auto outputs = d.outputs();
     list(outputs);
     if (picture) {
-        const auto o = std::find_if(outputs.begin(), outputs.end(), [](const auto &x) { return x.connected && x.hdmi_port(); });
-        if (o == outputs.end()) fail("no monitor on HDMI");
+        const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return x.connected && (port == Screen::Any || x.hdmi_port() == (port == Screen::Hdmi)); });
+        if (o == outputs.end()) fail("no monitor there");
         const windfall::Mode *best = Display::best_mode(*o);
+        if (o->display_port()) printf("DisplayPort %x.%x, up to %u lanes at %.2f Gbit/s, %u repeaters\n", o->sink.revision >> 4, o->sink.revision & 15, o->sink.lanes, o->sink.rate * 0.27, o->repeaters);
         const windfall::Mode mode = best ? *best : *windfall::cta_mode(16); // without an EDID: 1920x1080 at 60 Hz
         uint64_t begin = bus.now_us();
         const auto p = d.make_picture(mode.hdisplay, mode.vdisplay);
@@ -426,8 +428,8 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 
 #ifdef WINDFALL_MALUM
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
-// With `hdmi` the desktop is also on a monitor on the card's HDMI.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi) {
+// With a `port` the desktop is also on a monitor there.
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port) {
     uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
     c.start(channels);
@@ -440,12 +442,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
         try {
             if (!screen || f()) return;
         } catch (const Error &e) {
-            printf("no HDMI, %s: %s\n", what, e.what());
+            printf("no picture on the card, %s: %s\n", what, e.what());
             fflush(stdout);
         }
         screen.reset();
     };
-    if (hdmi) {
+    if (port) {
         screen = std::make_unique<Screen>(c, display);
         try_screen("start", [&] { return display.start(), true; });
     }
@@ -472,7 +474,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
             bus.screen(glyph, out);
             return ScreenHost::State{uint32_t(out[0]), int32_t(uint32_t(out[1])), int32_t(uint32_t(out[1] >> 32)), out[2] != 0};
         };
-        if (!screen->begin(host)) return false;
+        if (!screen->begin(host, *port)) return false;
         uint64_t out[3];
         bus.screen(uint64_t(screen->vram_mib() + Screen::kBuffers * Screen::kBufferMiB) << 20, out); // a kernel without it says so now
         bus.follow_pointer();
@@ -483,12 +485,19 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
     fflush(stdout);
     std::string error;
     try {
+        const uint64_t since = bus.now_us();
+        uint64_t asked = since;
+        int state = c.performance_state();
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
+            if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
+                asked = now;
+                if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
+            }
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
-        if (screen) printf("%u frames on HDMI\n", screen->frames());
+        if (screen) printf("%u frames on the card's monitor\n", screen->frames());
         display.stop();
     } catch (const Error &e) {
         error = e.what();
@@ -502,7 +511,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, bool hdmi)
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, [[maybe_unused]] bool hdmi) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port) {
     const Firmware fw = read_firmware(dir);
     CardBus bus;
     if (print_identity(bus)) return 1;
@@ -525,11 +534,11 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
 #ifdef WINDFALL_MALUM
-        if (what == "serve") serve(bus, gsp, i, fast, hdmi);
+        if (what == "serve") serve(bus, gsp, i, fast, port);
 #else
         if (what == "serve") serve(bus, gsp, i, fast);
 #endif
-        if (what == "outputs" || what == "picture") display(bus, gsp, i, what == "picture", hold ? hold : 20), hold = 0;
+        if (what == "outputs" || what == "picture") display(bus, gsp, i, what == "picture", port.value_or(Screen::Any), hold ? hold : 20), hold = 0;
         for (const uint64_t end = bus.now_us() + uint64_t(hold * 1e6); bus.now_us() < end && !interrupted;) gsp.poll(100000);
         good = true;
     } catch (const Error &e) {
@@ -552,7 +561,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|none]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]\n");
     return 2;
 }
 
@@ -576,16 +585,20 @@ int main(int argc, char **argv) try {
     if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
-        bool fast = false, hdmi = false;
+        bool fast = false;
+        std::optional<Screen::Port> port;
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--logs")) logs = argv[i + 1];
             else if (!strcmp(argv[i], "--clocks") && (!strcmp(argv[i + 1], "max") || !strcmp(argv[i + 1], "auto"))) fast = argv[i + 1][0] == 'm';
-            else if (!strcmp(argv[i], "--monitor") && (!strcmp(argv[i + 1], "hdmi") || !strcmp(argv[i + 1], "none"))) hdmi = argv[i + 1][0] == 'h';
+            else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "hdmi")) port = Screen::Hdmi;
+            else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "dp")) port = Screen::DisplayPort;
+            else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "any")) port = Screen::Any;
+            else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "none")) port.reset();
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast, hdmi);
+        return start(argv[2], hold, logs, command, fast, port);
     }
 #endif
     return usage();

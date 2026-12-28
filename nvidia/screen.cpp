@@ -21,46 +21,60 @@ Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint
 bool Screen::set(const Mode &m) {
     if (width_ > m.hdisplay || height_ > m.vdisplay) return false; // the display engine only enlarges
     host_.hold();
-    d_.show(output_, m, picture(shown_ ? shown_ - 1 : 0));
     now_ = m;
+    try {
+        d_.show(output_, m, picture(shown_ ? shown_ - 1 : 0));
+        dark_ = false;
+    } catch (const Error &e) {
+        host_.shown(m.millihertz()); // macOS doesn't wait for the monitor
+        if (!output_.display_port()) throw;
+        if (!dark_) printf("the monitor stays dark for now: %s\n", e.what()), fflush(stdout);
+        return dark_ = true;
+    }
     last_ = {}; // the pointer is hidden again
     host_.shown(m.millihertz());
-    printf("the desktop, %ux%u, is on HDMI at %ux%u, %.2f Hz\n", width_, height_, m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
+    printf("the desktop, %ux%u, is on %s at %ux%u, %.2f Hz\n", width_, height_, output_.name().c_str(), m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
+    if (const DpLink link = d_.link(); link.lanes) printf("its link: %u lanes at %.2f Gbit/s\n", link.lanes, link.rate * 0.27);
     fflush(stdout);
     return true;
 }
 
-bool Screen::begin(ScreenHost host) {
+bool Screen::begin(ScreenHost host, Port port) {
     host_ = std::move(host);
     const auto outputs = d_.outputs();
-    const auto o = std::find_if(outputs.begin(), outputs.end(), [](const auto &x) { return x.connected && x.hdmi_port() && x.monitorKnown; });
+    const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return x.connected && x.monitorKnown && (port == Any || x.hdmi_port() == (port == Hdmi)); });
     if (o == outputs.end()) {
-        printf("no monitor on HDMI\n");
+        printf("no monitor on %s\n", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
         return false;
     }
     output_ = *o;
     for (const Mode &m : output_.monitor.modes)
-        if (Display::can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
+        if (output_.can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
     const ScreenHost::Pick pick = host_.wanted();
     served_ = pick.serial;
     width_ = pick.width;
     height_ = pick.height;
-    if (!fits(width_, height_)) return printf("no HDMI: macOS draws %ux%u\n", width_, height_), false;
+    if (!fits(width_, height_)) return printf("no picture on the card: macOS draws %ux%u\n", width_, height_), false;
     d_.draw_black(picture(0));
     d_.pointer_image(glyph_);
     for (const bool exactly : {true, false})
         for (const Mode &m : modes_)
             if ((!exactly || (m.hdisplay == width_ && m.vdisplay == height_)) && set(m)) return true;
-    printf("no HDMI: no mode of %s's is as large as macOS's %ux%u\n", output_.monitor.name, width_, height_);
+    printf("no picture on the card: no mode of %s's is as large as macOS's %ux%u\n", output_.monitor.name, width_, height_);
     return false;
 }
 
 void Screen::tick() {
     if (!now_.clock) return;
     const ScreenHost::State s = host_.state(glyph_);
-    if (s.slot && s.slot <= kBuffers && s.slot != shown_ && d_.flip(picture(s.slot - 1))) shown_ = s.slot, frames_++;
-    if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
-    if (!shown_ || ticks_++ % 16) return;
+    if (s.slot && s.slot <= kBuffers && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
+    if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
+    if (++ticks_ % 2048 == 0 && d_.lost(output_)) { // about every 2 s: a monitor that was off has forgotten its link
+        if (!dark_) printf("the monitor has lost its link\n");
+        set(now_);
+        return;
+    }
+    if (!shown_ || ticks_ % 16) return;
     if (!offered_) { // only now: macOS draws anew for the monitor's modes, and by now the renderer's frames come here
         offered_ = true;
         wf_display d{};

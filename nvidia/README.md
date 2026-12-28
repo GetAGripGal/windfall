@@ -120,7 +120,7 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
 - The kernel tells `serve` which buffer WindowServer swapped in last, and where the pointer is (`WF_SEL_SCREEN`, about once a
   millisecond). `serve` shows that buffer from the next frame on. The pointer is the display engine's own.
 - macOS offers the monitor's modes in System Settings and picks one. A picture smaller than the mode fills the screen.
-- Without a monitor on HDMI, or if the display engine refuses something, `serve` says why and goes on without it.
+- Without a monitor there, or if the display engine refuses something, `serve` says why and goes on without it.
 
 Run on the RTX 3060 in macOS from boot on 2026-12-27, with a JetKVM on HDMI: the desktop, the pointer and changes between
 1920x1080 at 60 Hz, 1280x720 at 120 Hz and 1280x720 enlarged to 1080p were right, with no refused draw and a clean stop after 2,287 frames.
@@ -128,5 +128,15 @@ Dragging a window runs at 57 frames a second at 1080p60 (17.4 ms each; 33.5 ms b
 In a drag of 300 frames, 5 to 8 took over 25 ms and the longest 100 ms. The mode
 changes were made with a command-line tool, not in System Settings.
 
-Not done: DisplayPort (its link has to be trained, and its EDID read over the AUX channel), HDMI above 340 MHz (4K at 60 Hz needs
-scrambling), sound, and plugging a monitor in while it runs.
+DisplayPort ran on the RTX 3060 in macOS from boot on 2026-12-28, with an LG Ultra HD: `serve` trained four lanes at 5.4 Gbit/s and set 1920x1080,
+then 3840x2160, both at 60 Hz. UEFI's own picture on that port must go off first, in an update of its own: without that, the display engine
+got stuck. The picture was right, and still there after the monitor had been off for 10 seconds; that monitor kept its link meanwhile.
+With the cable pulled and put back, `serve` noticed the lost link and set it up again. HDMI works with
+the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while UEFI's picture is on a DisplayPort monitor beside it.
+Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
+first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
+firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
+seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
+
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, sound, and a monitor that
+is first plugged in while `serve` runs.
