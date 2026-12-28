@@ -83,9 +83,7 @@ typedef struct {
     uint64_t beat;         /* mach_absolute_time() at the mirror's last poll */
     uint64_t pending;      /* the frame the display has a flip to, not yet latched (0: none) */
     uint64_t promises;     /* 1: this mirror reads 'promised' */
-    uint64_t reserved[1];
-    uint64_t foreign;      /* the IOSurface of an app that is on the host's display itself (0: none). The mirror copies that
-                            * display then, so the app's frames have to be in it (malum_app_frames.h) */
+    uint64_t reserved[2];
 } RvRxsAck;
 
 _Static_assert(sizeof(RvRxsFile) <= RV_RXS_FILE_BYTES, "rx scanout file layout too large");

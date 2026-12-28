@@ -512,12 +512,10 @@ static id app_frame_key(void) {
     if (!key) key = [app_str(MALUM_FRAME_KEY) retain];
     return key;
 }
-/* In full screen, WindowServer would give the surface itself to the display. With the frame in VRAM its texels are old, so
- * the layer asks to be drawn like any other */
+/* In full screen, WindowServer would give the surface itself to the host's display. The card's display never shows that,
+ * and with the frame in VRAM its texels are old: the layer asks to be drawn like any other */
 static void app_compose(id drawable) {
-    static int frames; /* since then: a new layer needs it too */
-    if (gApp.state == 1 && gApp.ctl->frames) frames = 1;
-    id layer = frames ? app_o(drawable, "layer") : nil;
+    id layer = app_o(drawable, "layer");
     SEL set = sel_registerName("setAllowsDisplayCompositing:");
     if (!app_b(layer, "allowsDisplayCompositing") || ![layer respondsToSelector:set]) return;
     static uint32_t told;

@@ -3,7 +3,6 @@
  * desktop's renderer reads. Included by malum_appd.c. */
 #include <sys/mman.h>
 #include "../malum_frame.h"
-#include "rx_scanout.h"
 
 unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc); /* these two: ac_windfall_drm.c */
 void ac_windfall_frame_free(unsigned name);
@@ -18,21 +17,6 @@ static void frames_leave(unsigned name) {
     leaving[oldest].name = name, leaving[oldest].at = now_ms();
 }
 
-/* 1: the mirror copies the host's display, because WindowServer has given it an app's surface */
-static int frames_foreign(void) {
-    static const volatile RvRxsAck *ack;
-    if (!ack) {
-        const int fd = open(RV_RXS_ACK_PATH, O_RDONLY | O_NOFOLLOW);
-        struct stat st;
-        void *m = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)sizeof *ack
-                      ? mmap(NULL, sizeof *ack, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
-        if (fd >= 0) close(fd);
-        if (m == MAP_FAILED) return 0;
-        ack = m;
-    }
-    return ack->magic == RV_RXS_ACK_MAGIC && ack->foreign;
-}
-
 /* 1: the desktop takes frames from VRAM */
 static int frames_wanted(void) {
     static const struct malum_frames *file;
@@ -44,7 +28,7 @@ static int frames_wanted(void) {
     for (unsigned i = 0; i < 32; i++)
         if (leaving[i].name && now - leaving[i].at > MALUM_FRAMES_MS) ac_windfall_frame_free(leaving[i].name), leaving[i].name = 0, leaving[i].at = 0;
     wanted = 0;
-    if (!access(MALUM_FRAMES_OFF, F_OK) || frames_foreign()) return 0;
+    if (!access(MALUM_FRAMES_OFF, F_OK)) return 0;
     for (int again = 0; again < 2; again++) {
         if (file) {
             const pid_t pid = (pid_t)file->pid;
