@@ -29,6 +29,10 @@
 #include "util/half_float.h"
 #include "util/u_math.h"
 
+#if defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR && !defined WINDFALL_FRAMES_H
+#define WINDFALL_FRAMES_H "malum_app_frames.h" /* a test has its own */
+#endif
+
 /* ---- shared memory and waiting; the Linux half exists to test the rest without macOS ---- */
 #ifdef __APPLE__
 extern uint32_t notify_register_file_descriptor(const char *name, int *fd, int flags, int *token);
@@ -135,6 +139,10 @@ struct obj {
     uint8_t *words;          /* a format of codes: what the app wrote, padding bits too, until something draws there */
     int keep, ahead;         /* linear: its texels are to stay on the card (MA_SHOW_KEEP); the card has newer ones */
     double back_at;          /* ... when the app last got them all the same */
+    struct rwa_texture *frame; /* ... what the desktop reads (malum_app_frames.h) */
+    uint64_t frame_at;
+    uint32_t frame_name, frame_pitch;
+    int no_frame;            /* ... which could not be made */
     struct rwa_sampler *smp;
     struct rwa_depth_stencil *ds;
     struct rwa_compute *cs;
@@ -280,6 +288,9 @@ static void late_wait(uint32_t n) {
 static void arrive(struct obj *o) {
     if (o && o->late) late_wait(o->late), o->late = 0;
 }
+#ifdef WINDFALL_FRAMES_H
+static void frame_drop(struct obj *t);
+#endif
 static void forget(struct obj *o) {
     if (!o) return;
     arrive(o);
@@ -292,6 +303,9 @@ static void forget(struct obj *o) {
                 *at = o->linear;
                 break;
             }
+#ifdef WINDFALL_FRAMES_H
+    frame_drop(o);
+#endif
     forget(o->run[0]);
     forget(o->run[1]);
     if (o->buf) rwa_buffer_destroy(o->buf);
@@ -2946,8 +2960,11 @@ static int stitch(const struct ma_stitch *m, const uint8_t *end) {
 #ifdef WINDFALL_DIRECT_H
 #include WINDFALL_DIRECT_H
 #endif
+#ifdef WINDFALL_FRAMES_H
+#include WINDFALL_FRAMES_H
+#endif
 static int show(const struct ma_show *m) {
-    uint32_t shown = 0;
+    struct ma_shown shown = {0, 0, 0};
     struct obj *t = get(m->tex, K_TEXTURE);
     if (t && t->tex && t->texels) {
         int gone = 0;
@@ -2955,10 +2972,13 @@ static int show(const struct ma_show *m) {
         int back = 0;
         gone = m->how != MA_SHOW_BACK && !tex_in(t) && direct_show(t, &back) && !back;
 #endif
+#ifdef WINDFALL_FRAMES_H
+        if (!gone) gone = m->how != MA_SHOW_BACK && !tex_in(t) && frame_show(t, &shown);
+#endif
         if (!gone && t->ahead) t->dirty = 1; /* MA_END reads them back */
         if (gone && t->dirty) t->dirty = 0, t->ahead = 1;
         t->keep = gone && m->how == MA_SHOW_KEEP;
-        shown = (gone && t->ahead ? MA_SHOWN : 0) | (t->keep ? MA_SHOWN_KEEPS : 0);
+        shown.how = (gone && t->ahead ? MA_SHOWN : 0) | (t->keep ? MA_SHOWN_KEEPS : 0);
     }
     return answer(&shown, sizeof shown);
 }
@@ -3177,10 +3197,8 @@ static int serve(char **argv, uint32_t id, const char *record) {
     wake_word(&ctl->claimed);
     printf("app %d: ready on %s\n", (int)app, rwa_device_name(dev));
     if (record) rec_start(atoi(record));
-#ifdef WINDFALL_MIRROR /* a stock Mac, with host memory for it */
-    const char *want_late = getenv("WINDFALL_APP_LATER"); /* 0: every answer waits for the card, to compare */
-    late_on = !record && copies && (!want_late || atoi(want_late));
-#endif
+    const char *want_late = getenv("WINDFALL_APP_LATER"); /* 1 from windfall-mac: elsewhere there is little host memory for the pictures */
+    late_on = !record && copies && want_late && atoi(want_late);
     uint8_t *in = malloc(MA_DATA_SIZE); /* the app can't change a command while it is checked, nor can a reply overwrite it */
     if (!in) return 1;
     for (unsigned logged = 0, lost = 0, slow = 0, slow_draws = 0;;) {
@@ -3237,6 +3255,9 @@ static int serve(char **argv, uint32_t id, const char *record) {
             /* little processor time means a wait; work queued earlier counts for the command that waits for it */
             printf("app %d: %u commands took %.0f ms, %.0f ms of processor time, longest %.0f ms in %s\n", (int)app, cmds,
                    now_ms() - began, clock_ms(CLOCK_PROCESS_CPUTIME_ID) - cpu, longest, longest_name);
+#ifdef WINDFALL_FRAMES_H
+        ctl->frames = (uint32_t)frames_wanted();
+#endif
         ctl->refused = refused;
         ctl->status = refused != 0;
         done = want;

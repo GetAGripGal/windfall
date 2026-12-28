@@ -603,6 +603,12 @@ static void indirect_command_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     pd.computeFunction = [lib newFunctionWithName:@"step"];
     pd.supportIndirectCommandBuffers = YES;
     id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithDescriptor:pd options:0 reflection:nil error:&err] : nil;
+    /* a program that didn't ask must hear NO, or it may put a kernel with textures into commands, which hold only buffers */
+    pd.supportIndirectCommandBuffers = NO;
+    id<MTLComputePipelineState> plain = lib ? [dev newComputePipelineStateWithDescriptor:pd options:0 reflection:nil error:&err] : nil;
+    id<MTLComputePipelineState> direct = lib ? [dev newComputePipelineStateWithFunction:pd.computeFunction error:&err] : nil;
+    check(p.supportIndirectCommandBuffers && plain && !plain.supportIndirectCommandBuffers && direct && !direct.supportIndirectCommandBuffers,
+          @"pipelines support indirect command buffers only when asked to");
     enum { N = 4096, STEPS = 5 };
     MTLIndirectCommandBufferDescriptor *desc = [MTLIndirectCommandBufferDescriptor new];
     desc.commandTypes = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
