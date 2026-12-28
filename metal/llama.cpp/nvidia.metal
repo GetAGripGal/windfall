@@ -26,37 +26,34 @@ float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b) {
 // 2 words at a multiple of 2 bytes
 static inline uint2 nv_words2(device const char * p) { return as_type<uint2>(ushort4(*(device const packed_ushort4 *) p)); }
 
-// A row's 32 weights from k on, a multiple of 32: fetch reads them, get makes them 16-bit floats, NV_WEIGHT times too large, so
+// A row's 16 weights from k on, a multiple of 16: fetch reads them, get makes them 16-bit floats, NV_WEIGHT times too large, so
 // that small ones keep their precision. The matrix instruction doesn't care about the order of k, only that both sides have the
-// same: of 16 values, get's first 4 pairs are 0 and 2, 1 and 3, 4 and 6, 5 and 7. That spares bytes a trip: two of them are
-// put behind an exponent at once, which makes them floats without a conversion.
+// same: get's pairs are 0 and 2, 1 and 3, 4 and 6 and so on. That spares bytes a trip: two of them are put behind an exponent
+// at once, which makes them floats without a conversion.
 #define NV_WEIGHT 64.0f
 #define NV_HALF2(x) half2(half(x), half(x))
 
 template<typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread half4x4 &)>
 struct nv_weights { // all types
-    half4x4 v[2];
+    half4x4 v;
     void fetch(device const char * row, int k) {
-        device const block_q * x = (device const block_q *) row + k/(16*nl);
-        dequantize_func(x, short(k/16%nl), v[0]);
-        dequantize_func(x + (nl == 1), short(k/16%nl + (nl > 1)), v[1]);
+        dequantize_func((device const block_q *) row + k/(16*nl), short(k/16%nl), v);
     }
     void get(thread uint4 * p) const {
-#define NV_PAIR(i, a, b) as_type<uint>(half2(v[i/8][i/2%4].a, v[i/8][i/2%4].b)*half(NV_WEIGHT))
-#define NV_GET4(i) p[i] = uint4(NV_PAIR((4*i), x, z), NV_PAIR((4*i + 1), y, w), NV_PAIR((4*i + 2), x, z), NV_PAIR((4*i + 3), y, w));
-        NV_EACH4(NV_GET4)
+#define NV_PAIR(i, a, b) as_type<uint>(half2(v[i].a, v[i].b)*half(NV_WEIGHT))
+#define NV_GET(i) p[i] = uint4(NV_PAIR((2*i), x, z), NV_PAIR((2*i), y, w), NV_PAIR((2*i + 1), x, z), NV_PAIR((2*i + 1), y, w));
+        NV_EACH2(NV_GET)
     }
 };
 
 struct nv_weights_q4_K { // each 32 have their own scale and offset
-    uint4 head, w[2];
+    uint4 head, w;
     short j;
     void fetch(device const char * row, int k) {
         device const uint4 * x = (device const uint4 *) (row + k/256*144);
         j = k/32%8;
         head = x[0];
-        w[0] = x[1 + j/2*2];
-        w[1] = x[2 + j/2*2];
+        w = x[1 + j/2*2 + k/16%2];
     }
     void get(thread uint4 * p) const {
         const int b = 8*(j & 3);
@@ -67,65 +64,63 @@ struct nv_weights_q4_K { // each 32 have their own scale and offset
         const half2 scale = NV_HALF2(s), offset = NV_HALF2(-16.0f*s - NV_WEIGHT*as_type<half2>(head.x).y*float(mn));
         const int left = j & 1 ? 2 : 6, right = j & 1 ? 6 : 2;
 #define NV_Q4(x) as_type<uint>(fma(as_type<half2>(((x) & 0x03c003c0u) | 0x4c004c00u), scale, offset)) // 16 + q
-#define NV_GETQ4(i) p[i] = uint4(NV_Q4(w[i/2][i%2*2] << left), NV_Q4(w[i/2][i%2*2] >> right), \
-        NV_Q4(w[i/2][i%2*2 + 1] << left), NV_Q4(w[i/2][i%2*2 + 1] >> right));
-        NV_EACH4(NV_GETQ4)
+#define NV_GETQ4(i) p[i] = uint4(NV_Q4(w[2*i] << left), NV_Q4(w[2*i] >> right), NV_Q4(w[2*i + 1] << left), NV_Q4(w[2*i + 1] >> right));
+        NV_EACH2(NV_GETQ4)
     }
 };
 
 struct nv_weights_q6_K { // each 16 have their own scale
-    uint2 l[4], h[4];
+    uint2 l[2], h[2];
     half d;
-    ushort sc;
+    char sc;
     short j;
     void fetch(device const char * row, int k) {
         device const char * x = row + k/256*210;
         j = k/32%8;
-#define NV_FETCHQ6(i) l[i] = nv_words2(x + j/4*64 + j%2*32 + 8*i); h[i] = nv_words2(x + 128 + j/4*32 + 8*i);
-        NV_EACH4(NV_FETCHQ6)
-        sc = *(device const ushort *) (x + 192 + 2*j);
+#define NV_FETCHQ6(i) l[i] = nv_words2(x + j/4*64 + k%64 + 8*i); h[i] = nv_words2(x + 128 + j/4*32 + k%32 + 8*i);
+        NV_EACH2(NV_FETCHQ6)
+        sc = x[192 + k/16%16];
         d = *(device const half *) (x + 208);
     }
     void get(thread uint4 * p) const {
         const int low = j & 2 ? 4 : 0, high = 2*(j & 3);
-        const float s0 = NV_WEIGHT*d*float((char) (sc & 255)), s1 = NV_WEIGHT*d*float((char) (sc >> 8));
-        const half2 scale[2] = { NV_HALF2(s0), NV_HALF2(s1) };
-#define NV_Q6(n, x) as_type<uint>((as_type<half2>((x) | 0x54005400u) - NV_HALF2(96.0f))*scale[n]) // 64 + 32 + q
+        const half2 scale = NV_HALF2(NV_WEIGHT*d*float(sc));
+#define NV_Q6(x) as_type<uint>((as_type<half2>((x) | 0x54005400u) - NV_HALF2(96.0f))*scale) // 64 + 32 + q
 #define NV_BITS6(i, j) const uint v##j = ((l[i][j] >> low) & 0x0f0f0f0fu) | (((h[i][j] >> high) & 0x03030303u) << 4);
 #define NV_GETQ6(i) { NV_BITS6(i, 0) NV_BITS6(i, 1) \
-        p[i] = uint4(NV_Q6(i/2, (v0 & 0x00ff00ffu) << 4), NV_Q6(i/2, (v0 >> 4) & 0x03f003f0u), \
-                     NV_Q6(i/2, (v1 & 0x00ff00ffu) << 4), NV_Q6(i/2, (v1 >> 4) & 0x03f003f0u)); }
-        NV_EACH4(NV_GETQ6)
+        p[i] = uint4(NV_Q6((v0 & 0x00ff00ffu) << 4), NV_Q6((v0 >> 4) & 0x03f003f0u), \
+                     NV_Q6((v1 & 0x00ff00ffu) << 4), NV_Q6((v1 >> 4) & 0x03f003f0u)); }
+        NV_EACH2(NV_GETQ6)
     }
 };
 
 struct nv_weights_q8_0 {
-    uint2 w[4];
+    uint2 w[2];
     half d;
     void fetch(device const char * row, int k) {
         device const char * x = row + k/32*34;
         d = *(device const half *) x;
-#define NV_FETCHQ8(i) w[i] = nv_words2(x + 2 + 8*i);
-        NV_EACH4(NV_FETCHQ8)
+#define NV_FETCHQ8(i) w[i] = nv_words2(x + 2 + k%32 + 8*i);
+        NV_EACH2(NV_FETCHQ8)
     }
     void get(thread uint4 * p) const {
         const half2 scale = NV_HALF2(NV_WEIGHT*d);
 #define NV_Q8(x) as_type<uint>((as_type<half2>((((x) & 0x03fc03fcu) ^ 0x02000200u) | 0x5c005c00u) - NV_HALF2(384.0f))*scale) // 256 + 128 + q
 #define NV_GETQ8(i) p[i] = uint4(NV_Q8(w[i].x << 2), NV_Q8(w[i].x >> 6), NV_Q8(w[i].y << 2), NV_Q8(w[i].y >> 6));
-        NV_EACH4(NV_GETQ8)
+        NV_EACH2(NV_GETQ8)
     }
 };
 
 // Weights and activations are rounded to 16-bit floats, the sums are 32-bit.
-// A threadgroup of 4 SIMD-groups multiplies HMMA_M rows of src0 by HMMA_N of src1, 32 values at a time. Each thread puts 32
-// of one row of src0 and 16 of one of src1 into threadgroup memory. Each SIMD-group then has 64 rows of src0 and half of those
+// A threadgroup of 4 SIMD-groups multiplies HMMA_M rows of src0 by HMMA_N of src1, 32 values at a time. Each thread puts 16
+// of two rows of src0 and of one of src1 into threadgroup memory, as its readers want them. Each SIMD-group then has 64 rows of src0 and half of those
 // of src1, so that every value put there is read twice, and used 4 or 8 times.
 #define HMMA_M 128
 #define HMMA_N 64
 #define HMMA_A(X, ib) X(0, ib) X(1, ib) X(2, ib) X(3, ib)
 #define HMMA_ALL(X) HMMA_A(X, 0) HMMA_A(X, 1) HMMA_A(X, 2) HMMA_A(X, 3)
 #define HMMA_ZERO(ia, ib) sum[ib][ia] = 0.0f;
-#define HMMA_MADD(ia, ib) sum[ib][ia] = windfall_matmul16x8(sum[ib][ia], a0[ia], a1[ia], b[ib]);
+#define HMMA_MADD(ia, ib) sum[ib][ia] = windfall_matmul16x8(sum[ib][ia], as_type<half4>(a[ia].xy), as_type<half4>(a[ia].zw), b[ib]);
 
 template<typename weights>
 kernel void kernel_mul_mm_hmma(
@@ -144,50 +139,54 @@ kernel void kernel_mul_mm_hmma(
     const int t  = tiitg, l = tiisg;
     const int im = tgpig.z, r0 = tgpig.y*HMMA_M, r1 = tgpig.x*HMMA_N;
     const int i12 = im%args.ne12, i13 = im/args.ne12;
-    const int tb = t%HMMA_N, kb = t/HMMA_N; // the row of src1, and which 16 of each 32 values
+    const int tb = t%64, kb = t/64; // which row of src1 and which 16 of each 32 values
+    const int ta = tb/8*16 + tb%8;  // which row of src0, the other is 8 behind it
 
-    device const char * x = src0 + args.nb01*min(r0 + t, args.ne0 - 1) + args.nb02*(i12/args.r2) + args.nb03*(i13/args.r3);
+    device const char * x = src0 + args.nb02*(i12/args.r2) + args.nb03*(i13/args.r3);
+    device const char * x0 = x + args.nb01*min(r0 + ta, args.ne0 - 1), * x1 = x + args.nb01*min(r0 + ta + 8, args.ne0 - 1);
     device const packed_float4 * y = (device const packed_float4 *) (src1
         + args.nb11*min(r1 + tb, args.ne1 - 1) + args.nb12*i12 + args.nb13*i13) + 4*kb;
 
     // where this thread's values go, and where its pieces are
-    threadgroup uint4 * wa = sa + 4*t, * wb = sb + 4*tb + 2*kb;
-    threadgroup const uint2 * pa = (threadgroup const uint2 *) (sa + 4*(sgitg%2*64 + l/4)) + l%4;
+    threadgroup uint4 * wa = sa + 8*tb + 4*kb, * wb = sb + 4*tb + 2*kb;
+    threadgroup const uint4 * pa = sa + 8*(sgitg%2*32 + l/4) + l%4;
     threadgroup const uint2 * pb = (threadgroup const uint2 *) (sb + 4*(sgitg/2*32 + l/4)) + l%4;
 
     float4 sum[4][4];
     HMMA_ALL(HMMA_ZERO)
 
     // each step's values are fetched while the step before is worked out
-    weights an;
+    weights an0, an1;
     float4 bn[4];
 #define HMMA_FETCHB(i) bn[i] = float4(y[k/4 + i]);
     int k = 0;
-    an.fetch(x, k);
+    an0.fetch(x0, k + 16*kb);
+    an1.fetch(x1, k + 16*kb);
     NV_EACH4(HMMA_FETCHB)
     while (true) {
         const int o = k/32%2;
-        uint4 v[4];
-        an.get(v);
+        uint4 v0[2], v1[2];
+        an0.get(v0);
+        an1.get(v1);
         threadgroup uint4 * va = wa + o*(HMMA_M*4), * vb = wb + o*(HMMA_N*4);
-#define HMMA_PUTA(i) va[i] = v[i];
+#define HMMA_PUTA(i) va[2*i] = uint4(v0[i].x, v1[i].x, v0[i].y, v1[i].y), va[2*i + 1] = uint4(v0[i].z, v1[i].z, v0[i].w, v1[i].w);
 #define HMMA_PAIR(i, a, b) as_type<uint>(half2(half(bn[i].a), half(bn[i].b)))
 #define HMMA_PUTB(i) vb[i] = uint4(HMMA_PAIR((2*i), x, z), HMMA_PAIR((2*i), y, w), HMMA_PAIR((2*i + 1), x, z), HMMA_PAIR((2*i + 1), y, w));
-        NV_EACH4(HMMA_PUTA)
+        NV_EACH2(HMMA_PUTA)
         NV_EACH2(HMMA_PUTB)
         k += 32;
         const bool more = k < args.ne00;
         if (more) {
-            an.fetch(x, k);
+            an0.fetch(x0, k + 16*kb);
+            an1.fetch(x1, k + 16*kb);
             NV_EACH4(HMMA_FETCHB)
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        threadgroup const uint2 * qa = pa + o*(HMMA_M*8);
+        threadgroup const uint4 * qa = pa + o*(HMMA_M*4);
         threadgroup const uint2 * qb = pb + o*(HMMA_N*8);
-#define HMMA_GETA(i) { const uint2 r = qa[128*i + 4*u], s = qa[128*i + 64 + 4*u]; \
-        a0[i] = as_type<half4>(uint2(r.x, s.x)), a1[i] = as_type<half4>(uint2(r.y, s.y)); }
+#define HMMA_GETA(i) a[i] = qa[64*i + 4*u];
 #define HMMA_GETB(i) b[i] = as_type<half4>(qb[64*i + 4*u]);
-#define HMMA_HALF(n) { const int u = n; half4 a0[4], a1[4], b[4]; NV_EACH4(HMMA_GETA) NV_EACH4(HMMA_GETB) HMMA_ALL(HMMA_MADD) }
+#define HMMA_HALF(n) { const int u = n; uint4 a[4]; half4 b[4]; NV_EACH4(HMMA_GETA) NV_EACH4(HMMA_GETB) HMMA_ALL(HMMA_MADD) }
         NV_EACH2(HMMA_HALF)
         if (!more) {
             break;
