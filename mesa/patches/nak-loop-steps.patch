@@ -1,0 +1,146 @@
+A loop's step (i + 1) was often made before the last use of the value it follows (i). The two then need different
+registers, and each round ended with a copy per variable and one more jump. The step moves behind that last use.
+
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -533,6 +533,7 @@
+     pass!(s, legalize);
+     pass!(s, opt_dce);
+     pass!(s, opt_instr_sched_prepass);
++    pass!(s, opt_loop_steps);
+     pass!(s, assign_regs);
+     pass!(s, lower_par_copies);
+     pass!(s, lower_copy_swap);
+--- a/src/nouveau/compiler/nak/lib.rs
++++ b/src/nouveau/compiler/nak/lib.rs
+@@ -21,6 +21,7 @@
+ mod opt_instr_sched_prepass;
+ mod opt_jump_thread;
+ mod opt_lop;
++mod opt_loop_steps;
+ mod opt_out;
+ mod opt_prmt;
+ mod opt_uniform_instrs;
+--- /dev/null
++++ b/src/nouveau/compiler/nak/opt_loop_steps.rs
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: MIT
++
++use crate::ir::*;
++use crate::liveness::{BlockLiveness, Liveness, SimpleLiveness};
++
++use rustc_hash::FxHashMap;
++
++/// Plain arithmetic, which may move down in its block
++fn can_move(instr: &Instr) -> bool {
++    instr.pred.is_true()
++        && matches!(
++            &instr.op,
++            Op::FAdd(_)
++                | Op::FFma(_)
++                | Op::FMul(_)
++                | Op::IAdd3(_)
++                | Op::IMad(_)
++                | Op::Lea(_)
++                | Op::Shf(_)
++                | Op::Mov(_)
++        )
++}
++
++/// The one value that instr makes, if it is a single GPR
++fn single_gpr(instr: &Instr) -> Option<SSAValue> {
++    let mut val = None;
++    let mut count = 0;
++    instr.for_each_ssa_def(|ssa| {
++        val = Some(*ssa);
++        count += 1;
++    });
++    val.filter(|ssa| count == 1 && ssa.file() == RegFile::GPR)
++}
++
++fn uses(instr: &Instr, val: SSAValue) -> bool {
++    instr.ssa_uses().any(|ssa| *ssa == val)
++}
++
++/// The values of a loop's next round, with those of the round they follow
++fn loop_steps(f: &Function) -> FxHashMap<SSAValue, SSAValue> {
++    let mut steps = FxHashMap::default();
++    for (head, block) in f.blocks.iter().enumerate() {
++        let Some(dsts) = block.phi_dsts() else {
++            continue;
++        };
++        for pred in f.blocks.pred_indices(head) {
++            if *pred < head {
++                continue;
++            }
++            let srcs = f.blocks[*pred].phi_srcs().expect("Missing phi_srcs");
++            for (phi, dst) in dsts.dsts.iter() {
++                let Some(old) = dst.as_ssa() else {
++                    continue;
++                };
++                for (src_phi, src) in srcs.srcs.iter() {
++                    if let (true, Some(new)) = (src_phi == phi, src.as_ssa()) {
++                        steps.insert(new[0], old[0]);
++                    }
++                }
++            }
++        }
++    }
++    steps
++}
++
++impl Function {
++    fn opt_loop_steps(&mut self) {
++        let steps = loop_steps(self);
++        if steps.is_empty() {
++            return;
++        }
++
++        let live = SimpleLiveness::for_function(self);
++        for (b_idx, block) in self.blocks.iter_mut().enumerate() {
++            // From the end, so that a move doesn't change the places still
++            // to look at
++            for ip in (0..block.instrs.len()).rev() {
++                let instr = &block.instrs[ip];
++                if !can_move(instr) {
++                    continue;
++                }
++                let Some(new) = single_gpr(instr) else {
++                    continue;
++                };
++                let Some(old) = steps.get(&new).copied() else {
++                    continue;
++                };
++                if live.block_live(b_idx).is_live_out(&old) {
++                    continue;
++                }
++
++                let rest = &block.instrs[(ip + 1)..];
++                let Some(last) = rest.iter().rposition(|i| uses(i, old))
++                else {
++                    continue;
++                };
++                if rest[..=last].iter().any(|i| {
++                    uses(i, new)
++                        || i.is_branch()
++                        || matches!(&i.op, Op::PhiSrcs(_))
++                }) {
++                    continue;
++                }
++
++                block.instrs[ip..=(ip + 1 + last)].rotate_left(1);
++            }
++        }
++    }
++}
++
++impl Shader<'_> {
++    /// Moves a loop's step (i + 1) behind the last use of the value before it
++    /// (i).  Both can then be in the same register, and the loop needs no copy
++    /// at its end.
++    pub fn opt_loop_steps(&mut self) {
++        for f in &mut self.functions {
++            f.opt_loop_steps();
++        }
++    }
++}
