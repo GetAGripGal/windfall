@@ -372,10 +372,12 @@ read_constant_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * know it of one whose address counts with strides from a constant buffer (Apple's matrix products): it is read word by
  * word, for four times the work. If all those strides and the buffers' addresses are multiples, so is every such vector. So
  * the kernel gets two bodies: a test of these values, which all threads share, picks the one that reads whole vectors. */
+struct multiples {
+   nir_scalar value[12], phi[12]; /* what must be a multiple, and what is one if the values are */
+   unsigned log2[12], phi_log2[12], count, phis;
+};
 struct whole_vectors {
-   struct set *seen;      /* phis on the way */
-   nir_scalar value[12];  /* what must be a multiple */
-   unsigned log2[12], count;
+   struct multiples need;
    nir_intrinsic_instr *in[256]; /* the loads and stores that gain */
    unsigned accesses;
    bool loop;
@@ -395,7 +397,7 @@ is_argument(nir_def *def)
 
 /* Is it a multiple of 1 << log2, if the noted values are? */
 static bool
-is_multiple(struct whole_vectors *st, nir_scalar v, unsigned log2, unsigned depth)
+is_multiple(struct multiples *st, nir_scalar v, unsigned log2, unsigned depth)
 {
    v = nir_scalar_chase_movs(v);
    if (!log2)
@@ -405,10 +407,16 @@ is_multiple(struct whole_vectors *st, nir_scalar v, unsigned log2, unsigned dept
    if (!depth)
       return false;
    if (nir_def_is_phi(v.def)) {
-      bool found;
-      _mesa_set_search_or_add(st->seen, v.def, &found);
-      if (found)
+      unsigned i = 0;
+      while (i < st->phis && !nir_scalar_equal(st->phi[i], v))
+         i++;
+      if (i < st->phis && st->phi_log2[i] >= log2)
          return true; /* true if it is for the others */
+      if (i == ARRAY_SIZE(st->phi))
+         return false;
+      st->phi[i] = v;
+      st->phi_log2[i] = log2;
+      st->phis = MAX2(st->phis, i + 1);
       nir_foreach_phi_src(src, nir_def_as_phi(v.def)) {
          if (!is_multiple(st, nir_get_scalar(src->src.ssa, v.comp), log2, depth - 1))
             return false;
@@ -458,7 +466,7 @@ is_multiple(struct whole_vectors *st, nir_scalar v, unsigned log2, unsigned dept
          }
       }
       /* one is enough: the one that needs fewer values */
-      struct whole_vectors with[2] = {*st, *st};
+      struct multiples with[2] = {*st, *st};
       const bool ok[2] = {is_multiple(&with[0], f[0], log2, depth - 1), is_multiple(&with[1], f[1], log2, depth - 1)};
       if (!ok[0] && !ok[1])
          return false;
@@ -483,10 +491,9 @@ find_vectors(nir_builder *b, nir_intrinsic_instr *in, void *data)
    if ((bytes != 8 && bytes != 16) || nir_intrinsic_align(in) >= bytes ||
        (store && nir_intrinsic_write_mask(in) != nir_component_mask(value->num_components)))
       return false;
-   struct whole_vectors before = *st;
-   _mesa_set_clear(st->seen, NULL);
-   if (!is_multiple(st, nir_get_scalar(in->src[store].ssa, 0), util_logbase2(bytes), 24)) {
-      *st = before;
+   const struct multiples before = st->need;
+   if (!is_multiple(&st->need, nir_get_scalar(in->src[store].ssa, 0), util_logbase2(bytes), 24)) {
+      st->need = before;
       return false;
    }
    st->in[st->accesses++] = in;
@@ -513,9 +520,8 @@ read_argument(nir_builder *b, nir_def *def)
 static bool
 read_whole_vectors(nir_shader *s)
 {
-   struct whole_vectors st = {.seen = _mesa_pointer_set_create(NULL)};
+   struct whole_vectors st = {0};
    nir_shader_intrinsics_pass(s, find_vectors, nir_metadata_all, &st);
-   _mesa_set_destroy(st.seen, NULL);
    if (!st.loop) /* read once, the vectors aren't worth a second body */
       return false;
    nir_function_impl *impl = nir_shader_get_entrypoint(s);
@@ -526,9 +532,9 @@ read_whole_vectors(nir_shader *s)
    _mesa_hash_table_destroy(remap, NULL);
    nir_builder b = nir_builder_at(nir_before_impl(impl));
    nir_def *low = nir_imm_int(&b, 0);
-   for (unsigned i = 0; i < st.count; i++) {
-      nir_def *v = nir_channel(&b, read_argument(&b, st.value[i].def), st.value[i].comp);
-      low = nir_ior(&b, low, nir_iand_imm(&b, nir_u2u32(&b, v), BITFIELD_MASK(st.log2[i])));
+   for (unsigned i = 0; i < st.need.count; i++) {
+      nir_def *v = nir_channel(&b, read_argument(&b, st.need.value[i].def), st.need.value[i].comp);
+      low = nir_ior(&b, low, nir_iand_imm(&b, nir_u2u32(&b, v), BITFIELD_MASK(st.need.log2[i])));
    }
    nir_push_if(&b, nir_ieq_imm(&b, low, 0));
    nir_cf_reinsert(&whole, b.cursor);
