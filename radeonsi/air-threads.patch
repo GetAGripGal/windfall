@@ -1,0 +1,97 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -212,6 +212,7 @@
+    bool software;
+    struct pipe_framebuffer_state targets; /* of the last draw, still bound: rwa_targets_done. The context holds the references */
+    bool targets_bound, same_pass;
++   bool threaded; /* rwa_threaded, when it was opened */
+    bool plain_srgb_writes;       /* the card stores what a shader writes to an sRGB image without the curve */
+ 
+    /* What this screen requires of a buffer offset, per binding, read once. Only an
+@@ -1492,14 +1493,14 @@
+    return copy;
+ }
+ 
+-/* llvmpipe takes constants only in a buffer, not at a pointer. */
++/* llvmpipe and the threaded context take constants only in a buffer, not at a pointer: the latter drops them. */
+ static void
+ bind_constants(struct rwa_device *device, mesa_shader_stage stage, unsigned slot,
+                const struct pipe_constant_buffer *cb)
+ {
+    struct pipe_context *pipe = device->pipe;
+    struct pipe_constant_buffer up = cb ? *cb : (struct pipe_constant_buffer){ 0 };
+-   if (!up.user_buffer || strncmp(pipe->screen->get_name(pipe->screen), "llvmpipe", 8)) {
++   if (!up.user_buffer || (!device->threaded && strncmp(pipe->screen->get_name(pipe->screen), "llvmpipe", 8))) {
+       pipe->set_constant_buffer(pipe, stage, slot, cb);
+       return;
+    }
+@@ -2875,6 +2876,13 @@
+    return false;
+ }
+ 
++static bool threaded;
++void
++rwa_threaded(int on)
++{
++   threaded = on;
++}
++
+ struct rwa_device *
+ rwa_device_open(char *why, size_t why_size)
+ {
+@@ -3036,12 +3044,12 @@
+    }
+ 
+    /* The context, one per device: it is what compiles a shader, binds buffers, launches
+-    * a grid and hands out fences. Flags zero on purpose -- not PIPE_CONTEXT_PREFER_THREADED,
+-    * so there is no Gallium worker thread between this library and the driver. A map held
+-    * across a dispatch (rwa_buffer_map) is a direct mapping of the kernel's buffer only
+-    * while that is true.
++    * a grid and hands out fences. With rwa_threaded, Gallium's threaded context: the driver's half of a draw runs in a
++    * thread of its own. A map held across a dispatch (rwa_buffer_map) stays the buffer's own memory, as nothing here maps
++    * such a buffer again to discard it, and rwa_finish waits for that thread too.
+     */
+-   device->pipe = device->screen->context_create(device->screen, NULL, 0);
++   device->threaded = threaded && strstr(device->screen->get_name(device->screen), "radeonsi");
++   device->pipe = device->screen->context_create(device->screen, NULL, device->threaded ? PIPE_CONTEXT_PREFER_THREADED : 0);
+    if (!device->pipe) {
+       say(why, why_size, "%s gave no context, so nothing can be dispatched on it",
+           device->screen->get_name(device->screen));
+@@ -8651,7 +8659,7 @@
+    pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+    pipe->bind_compute_state(pipe, *cso);
+    pipe->set_sampler_views(pipe, MESA_SHADER_COMPUTE, 0, 1 + stencil, 0, views);
+-   pipe->set_constant_buffer(pipe, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
++   bind_constants(device, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
+    pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 1, &into, 1);
+    pipe->launch_grid(pipe, &grid);
+    pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+@@ -8892,7 +8900,7 @@
+       pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+       pipe->bind_compute_state(pipe, device->samples_cso);
+       pipe->set_sampler_views(pipe, MESA_SHADER_COMPUTE, 0, 1, 0, &view);
+-      pipe->set_constant_buffer(pipe, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
++      bind_constants(device, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
+       pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 1, &into, 1);
+       pipe->launch_grid(pipe, &grid);
+       pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+@@ -9451,7 +9459,7 @@
+ 
+    pipe->bind_compute_state(pipe, device->round_cso);
+    pipe->set_shader_images(pipe, MESA_SHADER_COMPUTE, 0, 1, 0, &image);
+-   pipe->set_constant_buffer(pipe, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
++   bind_constants(device, MESA_SHADER_COMPUTE, device->ubo_base, &constants);
+    pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+    pipe->launch_grid(pipe, &grid);
+    pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -57,6 +57,8 @@
+ 	unsigned stated_threads;           /* the most threads of a group that the source states, or 0 */
+ };
+ 
++/* whether devices opened from now on have a second thread for the driver's half of the work (default: no) */
++void rwa_threaded(int on);
+ /* The device. One per Metal device object; it owns the screen and one context.
+  * Returns NULL and fills `why` when there is no GPU to open -- which on this port is the
+  * ordinary case when the kernel was booted without gpu=1. */

@@ -827,7 +827,11 @@ static double clock_ms(clockid_t c) {
     clock_gettime(c, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
+#ifdef __APPLE__ /* CLOCK_MONOTONIC costs more there, and this is read for each command */
+static double now_ms(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
+#else
 static double now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
+#endif
 static int answer(const void *p, size_t n) {
     if (n > MA_DATA_SIZE) return bad("a reply that does not fit");
     memcpy(data, p, n);
@@ -2855,7 +2859,10 @@ static void died(int sig) {
     raise(sig);
 }
 static int open_device(void) {
+    const char *threads = getenv("WINDFALL_APP_THREADS"); /* 0: the driver works in this thread too, to compare */
+    rwa_threaded(!threads || atoi(threads));
     dev = rwa_device_open(why, sizeof why);
+    rwa_threaded(0); /* the helpers' are for compiling */
     if (!dev) return -1;
     on_card = strstr(rwa_device_name(dev), "llvmpipe") == NULL;
     copies = on_card || getenv("MALUM_APP_COPIES") != NULL; /* the setting: to test the copies on llvmpipe */
@@ -2911,7 +2918,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
         memcpy(in, data, len);
         rec_request(in, len);
         warm_scan(in, len);
-        double longest = now_ms() - began;
+        double t0 = now_ms(), longest = t0 - began;
         char longest_name[sizeof named] = "the scan for new draws";
         for (uint32_t at = 0; at + sizeof(struct ma_cmd) <= len;) {
             const struct ma_cmd *c = (const void *)(in + at);
@@ -2921,9 +2928,9 @@ static int serve(char **argv, uint32_t id, const char *record) {
                 break;
             }
             why[0] = 0;
-            double t0 = now_ms();
             int failed = run(c, in + at + c->len);
-            double took = now_ms() - t0;
+            const double t1 = now_ms(), took = t1 - t0; /* one reading for each command: many are tiny */
+            t0 = t1;
             if (took > longest) {
                 longest = took;
                 memcpy(longest_name, named, sizeof named);
