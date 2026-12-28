@@ -407,6 +407,7 @@ static struct {
     int cached, coherent;
     volatile uint8_t *window; /* the whole host window's mapping (WF_CAP_HOST_WINDOW), else NULL */
     uint64_t windowOffset;    /* ALLOC's offset of our block (WF_HOST_OFFSET + x) */
+    int checked;              /* the card reads and writes it right */
 } gHost;
 /* Round 26-28 (host-test): a CPU store to the "write-combined" mapping was
  * not visible to the GPU after a dsb, nor after sys_dcache_flush (a no-op on
@@ -655,6 +656,8 @@ static int host_fence_missing(uint32_t fence) {
             return !host_fence_wait(fence, 0.1) && __atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence;
     return 0;
 }
+static volatile int gPoll = -1; /* 1: the fence word at gFenceOff in VRAM can be read from here */
+static uint64_t gFenceOff;
 static int gpu_wait_inner(uint32_t fence) {
     if (host_fence_wait(fence, 5.0)) {
         if ((int32_t)(fence - gCompleted) > 0) gCompleted = fence;
@@ -676,16 +679,14 @@ static int gpu_wait_inner(uint32_t fence) {
      * of the aperture (writeback + 192, amdgpu/gfx8.cpp), which this process
      * has mapped, so spin on it here; it is only trusted once it has matched what WAIT
      * returned. WINDFALL_POLL=0 turns this off. */
-    static volatile int poll = -1;
-    static uint64_t fenceOff;
-    if (poll < 0) {
+    if (gPoll < 0) {
         const char *e = getenv("WINDFALL_POLL");
-        poll = (!e || atoi(e)) && !gPol.nvidia ? 2 : 0;
-        fenceOff = gPol.clientOffset + gPol.clientBytes + (64u << 10) + 192u;
-        if (fenceOff + 4 > gPol.apertureBytes) poll = 0;
+        gPoll = (!e || atoi(e)) && !gPol.nvidia ? 2 : 0;
+        gFenceOff = gPol.clientOffset + gPol.clientBytes + (64u << 10) + 192u;
+        if (gFenceOff + 4 > gPol.apertureBytes) gPoll = 0;
     }
-    if (poll == 1) {
-        const volatile uint32_t *f = (const volatile uint32_t *)(gPol.vram + fenceOff);
+    if (gPoll == 1) {
+        const volatile uint32_t *f = (const volatile uint32_t *)(gPol.vram + gFenceOff);
         const double p0 = now_s();
         for (uint64_t spins = 0;; ++spins) {
             const uint32_t now = *f;
@@ -701,11 +702,11 @@ static int gpu_wait_inner(uint32_t fence) {
     n = 1;
     const CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
     kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_WAIT, w, 2, &last, &n);
-    if (kr == KERN_SUCCESS && poll == 1 && (uint32_t)last != *(const volatile uint32_t *)(gPol.vram + fenceOff))
-        poll = 0; /* not the fence word after all */
-    if (kr == KERN_SUCCESS && poll == 2 && (uint32_t)last == *(const volatile uint32_t *)(gPol.vram + fenceOff)) {
-        poll = 1;
-        wf_log("polling the fence at aperture offset 0x%llx", (unsigned long long)fenceOff);
+    if (kr == KERN_SUCCESS && gPoll == 1 && (uint32_t)last != *(const volatile uint32_t *)(gPol.vram + gFenceOff))
+        gPoll = 0; /* not the fence word after all */
+    if (kr == KERN_SUCCESS && gPoll == 2 && (uint32_t)last == *(const volatile uint32_t *)(gPol.vram + gFenceOff)) {
+        gPoll = 1;
+        wf_log("polling the fence at aperture offset 0x%llx", (unsigned long long)gFenceOff);
     }
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "[WindfallMetal] WAIT for fence %llu failed after %.1f s: 0x%x\n",
@@ -721,6 +722,11 @@ static int gpu_wait_inner(uint32_t fence) {
     return 1;
 }
 static void gpu_wait_idle(void) { gpu_wait(gSubmitted); }
+/* 1: the card has finished everything submitted. 0: it hasn't, or finding out would take a kernel call */
+static int gpu_idle(void) {
+    if (gpu_fence_done(gSubmitted) || host_fence_wait(gSubmitted, 0)) return 1;
+    return gPoll == 1 && (int32_t)(*(const volatile uint32_t *)(gPol.vram + gFenceOff) - gSubmitted) >= 0;
+}
 /* The CPU reads VRAM through the card's HDP, which caches. Only the kernel can invalidate that cache, and WAIT does;
  * a fence polled from here (gpu_wait_inner) does not. Without it, a small readback now and then returned what the CPU
  * had written to the same place before (llama.cpp's test-backend-ops: 1 in 5546 "sentinel mismatch").
@@ -970,11 +976,15 @@ static int log_mode(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
-        if (e && !strcmp(e, "submits") && !gHostFenceOn) return 0; /* not open yet */
+        if (e && !strcmp(e, "submits") && !gHost.checked) return 0; /* not open yet */
         on = e && !strcmp(e, "submits") && gPol.gfx10;
         if (on) gLog = calloc(kLogMax, sizeof *gLog);
         on = gLog != NULL;
-        if (on) atexit(print_log);
+        if (on) {
+            const uint64_t zero[2] = {0, 0}; /* the last process's clocks may still be there */
+            for (int i = 0; i < 2; ++i) host_write(gHost.bytes + kLogAt + 64u * i, zero, sizeof zero);
+            atexit(print_log);
+        }
     }
     return on;
 }
@@ -982,11 +992,16 @@ static void log_clock(int end) {
     static int started;
     if (!log_mode() || (end && !started)) return;
     started = !end;
-    ib_end_of_pipe(WF10_BOTTOM_OF_PIPE_TS, 0, 3, gHost.mc + gHost.bytes + kLogAt + 16u * gSlot + 8u * end, 0);
+    ib_end_of_pipe(WF10_BOTTOM_OF_PIPE_TS, 0, 3, gHost.mc + gHost.bytes + kLogAt + 64u * gSlot + 8u * end, 0);
 }
 static void log_read(int slot) {
     if (gLogOf[slot] < 0) return;
-    memcpy(&gLog[gLogOf[slot] % kLogMax].start, (const uint8_t *)(uintptr_t)gHost.cpu + gHost.bytes + kLogAt + 16u * slot, 16);
+    const uint64_t at = gHost.bytes + kLogAt + 64u * slot, zero[2] = {0, 0}; /* each slot in a cache line of its own */
+    uint64_t t[2] = {0, 0};
+    for (const double t0 = now_s(); !(t[0] && t[1]) && now_s() - t0 < 0.01;) host_read(t, at, sizeof t); /* can come after the fence */
+    host_write(at, zero, sizeof zero);
+    gLog[gLogOf[slot] % kLogMax].start = t[0];
+    gLog[gLogOf[slot] % kLogMax].end = t[1];
     gLogOf[slot] = -1;
 }
 static void log_submit(void) { /* right before gpu_submit */
@@ -1901,6 +1916,7 @@ static void host_open(void) {
         host_close();
         return;
     }
+    gHost.checked = 1;
     if (gHost.coherent && (!getenv("WINDFALL_HOST_FENCE") || atoi(getenv("WINDFALL_HOST_FENCE")))) {
         const uint32_t zero[2] = {0, 0}; /* the last process's number may still be there */
         host_write(gHost.bytes + kHostFenceAt, zero, sizeof zero);
@@ -4654,12 +4670,16 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     const double gpu0 = gStats.gpu;
     /* WINDFALL_WATCH: each operation is its own submission, checked after it */
     const int watchOps = gWatchCount > 0 && getenv("WINDFALL_WATCH_OPS");
-    static int profile = -1;
+    static int profile = -1, early;
     if (profile < 0) {
         profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode() &&
                   strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
+        /* WINDFALL_EARLY=N: while the card has nothing to do, submit what is recorded so far, N dispatches or more */
+        const char *e = getenv("WINDFALL_EARLY");
+        early = e && gAsyncSlots && !profile && !ts_mode() && !gWatchCount && !gPol.nvidia ? atoi(e) : 0;
     }
+    uint32_t checkAt = (uint32_t)early;
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
         ok = record_op(&_ops[i]);
         if (ok && profile) {
@@ -4670,6 +4690,11 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
                      : _ops[i].kind == OpSync   ? "(synchronize)"
                                                 : "(blit copy)",
                      now_s() - p0);
+        }
+        if (early && gBatch.dispatches + (uint32_t)early < checkAt) checkAt = (uint32_t)early; /* a new batch */
+        if (ok && early && gBatch.dispatches >= checkAt) {
+            checkAt += (uint32_t)early;
+            if (gpu_idle()) batch_flush_async(&ok);
         }
         if (ok && watchOps) {
             ok = batch_flush();
@@ -4688,13 +4713,14 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
         for (uint32_t i = 0; i < _opCount && !needFinish; ++i) needFinish = op_needs_finish(&_ops[i]);
         if (!needFinish) {
             _fence = batch_flush_async(&ok);
+            if (!_fence && early) _fence = gSubmitted; /* all of it was submitted early */
             deferred = ok && _fence;
         }
     }
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush();
+        ok = batch_flush() && (!early || gpu_wait(gSubmitted));
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;
