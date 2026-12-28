@@ -1,0 +1,36 @@
+A barrier for the threads of one workgroup needs no MEMBAR: BAR.SYNC alone orders their shared and global memory (PTX ISA,
+memory consistency model). MEMBAR is a sequentially consistent fence that also waits for memory outside. Barriers for
+images keep it.
+
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -3651,6 +3651,29 @@
+             nir_intrinsic_barrier => {
+                 let modes = intrin.memory_modes();
+                 let semantics = intrin.memory_semantics();
++                // BAR.SYNC alone orders shared and global memory within the
++                // workgroup (PTX ISA, memory consistency model: a bar.sync
++                // synchronizes with the other threads' bar.sync).  A MEMBAR
++                // is a sequentially consistent fence, which costs far more.
++                if intrin.execution_scope() == SCOPE_WORKGROUP
++                    && matches!(
++                        intrin.memory_scope(),
++                        SCOPE_NONE
++                            | SCOPE_INVOCATION
++                            | SCOPE_SUBGROUP
++                            | SCOPE_WORKGROUP
++                    )
++                    && self.sm.sm() >= 70
++                    && (modes & nir_var_image) == 0
++                {
++                    assert!(
++                        self.nir.info.stage() == MESA_SHADER_COMPUTE
++                            || self.nir.info.stage() == MESA_SHADER_KERNEL
++                    );
++                    self.info.num_control_barriers = 1;
++                    b.push_op(OpBar {});
++                    return;
++                }
+                 if (modes & nir_var_mem_global) != 0
+                     && (semantics & NIR_MEMORY_RELEASE) != 0
+                 {

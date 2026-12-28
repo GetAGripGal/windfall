@@ -384,6 +384,197 @@ read_constant_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* Vectors that may or may not be aligned. The card stops at a vector that isn't aligned to its size, and the compiler can't
+ * know it of one whose address counts with strides from a constant buffer (Apple's matrix products): it is read word by
+ * word, for four times the work. If all those strides and the buffers' addresses are multiples, so is every such vector. So
+ * the kernel gets two bodies: a test of these values, which all threads share, picks the one that reads whole vectors. */
+struct multiples {
+   nir_scalar value[12], phi[12]; /* what must be a multiple, and what is one if the values are */
+   unsigned log2[12], phi_log2[12], count, phis;
+};
+struct whole_vectors {
+   struct multiples need;
+   nir_intrinsic_instr *in[256]; /* the loads and stores that gain */
+   unsigned accesses;
+   bool loop;
+};
+
+/* A constant buffer's or the argument table's value at a constant place: can be read at the start of the kernel */
+static bool
+is_argument(nir_def *def)
+{
+   if (nir_def_instr_type(def) != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_instr *in = nir_def_as_intrinsic(def);
+   if (in->intrinsic == nir_intrinsic_ldc_nv)
+      return nir_src_is_const(in->src[0]) && nir_src_is_const(in->src[1]);
+   return in->intrinsic == nir_intrinsic_ldcx_nv && nir_src_is_const(in->src[1]) && is_argument(in->src[0].ssa);
+}
+
+/* Is it a multiple of 1 << log2, if the noted values are? */
+static bool
+is_multiple(struct multiples *st, nir_scalar v, unsigned log2, unsigned depth)
+{
+   v = nir_scalar_chase_movs(v);
+   if (!log2)
+      return true;
+   if (nir_scalar_is_const(v))
+      return !(nir_scalar_as_uint(v) & BITFIELD64_MASK(log2));
+   if (!depth)
+      return false;
+   if (nir_def_is_phi(v.def)) {
+      unsigned i = 0;
+      while (i < st->phis && !nir_scalar_equal(st->phi[i], v))
+         i++;
+      if (i < st->phis && st->phi_log2[i] >= log2)
+         return true; /* true if it is for the others */
+      if (i == ARRAY_SIZE(st->phi))
+         return false;
+      st->phi[i] = v;
+      st->phi_log2[i] = log2;
+      st->phis = MAX2(st->phis, i + 1);
+      nir_foreach_phi_src(src, nir_def_as_phi(v.def)) {
+         if (!is_multiple(st, nir_get_scalar(src->src.ssa, v.comp), log2, depth - 1))
+            return false;
+      }
+      return true;
+   }
+   if (is_argument(v.def)) {
+      for (unsigned i = 0; i < st->count; i++) {
+         if (nir_scalar_equal(st->value[i], v)) {
+            st->log2[i] = MAX2(st->log2[i], log2);
+            return true;
+         }
+      }
+      if (st->count == ARRAY_SIZE(st->value))
+         return false;
+      st->value[st->count] = v;
+      st->log2[st->count++] = log2;
+      return true;
+   }
+   if (!nir_scalar_is_alu(v))
+      return false;
+   const nir_scalar l = nir_scalar_chase_alu_src(v, 0);
+   switch (nir_scalar_alu_op(v)) {
+   case nir_op_u2u64:
+   case nir_op_i2i64:
+   case nir_op_u2u32:
+   case nir_op_i2i32:
+   case nir_op_ineg:
+      return l.def->bit_size >= 32 && is_multiple(st, l, log2, depth - 1);
+   case nir_op_iadd:
+   case nir_op_isub:
+      return is_multiple(st, l, log2, depth - 1) && is_multiple(st, nir_scalar_chase_alu_src(v, 1), log2, depth - 1);
+   case nir_op_ishl: {
+      const nir_scalar r = nir_scalar_chase_alu_src(v, 1);
+      if (!nir_scalar_is_const(r))
+         return is_multiple(st, l, log2, depth - 1);
+      const unsigned by = nir_scalar_as_uint(r) & (v.def->bit_size - 1);
+      return by >= log2 || is_multiple(st, l, log2 - by, depth - 1);
+   }
+   case nir_op_imul: {
+      nir_scalar f[2] = {l, nir_scalar_chase_alu_src(v, 1)};
+      for (unsigned i = 0; i < 2; i++) {
+         if (nir_scalar_is_const(f[i])) {
+            const uint64_t c = nir_scalar_as_uint(f[i]);
+            const unsigned by = c ? ffsll(c) - 1 : 64;
+            return by >= log2 || is_multiple(st, f[!i], log2 - by, depth - 1);
+         }
+      }
+      /* one is enough: the one that needs fewer values */
+      struct multiples with[2] = {*st, *st};
+      const bool ok[2] = {is_multiple(&with[0], f[0], log2, depth - 1), is_multiple(&with[1], f[1], log2, depth - 1)};
+      if (!ok[0] && !ok[1])
+         return false;
+      *st = with[!ok[0] || (ok[1] && with[1].count < with[0].count)];
+      return true;
+   }
+   default:
+      return false;
+   }
+}
+
+static bool
+find_vectors(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   struct whole_vectors *st = data;
+   const bool store = in->intrinsic == nir_intrinsic_store_global;
+   if ((in->intrinsic != nir_intrinsic_load_global && !store) || st->accesses == ARRAY_SIZE(st->in))
+      return false;
+   const nir_def *value = store ? in->src[0].ssa : &in->def;
+   const unsigned bytes = value->bit_size / 8 * value->num_components;
+   if ((bytes != 8 && bytes != 16) || nir_intrinsic_align(in) >= bytes ||
+       (store && nir_intrinsic_write_mask(in) != nir_component_mask(value->num_components)))
+      return false;
+   const struct multiples before = st->need;
+   if (!is_multiple(&st->need, nir_get_scalar(in->src[store].ssa, 0), util_logbase2(bytes), 24)) {
+      st->need = before;
+      return false;
+   }
+   st->in[st->accesses++] = in;
+   for (nir_cf_node *n = &in->instr.block->cf_node; n; n = n->parent)
+      st->loop |= n->type == nir_cf_node_loop;
+   return false;
+}
+
+/* The same value once more, at the builder's place */
+static nir_def *
+read_argument(nir_builder *b, nir_def *def)
+{
+   nir_intrinsic_instr *in = nir_def_as_intrinsic(def);
+   nir_def *offset = nir_imm_int(b, nir_src_as_uint(in->src[1]));
+   nir_def *from = in->intrinsic == nir_intrinsic_ldcx_nv ? read_argument(b, in->src[0].ssa)
+                                                          : nir_imm_int(b, nir_src_as_uint(in->src[0]));
+   nir_intrinsic_instr *copy = nir_instr_as_intrinsic(nir_instr_clone(b->shader, &in->instr));
+   copy->src[0] = nir_src_for_ssa(from);
+   copy->src[1] = nir_src_for_ssa(offset);
+   nir_builder_instr_insert(b, &copy->instr);
+   return &copy->def;
+}
+
+static bool
+read_whole_vectors(nir_shader *s)
+{
+   struct whole_vectors st = {0};
+   nir_shader_intrinsics_pass(s, find_vectors, nir_metadata_all, &st);
+   if (!st.loop) /* read once, the vectors aren't worth a second body */
+      return false;
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_cf_list whole, words;
+   nir_cf_extract(&whole, nir_before_impl(impl), nir_after_impl(impl));
+   struct hash_table *remap = _mesa_pointer_hash_table_create(NULL);
+   nir_cf_list_clone(&words, &whole, &impl->cf_node, remap);
+   _mesa_hash_table_destroy(remap, NULL);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_def *low = nir_imm_int(&b, 0);
+   for (unsigned i = 0; i < st.need.count; i++) {
+      nir_def *v = nir_channel(&b, read_argument(&b, st.need.value[i].def), st.need.value[i].comp);
+      low = nir_ior(&b, low, nir_iand_imm(&b, nir_u2u32(&b, v), BITFIELD_MASK(st.need.log2[i])));
+   }
+   nir_push_if(&b, nir_ieq_imm(&b, low, 0));
+   nir_cf_reinsert(&whole, b.cursor);
+   nir_push_else(&b, NULL);
+   nir_cf_reinsert(&words, b.cursor);
+   nir_pop_if(&b, NULL);
+   for (unsigned i = 0; i < st.accesses; i++) {
+      const nir_def *value = st.in[i]->intrinsic == nir_intrinsic_store_global ? st.in[i]->src[0].ssa : &st.in[i]->def;
+      nir_intrinsic_set_align(st.in[i], value->bit_size / 8 * value->num_components, 0);
+   }
+   nir_progress(true, impl, nir_metadata_none);
+   return true;
+}
+
+/* A private array that is indexed at run time goes to scratch memory. NAK makes a tree of branches over registers instead,
+ * which is only worth it for a few elements. */
+static void
+pick_arrays(struct util_dynarray *vars, void *data)
+{
+   (void)data;
+   util_dynarray_foreach(vars, nir_variable *, v)
+      (*v)->data.pass_flags = glsl_get_component_slots((*v)->type) > 8;
+}
+
 /* air.windfall_matmul16x8 (air2nir.c): 16-bit floats in, 32-bit sums */
 static bool
 set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
@@ -404,6 +595,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
+   NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
+   out->private_bytes = align(s->scratch_size, 16) * NAK_SUBGROUP_SIZE;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
@@ -422,6 +615,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    nir_shader_intrinsics_pass(s, keep_sizes, nir_metadata_all, &constants);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_constant_buffers, nir_metadata_control_flow, &constants);
    out->constants = constants.used;
+   bool two = false;
+   NIR_PASS(two, s, read_whole_vectors);
+   if (two)
+      nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
    nir_validate_shader(s, "paco_nak");

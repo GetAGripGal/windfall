@@ -29,6 +29,7 @@
 #include "hda.hpp"
 #include "sound_mac.hpp"
 #include "gfx8.hpp"
+#include "polaris_rom.hpp"
 #include "pm/windfall_pm.h"
 #include "video_server.hpp"
 #include "windfall_abi.h"
@@ -67,6 +68,7 @@
 #include "windfall_service.h"
 #include <libkern/OSCacheControl.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include "scanout_damage.h"
 #include "rx_scanout.h"
@@ -318,8 +320,18 @@ void open_hardware(Device &dev) {
         dev.rom.assign(rom, rom + std::min<uint64_t>(romSize, ids[4]));
     } else { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
         const char *path = getenv("WINDFALL_ROM");
-        if (!path) die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
-        load_rom(dev, path);
+        if (path && *path) {
+            load_rom(dev, path);
+        } else if (polaris_chip(dev.deviceId, dev.revision)) {
+            // Another windfall-amdgpu would read through the same index register: one at a time, until this one exits.
+            const int lock = ::open("/tmp/windfall-polaris.lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+            if (lock < 0 || flock(lock, LOCK_EX)) die("/tmp/windfall-polaris.lock: %s", strerror(errno));
+            dev.rom = windfall::polaris_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); });
+            if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
+            printf("Read the VBIOS from the card\n");
+        } else {
+            die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
+        }
         dev.offline = false;
         if (dev.deviceId != ids[0]) die("%s is the VBIOS of card 0x%04x, not of this one (0x%04x)", path, dev.deviceId, unsigned(ids[0]));
         dev.unposted = true;
@@ -3093,6 +3105,38 @@ int pm_atom_cmd(void *a, int index, uint8_t *f, uint8_t *c) {
     return atom::command_revision(static_cast<atom::Context *>(a), index, f, c) ? 1 : 0;
 }
 
+// Without a recording: what amdgpu computes for Polaris 10 and Polaris 11/12 (gfx_v8_0_tiling_mode_table_init, v6.18, MIT). Textures name
+// GB_TILE_MODE8, linear aligned, which holds something else after ASIC_Init.
+void default_tiling(const Device &dev) {
+    static const uint32_t tile10[32] = {
+        0x00800310, 0x00800b10, 0x00801310, 0x00801b10, 0x00802b10, 0x00802b08, 0x00802b14, 0x00802954,
+        0x00000304, 0x02000308, 0x02000310, 0x06000314, 0x06000154, 0x02400308, 0x02400310, 0x02400330,
+        0x06400314, 0x06400154, 0x0040030c, 0x0100030c, 0x0100031c, 0x01000334, 0x01000324, 0x01000164,
+        0x0040031c, 0x01000320, 0x01000338, 0x02c00308, 0x02c00310, 0x06c00314, 0x06c00154, 0x00000000,
+    };
+    static const uint32_t macro10[16] = {
+        0x000000e8, 0x000000e8, 0x000000e8, 0x000000e8, 0x000000d4, 0x000000c0, 0x000000c0, 0x00000000,
+        0x000000ec, 0x000000e8, 0x000000d4, 0x000000d0, 0x00000080, 0x00000040, 0x00000040, 0x00000000,
+    };
+    static const uint32_t tile11[32] = {
+        0x00800150, 0x00800950, 0x00801150, 0x00801950, 0x00802950, 0x00802948, 0x00802954, 0x00802954,
+        0x00000144, 0x02000148, 0x02000150, 0x06000154, 0x06000154, 0x02400148, 0x02400150, 0x02400170,
+        0x06400154, 0x06400154, 0x0040014c, 0x0100014c, 0x0100015c, 0x01000174, 0x01000164, 0x01000164,
+        0x0040015c, 0x01000160, 0x01000178, 0x02c00148, 0x02c00150, 0x06c00154, 0x06c00154, 0x00000000,
+    };
+    static const uint32_t macro11[16] = {
+        0x000000e8, 0x000000e8, 0x000000e8, 0x000000e4, 0x000000d0, 0x000000d0, 0x000000d0, 0x00000000,
+        0x000000ed, 0x000000e9, 0x000000e8, 0x000000e4, 0x000000d0, 0x00000090, 0x00000040, 0x00000000,
+    };
+    const bool big = windfall::amdgpu::is_polaris10(dev.deviceId, dev.revision);
+    const uint32_t *tile = big ? tile10 : tile11, *macro = big ? macro10 : macro11;
+    unsigned changed = 0;
+    for (unsigned i = 0; i < 32; ++i) changed += dev.rd(0x2644 + i) != tile[i], dev.wr(0x2644 + i, tile[i]);
+    for (unsigned i = 0; i < 16; ++i)
+        if (i != 7) changed += dev.rd(0x2664 + i) != macro[i], dev.wr(0x2664 + i, macro[i]);
+    printf("Tiling tables: amdgpu's for %s, %u registers changed\n", big ? "Polaris 10" : "Polaris 11/12", changed);
+}
+
 // gfx-init --tiling FILE: the tiling tables amdgpu programs (GB_TILE_MODE0-31, GB_MACROTILE_MODE0-15), from a
 // recording of its answers (radeonsi/test/si_probe.c's AC_DRM_RECORD): the query_gpu_info line holds libdrm's
 // struct amdgpu_gpu_info, with gb_addr_cfg at byte 96, gb_tile_mode[32] at 100 and gb_macro_tile_mode[16] at 228.
@@ -3810,7 +3854,13 @@ int main(int argc, char **argv) {
         return r;
     }
     if (!dev.offline) {
-        const uint32_t memsize = dev.rd(mmCONFIG_MEMSIZE);
+        uint32_t memsize = dev.rd(mmCONFIG_MEMSIZE);
+        if (!memsize && dev.unposted && cmd == "gfx-init") { // hosts/mac: nothing else does it there
+            const int r = atom::asic_init(ctx);
+            printf("ASIC_Init %s (%d): %u tables, %u problems\n", r ? "failed" : "finished", r, atom::tables_run(ctx), atom::errors(ctx));
+            if (r) return 1;
+            memsize = dev.rd(mmCONFIG_MEMSIZE);
+        }
         printf("CONFIG_MEMSIZE %u MiB, FB at MC 0x%llx\n", memsize, (unsigned long long)fb_base(dev));
         if (!memsize || memsize == 0xffffffffu) die("the GPU is not posted; boot a kernel with AtomBIOS post support");
     }
@@ -3852,6 +3902,7 @@ int main(int argc, char **argv) {
         const int r = windfall::amdgpu::gfx_init(bus, fwDir, chip, directLoad, h);
         atom::destroy(ctx);
         if (r) return r;
+        if (!tilingRec) default_tiling(dev);
         hand_off(h);
         if (tilingRec && !program_tiling(dev, tilingRec)) return 1;
         if (pcieGen >= 0) pcie_retrain(dev, pcieGen);

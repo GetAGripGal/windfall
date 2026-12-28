@@ -60,6 +60,7 @@ static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, 
     d.registers = h->num_vgprs;
     d.barriers = h->rsrc1;
     d.sharedBytes = h->lds_bytes;
+    d.scratchBytes = (h->scratch_bytes_per_wave / 32u + 15u) & ~15u;
     memset(p, 0, bytes);
     wf_nv_qmd(h->gfx, (uint32_t *)(void *)p, &d);
     memcpy(p + constants, &a, sizeof a);

@@ -35,8 +35,8 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory except on RDNA4 (kernels that spill more registers than fit in
-threadgroup memory, or any on GFX8),
+scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
+than fit in threadgroup memory, or any on GFX8),
 and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 
@@ -85,7 +85,7 @@ threadgroup counts.
   kernel compiles once for all of them. Descriptors follow the buffers' entries
   in the binding table (`amdgpu/paco.h`). They name GB_TILE_MODE8, which must
   be amdgpu's (linear aligned): start the card with
-  `gfx-init --tiling card.rec`. Linear is slower to sample than tiled.
+  `gfx-init --tiling card.rec` (an RX 470 to 590 needs no recording). Linear is slower to sample than tiled.
   `aco/test/test.sh` checks layouts, descriptors and kernels without a GPU.
 - **Blits are Metal kernels.** The fill and copy kernels are Pectin's own
   (`compiler/mfcs_fill_buffer.metal`, `mfcs_copy_bytes.metal`),

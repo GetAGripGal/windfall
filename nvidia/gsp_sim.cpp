@@ -9,6 +9,7 @@
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144; for the GB202 if it has gb202/)
 #include "compute.hpp"
 #include "dp_sim.hpp"
+#include "mac_screen.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -49,6 +50,7 @@ struct {
     int open = 0;
 } kernel;
 const char *IOServiceMatching(const char *name) { return name; }
+const char *IOServiceNameMatching(const char *) { return ""; }
 io_service_t IOServiceGetMatchingService(unsigned, const char *name) { return std::string(name) == "WindfallAccelerator" ? 7 : 0; }
 kern_return_t IOServiceOpen(io_service_t, unsigned, unsigned, io_connect_t *c) { kernel.open++, *c = 9; return 0; }
 void IOServiceClose(io_connect_t) { kernel.open--; }
@@ -68,6 +70,7 @@ kern_return_t IOConnectMapMemory64(io_connect_t, uint32_t type, unsigned, mach_v
     return 0;
 }
 #include "kext_bus.hpp"
+#include "../hosts/mac/accel.hpp"
 
 using namespace windfall::nvidia;
 using Bytes = std::vector<uint8_t>;
@@ -1527,6 +1530,7 @@ struct PortCase {
     uint32_t repeaters = 0, busy = 0, deaf = 0;
     uint8_t rate = 0x14, lanes = 4; // the link that is wanted; 0 lanes: none comes about
     bool adapterAlone = false;      // an adapter with no monitor behind it
+    bool hdmiFirst = false;         // the picture starts on HDMI, and UEFI's was here
 };
 void run_port(const PortCase &k, const Files &files) {
     current = k.name;
@@ -1554,6 +1558,12 @@ void run_port(const PortCase &k, const Files &files) {
             const windfall::Mode mode = *Display::best_mode(port);
             const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
             display.draw_test(picture);
+            if (k.hdmiFirst) {
+                card.dp.on = true; // UEFI's link
+                display.show(outputs[0], mode, picture);
+                CHECK(card.picture && !card.dp.on && card.dp.dpcd[0x600] == 2);
+                card.pictures = 0;
+            }
             for (uint32_t i = 1; i < 4; i++) { // a failed attempt mustn't spoil the next
                 try {
                     display.show(port, mode, picture);
@@ -1685,6 +1695,65 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// A stock Mac's display on it: `serve` and `desktop` talk through a file
+void run_mac_screen(const Files &files) {
+    current = "a stock Mac's display";
+    const char *path = "/tmp/windfall-nvidia-sim.screen";
+    MacScreen *const mine = MacScreen::open(true, path), *const theirs = MacScreen::open(false, path);
+    CHECK(mine && theirs && !MacScreen::open(false, "/tmp/windfall-nvidia-sim.none"));
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    ScreenHost host;
+    host.hold = [] {};
+    host.shown = [&](uint32_t r) { mine->millihertz = r; };
+    host.state = [&](uint64_t) { return ScreenHost::State{mine->slot(Screen::kBuffers), 0, 0, false}; };
+    host.taken = [&](uint32_t slot) { MacScreen::put(mine->taken, slot); };
+    host.choose = [](const std::vector<windfall::Mode> &) { return size_t(0); };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        Screen screen(compute, display, 16);
+        display.start();
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20;
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        CHECK(handoff[6] >= base + 48 * M && handoff[6] < base + 64 * M && screen.buffer_bytes() == 16 * M);
+        CHECK(screen.begin(host) && screen.width() == 1280 && screen.height() == 720 && screen.pitch() == 5120 && mine->millihertz == 60000);
+        const auto shows = [&](uint32_t slot) {
+            for (int i = 0; i < 3; i++) screen.tick();
+            return card.pictureAt == base + (slot - 1) * 16 * M && MacScreen::get(theirs->taken) == slot;
+        };
+        CHECK(shows(1));
+        MacScreen::put(theirs->wanted, 3);
+        CHECK(shows(1)); // from nobody
+        theirs->client = getpid();
+        CHECK(shows(3));
+        for (uint32_t i = 0; i < 50; i++) {
+            MacScreen::put(theirs->wanted, 2 + i % 2);
+            CHECK(shows(2 + i % 2));
+        }
+        MacScreen::put(theirs->wanted, 4);
+        CHECK(shows(1)); // no such buffer
+        MacScreen::put(theirs->wanted, 2);
+        CHECK(shows(2));
+        theirs->client = 0; // it is gone
+        CHECK(shows(1) && card.pictures == 1);
+        display.stop();
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    unlink(path);
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 void run_case(Fault fault, const Case &c, const Files &files) {
     current = c.name;
     Card card(fault, files);
@@ -1737,6 +1806,37 @@ const ComputeCase kComputeCases[] = {
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
     {WRONG_RESULT, "a wrong result", "1 of 64 results are wrong, the first at 27: 0x6f0001, want 0x6f0000"},
 };
+// The stock Mac's driver (hosts/mac/accel.hpp) takes the card over and puts clients' work into its channels
+void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
+    using namespace windfall::mac;
+    auto a = std::make_unique<Accel>();
+    a->io = {&bus,
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->rd32(uint32_t(at)); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
+             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+    a->nvidia = true, a->vramBytes = bus.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
+    handoff[2] = bus.bar1_rd32(handoff[9] + WF_NV_GP_PUT); // the tests before this one used the channel
+    const uint64_t at = handoff[6];
+    uint32_t commands[WF_NV_BARRIER_DWORDS];
+    const uint32_t n = wf_nv_barrier(commands, 1);
+    for (uint32_t i = 0; i < n; i++) bus.bar1_wr32(at + i * 4, commands[i]);
+    const uint64_t entry = wf_nv_entry(handoff[5] + at, n), in[2] = {handoff[5] + at, n}, zero = 0;
+    int client[2];
+    uint64_t out = 0;
+    const auto run = [&](const void *who, uint64_t selector, const uint64_t *values, uint32_t count, const void *data = nullptr, uint64_t bytes = 0) {
+        uint32_t room = selector == WF_SEL_HANDOFF ? 0 : 1;
+        return call(*a, who, selector, values, count, &out, &room, data, bytes);
+    };
+    CHECK(run(client, WF_SEL_HANDOFF, handoff.data(), uint32_t(handoff.size())) == kSuccess);
+    for (uint64_t i = 1; i <= 600; i++) { // around both rings
+        const uint64_t wait[2] = {i, 100000};
+        CHECK(run(client, WF_SEL_SUBMIT, in, 2) == kSuccess && out == i && run(client, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
+        CHECK(run(client + 1, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry) == kSuccess && out == i && run(client + 1, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
+    }
+}
+
 void run_compute(const ComputeCase &c, const Files &files) {
     current = c.name;
     Card card(c.fault, files);
@@ -1764,6 +1864,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
             test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
+            test_mac_driver(card, handoff);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {
@@ -1901,6 +2002,13 @@ void check_qmd() {
     compare(make_qmd(Generation::Ampere, {nullptr, 0, collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), collatz::kMesaQmd, 11, 16);
     namespace blackwell = collatz_blackwell;
     compare(make_qmd(Generation::Blackwell, {nullptr, 0, blackwell::kRegisters, blackwell::kBarriers, blackwell::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), blackwell::kMesaQmd, 19, 16);
+    // Scratch memory per thread: SHADER_LOCAL_MEMORY_LOW_SIZE, in bytes (clc6c0qmd.h) or in 16 bytes (clcec0qmd.h)
+    const wf_nv_dispatch d{0, 0, 0, 1, 0, 0, 0x1230, {1, 1, 1}, {1, 1, 1}};
+    uint32_t q[WF_NV_QMD_MAX_DWORDS];
+    wf_nv_qmd(WF_NV_CARD, q, &d);
+    CHECK((q[23] & 0xffffff) == 0x1230);
+    wf_nv_qmd(WF_NV_CARD_BLACKWELL, q, &d);
+    CHECK((q[37] & 0xffff) == 0x123);
 }
 
 void check_broken_files(const Files &files) {
@@ -1977,9 +2085,11 @@ int main(int argc, char **argv) {
         for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
                                   {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
                                   {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
-                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true}})
+                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
+                                  {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
             run_port(k, files);
         run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
+        run_mac_screen(files);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
         blackwell(files);

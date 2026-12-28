@@ -43,6 +43,7 @@ public:
     void show(const Output &output, const Mode &mode, const Picture &picture); // on head 0. A smaller picture fills the screen too
     // Shows another picture of the same size from the next frame on. False: the last one still waits for its frame
     bool flip(const Picture &picture);
+    bool settled(); // the last flip has had its frame
     // The pointer: 128x128 premultiplied pixels, for every show() from now on, which begins with it hidden
     void pointer_image(uint64_t vram) { pointerImage_ = vram; }
     bool pointer(bool on, int32_t x, int32_t y); // its top left corner, in the picture's pixels. False: not now
@@ -81,6 +82,7 @@ private:
     int sor_ = -1; // that has the picture
     DpLink link_;
     uint32_t linkDisplay_ = 0;
+    uint32_t portsInUse_ = 0; // DisplayPort connectors with a monitor, by id
     bool moreWatermark_ = false;
     uint64_t pointerImage_ = 0;
     bool pointerOpen_ = false;

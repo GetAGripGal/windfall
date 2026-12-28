@@ -1,0 +1,248 @@
+Small loops around global loads run four rounds at once, those after the first under the condition that the loop gets that
+far. A round waited for its own loads before, and the number of rounds is rarely known when a shader compiles.
+
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/u_dynarray.h"
+ #include "nak_private.h"
+ #include "nir_builder.h"
+ #include "nir_control_flow.h"
+@@ -1873,6 +1874,220 @@
+    nir_foreach_function_impl(impl, nir) {
+       nir_builder b = nir_builder_create(impl);
+       progress |= nir_progress(flatten_guarded_loads(&b, &impl->body), impl, nir_metadata_none);
++   }
++   return progress;
++}
++
++/* Whether a value of the loop's only block needs one of its loads, also through an earlier round. */
++static bool
++needs_load(nir_def *def, nir_block *body)
++{
++   nir_instr *instr = nir_def_instr(def);
++   if (instr->block != body || instr->pass_flags)
++      return false;
++   instr->pass_flags = 1;
++   switch (instr->type) {
++   case nir_instr_type_load_const:
++   case nir_instr_type_undef:
++      return false;
++   case nir_instr_type_alu: {
++      nir_alu_instr *alu = nir_instr_as_alu(instr);
++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
++         if (needs_load(alu->src[i].src.ssa, body))
++            return true;
++      }
++      return false;
++   }
++   case nir_instr_type_phi:
++      nir_foreach_phi_src(src, nir_instr_as_phi(instr)) {
++         if (needs_load(src->src.ssa, body))
++            return true;
++      }
++      return false;
++   default:
++      return true;
++   }
++}
++
++static nir_def *
++remap_def(struct hash_table *map, nir_def *def)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(map, def);
++   return entry ? entry->data : def;
++}
++
++static bool
++is_in_loop(nir_block *block, nir_loop *loop)
++{
++   for (nir_cf_node *n = &block->cf_node; n; n = n->parent) {
++      if (n == &loop->cf_node)
++         return true;
++   }
++   return false;
++}
++
++#define LOAD_ROUNDS 4
++
++static bool
++unroll_load_loop(nir_builder *b, nir_loop *loop)
++{
++   if (nir_loop_has_continue_construct(loop))
++      return false;
++
++   /* One block that ends with the only way out */
++   nir_block *body = nir_loop_first_block(loop), *last = nir_loop_last_block(loop);
++   nir_cf_node *node = nir_cf_node_next(&body->cf_node);
++   if (!node || node->type != nir_cf_node_if || nir_cf_node_next(node) != &last->cf_node || !exec_list_is_empty(&last->instr_list))
++      return false;
++   nir_if *nif = nir_cf_node_as_if(node);
++   nir_block *t = nir_if_first_then_block(nif), *e = nir_if_first_else_block(nif);
++   if (t != nir_if_last_then_block(nif) || e != nir_if_last_else_block(nif))
++      return false;
++   const bool then_leaves = !exec_list_is_empty(&t->instr_list);
++   nir_block *leaves = then_leaves ? t : e, *stays = then_leaves ? e : t;
++   nir_instr *jump = nir_block_first_instr(leaves);
++   if (!exec_list_is_empty(&stays->instr_list) || !jump || jump != nir_block_last_instr(leaves) ||
++       jump->type != nir_instr_type_jump || nir_instr_as_jump(jump)->type != nir_jump_break)
++      return false;
++
++   unsigned count = 0, alu = 0, loads = 0;
++   nir_foreach_instr(instr, body) {
++      instr->pass_flags = 0;
++      count++;
++      switch (instr->type) {
++      case nir_instr_type_phi:
++      case nir_instr_type_load_const:
++      case nir_instr_type_undef:
++         break;
++      case nir_instr_type_alu:
++         alu++;
++         break;
++      case nir_instr_type_intrinsic: {
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_load_global_nv) {
++            loads++;
++            break;
++         }
++         if (intr->intrinsic != nir_intrinsic_ldc_nv && intr->intrinsic != nir_intrinsic_ldcx_nv)
++            return false;
++         for (unsigned i = 0; i < nir_intrinsic_infos[intr->intrinsic].num_srcs; i++) {
++            if (nir_def_block(intr->src[i].ssa) == body && !nir_src_is_const(intr->src[i]))
++               return false;
++         }
++         break;
++      }
++      default:
++         return false;
++      }
++   }
++   nir_def *cond = nif->condition.ssa;
++   if (!loads || loads > 4 || alu > 20 || needs_load(cond, body))
++      return false;
++
++   /* With one way out, the phis behind the loop only pass a value on. */
++   nir_block *after = nir_cf_node_as_block(nir_cf_node_next(&loop->cf_node));
++   nir_foreach_phi_safe(phi, after) {
++      nir_def_rewrite_uses(&phi->def, nir_phi_get_src_from_block(phi, leaves)->src.ssa);
++      nir_instr_remove(&phi->instr);
++   }
++
++   nir_instr **instrs = malloc(count * sizeof(*instrs));
++   unsigned n = 0;
++   nir_foreach_instr(instr, body)
++      instrs[n++] = instr;
++
++   struct hash_table *map[LOAD_ROUNDS];
++   nir_def *live[LOAD_ROUNDS + 1];
++   b->cursor = nir_after_block(body);
++   live[1] = then_leaves ? nir_inot(b, cond) : cond;
++   map[0] = _mesa_pointer_hash_table_create(NULL);
++   for (unsigned k = 1; k < LOAD_ROUNDS; k++) {
++      map[k] = _mesa_pointer_hash_table_create(NULL);
++      for (unsigned i = 0; i < count; i++) {
++         if (instrs[i]->type == nir_instr_type_phi) {
++            nir_phi_instr *phi = nir_instr_as_phi(instrs[i]);
++            nir_def *next = nir_phi_get_src_from_block(phi, last)->src.ssa;
++            _mesa_hash_table_insert(map[k], &phi->def, remap_def(map[k - 1], next));
++            continue;
++         }
++         nir_instr *copy = nir_instr_clone_deep(b->shader, instrs[i], map[k]);
++         if (copy->type == nir_instr_type_intrinsic &&
++             nir_instr_as_intrinsic(copy)->intrinsic == nir_intrinsic_load_global_nv) {
++            nir_src *pred = &nir_instr_as_intrinsic(copy)->src[2];
++            *pred = nir_src_for_ssa(nir_iand(b, pred->ssa, live[k]));
++         }
++         nir_builder_instr_insert(b, copy);
++      }
++      nir_def *c = remap_def(map[k], cond);
++      live[k + 1] = nir_iand(b, live[k], then_leaves ? nir_inot(b, c) : c);
++   }
++   nir_def *stay = live[LOAD_ROUNDS];
++   nir_src_rewrite(&nif->condition, then_leaves ? nir_inot(b, stay) : stay);
++
++   struct util_dynarray uses = UTIL_DYNARRAY_INIT;
++   for (unsigned i = 0; i < count; i++) {
++      nir_def *def = nir_instr_def(instrs[i]);
++      if (!def)
++         continue;
++      util_dynarray_clear(&uses);
++      nir_foreach_use_including_if(src, def) {
++         nir_block *block = nir_src_is_if(src) ? nir_cf_node_as_block(nir_cf_node_prev(&nir_src_use_if(src)->cf_node))
++                                               : nir_src_use_instr(src)->block;
++         if (!is_in_loop(block, loop))
++            util_dynarray_append_typed(&uses, nir_src *, src);
++      }
++      if (!util_dynarray_num_elements(&uses, nir_src *))
++         continue;
++      /* What it was in the last round that ran */
++      b->cursor = nir_after_phis(after);
++      nir_def *value = def;
++      for (unsigned k = 1; k < LOAD_ROUNDS; k++)
++         value = nir_bcsel(b, live[k], remap_def(map[k], def), value);
++      util_dynarray_foreach(&uses, nir_src *, src)
++         nir_src_rewrite(*src, value);
++   }
++   util_dynarray_fini(&uses);
++
++   for (unsigned i = 0; i < count; i++) {
++      if (instrs[i]->type == nir_instr_type_phi) {
++         nir_phi_src *back = nir_phi_get_src_from_block(nir_instr_as_phi(instrs[i]), last);
++         nir_src_rewrite(&back->src, remap_def(map[LOAD_ROUNDS - 1], back->src.ssa));
++      }
++   }
++   for (unsigned k = 0; k < LOAD_ROUNDS; k++)
++      _mesa_hash_table_destroy(map[k], NULL);
++   free(instrs);
++   return true;
++}
++
++static bool
++unroll_load_loops(nir_builder *b, struct exec_list *list)
++{
++   bool progress = false;
++   foreach_list_typed_safe(nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_if) {
++         progress |= unroll_load_loops(b, &nir_cf_node_as_if(node)->then_list);
++         progress |= unroll_load_loops(b, &nir_cf_node_as_if(node)->else_list);
++      } else if (node->type == nir_cf_node_loop) {
++         nir_loop *loop = nir_cf_node_as_loop(node);
++         progress |= unroll_load_loops(b, &loop->body);
++         progress |= unroll_load_loop(b, loop);
++      }
++   }
++   return progress;
++}
++
++/* Small loops around global loads run several rounds at once. Each round waits for its loads, hundreds of cycles if they
++ * miss the first cache, and the number of rounds is rarely known. The rounds after the first carry the condition that the
++ * loop gets that far: their loads return zero without reading if it doesn't, and what they compute is dropped.
++ */
++static bool
++nak_nir_unroll_load_loops(nir_shader *nir)
++{
++   bool progress = false;
++   nir_foreach_function_impl(impl, nir) {
++      nir_builder b = nir_builder_create(impl);
++      progress |= nir_progress(unroll_load_loops(&b, &impl->body), impl, nir_metadata_none);
+    }
+    return progress;
+ }
+@@ -2046,6 +2261,13 @@
+       OPT(nir, nir_opt_cse);
+    }
+ 
++   if (nak->sm >= 73 && OPT(nir, nak_nir_unroll_load_loops)) {
++      OPT(nir, nir_opt_copy_prop);
++      OPT(nir, nir_opt_constant_folding);
++      OPT(nir, nir_opt_algebraic);
++      OPT(nir, nir_opt_dce);
++      OPT(nir, nir_opt_cse);
++   }
+ 
+    struct nir_opt_offsets_options nak_offset_options = {
+       .max_offset_cb = nak_nir_max_imm_offset,

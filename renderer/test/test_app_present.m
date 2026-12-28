@@ -13,8 +13,14 @@ static char seen[256]; /* what happened, in order */
 static void note(const char *what) { strcat(strcat(seen, seen[0] ? " " : ""), what); }
 static double app_now(void) { return 0; }
 #define app_log(...) note("gave-up")
-#define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : ((Handler *)(block))->_name), [((Handler *)(block))->_drawable present])
-#define dispatch_async(queue, ...) (__VA_ARGS__)()
+#define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : running && !telling ? "in-the-way" : ((Handler *)(block))->_name), [((Handler *)(block))->_drawable present])
+static int running, telling; /* a handler may wait for the queue's next work, so none is called on _work or _back */
+#define dispatch_async(queue, ...) do { \
+    const int was = telling; \
+    telling = strstr(#queue, "_tell") != NULL; \
+    (__VA_ARGS__)(); \
+    telling = was; \
+} while (0)
 #define dispatch_sync(queue, block) note("wait") /* for all in that queue: with these stand-ins it is empty */
 #define app_error(domain, code, err) make("Thing")
 static id make(const char *class) { return class_createInstance(objc_getClass(class), 0); }
@@ -163,7 +169,7 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     c->_queue = make("MalumAppQueue");
     ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, surface);
     seen[0] = 0;
-    [c execute];
+    running = 1, [c execute], running = 0;
     int ok = !strcmp(seen, want) && c->_status == 4 && c->_freed == 1 && c->_gone == 1 && c->_waited == (kind == 0) && !c->_queue->_stalled &&
              scheduled->_released == 1 && completed->_released == 1 && !c->_scheduled.n && !c->_completed.n;
     printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);

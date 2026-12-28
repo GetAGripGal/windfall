@@ -39,7 +39,7 @@ template <class F> void append(std::vector<uint32_t> &c, uint32_t words, F write
 std::vector<uint32_t> make_qmd(Generation g, const Shader &s, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups) {
     const uint32_t card = g == Generation::Blackwell ? WF_NV_CARD_BLACKWELL : WF_NV_CARD;
     std::vector<uint32_t> q(wf_nv_qmd_dwords(card));
-    const wf_nv_dispatch d{code, constants, constantBytes, s.registers, s.barriers, 0, {s.localSize, 1, 1}, {groups, 1, 1}};
+    const wf_nv_dispatch d{code, constants, constantBytes, s.registers, s.barriers, 0, 0, {s.localSize, 1, 1}, {groups, 1, 1}};
     wf_nv_qmd(card, q.data(), &d);
     return q;
 }
