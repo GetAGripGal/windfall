@@ -13,7 +13,7 @@ Do this in the same pull request as any Windfall work that brings a new benchmar
 5. Put the date, the Windfall version and anything unusual in `source`.
 6. Open the page and check the charts. Then update the tables under "Benchmark results" in the [main README](../../README.md#benchmark-results).
 
-A new computer needs a line in `SYSTEMS` and a color in the `<style>` block. A new benchmark needs a line in `CHARTS` and a column in `table()`.
+A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red, Nvidia green, Intel blue, built-in gray. A new computer needs a name in `SYSTEMS`. A new benchmark needs a line in `CHARTS` and a column in `table()`.
 
 ## Settings
 
