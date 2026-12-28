@@ -2,12 +2,12 @@
 
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
-Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580 and an RX 460 since 2026-12-28: `start` and `test`
-pass on all five, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
+Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580, an RX 460 and an RTX 3060 since 2026-12-28: `start` and `test`
+pass on all six, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
-**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580 or RX 460, and a dock that passes PCIe through (an ADT-UT3G
+**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460 or RTX 3060, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
 ## Install
@@ -29,12 +29,14 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
 `csrutil status` should say `enabled`.
 
-## An Nvidia card (not run on a Mac yet)
+## An Nvidia card
 
 An RTX 3060 needs no VBIOS file and no password: `./windfall-mac start` downloads Nvidia's firmware the first time (61 MiB, from
 linux-firmware) and leaves `windfall-nvidia serve` ([nvidia/README.md](../../nvidia/README.md)) running in the background, because the
 card's firmware wants somebody to answer it. Metal compute only: no display, no 3D.
 
+- For benchmarks, `./windfall-mac start --clocks max` keeps the card in its fastest state. llama.cpp also wants
+  `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
