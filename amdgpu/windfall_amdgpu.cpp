@@ -3417,8 +3417,8 @@ int play_sound() {
     while (!gpu_running()) sleep(2); // before the first look at the card: gfx-init may be posting it
     static Device dev;
     open_hardware(dev);
-    const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId);
-    if (!navi22 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
+    const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId), navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
+    if (!navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
     dev.soc15 = true;
     io_iterator_t it = 0;
     io_connect_t conn = 0;
@@ -3447,8 +3447,9 @@ int play_sound() {
     if (IOConnectCallScalarMethod(accel, WF_SEL_HOSTALLOC, &bytes, 1, ram, &n) != KERN_SUCCESS) die("no memory for the sound (HOSTALLOC)");
     static windfall::amdgpu::Bus bus = navi_bus(dev);
     run_sound({map(conn, 0, "the HD Audio registers"), map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory"), ram[0],
-               navi22 ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }
-                      : +[](void *, bool &dp) { return windfall::amdgpu::gfx11_sound_connected(bus, dp); },
+               navi22   ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }
+               : navi48 ? +[](void *, bool &dp) { return windfall::amdgpu::gfx12_sound_connected(bus, dp); }
+                        : +[](void *, bool &dp) { return windfall::amdgpu::gfx11_sound_connected(bus, dp); },
                nullptr});
 #else
     die("sound needs macOS on the Pi 5");

@@ -22,6 +22,7 @@ bool gfx12_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios
 int gfx12_reset(const Bus &bus);
 int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const ModeRequest &want, wf_display *follow = nullptr);
 int gfx12_display_port(const Bus &bus, const Gfx10Vbios &vbios);
+bool gfx12_sound_connected(const Bus &bus, bool &dp);
 int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds);
 bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
 // A number that stays the same for one monitor, from its EDID (FNV-1a). 0: it can't be read.
