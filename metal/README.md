@@ -90,9 +90,14 @@ threadgroup counts.
 - **Blits are Metal kernels.** The fill and copy kernels are Pectin's own
   (`compiler/mfcs_fill_buffer.metal`, `mfcs_copy_bytes.metal`),
   compiled for gfx803 by `windfall-aco` when the bundle is built.
-- **One submission per operation.** Every blit is submitted and waited for, so
-  `commit` returns with the command buffer complete. That's correct but slow.
-  Batching comes once compute works.
+- **Work reaches the card early.** A command buffer's operations go into one
+  submission, or into two or more when the card has nothing to do while they
+  are recorded (`WINDFALL_EARLY=0` turns that off). One that only copies up
+  to 64 KiB into private memory counts as completed once it is submitted:
+  whatever can see the copy runs after it (`WINDFALL_QUICK=0` turns that off).
+  llama.cpp waits for six of those per token. `WINDFALL_PROFILE=submits` lists
+  when the card started and ended the last submissions, and how long it was
+  idle before each.
 - **One process at a time.** VRAM is allocated inside the process. Two
   processes using the device would overlap. Kernel-side allocation is part of
   stage 4d.

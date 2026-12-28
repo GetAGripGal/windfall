@@ -23,6 +23,7 @@ struct Target {
     bool (*direct)(void *cookie, uint64_t *shown) = nullptr;
     const char *name = "Radeon RX 460 (PCIe1)"; // of the virtual display, and its product
     uint32_t product = 0x67ef;
+    uint32_t serial = 0x0460; // of the virtual display: the same for the same monitor
     double seconds = 0; // stop after this long (0: until Ctrl-C)
     bool capture_main = false; // diagnostic: show the main display's frames instead of the virtual display's
 };

@@ -294,6 +294,7 @@ struct ac_drm_device {
    uint64_t low_vram;     /* Navi: VRAM below this is also at its offset, a 32-bit address */
    bool split;            /* there is client VRAM above low_vram: HEAP_LOW is a heap of its own */
    bool spare;            /* ... but HEAP_VRAM has run out there, and takes what it finds below too */
+   uint64_t vram_size;     /* all of the card's */
    uint64_t aperture_size; /* VRAM the CPU reaches; offsets from here on are GPU-only (the high heap) */
    uint64_t high_offset, high_size; /* this process's GPU-only VRAM, above the aperture (WF_ALLOC_HIGH) */
    uint64_t step[4], taken[4]; /* by enum heap: the least to ask the kernel for at a time when the heap grows up to
@@ -893,6 +894,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    d->fb_mc = info[3];
    d->client_offset = info[4];
    d->aperture_size = info[1];
+   d->vram_size = info[2] << 20;
    d->caps = n >= 9 ? (uint32_t)info[8] : CAP_HOST_WINDOW | CAP_COHERENT; /* before ABI 1: the Altra's kext */
    LOG("kernel: INFO gave %u values, ABI %llu, capabilities 0x%x\n", n, (unsigned long long)(n >= 9 ? info[7] : 0),
        d->caps);
@@ -926,11 +928,17 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    if (d->step[HEAP_VRAM] > d->heap_size)
       d->step[HEAP_VRAM] = 0;
    const uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
-   const uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
-   uint64_t in[2] = {high, ALLOC_HIGH};
-   n = 1;
-   if (high && (info[2] << 20) > d->aperture_size &&
-       !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n)) {
+   uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
+   bool have_high = false;
+   if (high && (info[2] << 20) > d->aperture_size)
+      for (;; high /= 2) { /* other processes have some: less is better than none */
+         uint64_t in[2] = {high, ALLOC_HIGH};
+         n = 1;
+         have_high = !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n);
+         if (have_high || high < (256ull << 20))
+            break;
+      }
+   if (have_high) {
       d->high_size = high;
       high_free_list = calloc(1, sizeof(*high_free_list));
       *high_free_list = (struct range){d->high_offset, high, NULL};
@@ -1516,11 +1524,31 @@ void ac_drm_query_has_vm_always_valid(ac_drm_device *dev, struct radeon_info *in
 /* The Pi 5 has little GTT, and command buffers in VRAM cost the most: stores there that aren't aligned fault and are
  * done again one by one. So the last of it is theirs. mesa-ib.patch says which buffers they are. */
 #define COMMANDS_KEEP (2ull << 20)
+/* Where the CPU's caches are snooped GTT is larger, but copies that wait to be submitted can fill it, and the first of
+ * them needs its shader sent through it: without room for that none ever ends. So some is kept for both. */
+#define CODE_KEEP (4ull << 20)
 static __thread int for_commands; /* 1: in GTT or not at all, as a smaller one may still fit; 2: anywhere */
 void ac_windfall_for_commands(int how);
 void ac_windfall_for_commands(int how) { for_commands = how; }
+/* Draws and dispatches that radeonsi gave up for want of memory (mesa-memory.patch), for who waits for them to say so */
+static unsigned left_out;
+void ac_windfall_left_out(void);
+unsigned ac_windfall_left_outs(void);
+void ac_windfall_left_out(void)
+{
+   __atomic_add_fetch(&left_out, 1, __ATOMIC_RELAXED);
+   LOG_FULL("no memory for a draw or a dispatch: left out\n");
+}
+unsigned ac_windfall_left_outs(void) { return __atomic_load_n(&left_out, __ATOMIC_RELAXED); }
 static bool gtt_left(struct ac_drm_device *d, uint64_t size)
 {
+   if ((d->caps & CAP_COHERENT) && !for_commands && d->gtt_size >= 4 * CODE_KEEP) {
+      reclaim(d, false);
+      while (free_bytes(d, &gtt_free_list) < size + CODE_KEEP)
+         if (!heap_grow(d, HEAP_GTT, size + CODE_KEEP, 0) && !reclaim(d, true))
+            return false;
+      return true;
+   }
    return for_commands || (d->caps & CAP_COHERENT) || d->gtt_size < 4 * COMMANDS_KEEP ||
           free_bytes(d, &gtt_free_list) >= size + COMMANDS_KEEP;
 }
@@ -1662,6 +1690,54 @@ unsigned ac_windfall_scanout_alloc(uint64_t bytes, uint64_t *mc)
    *mc = the_dev->fb_mc + scan_offset;
    return (unsigned)(scan_offset >> 20);
 }
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h): blocks of the
+ * kernel's allocator, each at a whole MiB, whose number is its name. 0: none. The kernel takes them back with the process. */
+#define FRAMES 64
+static struct { uint64_t block, offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!the_dev || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t mib = 1ull << 20, size = (bytes + 2 * mib - 1) & ~(mib - 1); /* room to start on a whole MiB */
+   uint64_t in[2] = {size, ALLOC_HIGH}, offset = 0;
+   uint32_t n = 1;
+   if (IOConnectCallScalarMethod(the_dev->conn, SEL_ALLOC, in, 2, &offset, &n)) {
+      in[1] = the_dev->split ? ALLOC_TOP : 0, n = 1;
+      if (IOConnectCallScalarMethod(the_dev->conn, SEL_ALLOC, in, 2, &offset, &n))
+         return 0;
+   }
+   frames[i].block = offset;
+   frames[i].offset = (offset + mib - 1) & ~(mib - 1);
+   frames[i].size = offset + size - frames[i].offset;
+   *mc = the_dev->fb_mc + frames[i].offset;
+   return (unsigned)(frames[i].offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      uint32_t n = 0;
+      IOConnectCallScalarMethod(the_dev->conn, SEL_FREE, &frames[i].block, 1, NULL, &n);
+      frames[i].size = 0;
+   }
+}
+/* The name for the next import of another process's frame, at the address that it told; 0 where no process has VRAM */
+static __thread uint64_t guest_offset, guest_size;
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   guest_size = 0;
+   bytes = (bytes + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1); /* as frame_alloc made it */
+   if (!the_dev || mc < the_dev->fb_mc + the_dev->client_offset || mc - the_dev->fb_mc >= the_dev->vram_size ||
+       bytes > the_dev->vram_size - (mc - the_dev->fb_mc) || (mc - the_dev->fb_mc) & ((1u << 20) - 1))
+      return 0;
+   guest_offset = mc - the_dev->fb_mc;
+   guest_size = bytes;
+   return (unsigned)(guest_offset >> 20);
+}
 /* Frames for the host's second screen (WF_SEL_VGA): a block of the kext's host window beside GTT, in place of the last
  * one. Returns the name an import takes, 0 for none; the next MiB is the next name. */
 #define IMPORT_HOST (1u << 30)
@@ -1710,9 +1786,14 @@ int ac_drm_bo_import(ac_drm_device *dev, enum amdgpu_bo_handle_type type, uint32
       out->bo.abo = new_bo(dev, at, out->alloc_size, 1ull << 16, true);
       return 0;
    }
-   const bool own = scan_size && offset >= scan_offset && offset < scan_offset + scan_size;
+   bool own = scan_size && offset >= scan_offset && offset < scan_offset + scan_size;
    if (own && bytes > scan_offset + scan_size - offset)
       bytes = scan_offset + scan_size - offset;
+   for (unsigned i = 0; i < FRAMES && !own; i++)
+      if (frames[i].size && frames[i].offset == offset)
+         own = true, bytes = frames[i].size;
+   if (!own && guest_size && guest_offset == offset)
+      own = true, bytes = guest_size, guest_size = 0;
    if (type != amdgpu_bo_handle_type_dma_buf_fd || !shared ||
        (!own && (geteuid() != 0 || offset + IMPORT_BYTES > dev->client_offset))) {
       LOG("import of VRAM +%u MiB refused: root only, and below the processes' area at +%llu MiB\n", shared,
@@ -1721,7 +1802,8 @@ int ac_drm_bo_import(ac_drm_device *dev, enum amdgpu_bo_handle_type type, uint32
    }
    out->bo.abo = new_bo(dev, offset, bytes, 1ull << 16, true);
    out->alloc_size = bytes;
-   LOG("imported VRAM +%u MiB (MC 0x%llx)\n", shared, (unsigned long long)mc_of(dev, offset));
+   if (!own) /* a window being resized would fill the log */
+      LOG("imported VRAM +%u MiB (MC 0x%llx)\n", shared, (unsigned long long)mc_of(dev, offset));
    return 0;
 }
 int ac_drm_create_bo_from_user_mem(ac_drm_device *dev, void *cpu, uint64_t size, ac_drm_bo *bo)

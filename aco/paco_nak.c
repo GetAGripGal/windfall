@@ -126,7 +126,7 @@ add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
-/* Loads that are not of whole words merge whatever their alignment: read_whole_words follows. The rest as NAK does it. */
+/* Loads that are not of whole words, or not at one, merge whatever their alignment: read_whole_words follows. The rest as NAK does it. */
 static bool
 merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components, int64_t hole_size,
             nir_intrinsic_instr *low, nir_intrinsic_instr *high, void *data)
@@ -135,42 +135,132 @@ merge_loads(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsign
    const unsigned bytes = bit_size / 8 * num_components;
    if (hole_size > 0 || bytes > 16 || !nir_num_components_valid(num_components))
       return false;
-   if (low->intrinsic == nir_intrinsic_load_global && high->intrinsic == nir_intrinsic_load_global && bit_size < 32)
+   if (low->intrinsic == nir_intrinsic_load_global && high->intrinsic == nir_intrinsic_load_global &&
+       (bit_size < 32 || nir_combined_align(align_mul, align_offset) < 4))
       return true;
    return (num_components <= 4 || util_is_power_of_two_nonzero(num_components)) &&
           bytes <= nir_combined_align(align_mul, align_offset);
 }
 
 /* The card stops at a load that isn't aligned to its size, so NAK would read llama.cpp's quantized blocks byte by byte.
- * This reads the words that hold the bytes and shifts them into place. No word is read that holds none of them: it could
- * be on a page that isn't there. */
+ * This reads the words that hold the bytes and shifts them into place. No word, or pair of them, is read that holds none of
+ * them: it could be on a page that isn't there. */
 static bool
 read_whole_words(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
    (void)data;
-   if (in->intrinsic != nir_intrinsic_load_global || in->def.bit_size >= 32 ||
+   if (in->intrinsic != nir_intrinsic_load_global ||
        (nir_intrinsic_access(in) & (ACCESS_COHERENT | ACCESS_VOLATILE)))
       return false;
    const unsigned bytes = in->def.bit_size / 8 * in->def.num_components, align = nir_intrinsic_align(in);
    if (bytes < 3 || align >= 4)
       return false;
    b->cursor = nir_before_instr(&in->instr);
-   const unsigned words = DIV_ROUND_UP(bytes, 4), reads = DIV_ROUND_UP(bytes + 4 - align, 4);
-   nir_def *address = in->src[0].ssa, *first = nir_iand_imm(b, address, ~3ull);
-   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, nir_u2u32(b, address), 3), 3);
-   nir_def *read[5], *word[4];
+   /* pairs of words for longer ones: a processor looks up few addresses at a time */
+   const unsigned unit = bytes >= 8 ? 8 : 4, start = align < unit ? unit - align : 0;
+   const unsigned words = DIV_ROUND_UP(bytes, 4), reads = DIV_ROUND_UP(bytes + start, unit);
+   nir_def *address = in->src[0].ssa, *first = nir_iand_imm(b, address, ~(uint64_t)(unit - 1));
+   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, nir_u2u32(b, address), unit - 1), 3);
+   nir_def *read[4], *word[4];
    assert(words <= ARRAY_SIZE(word) && reads <= ARRAY_SIZE(read));
    for (unsigned i = 0; i < reads; i++) {
-      nir_def *at = i && i == reads - 1 ? nir_iand_imm(b, nir_iadd_imm(b, address, bytes - 1), ~3ull)
-                                        : nir_iadd_imm(b, first, 4 * i);
-      read[i] = nir_load_global(b, 1, 32, at, .align_mul = 4, .access = nir_intrinsic_access(in));
+      nir_def *at = i && i == reads - 1 ? nir_iand_imm(b, nir_iadd_imm(b, address, bytes - 1), ~(uint64_t)(unit - 1))
+                                        : nir_iadd_imm(b, first, unit * i);
+      read[i] = nir_load_global(b, unit / 4, 32, at, .align_mul = unit, .access = nir_intrinsic_access(in));
    }
-   for (unsigned i = 0; i < words; i++) {
-      word[i] = i + 1 < reads
-                   ? nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, read[i], read[i + 1]), shift))
-                   : nir_ushr(b, read[i], shift);
+   if (unit == 4) {
+      for (unsigned i = 0; i < words; i++) {
+         word[i] = i + 1 < reads
+                      ? nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, read[i], read[i + 1]), shift))
+                      : nir_ushr(b, read[i], shift);
+      }
+   } else {
+      nir_def *odd = nir_ine_imm(b, nir_iand_imm(b, shift, 32), 0), *rest = nir_iand_imm(b, shift, 31), *w[5];
+      for (unsigned i = 0; i <= words; i++) { /* w: the words from the one with the first byte */
+         nir_def *even = i / 2 < reads ? nir_channel(b, read[i / 2], i % 2) : nir_imm_int(b, 0);
+         nir_def *next = (i + 1) / 2 < reads ? nir_channel(b, read[(i + 1) / 2], (i + 1) % 2) : nir_imm_int(b, 0);
+         w[i] = nir_bcsel(b, odd, next, even);
+      }
+      for (unsigned i = 0; i < words; i++)
+         word[i] = nir_unpack_64_2x32_split_x(b, nir_ushr(b, nir_pack_64_2x32_split(b, w[i], w[i + 1]), rest));
    }
    nir_def_replace(&in->def, nir_extract_bits(b, word, words, 0, in->def.num_components, in->def.bit_size));
+   return true;
+}
+
+/* The card converts integers to floats in a unit of its own, slowly, and the shader has to wait for each result. Small ones
+ * can do without it: with the exponent of 2^23 above its bits an integer is the float 2^23 + x, and subtracting 2^23 is
+ * exact. For signed ones 1.5 * 2^23, so that negative ones don't change the exponent. */
+struct small_integers {
+   struct hash_table *range;
+   nir_def *zero; /* that the compiler doesn't know to be 0 */
+};
+
+/* |x| < 2^22 */
+static bool
+is_small(nir_builder *b, nir_scalar x, struct hash_table *range, bool *is_signed)
+{
+   *is_signed = false;
+   if (x.def->bit_size < 32 || nir_unsigned_upper_bound(b->shader, range, x) < 1u << 22)
+      return true;
+   if (!nir_scalar_is_alu(x))
+      return false;
+   *is_signed = true;
+   const nir_op op = nir_scalar_alu_op(x);
+   if (op == nir_op_i2i32 || op == nir_op_extract_i8 || op == nir_op_extract_i16)
+      return op != nir_op_i2i32 || nir_scalar_chase_alu_src(x, 0).def->bit_size <= 16;
+   if (op != nir_op_iadd)
+      return false;
+   const nir_scalar c = nir_scalar_chase_alu_src(x, 1);
+   return nir_scalar_is_const(c) && llabs(nir_scalar_as_int(c)) < 1 << 21 &&
+          nir_unsigned_upper_bound(b->shader, range, nir_scalar_chase_alu_src(x, 0)) < 1u << 21;
+}
+
+static bool
+convert_small_integers(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   struct small_integers *st = data;
+   if ((alu->op != nir_op_u2f32 && alu->op != nir_op_i2f32) || alu->def.num_components != 1)
+      return false;
+   nir_scalar src = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+   const unsigned bits = src.def->bit_size;
+   bool is_signed;
+   if (bits > 32 || !is_small(b, nir_scalar_chase_movs(src), st->range, &is_signed) || (is_signed && alu->op == nir_op_u2f32))
+      return false;
+   if (bits < 32)
+      is_signed = alu->op == nir_op_i2f32;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_mov_scalar(b, src);
+   x = is_signed ? nir_iadd_imm(b, nir_i2i32(b, x), 0x4b400000) : nir_ior_imm(b, nir_u2u32(b, x), 0x4b000000);
+   const unsigned old = b->fp_math_ctrl;
+   b->fp_math_ctrl = nir_fp_no_fast_math; /* or the constant would be added to the next one */
+   nir_def *f = nir_fadd_imm(b, x, is_signed ? -12582912.0 : -8388608.0);
+   b->fp_math_ctrl = old;
+   nir_def_replace(&alu->def, f);
+   return true;
+}
+
+/* An instruction has room for one constant. (x & 15) | exponent has two, so NAK would load the second one into a register
+ * every time; this has it loaded once, at the start. The same for two 16-bit floats. */
+static bool
+share_exponents(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   struct small_integers *st = data;
+   if (alu->op != nir_op_ior || alu->def.num_components != 1 || alu->def.bit_size != 32)
+      return false;
+   const nir_scalar c = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, 0), 1);
+   if (!nir_scalar_is_const(c))
+      return false;
+   const uint32_t v = nir_scalar_as_uint(c);
+   if (!v || (v & 0x807fffff && (v >> 16 != (v & 0xffff) || v & 0x83ff83ff)))
+      return false;
+   if (!st->zero) {
+      b->cursor = nir_before_impl(b->impl);
+      st->zero = nir_ushr_imm(b, nir_load_subgroup_invocation(b), 5);
+   }
+   b->cursor = nir_after_instr(nir_def_instr(st->zero));
+   nir_src_rewrite(&alu->src[1].src, nir_ior_imm(b, st->zero, nir_scalar_as_uint(c)));
+   alu->src[1].swizzle[0] = 0;
    return true;
 }
 
@@ -202,10 +292,100 @@ swap_barrier_modes(nir_builder *b, nir_intrinsic_instr *in, void *restore)
    return true;
 }
 
+/* Metal's constant buffers: read through the card's constant cache, straight into an instruction, rather than as global
+ * memory, where every value is a round trip to the L1 cache that the threads wait for. The cache takes an address that is a
+ * multiple of 64 and up to 64 KiB behind it. Nobody writes them while the kernel runs, and every barrier and every batch
+ * empties the cache (wf_nv_barrier). The driver puts what the cache is given (paco_nv_constants) where the size is in the
+ * binding table: working it out in each thread costs a short kernel more than the cache saves. */
+struct constant_buffers {
+   uint32_t bound; /* paco_kernel.constants, less those whose size the kernel reads */
+   uint32_t used;
+   nir_def *handle[32];
+};
+
+static bool
+keep_sizes(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   struct constant_buffers *st = data;
+   if (in->intrinsic != nir_intrinsic_ldc_nv)
+      return false;
+   if (!nir_src_is_const(in->src[0]) || !nir_src_is_const(in->src[1])) {
+      st->bound = 0; /* any buffer's */
+      return false;
+   }
+   const uint32_t from = nir_intrinsic_base(in) + nir_src_as_uint(in->src[1]);
+   const uint32_t end = from + in->def.bit_size / 8 * in->def.num_components;
+   for (uint32_t slot = 0; slot < PACO_TABLE_SLOTS && !nir_src_as_uint(in->src[0]); slot++) {
+      const uint32_t size = sizeof(struct paco_nv_args) + slot * PACO_TABLE_ENTRY_BYTES + 8;
+      if (from < size + 8 && end > size)
+         st->bound &= ~BITFIELD_BIT(slot);
+   }
+   return false;
+}
+
+/* each takes two of the 63 uniform registers in divergent blocks, beside those of nak-uniform-bases.patch */
+enum { MAX_CONSTANT_BUFFERS = 10 };
+
+static bool
+read_constant_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   struct constant_buffers *st = data;
+   if (in->intrinsic != nir_intrinsic_load_global_constant)
+      return false;
+   nir_scalar at = nir_scalar_chase_movs(nir_get_scalar(in->src[0].ssa, 0));
+   uint64_t offset = 0;
+   while (nir_scalar_is_alu(at) && nir_scalar_alu_op(at) == nir_op_iadd) {
+      const nir_scalar l = nir_scalar_chase_alu_src(at, 0), r = nir_scalar_chase_alu_src(at, 1);
+      if (!nir_scalar_is_const(l) && !nir_scalar_is_const(r))
+         return false;
+      offset += nir_scalar_as_uint(nir_scalar_is_const(r) ? r : l);
+      at = nir_scalar_is_const(r) ? l : r;
+   }
+   const unsigned bytes = in->def.bit_size / 8 * in->def.num_components;
+   if (offset > (64 << 10) - bytes || offset % MIN2(bytes, 4))
+      return false;
+   if (!nir_scalar_is_intrinsic(at) || nir_scalar_intrinsic_op(at) != nir_intrinsic_ldc_nv)
+      return false;
+   nir_intrinsic_instr *ldc = nir_def_as_intrinsic(at.def);
+   if (ldc->def.bit_size != 64 || ldc->def.num_components != 1 || !nir_src_is_const(ldc->src[0]) ||
+       nir_src_as_uint(ldc->src[0]) || !nir_src_is_const(ldc->src[1]))
+      return false;
+   const uint32_t from = nir_intrinsic_base(ldc) + nir_src_as_uint(ldc->src[1]) - sizeof(struct paco_nv_args);
+   const uint32_t slot = from / PACO_TABLE_ENTRY_BYTES;
+   if (from % PACO_TABLE_ENTRY_BYTES || slot >= 32 || !(st->bound & BITFIELD_BIT(slot)))
+      return false;
+   if (!st->handle[slot]) {
+      if (util_bitcount(st->used) == MAX_CONSTANT_BUFFERS)
+         return false;
+      b->cursor = nir_before_impl(b->impl);
+      st->handle[slot] = paco_nak_argument(b, 1, 64, nir_imm_int(b, sizeof(struct paco_nv_args) + from + 8));
+      st->used |= BITFIELD_BIT(slot);
+   }
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def_replace(&in->def, nir_ldcx_nv(b, in->def.num_components, in->def.bit_size, st->handle[slot], nir_imm_int(b, 0),
+                                         .base = offset, .align_mul = 64, .align_offset = offset % 64));
+   return true;
+}
+
+/* air.windfall_matmul16x8 (air2nir.c): 16-bit floats in, 32-bit sums */
+static bool
+set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b, (void)data;
+   if (in->intrinsic != nir_intrinsic_cmat_muladd_nv)
+      return false;
+   const struct nak_nir_cmat_mul_add_flags flags = {
+      .cmat_type = NAK_CMAT_TYPE_M16N8K16_FLOAT, .a_type = GLSL_TYPE_FLOAT16, .b_type = GLSL_TYPE_FLOAT16};
+   nir_intrinsic_set_flags(in, NAK_AS_U32(flags));
+   return true;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
 {
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
@@ -214,10 +394,18 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
+   struct small_integers small = {.range = _mesa_pointer_hash_table_create(NULL)};
+   NIR_PASS(_, s, nir_shader_alu_pass, convert_small_integers, nir_metadata_control_flow, &small);
+   _mesa_hash_table_destroy(small.range, NULL);
+   NIR_PASS(_, s, nir_shader_alu_pass, share_exponents, nir_metadata_control_flow, &small);
    nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){.modes = nir_var_mem_global, .callback = merge_loads});
+   struct constant_buffers constants = {.bound = out->constants};
+   nir_shader_intrinsics_pass(s, keep_sizes, nir_metadata_all, &constants);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, read_constant_buffers, nir_metadata_control_flow, &constants);
+   out->constants = constants.used;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
    nir_validate_shader(s, "paco_nak");
@@ -235,6 +423,7 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    h->code_dw = bin->code_size / 4;
    h->num_vgprs = bin->info.num_gprs;
    h->rsrc1 = bin->info.num_control_barriers;
+   h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
    out->code = malloc(bin->code_size);

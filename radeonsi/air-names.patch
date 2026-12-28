@@ -1,0 +1,109 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3324,37 +3324,47 @@ not_sent(struct rwa_buffer *buffer, size_t from, size_t to)
+    return false;
+ }
+ 
++/* n bytes into a buffer of the card, and into `also` if there is one, in pieces that the uploader has room for. False when
++ * there is none even once the card is done: buffer_subdata would then write nothing and not say so, and shaders read what
++ * was there before. *at is how far it came. */
+ static bool
+-copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
++to_card(struct rwa_device *device, struct pipe_resource *res, struct pipe_resource *also, const uint8_t *data, size_t *at, size_t to)
+ {
+-   struct pipe_context *pipe = buffer->device->pipe;
+-   buffer->sent = ++sends;
+-   memcpy(buffer->last + from, (uint8_t *)buffer->map + from, to - from);
+-   while (from < to) {
+-      const unsigned n = (unsigned)MIN2(to - from, RWA_COPY_BYTES);
++   struct pipe_context *pipe = device->pipe;
++   const size_t start = *at;
++   while (*at < to) {
++      const unsigned n = (unsigned)MIN2(to - *at, RWA_COPY_BYTES);
+       struct pipe_resource *up = NULL, *release = NULL;
+-      unsigned at = 0;
+-      u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++      unsigned from = 0;
++      u_upload_data(pipe->stream_uploader, 0, n, 256, data + (*at - start), &from, &up, &release);
+       if (!up) { /* the copies before this one hold all of the staging memory until the card has made them */
+          char late[256];
+-         if (finish_or_say_why(buffer->device, true, "copies", late, sizeof late))
+-            return not_sent(buffer, from, to);
+-         u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
++         if (finish_or_say_why(device, true, "copies", late, sizeof late))
++            return false;
++         u_upload_data(pipe->stream_uploader, 0, n, 256, data + (*at - start), &from, &up, &release);
+       }
+       if (!up)
+-         return not_sent(buffer, from, to);
++         return false;
+       struct pipe_box box;
+-      u_box_1d((int)at, (int)n, &box);
++      u_box_1d((int)from, (int)n, &box);
+       u_upload_unmap(pipe->stream_uploader);
+-      pipe->resource_copy_region(pipe, buffer->res, 0, (unsigned)from, 0, 0, up, 0, &box);
+-      if (buffer->seen)
+-         pipe->resource_copy_region(pipe, buffer->seen, 0, (unsigned)from, 0, 0, up, 0, &box);
++      pipe->resource_copy_region(pipe, res, 0, (unsigned)*at, 0, 0, up, 0, &box);
++      if (also)
++         pipe->resource_copy_region(pipe, also, 0, (unsigned)*at, 0, 0, up, 0, &box);
+       pipe_resource_release(pipe, release);
+-      from += n;
++      *at += n;
+    }
+    return true;
+ }
+ 
++static bool
++copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
++{
++   buffer->sent = ++sends;
++   memcpy(buffer->last + from, (uint8_t *)buffer->map + from, to - from);
++   return to_card(buffer->device, buffer->res, buffer->seen, buffer->last + from, &from, to) || not_sent(buffer, from, to);
++}
++
+ /* Which pages of a large buffer differ from `last`, found by three threads: games keep all they draw in buffers of many
+  * megabytes, and comparing those took one thread longer than drawing */
+ #define RWA_PAGE 4096
+@@ -5329,8 +5339,11 @@ rwa_texture_write(struct rwa_texture *texture, unsigned level, unsigned layer,
+       unsigned from, n;
+       if (!texel_buffer_range(texture, origin, size, &from, &n, why, why_size))
+          return -1;
+-      pipe_buffer_write(texture->device->pipe, texture->res, from, n, bytes);
+-      return 0;
++      size_t at = from;
++      if (to_card(texture->device, texture->res, NULL, bytes, &at, (size_t)from + n))
++         return 0;
++      say(why, why_size, "no memory to write %u bytes into a texture buffer", n);
++      return -1;
+    }
+    level += texture->view_level;
+    if (stencil_beside_depth(texture)) {
+@@ -7554,8 +7567,10 @@ names_table(struct rwa_device *device, bool handles)
+       return NULL;
+    }
+    struct pipe_resource *res = pipe_buffer_create(device->screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_DEFAULT, bytes);
++   size_t sent = 0;
++   if (res && !to_card(device, res, NULL, (const uint8_t *)names, &sent, bytes))
++      let_go(device, &res);
+    if (res) {
+-      device->pipe->buffer_subdata(device->pipe, res, PIPE_MAP_WRITE, 0, bytes, names);
+       if (device->names_res)
+          device->names_old[device->num_names_old++] = device->names_res;
+       device->names_res = res;
+@@ -8103,9 +8118,12 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+                    name, r->index, boffset);
+                return -1;
+             }
+-            if (left && !by_card)
+-               pipe->buffer_subdata(pipe, copy, PIPE_MAP_WRITE, 0, (unsigned)left,
+-                                    (const char *)b->map + boffset);
++            size_t sent = 0;
++            if (!by_card && !to_card(device, copy, NULL, (const uint8_t *)b->map + boffset, &sent, left)) {
++               let_go(device, &copy);
++               say(why, why_size, "%s reads buffer %u at offset %zu, and there is no memory to copy it", name, r->index, boffset);
++               return -1;
++            }
+             sb[r->index].buffer = copy;
+             sb[r->index].buffer_offset = 0;
+             sb[r->index].buffer_size = (unsigned)left;

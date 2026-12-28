@@ -239,6 +239,19 @@ diff --git a/src/nouveau/vulkan/nvk_descriptor_set.c b/src/nouveau/vulkan/nvk_de
        VK_FROM_HANDLE(nvk_sampler, sampler, info->sampler);
  
        *plane_count = MAX2(*plane_count, sampler->plane_count);
+diff --git a/src/nouveau/vulkan/nvk_drirc_gen.py b/src/nouveau/vulkan/nvk_drirc_gen.py
+--- a/src/nouveau/vulkan/nvk_drirc_gen.py
++++ b/src/nouveau/vulkan/nvk_drirc_gen.py
+@@ -39,7 +39,8 @@
+           "Override compute shader version to force recompilation when NVK_BUILD_ID_OVERRIDE is enabled.",
+           c_name="override_compute_shader_version"),
+ 
+-        B("nvk_ssbo_align_4b", False, c_name="ssbo_align_4b"),
++        # Windfall: Metal binds buffers at any multiple of 4 bytes, and each vector in them has its own alignment
++        B("nvk_ssbo_align_4b", True, c_name="ssbo_align_4b"),
+     ]
+ 
+     drirc_gen.add_common_vk_options(debug_options, features_options, misc_options,
 diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
 --- a/src/nouveau/vulkan/nvk_image.c
 +++ b/src/nouveau/vulkan/nvk_image.c

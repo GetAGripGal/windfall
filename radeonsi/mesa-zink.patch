@@ -213,6 +213,43 @@ diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/
  }
  
  static void
+@@ -5218,6 +5221,19 @@
+    return num_rebinds;
+ }
+ 
++/* Windfall: zink_resource_buffer_transfer_dst_barrier() notes a write that could be reordered as one that is. When what it copies
++ * from keeps it in the ordered command buffer, the buffer's last ordered access stayed an old read, and the next read got no
++ * barrier: it ran beside the copy. */
++static void
++note_ordered_copy(struct zink_context *ctx, struct zink_resource *dst, VkCommandBuffer cmdbuf)
++{
++   if (cmdbuf != ctx->bs->cmdbuf || dst->obj->unordered_access != VK_ACCESS_TRANSFER_WRITE_BIT)
++      return;
++   dst->obj->access = VK_ACCESS_TRANSFER_WRITE_BIT;
++   dst->obj->access_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
++   dst->obj->ordered_access_is_copied = false;
++}
++
+ void
+ zink_copy_buffer(struct zink_context *ctx, struct zink_resource *dst, struct zink_resource *src,
+                  unsigned dst_offset, unsigned src_offset, unsigned size, bool unsync)
+@@ -5246,6 +5262,7 @@
+                                      can_unorder ? ctx->bs->reordered_cmdbuf : zink_get_cmdbuf(ctx, src, dst);
+    ctx->bs->has_reordered_work |= can_unorder;
+    ctx->bs->has_unsync |= unsync;
++   note_ordered_copy(ctx, dst, cmdbuf);
+    zink_batch_reference_resource_rw(ctx, src, false);
+    zink_batch_reference_resource_rw(ctx, dst, true);
+    if (unlikely(zink_debug & ZINK_DEBUG_SYNC)) {
+@@ -5365,6 +5382,8 @@
+       ctx->bs->has_unsync = true;
+       use_img->obj->unsync_access = true;
+    } else {
++      if (!buf2img)
++         note_ordered_copy(ctx, buf, cmdbuf);
+       zink_batch_reference_resource_rw(ctx, use_img, buf2img);
+       zink_batch_reference_resource_rw(ctx, buf, !buf2img);
+ 
 diff --git a/src/gallium/drivers/zink/zink_descriptors.c b/src/gallium/drivers/zink/zink_descriptors.c
 --- a/src/gallium/drivers/zink/zink_descriptors.c
 +++ b/src/gallium/drivers/zink/zink_descriptors.c

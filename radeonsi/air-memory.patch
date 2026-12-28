@@ -1,0 +1,72 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3317,7 +3317,17 @@
+ 
+ /* to the card, in order with the draws before and after: through the driver's own staging memory */
+ static uint64_t sends;
++
++/* the card has not got these: they differ from what it was given, so they are sent with the next use */
+ static bool
++not_sent(struct rwa_buffer *buffer, size_t from, size_t to)
++{
++   for (; from < to; from++)
++      buffer->last[from] = ~((uint8_t *)buffer->map)[from];
++   return false;
++}
++
++static bool
+ copied_upload(struct rwa_buffer *buffer, size_t from, size_t to)
+ {
+    struct pipe_context *pipe = buffer->device->pipe;
+@@ -3331,11 +3341,11 @@
+       if (!up) { /* the copies before this one hold all of the staging memory until the card has made them */
+          char late[256];
+          if (finish_or_say_why(buffer->device, true, "copies", late, sizeof late))
+-            return false;
++            return not_sent(buffer, from, to);
+          u_upload_data(pipe->stream_uploader, 0, n, 256, buffer->last + from, &at, &up, &release);
+       }
+       if (!up)
+-         return false;
++         return not_sent(buffer, from, to);
+       struct pipe_box box;
+       u_box_1d((int)at, (int)n, &box);
+       u_upload_unmap(pipe->stream_uploader);
+@@ -3627,6 +3637,10 @@
+       const uint8_t *map = pipe_buffer_map_range(pipe, back ? back : buffer->res,
+                                                  (unsigned)(back ? at - buffer->valid : at), (unsigned)n,
+                                                  PIPE_MAP_READ, &xfer);
++      char late[256];
++      if (!map && !finish_or_say_why(buffer->device, true, "copies", late, sizeof late)) /* for what they hold */
++         map = pipe_buffer_map_range(pipe, back ? back : buffer->res, (unsigned)(back ? at - buffer->valid : at),
++                                     (unsigned)n, PIPE_MAP_READ, &xfer);
+       if (!map) {
+          let_go(buffer->device, &back);
+          say(why, why_size, "the GPU driver would not map a buffer to read back");
+@@ -6934,6 +6948,10 @@
+    device->pipe->set_framebuffer_state(device->pipe, &(struct pipe_framebuffer_state){ 0 });
+ }
+ 
++#ifdef GALLIUM_RADEONSI
++unsigned ac_windfall_left_outs(void); /* ac_windfall_drm.c */
++#endif
++
+ static int
+ finish_or_say_why(struct rwa_device *device, bool required, const char *what,
+                   char *why, size_t why_size)
+@@ -6967,6 +6985,15 @@
+    }
+    while (device->num_names_old)
+       let_go(device, &device->names_old[--device->num_names_old]);
++#ifdef GALLIUM_RADEONSI
++   static unsigned known;
++   const unsigned left_out = ac_windfall_left_outs();
++   if (left_out != known) {
++      say(why, why_size, "no memory: %u draws or dispatches of the %s were left out", left_out - known, what);
++      known = left_out;
++      return -1;
++   }
++#endif
+    return 0;
+ }
+ 

@@ -84,6 +84,8 @@ On a Navi card, a monitor that lists sound in its EDID shows up as a sound outpu
 - `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to
   `/var/log/windfall.log`
 
+The card sends silence between sounds: a monitor can stay mute for a moment when sound starts, and would swallow short ones.
+
 The RX 6700 XT sends sound over HDMI only in modes above 165 MHz (not at 1920x1080 and 60 Hz), and Polaris cards send
 none.
 
@@ -107,8 +109,9 @@ sudo windfall apps off
 It takes effect when an app is next opened, with the desktop drawn by either GPU. Names are those of the programs, as Activity
 Monitor shows them. It needs a host that asks the add-on for apps too (`addon_app_device` in
 [include/addon_slot.h](../include/addon_slot.h)); with an older one nothing changes. A program named here sees the card
-once, as the device that draws; with `all`, or without its name, it also sees Windfall's compute-only device, and games
-that go looking for the fastest card may pick that one and fail.
+once, as the device that draws. With `all`, or without its name, it also sees Windfall's compute-only device, unless its
+bundle says that it is a game: games that went looking for the fastest card picked that one and failed. Another app that
+does so has to be named, or started with `WINDFALL_SYSTEM=0`. `WINDFALL_SYSTEM=1` shows the device to any program.
 
 Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). On Navi cards it has
 up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 64 and 512 MiB, and up to 16 MiB of the

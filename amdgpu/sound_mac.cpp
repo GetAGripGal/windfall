@@ -72,7 +72,7 @@ private:
     wf_sound *shared = nullptr;
     double ticks = 0;
     std::vector<xpc_connection_t> peers;
-    xpc_connection_t player = nullptr;
+    std::atomic<xpc_connection_t> player{nullptr};
     std::string name; // the monitor's; empty: none
     bool dp = false, open = false;
     int output = -1;
@@ -103,10 +103,11 @@ private:
         }
         away = 0;
         const std::string is = text[0] ? text : "Display";
-        if (is == name && now == dp && found == output) return;
+        if (is == name && now == dp && found == output) return threaded ? hda.keep() : void(begin());
         if (!name.empty()) stop(), leave(); // another monitor: another device
         name = is, dp = now, output = found;
         printf("Sound: %s, on %s\n", name.c_str(), dp ? "DisplayPort" : "HDMI");
+        begin();
         tell();
     }
     void leave() {
@@ -138,7 +139,7 @@ private:
           if (xpc_get_type(event) == XPC_TYPE_DICTIONARY) return answer(peer, event);
           const auto at = std::find(peers.begin(), peers.end(), peer);
           if (at == peers.end()) return;
-          if (player == peer) stop();
+          if (player == peer) player = nullptr;
           peers.erase(at);
           xpc_release(peer);
         });
@@ -155,18 +156,20 @@ private:
             xpc_release(memory);
             describe(reply);
         } else if (!strcmp(what, "start")) {
-            const bool ok = start();
-            if (ok) player = peer;
+            const bool ok = threaded;
+            if (ok) player = peer, printf("Sound: playing\n");
             xpc_dictionary_set_bool(reply, "ok", ok);
         } else if (!strcmp(what, "stop")) {
-            if (player == peer) stop();
+            if (player == peer) player = nullptr, printf("Sound: silent\n");
             xpc_dictionary_set_bool(reply, "ok", true);
         }
         xpc_connection_send_message(peer, reply);
         xpc_release(reply);
     }
 
-    bool start() {
+    // Runs as long as the monitor is there: many stay mute for a moment after a stream starts, longer than a short sound.
+    // Without a player the ring holds silence.
+    bool begin() {
         stop();
         if (name.empty() || !open) return false;
         memset(shared->ring, 0, sizeof shared->ring);
@@ -176,7 +179,6 @@ private:
         run = true;
         threaded = !pthread_create(&thread, nullptr, [](void *self) -> void * { return static_cast<Sound *>(self)->copy(), nullptr; }, this);
         if (!threaded) stop();
-        printf("Sound: playing\n");
         return threaded;
     }
     void stop() {
@@ -185,7 +187,7 @@ private:
         if (threaded && open) hda.stop();
         threaded = false, player = nullptr;
     }
-    void copy() { // every 2 ms
+    void copy() { // every 2 ms; every 5 without a player, still within WF_SOUND_LEAD
         pthread_setname_np("windfall sound");
         const auto ms = [&](double v) { return uint32_t(v * ticks / 1000); };
         thread_time_constraint_policy_data_t policy{ms(2), ms(0.3), ms(1), true};
@@ -201,7 +203,7 @@ private:
                 stalled = true;
                 return;
             }
-            next = std::max(next + ms(2), now);
+            next = std::max(next + ms(player ? 2 : 5), now);
             mach_wait_until(next);
         }
     }

@@ -1,0 +1,217 @@
+--- a/src/gallium/drivers/radeonsi/gfx/si_compute.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_compute.c
+@@ -21,6 +21,23 @@
+          fprintf(stderr, fmt, ##args);                                                             \
+    } while (0);
+ 
++void ac_windfall_left_out(void); /* Windfall's ac_windfall_drm.c */
++
++/* A shader that had no room when it was compiled: once more with all that the card is done with free again */
++static bool si_upload_again(struct si_context *sctx, struct si_shader *shader)
++{
++   struct pipe_fence_handle *fence = NULL;
++   if (!shader->binary.code_buffer)
++      return false;
++   sctx->b.flush(&sctx->b, &fence, 0);
++   if (fence) {
++      sctx->b.screen->fence_finish(sctx->b.screen, NULL, fence, 2000000000ull);
++      sctx->b.screen->fence_reference(sctx->b.screen, &fence, NULL);
++   }
++   shader->compilation_failed = si_shader_binary_upload(sctx->screen, shader, 0) < 0;
++   return !shader->compilation_failed;
++}
++
+ /* Asynchronous compute shader compilation. */
+ static void si_create_compute_state_async(void *job, void *gdata, int thread_index)
+ {
+@@ -55,7 +72,7 @@
+ 
+       shader->complete_shader_binary_size = si_get_shader_binary_size(sscreen, shader);
+ 
+-      if (!si_shader_binary_upload(sscreen, shader, 0))
++      if (si_shader_binary_upload(sscreen, shader, 0) < 0)
+          program->shader.compilation_failed = true;
+ 
+       si_shader_dump_stats_for_shader_db(sscreen, shader, debug);
+@@ -65,7 +82,9 @@
+ 
+       if (!si_create_shader_variant(sscreen, *compiler, &program->shader, debug)) {
+          program->shader.compilation_failed = true;
+-         return;
++         if (!shader->binary.code_buffer)
++            return;
++         /* compiled, but without room on the card: si_upload_again() */
+       }
+ 
+       shader->config.rsrc1 = S_00B848_VGPRS(si_shader_encode_vgprs(shader)) |
+@@ -284,7 +303,7 @@
+       uint64_t scratch_va = (*scratch_buffer)->gpu_address;
+ 
+       if (shader->scratch_va != scratch_va) {
+-         if (!si_shader_binary_upload(screen, shader, scratch_va))
++         if (si_shader_binary_upload(screen, shader, scratch_va) < 0)
+             return false;
+ 
+          shader->scratch_va = scratch_va;
+@@ -857,8 +876,10 @@
+    struct si_screen *sscreen = sctx->screen;
+    struct si_compute *program = sctx->cs_shader_state.program;
+ 
+-   if (program->shader.compilation_failed)
++   if (program->shader.compilation_failed && !si_upload_again(sctx, &program->shader)) {
++      ac_windfall_left_out();
+       return;
++   }
+ 
+    si_check_dirty_buffers_textures(sctx);
+ 
+@@ -921,8 +942,10 @@
+    /* First emit registers. */
+    bool prefetch;
+    if (!si_switch_compute_shader(sctx, program, &program->shader, &prefetch,
+-                                 info->variable_shared_mem))
++                                 info->variable_shared_mem)) {
++      ac_windfall_left_out();
+       return;
++   }
+ 
+    if (unlikely(sctx->perfetto_enabled))
+       trace_si_begin_compute(&sctx->trace);
+--- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
++++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+@@ -3852,7 +3852,7 @@
+    assert(sctx->scratch_buffer);
+ 
+    /* Replace the shader bo with a new bo that has the relocs applied. */
+-   if (!si_shader_binary_upload(sctx->screen, shader, scratch_va)) {
++   if (si_shader_binary_upload(sctx->screen, shader, scratch_va) < 0) {
+       si_shader_unlock(shader);
+       return -1;
+    }
+--- a/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
+@@ -794,6 +794,8 @@
+ 
+    sctx->last_task_wait_count = sctx->task_wait_count;
+ }
++
++void ac_windfall_left_out(void); /* Windfall's ac_windfall_drm.c */
+ 
+ static void si_draw_mesh_tasks(struct pipe_context *ctx,
+                                const struct pipe_grid_info *info)
+@@ -822,8 +824,10 @@
+ 
+    bool prefetch_task_shader = false;
+    if (sctx->ts_shader_state.program) {
+-      if (!si_init_context_task_shader_states(sctx))
++      if (!si_init_context_task_shader_states(sctx)) {
++         ac_windfall_left_out();
+          return;
++      }
+ 
+       bool ret = sctx->ws->cs_check_space(sctx->gfx_cs.gang_cs, 256);
+       assert(ret);
+@@ -841,8 +845,10 @@
+             si_emit_task_shader_query_state(sctx);
+       }
+ 
+-      if (!si_emit_task_shader(sctx, &prefetch_task_shader))
++      if (!si_emit_task_shader(sctx, &prefetch_task_shader)) {
++         ac_windfall_left_out();
+          return;
++      }
+ 
+       si_emit_task_shader_pointers(sctx);
+    }
+--- a/src/gallium/drivers/radeonsi/si_state_draw.cpp
++++ b/src/gallium/drivers/radeonsi/si_state_draw.cpp
+@@ -2230,6 +2230,8 @@
+       *count = max_element - min_element;
+    }
+ }
++
++extern "C" void ac_windfall_left_out(void); /* Windfall's ac_windfall_drm.c */
+ 
+ #define DRAW_CLEANUP do {                                 \
+       if (release_indexbuf) \
+@@ -2342,8 +2344,10 @@
+ 
+          /* Don't use u_upload_alloc_ref because we don't need to map the buffer for CPU access. */
+          indexbuf = pipe_buffer_create(&sctx->screen->b, 0, PIPE_USAGE_IMMUTABLE, start_offset + size);
+-         if (unlikely(!indexbuf))
++         if (unlikely(!indexbuf)) {
++            ac_windfall_left_out();
+             return;
++         }
+ 
+          release_indexbuf = true;
+          si_compute_shorten_ubyte_buffer(sctx, indexbuf, info->index.resource, start_offset,
+@@ -2373,8 +2377,10 @@
+                        (char *)info->index.user + start_offset, &index_offset, &indexbuf,
+                        &release_buf);
+          pipe_resource_release(ctx, release_buf);
+-         if (unlikely(!indexbuf))
++         if (unlikely(!indexbuf)) {
++            ac_windfall_left_out();
+             return;
++         }
+ 
+          /* info->start will be added by the drawing code */
+          index_offset -= start_offset;
+@@ -2527,6 +2533,7 @@
+ 
+    if (unlikely(sctx->dirty_shaders_mask & SI_VERTEX_PIPELINE_STATE_DIRTY_MASK)) {
+       if (unlikely(!(si_update_shaders<GFX_VERSION, HAS_TESS, HAS_GS, NGG>(sctx)))) {
++         ac_windfall_left_out();
+          DRAW_CLEANUP;
+          return;
+       }
+@@ -2586,6 +2593,7 @@
+    if (unlikely((!si_upload_and_prefetch_VB_descriptors
+                      <GFX_VERSION, HAS_TESS, HAS_GS, NGG, IS_DRAW_VERTEX_STATE, HAS_SH_PAIRS_PACKED, POPCNT>
+                      (sctx, state, partial_velem_mask)))) {
++      ac_windfall_left_out();
+       DRAW_CLEANUP;
+       return;
+    }
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_binary.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_binary.c
+@@ -309,6 +309,8 @@
+                       upload_ctx, staging, staging_offset);
+    return code_size;
+ }
++
++void ac_windfall_for_commands(int how); /* Windfall's ac_windfall_drm.c */
+ 
+ int si_shader_binary_upload_at(struct si_screen *sscreen, struct si_shader *shader,
+                                uint64_t scratch_va, int64_t bo_offset)
+@@ -318,12 +320,14 @@
+                      bo_offset < 0;
+    int r;
+ 
++   ac_windfall_for_commands(2); /* the memory kept for it: the copies that fill the rest may wait for this shader */
+    if (shader->binary.type == SI_SHADER_BINARY_ELF) {
+       r = upload_binary_elf(sscreen, shader, scratch_va, dma_upload, bo_offset);
+    } else {
+       assert(shader->binary.type == SI_SHADER_BINARY_RAW);
+       r = upload_binary_raw(sscreen, shader, scratch_va, dma_upload, bo_offset);
+    }
++   ac_windfall_for_commands(0);
+ 
+    /* For compute/task/mesh with ACO, shader->config.lds_size is more accurate
+     * because ACO can spill using LDS. For other stages with ACO, it might be
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -3037,8 +3037,10 @@
+ 
+    void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
+                                 level, usage, box, transfer);
+-   threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
+-   threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   if (ret) { /* none without memory for it */
++      threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
++      threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   }
+ 
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
+       tc_clear_driver_thread(tc);

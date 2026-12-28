@@ -13,6 +13,7 @@
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -495,6 +496,64 @@ static uint32_t to_bfloat(float f) { /* the nearest one, the even one halfway */
 }
 
 /* bfloat: every value widened, floats rounded to it, and sums and products */
+/* As llama.cpp fills its inputs: a buffer per value, gone once its copy into private memory has completed */
+static void small_upload_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { kRounds = 40, kUploads = 12, kMost = 20480 };
+    id<MTLBuffer> priv = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> back = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModeShared];
+    static const NSUInteger sizes[] = {4, 8, 512, 12288, kMost};
+    static uint32_t data[kMost / 4];
+    NSUInteger wrong = 0;
+    BOOL ok = YES;
+    for (uint32_t r = 0; r < kRounds; ++r) {
+        @autoreleasepool {
+            for (uint32_t u = 0; u < kUploads; ++u) {
+                const NSUInteger n = sizes[(r + u) % 5];
+                @autoreleasepool {
+                    for (NSUInteger i = 0; i < n / 4; ++i) data[i] = (r << 20 | u << 14) + (uint32_t)i;
+                    id<MTLBuffer> src = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
+                    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                    id<MTLCommandBuffer> cb = [q commandBuffer];
+                    id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+                    [e copyFromBuffer:src sourceOffset:0 toBuffer:priv destinationOffset:u * kMost size:n];
+                    [e endEncoding];
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { dispatch_semaphore_signal(done); }];
+                    [cb commit];
+                    ok &= !dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                    ok &= cb.status == MTLCommandBufferStatusCompleted;
+                }
+            }
+            ok &= run(q, ^(id<MTLBlitCommandEncoder> e) {
+                [e copyFromBuffer:priv sourceOffset:0 toBuffer:back destinationOffset:0 size:kUploads * kMost];
+            });
+            const uint32_t *w = back.contents;
+            for (uint32_t u = 0; u < kUploads; ++u)
+                for (NSUInteger i = 0; i < sizes[(r + u) % 5] / 4; ++i)
+                    wrong += w[u * (kMost / 4) + i] != (r << 20 | u << 14) + (uint32_t)i;
+        }
+    }
+    check(ok && !wrong, [NSString stringWithFormat:@"480 small uploads into private memory (%lu wrong words)", (unsigned long)wrong]);
+
+    /* llama.cpp waits only for the last one, and expects the older ones to have completed */
+    id<MTLBuffer> large = [dev newBufferWithLength:64u << 20 options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> word = [dev newBufferWithBytes:data length:4 options:MTLResourceStorageModeShared];
+    NSUInteger early = 0;
+    for (uint32_t r = 0; r < 10; ++r) {
+        id<MTLCommandBuffer> slow = [q commandBuffer], quick = [q commandBuffer];
+        id<MTLBlitCommandEncoder> e = [slow blitCommandEncoder];
+        for (uint32_t i = 0; i < 32; ++i) [e fillBuffer:large range:NSMakeRange(0, large.length) value:(uint8_t)i];
+        [e endEncoding];
+        [slow commit];
+        e = [quick blitCommandEncoder];
+        [e copyFromBuffer:word sourceOffset:0 toBuffer:priv destinationOffset:0 size:4];
+        [e endEncoding];
+        [quick commit];
+        [quick waitUntilCompleted];
+        early += slow.status != MTLCommandBufferStatusCompleted;
+    }
+    check(!early, [NSString stringWithFormat:@"a small upload completes after the work before it (%lu of 10 too early)", (unsigned long)early]);
+}
+
 static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void bf(device const bfloat *in [[buffer(0)]], device uint *b [[buffer(1)]], device bfloat4 *four [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -503,7 +562,20 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    b[i * 4 + 1] = as_type<ushort>(bfloat(as_type<float>(0x3f000000u + i * 997u)));\n"
         "    b[i * 4 + 2] = as_type<ushort>(bfloat(y + z)) | uint(as_type<ushort>(bfloat(y * z))) << 16;\n"
         "    b[i * 4 + 3] = uint(y < z) | uint(as_type<ushort>(-y)) << 16;\n"
-        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n";
+        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n"
+        "kernel void bfm(device const bfloat *in [[buffer(0)]], device float *f [[buffer(1)]], device bfloat *b [[buffer(2)]],\n"
+        "                threadgroup bfloat *t [[threadgroup(0)]], ushort i [[thread_index_in_threadgroup]]) {\n"
+        "    t[i * 2] = in[64 + i * 2];\n"
+        "    t[i * 2 + 1] = in[65 + i * 2];\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    simdgroup_bfloat8x8 x, y, z, w = make_filled_simdgroup_matrix<bfloat, 8>(bfloat(3.0f));\n"
+        "    simdgroup_float8x8 s = make_filled_simdgroup_matrix<float, 8>(0.5f);\n"
+        "    simdgroup_load(x, in, 8);\n"
+        "    simdgroup_load(y, t, 8);\n"
+        "    simdgroup_multiply_accumulate(s, x, y, s);\n"
+        "    simdgroup_multiply(z, y, w);\n"
+        "    simdgroup_store(s, f, 8);\n"
+        "    simdgroup_store(z, b, 8); }\n";
     NSError *err = nil;
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.languageVersion = MTLLanguageVersion3_1;
@@ -536,6 +608,29 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
     check(ran && !(widened | rounded | math | vectors), [NSString stringWithFormat:@"bfloat (of %u: %u widened, %u rounded, %u sums and products, %u vectors wrong)%s",
                                                          n, widened, rounded, math, vectors, p ? "" : err.description.UTF8String]);
+
+    /* simdgroup_matrix of bfloat, as ggml multiplies BF16 and FP4 weights. Small whole numbers: every result is exact */
+    p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bfm"] error:&err] : nil;
+    int m[128];
+    for (uint32_t i = 0; i < 128; ++i) ((uint16_t *)in.contents)[i] = (uint16_t)to_bfloat((float)(m[i] = (int)(arc4random() % 7) - 3));
+    const BOOL multiplied = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:in offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:four offset:0 atIndex:2];
+        [e setThreadgroupMemoryLength:128 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        int xy = 0, rows = 0;
+        for (uint32_t k = 0; k < 8; ++k) {
+            xy += m[i / 8 * 8 + k] * m[64 + k * 8 + i % 8];
+            rows += m[64 + i / 8 * 8 + k];
+        }
+        wrong += ((const float *)b.contents)[i] != (float)xy + 0.5f || ((const uint16_t *)four.contents)[i] != to_bfloat(3.0f * (float)rows);
+    }
+    check(multiplied && !wrong, [NSString stringWithFormat:@"simdgroup_matrix 8x8 of bfloat (%u of 64 wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
 
 /* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
@@ -603,6 +698,12 @@ static void indirect_command_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     pd.computeFunction = [lib newFunctionWithName:@"step"];
     pd.supportIndirectCommandBuffers = YES;
     id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithDescriptor:pd options:0 reflection:nil error:&err] : nil;
+    /* a program that didn't ask must hear NO, or it may put a kernel with textures into commands, which hold only buffers */
+    pd.supportIndirectCommandBuffers = NO;
+    id<MTLComputePipelineState> plain = lib ? [dev newComputePipelineStateWithDescriptor:pd options:0 reflection:nil error:&err] : nil;
+    id<MTLComputePipelineState> direct = lib ? [dev newComputePipelineStateWithFunction:pd.computeFunction error:&err] : nil;
+    check(p.supportIndirectCommandBuffers && plain && !plain.supportIndirectCommandBuffers && direct && !direct.supportIndirectCommandBuffers,
+          @"pipelines support indirect command buffers only when asked to");
     enum { N = 4096, STEPS = 5 };
     MTLIndirectCommandBufferDescriptor *desc = [MTLIndirectCommandBufferDescriptor new];
     desc.commandTypes = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
@@ -712,6 +813,52 @@ static void indirect_dispatch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     check(ran && !(wrong[0] | wrong[1] | wrong[2] | wrong[3]), [NSString stringWithFormat:
         @"indirect dispatch (of %d: %u wrong, %u with no threadgroups, %u from private memory, %u from the CPU)%s", WORDS, wrong[0], wrong[1],
         wrong[2], wrong[3], counts && mark ? "" : err.description.UTF8String]);
+}
+
+/* Windfall's own windfall_matmul16x8 (metal/llama.cpp/nvidia.metal), in a second product added to the first */
+static void warp_matmul_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "__attribute__((noinline)) float4 windfall_matmul16x8(float4 s, half4 a, half4 b, half4 c) { return s + simd_sum(float4(a * c + b * c)); }\n"
+        "kernel void matmul(device const half4 *a [[buffer(0)]], device const half4 *b [[buffer(1)]], device float4 *c [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const float4 s = windfall_matmul16x8(float4(float(i & 31u)), a[i * 4], a[i * 4 + 1], b[i * 2]);\n"
+        "    c[i] = windfall_matmul16x8(s, a[i * 4 + 2], a[i * 4 + 3], b[i * 2 + 1]); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"matmul"] error:&err] : nil;
+    if (!p && strstr(err.description.UTF8String ?: "", "matrix instructions"))
+        return; /* not an Nvidia card */
+    enum { WARPS = 64, N = WARPS * 32 };
+    id<MTLBuffer> a = [dev newBufferWithLength:N * 32 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> c = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
+    __fp16 *x = a.contents, *y = b.contents;
+    for (uint32_t i = 0; i < N * 16; ++i) x[i] = (__fp16)((int)((i * 2654435761u) >> 27) - 16); /* small whole numbers */
+    for (uint32_t i = 0; i < N * 8; ++i) y[i] = (__fp16)((int)((i * 2246822519u) >> 27) - 15);
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:a offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:c offset:0 atIndex:2];
+        [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    float off = 0;
+    const float *v = c.contents;
+    for (uint32_t i = 0; i < N; ++i)
+        for (uint32_t j = 0; j < 4; ++j) {
+            const uint32_t warp = i / 32 * 32, row = i % 32 / 4 + j / 2 * 8, col = i % 4 * 2 + j % 2;
+            float want = (float)(i % 32);
+            for (uint32_t k = 0; k < 32; ++k) { /* the thread and the place in it that hold value k of the row and of the column */
+                const uint32_t pair = k % 16 / 2, half = pair / 4, at = pair % 4;
+                want += (float)x[(warp + row % 8 * 4 + at) * 16 + k / 16 * 8 + half * 4 + row / 8 * 2 + k % 2] *
+                        (float)y[(warp + col * 4 + at) * 8 + k / 16 * 4 + half * 2 + k % 2];
+            }
+            const float d = fabsf(v[i * 4 + j] - want);
+            if (d < 0.01f) off = fmaxf(off, d);
+            else ++wrong;
+        }
+    check(ran && !wrong, [NSString stringWithFormat:@"16x16 by 16x8 matrix instructions (%u of %u wrong, the others at most %g off)%s", wrong,
+                          N * 4, off, p ? "" : err.description.UTF8String]);
 }
 
 /* Windfall's own windfall_matmul16 (metal/llama.cpp/mul_mm_wmma.metal): each choice of the 16 threads that hold the inputs */
@@ -1396,6 +1543,37 @@ static NSString *const kPerfSource = @
     "kernel void copy4(device const float4 *a [[buffer(0)]], device float4 *b [[buffer(1)]],\n"
     "                  uint i [[thread_position_in_grid]]) {\n"
     "    b[i] = a[i];\n"
+    "}\n"
+    /* 32768 multiplications with an addition per thread, on 32 independent values */
+    "kernel void fmas(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+    "    const float4 m = 1.0f - float4(1, 2, 3, 4) * 1e-6f * float(i & 7), a = 1e-6f * float(i & 3);\n"
+    "    float4 v0 = i, v1 = i + 1, v2 = i + 2, v3 = i + 3, v4 = i + 4, v5 = i + 5, v6 = i + 6, v7 = i + 7;\n"
+    "    for (int j = 0; j < 256; ++j) {\n"
+    "#define F v0 = fma(v0, m, a); v1 = fma(v1, m, a); v2 = fma(v2, m, a); v3 = fma(v3, m, a); \\\n"
+    "          v4 = fma(v4, m, a); v5 = fma(v5, m, a); v6 = fma(v6, m, a); v7 = fma(v7, m, a);\n"
+    "        F F F F\n"
+    "    }\n"
+    "    const float4 s = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7;\n"
+    "    if (s.x + s.y + s.z + s.w == 12345.0f) out[i & 1023] = 1;\n"
+    "}\n";
+/* 2048 of the matrix instructions that only Nvidia cards have, per SIMD-group: 2048 multiplications each */
+static NSString *const kPerfMatrixSource = @
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "__attribute__((noinline)) float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b) {\n"
+    "    return sum + simd_sum(float4(a0*b + a1*b));\n"
+    "}\n"
+    "kernel void matrix(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+    "    const half4 a = half4(1, 2, 3, 4) * half(i & 7), b = half4(4, 3, 2, 1) * half(i & 3);\n"
+    "    float4 v0 = i, v1 = i + 1, v2 = i + 2, v3 = i + 3, v4 = i + 4, v5 = i + 5, v6 = i + 6, v7 = i + 7;\n"
+    "    for (int j = 0; j < 256; ++j) {\n"
+    "        v0 = windfall_matmul16x8(v0, a, b, a); v1 = windfall_matmul16x8(v1, a, b, a);\n"
+    "        v2 = windfall_matmul16x8(v2, a, b, a); v3 = windfall_matmul16x8(v3, a, b, a);\n"
+    "        v4 = windfall_matmul16x8(v4, a, b, a); v5 = windfall_matmul16x8(v5, a, b, a);\n"
+    "        v6 = windfall_matmul16x8(v6, a, b, a); v7 = windfall_matmul16x8(v7, a, b, a);\n"
+    "    }\n"
+    "    const float4 s = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7;\n"
+    "    if (s.x + s.y + s.z + s.w == 12345.0f) out[i & 1023] = 1;\n"
     "}\n";
 
 /* --perf: dispatch overhead and VRAM bandwidth, for tuning the driver.
@@ -1404,7 +1582,11 @@ static int perf(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:kPerfSource options:nil error:&err];
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *p = [NSMutableDictionary dictionary];
-    for (NSString *n in @[ @"empty", @"read4", @"read4u", @"copy4" ]) {
+    for (NSString *n in @[ @"empty", @"read4", @"read4u", @"copy4", @"fmas", @"matrix" ]) {
+        if ([n isEqual:@"matrix"]) {
+            if (!strstr(dev.name.UTF8String, "NVIDIA")) continue;
+            lib = [dev newLibraryWithSource:kPerfMatrixSource options:nil error:&err];
+        }
         id<MTLFunction> f = [lib newFunctionWithName:n];
         id<MTLComputePipelineState> ps = f ? [dev newComputePipelineStateWithFunction:f error:&err] : nil;
         if (!ps) {
@@ -1482,6 +1664,17 @@ static int perf(id<MTLDevice> dev, id<MTLCommandQueue> q) {
                 [e dispatchThreads:MTLSizeMake(n4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         });
         printf("PERF copy4 4 x 256 MiB: %.1f GB/s (read + write)\n", 4.0 * 2 * size / (t - one) / 1e9);
+    }
+    for (NSString *k in @[ @"fmas", @"matrix" ]) {
+        if (!p[k]) continue;
+        const NSUInteger groups = 4096;
+        const double t = best(^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p[k]];
+            [e setBuffer:out offset:0 atIndex:0];
+            [e dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        });
+        const double each = [k isEqual:@"fmas"] ? 256 * 32768.0 : 8 * 2048 * 2048.0; /* per threadgroup */
+        printf("PERF %-6s %.2f trillion multiplications and additions per second\n", k.UTF8String, groups * each * 2 / (t - one) / 1e12);
     }
     return 0;
 }
@@ -1841,6 +2034,8 @@ int main(int argc, char **argv) {
               @"copy from a private buffer, then a fill, in one command buffer");
         check(handled, @"completed handler ran with status completed");
         check(awaited == 2, @"waiting for completion without a thread, from before and after the commit");
+
+        small_upload_checks(dev, q);
 
         printf("Compute, through MTLLibrary, MTLComputePipelineState and MTLComputeCommandEncoder:\n");
         @autoreleasepool {
@@ -2359,6 +2554,7 @@ int main(int argc, char **argv) {
             constant_table_checks(dev, q);
             bfloat_checks(dev, q);
             wave_matmul_checks(dev, q);
+            warp_matmul_checks(dev, q);
             large_shared_checks(dev, q);
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);

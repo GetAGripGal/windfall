@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
 # other come in whole words at any alignment, vectors element by element, plain loads may use the processor's cache, volatile ones may not, and
-# a barrier empties that cache. No GPU needed.
+# a barrier empties that cache. And small integers become floats without the unit for that. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -64,8 +64,9 @@ FAILED=0
         echo '  ret void'
         echo '}'
     done
-    # float4 and half4, in Metal aligned to 16 and 8, but llama.cpp and MPS don't keep to it
-    echo 'define void @vectors(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
+    # float4 and half4, in Metal aligned to 16 and 8, but llama.cpp and MPS don't keep to it. Kernels named _windfall do.
+    for name in vectors vectors_windfall; do
+    echo "define void @$name("'ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
     echo '  %n = zext i32 %i to i64'
     echo '  %p = getelementptr inbounds <4 x float>, ptr addrspace(1) %a, i64 %n'
     echo '  %v = load <4 x float>, ptr addrspace(1) %p, align 16'
@@ -78,7 +79,9 @@ FAILED=0
     echo '  store <4 x half> %e, ptr addrspace(1) %q, align 8'
     echo '  ret void'
     echo '}'
-    echo '!air.kernel = !{!1, !2, !3, !5, !9}'
+    done
+    echo '!air.kernel = !{!1, !2, !3, !5, !9, !10}'
+    echo '!10 = !{ptr @vectors_windfall, !0, !4}'
     echo '!9 = !{ptr @vectors, !0, !4}'
     echo '!0 = !{}'
     echo '!1 = !{ptr @row, !0, !4}'
@@ -100,14 +103,19 @@ expect() { # kernel, what to count in its code, how often
         FAILED=1
     fi
 }
-expect row 'ld\.global.*\.[us](8|16) ' 0      # the scale and 8 values: 3 words
-expect row 'ld\.global.*weak\.b32 ' 11      # and 8 floats
+expect row 'ld\.global.*\.[us](8|16) ' 0      # the scale and 8 values: 2 pairs of words
+expect row 'ld\.global.*weak\.b64 .*wr:' 2
+expect row 'ld\.global.*weak\.b32 .*wr:' 8  # and 8 floats
+expect row 'i2f' 0 # small integers don't need the conversion unit
 expect plain 'ld\.global.*weak\.b32 ' 2
 expect plain 'cctl\.global' 2 # writes back, then empties
 expect plain 'membar\.sc\.+gpu' 1
 expect threadgroup 'cctl|membar\.sc\.+gpu' 0
 expect threadgroup 'membar\.sc\.+cta' 1
 expect volatile 'ld\.global.*strong\.gpu\.b32 ' 2
-expect vectors '(ld|st)\.global.*\.b(64|128) ' 0
-expect vectors 'ld\.global.*weak\.b32 ' 7 # 4, and 3 that hold the halves
+expect vectors '(ld|st)\.global.*\.b128 ' 0
+expect vectors 'ld\.global.*weak\.b32 ' 4
+expect vectors 'ld\.global.*weak\.b64 ' 2 # that hold the halves
+expect vectors_windfall '(ld|st)\.global.*\.b128 ' 2
+expect vectors_windfall '(ld|st)\.global.*\.b64 ' 2
 exit $FAILED

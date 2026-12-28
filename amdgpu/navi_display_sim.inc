@@ -45,7 +45,7 @@
         return e;
     }
     std::map<uint32_t, uint32_t> sound; // the first endpoint's registers
-    bool announced() const { return DCN41 || (sound.count(0x54) && sound.at(0x54) >> 31); } // no sound on Navi 48 yet
+    bool announced() const { return sound.count(0x54) && sound.at(0x54) >> 31; }
     bool i2cStuck = false; // until a SOFT_RESET
     bool adapterMoved = false; // to the DisplayPort monitor's connector on DDC5
     void i2c_transfer(uint32_t control) {
@@ -128,14 +128,17 @@
             if (!(v & 2) && !reg[REG(DMU, DC_I2C_ARBITRATION)]) reg[REG(DMU, DC_I2C_ARBITRATION)] = 1;
         }
         if (reg[REG(DMU, DC_I2C_CONTROL)] & 2) reg[REG(DMU, DC_I2C_ARBITRATION)] = 0; // in reset it takes nothing
-#if !DCN41
-        if (r == REG(DMU, DIG0_AFMT_CNTL)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
+        if (r == HDMI(DIG, _AFMT_CNTL) || r == FRONT(DIG, _AFMT_CNTL)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
+#if DCN41 // the front end takes no sound without its clock and the sound's
+        if (r == HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL) && v & 1 &&
+            (!(reg[HDMI(DIG, _DIG_FE_CLK_CNTL)] >> 4 & 1) || !(reg[HDMI(DIG, _AFMT_CNTL)] & 1)))
+            bad("sound for a front end without a clock", v);
+#endif
         if (r == REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA)) {
             const uint32_t index = reg[REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX)];
             if (index != 0x54 && !(sound[0x54] & 1)) bad("a sound register while its clock may be off", index);
             sound[index] = v;
         }
-#endif
         if (r == REG(DMU, DOMAIN0_PG_CONFIG)) {
             if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
             reg[REG(DMU, DOMAIN0_PG_STATUS)] = v >> 8 & 1 ? 2u << 30 : 0;
@@ -266,6 +269,16 @@ bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
              {HDMI(DIG, _DIG_FIFO_CTRL0), 0x1d}, {REG(DMU, OTG0_OTG_MASTER_UPDATE_LOCK), 0},
              {REG(DMU, HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS), uint32_t(kFbMc + (16u << 20))}}))
         return false;
+    // Its sound: the clock from the pixels, 48 kHz as N and CTS, and what the sound controller says of the monitor
+    if (!c.announced() || c.sound[0x25] != 0x10001 || c.sound[0x28] != 0x04050401 || c.sound[0x29] || c.sound[0x3a] != 0x0001855c ||
+        c.sound[0x3b] != 4 || c.sound[0x3e] != 0x006d6953 ||
+        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0}, {REG(DMU, DCCG_AUDIO_DTO0_MODULE), 1485000}, {REG(DMU, DCCG_AUDIO_DTO0_PHASE), 240000},
+             {HDMI(DIG, _AFMT_CNTL), 0x101}, {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000001},
+             {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL2), 0x300}, {HDMI(DIG, _HDMI_ACR_PACKET_CONTROL), 0x1000},
+             {HDMI(DIG, _HDMI_ACR_44_0), 165000u << 12}, {HDMI(DIG, _HDMI_ACR_44_1), 6272},
+             {HDMI(DIG, _HDMI_ACR_48_0), 148500u << 12}, {HDMI(DIG, _HDMI_ACR_48_1), 6144},
+             {HDMI(DIG, _HDMI_INFOFRAME_CONTROL0), 0x10}, {HDMI(DP, _DP_SEC_CNTL), 0}}))
+        return printf("SIM: HDMI's sound is wrong\n"), false;
 #if DCN41
     if (c.packet.size() != 9 || c.packet[0] != 0x000d0282) return printf("  the info frame has %zu words\n", c.packet.size()), false;
     c.i2cStuck = true; // the I2C block hangs once
@@ -285,16 +298,6 @@ bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
     if (!check_screen(c, bus, dir, vbios)) return printf("SIM: the picture for a mirror is wrong\n"), false;
 #else
     if (!is({{REG(DMU, DIG0_DIG_CLOCK_PATTERN), 0x1f}})) return false;
-    // Its sound: the clock from the pixels, 48 kHz as N and CTS, and what the sound controller says of the monitor
-    if (!c.announced() || c.sound[0x25] != 0x10001 || c.sound[0x28] != 0x04050401 || c.sound[0x29] || c.sound[0x3a] != 0x0001855c ||
-        c.sound[0x3b] != 4 || c.sound[0x3e] != 0x006d6953 ||
-        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0}, {REG(DMU, DCCG_AUDIO_DTO0_MODULE), 1485000}, {REG(DMU, DCCG_AUDIO_DTO0_PHASE), 240000},
-             {REG(DMU, DIG0_AFMT_CNTL), 0x101}, {REG(DMU, AFMT0_AFMT_AUDIO_PACKET_CONTROL), 0x04000001},
-             {REG(DMU, AFMT0_AFMT_AUDIO_PACKET_CONTROL2), 0x300}, {REG(DMU, DIG0_HDMI_ACR_PACKET_CONTROL), 0x1000},
-             {REG(DMU, DIG0_HDMI_ACR_44_0), 165000u << 12}, {REG(DMU, DIG0_HDMI_ACR_44_1), 6272},
-             {REG(DMU, DIG0_HDMI_ACR_48_0), 148500u << 12}, {REG(DMU, DIG0_HDMI_ACR_48_1), 6144},
-             {REG(DMU, DIG0_HDMI_INFOFRAME_CONTROL0), 0x10}, {REG(DMU, DP0_DP_SEC_CNTL), 0}}))
-        return printf("SIM: HDMI's sound is wrong\n"), false;
     // The same adapter on the second link, in front of an I2C block that hangs once
     std::vector<uint8_t> second(vbios.connectors, vbios.connectors + 58);
     windfall::amdgpu::Gfx10Vbios moved = vbios;
@@ -382,11 +385,14 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
              {FRONT(DP, _DP_VID_M), 29309}, {FRONT(DP, _DP_VID_STREAM_CNTL), DCN41 ? 0x10201 : 0x10001}, {FRONT(DP, _DP_STEER_FIFO), DCN41},
              {REG(DMU, OTG0_OTG_CONTROL), DCN41 ? 0x11201 : 0x10201}}))
         return fail("2560x1440 is not set as it should be");
-#if !DCN41
+    // Its sound comes from the front end that has the link now, and the adapter's gets no more
     if (!c.announced() || c.sound[0x25] != 0x20001 ||
-        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0x100010}, {REG(DMU, DCCG_AUDIO_DTO1_MODULE), 7166660}, {REG(DMU, DCCG_AUDIO_DTO1_PHASE), 240000},
-             {REG(DMU, DP0_DP_SEC_CNTL), 0x1111}, {REG(DMU, DP0_DP_SEC_AUD_N), 0x8000}, {REG(DMU, DIG0_HDMI_INFOFRAME_CONTROL0), 0}}))
+        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0x100010}, {REG(DMU, DCCG_AUDIO_DTO1_MODULE), DCN41 ? 7200000 : 7166660},
+             {REG(DMU, DCCG_AUDIO_DTO1_PHASE), 240000}, {FRONT(DIG, _AFMT_CNTL), 0x101}, {FRONT(DP, _DP_SEC_CNTL), 0x1111},
+             {FRONT(DP, _DP_SEC_AUD_N), 0x8000}, {FRONT(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000001}, {HDMI(DIG, _HDMI_INFOFRAME_CONTROL0), 0}}) ||
+        (DCN41 && !is({{HDMI(DIG, _AFMT_CNTL), 0}, {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000000}, {REG(DMU, DIG0_AFMT_CNTL), 0}})))
         return fail("the sound is wrong");
+#if !DCN41
     // `info` tells desk-auto.sh when a passive adapter takes the monitor's place in the same connector
     if (port_says(bus, vbios, "HDMI link not sent") || !port_says(bus, vbios, "DisplayPort link trained")) return fail("the port with the monitor");
     c.adapterMoved = true, c.dp.plugged = false, c.reg[REG(DMU, DC_GPIO_DDC5_Y)] = 0x101; // the adapter's pull-ups
@@ -456,7 +462,7 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
         if (rounds == 2) wrong |= !c.announced(), c.dp.dpcd[0x200] = 0;
         return {0, 0, 0, 0};
     };
-    if (NAVI(display_watch)(bus, dir, vbios, host, 16) || offered != 1 || held || wrong || (!DCN41 && c.announced()))
+    if (NAVI(display_watch)(bus, dir, vbios, host, 16) || offered != 1 || held || wrong || c.announced())
         return fail("an adapter without a monitor");
     c.dp.dpcd[0x200] = 1; // the monitor is back: the picture still runs, and the sound has to start again
     if (NAVI(display_watch)(bus, dir, vbios, host, 3) || offered != 2 || held || !c.announced()) return fail("no sound after a cable came back");
