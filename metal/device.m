@@ -4879,8 +4879,8 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     _encoding = YES;
     return [e autorelease];
 }
-/* Concurrent: dispatches between memory barriers may overlap on RDNA3,
- * RDNA4 and Nvidia cards, for about 4 to 12% on token generation. WINDFALL_CONCURRENT=1
+/* Concurrent: dispatches between memory barriers may overlap on RDNA2, RDNA3,
+ * RDNA4 and Nvidia cards, for about 2 to 12% on token generation. WINDFALL_CONCURRENT=1
  * allows it on other cards, 0 forbids it. On Polaris two overlapping
  * kernel_rope_norm_f32 dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
  * limits registers or the shader; cause unknown). */
@@ -4889,7 +4889,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     static int allow = -1;
     if (allow < 0) {
         const char *v = getenv("WINDFALL_CONCURRENT");
-        allow = v ? atoi(v) != 0 : gPol.gfx11 || gPol.gfx12 || gPol.nvidia;
+        allow = v ? atoi(v) != 0 : gPol.gfx10 || gPol.nvidia; /* gfx10: every Navi card */
     }
     if (e && t == MTLDispatchTypeConcurrent && allow) e->_concurrent = YES;
     return e;
