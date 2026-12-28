@@ -489,7 +489,12 @@ template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t k
 // Matrix times vector for SIMD-groups of 32, with 16-bit floats, two at a time: weights become them without a conversion, as
 // above. q4_K's keep the exponent's 16 on top, and the vector's sum says how much of the result that is. The vector is NV_SHRINK
 // times smaller, so that the sums don't overflow.
-#define NV_ROWS 4 // of src0 per SIMD-group
+#ifndef NV_ROWS_Q8_0
+#define NV_ROWS_Q8_0 4 // ggml_metal_library_get_pipeline_mul_mv knows it too
+#endif
+#ifndef NV_ROTATE
+#define NV_ROTATE 1
+#endif
 #define NV_SHRINK 16.0f
 
 // 4*n values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
@@ -537,7 +542,7 @@ struct nv_8bytes {
 static inline float nv_total(half2 r) { return float(r.x) + float(r.y); }
 
 struct nv_row_q4_K { // 144 bytes for 256 weights, each 32 have their own scale and offset. 64 of them, 32 threads for 4 blocks.
-    enum { bytes = 144, weights = 256, vectors = 2, apart = 8, blocks = 4 };
+    enum { rows = 4, bytes = 144, weights = 256, vectors = 2, apart = 8, blocks = 4 };
     typedef nv_values<4> values;
     static int first(int part) { return 16*(part/2) + 4*(part%2); } // float4 of the vector
     static uint skip(int block, int part) { return 0; }
@@ -569,7 +574,7 @@ struct nv_row_q4_K { // 144 bytes for 256 weights, each 32 have their own scale 
 };
 
 struct nv_row_q6_K { // 210 bytes for 256 weights, each 16 have their own scale. 32 of them, 32 threads for 4 blocks.
-    enum { bytes = 210, weights = 256, vectors = 4, apart = 8, blocks = 4 };
+    enum { rows = 4, bytes = 210, weights = 256, vectors = 4, apart = 8, blocks = 4 };
     typedef nv_values<2> values;
     static int first(int part) { return 32*(part/4) + 2*(part%4); }
     static uint skip(int block, int part) { return (210*block)%8; }
@@ -602,7 +607,7 @@ struct nv_row_q6_K { // 210 bytes for 256 weights, each 16 have their own scale.
 };
 
 struct nv_row_q8_0 { // 34 bytes for 32 weights. 8 of them, 32 threads for 8 blocks.
-    enum { bytes = 34, weights = 32, vectors = 1, apart = 0, blocks = 8 };
+    enum { rows = NV_ROWS_Q8_0, bytes = 34, weights = 32, vectors = 1, apart = 0, blocks = 8 };
     typedef nv_values<2> values;
     static int first(int part) { return 2*part; }
     static uint skip(int block, int part) { return (34*block + 2)%8; }
@@ -624,15 +629,24 @@ struct nv_row_q8_0 { // 34 bytes for 32 weights. 8 of them, 32 threads for 8 blo
     }
 };
 
+// Adds up each row over the threads, of which those with the same l%n end up with row l%n. n: rows, 4 or 8
+template<int n>
 static inline void nv_store(thread float * sum, int l, int first_row, int rows, device float * dst) {
-    // lanes with the same l%4 add up row l%4
-    const float a = (l & 1 ? sum[1] : sum[0]) + simd_shuffle_xor(l & 1 ? sum[0] : sum[1], 1);
-    const float b = (l & 1 ? sum[3] : sum[2]) + simd_shuffle_xor(l & 1 ? sum[2] : sum[3], 1);
-    float s = (l & 2 ? b : a) + simd_shuffle_xor(l & 2 ? a : b, 2);
-    s += simd_shuffle_xor(s, 4);
+#define NV_HALVE(i, m) sum[i] = (l & m ? sum[(i + m)%n] : sum[i]) + simd_shuffle_xor(l & m ? sum[i] : sum[(i + m)%n], m);
+#define NV_HALVE4(i) NV_HALVE(i, 4)
+#define NV_HALVE2(i) NV_HALVE(i, 2)
+    if (n == 8) {
+        NV_EACH4(NV_HALVE4)
+    }
+    NV_EACH2(NV_HALVE2)
+    NV_HALVE(0, 1)
+    float s = sum[0];
+    if (n == 4) {
+        s += simd_shuffle_xor(s, 4);
+    }
     s += simd_shuffle_xor(s, 8);
     s += simd_shuffle_xor(s, 16);
-    if (l < 4 && first_row + l < rows) {
+    if (l < n && first_row + l < rows) {
         dst[first_row + l] = s;
     }
 }
@@ -651,31 +665,42 @@ kernel void kernel_mul_mv_windfall(
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
-    const int l = tiisg, r1 = tgpig.y, im = tgpig.z, first_row = (tgpig.x*FC_nv_nsg + sgitg)*NV_ROWS;
+    const int l = tiisg, r1 = tgpig.y, im = tgpig.z, group = tgpig.x*FC_nv_nsg + sgitg, first_row = group*row_t::rows;
     const uint i12 = im%FC_nv_ne12, i13 = im/FC_nv_ne12;
-    const int parts = 32/row_t::blocks, part = l%parts, nb = args.ne00/row_t::weights;
-    int ib = l/parts;
-    device const char * x = src0 + (ulong) first_row*args.nb01 + (i12/FC_nv_r2)*args.nb02 + (i13/FC_nv_r3)*args.nb03 + row_t::bytes*ib;
-    device const float4 * y = (device const float4 *) (src1 + r1*args.nb11 + i12*args.nb12 + i13*args.nb13)
+    const int parts = 32/row_t::blocks, part = l%parts, ib = l/parts, nb = args.ne00/row_t::weights;
+    device const char * x0 = src0 + (ulong) first_row*args.nb01 + (i12/FC_nv_r2)*args.nb02 + (i13/FC_nv_r3)*args.nb03 + row_t::bytes*ib;
+    device const float4 * y0 = (device const float4 *) (src1 + r1*args.nb11 + i12*args.nb12 + i13*args.nb13)
         + row_t::weights/4*ib + row_t::first(part);
     const uint row = args.nb01, skip = row_t::skip(ib, part); // the same for all rows and steps, as their sizes are multiples of 8
-    float sum[NV_ROWS] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float sum[row_t::rows];
+#define NV_ROW(X, r) if (r < row_t::rows) { X((r%row_t::rows)) }
+#define NV_ALLROWS(X) NV_ROW(X, 0) NV_ROW(X, 1) NV_ROW(X, 2) NV_ROW(X, 3) NV_ROW(X, 4) NV_ROW(X, 5) NV_ROW(X, 6) NV_ROW(X, 7)
+#define NV_SUM0(r) sum[r] = 0.0f;
+    NV_ALLROWS(NV_SUM0)
 
 #define NV_FETCHX(r) xc[r].fetch(x + r*row, part, skip);
 #define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + row_t::apart*i); }
 #define NV_GETY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].get(l >> 5); }
 #define NV_ADDROW(r) sum[r] += xc[r].dot(part, skip, yc);
-    for (; ib < nb; ib += row_t::blocks) {
-        row_t xc[NV_ROWS];
-        typename row_t::values yc[row_t::vectors];
-        NV_EACH4(NV_FETCHX)
-        NV_EACH4(NV_FETCHY)
-        NV_EACH4(NV_GETY)
-        NV_EACH4(NV_ADDROW)
-        x += row_t::bytes*row_t::blocks;
-        y += row_t::weights/4*row_t::blocks;
+    // Neighboring SIMD-groups start at different columns. Side by side they would read addresses a fixed distance apart, which
+    // can all be in the same few of the card's memory channels.
+    const int steps = (nb + row_t::blocks - 1)/row_t::blocks;
+    int step = NV_ROTATE ? group%steps : 0;
+    for (int i = 0; i < steps; i++) {
+        const int at = step*row_t::blocks;
+        step = step + 1 == steps ? 0 : step + 1;
+        if (ib + at < nb) {
+            device const char * x = x0 + row_t::bytes*at;
+            device const float4 * y = y0 + row_t::weights/4*at;
+            row_t xc[row_t::rows];
+            typename row_t::values yc[row_t::vectors];
+            NV_ALLROWS(NV_FETCHX)
+            NV_EACH4(NV_FETCHY)
+            NV_EACH4(NV_GETY)
+            NV_ALLROWS(NV_ADDROW)
+        }
     }
-    nv_store(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
+    nv_store<row_t::rows>(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
 }
 
 typedef decltype(kernel_mul_mv_windfall<nv_row_q4_K>) mul_mv_windfall_t;
