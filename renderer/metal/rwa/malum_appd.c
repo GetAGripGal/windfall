@@ -152,6 +152,9 @@ struct obj {
     uint32_t uses[2], writes[2]; /* a pipeline's buffer indices, by stage */
     int handles[2]; /* whether a stage reads argument buffers */
     int near[2];    /* ... and stores nothing through them */
+    int reaches[2]; /* ... or may read any buffer that the app declared (MA_USE) */
+    int encoded;    /* an argument buffer with members that only MA_ENCODE tells of */
+    unsigned declared; /* a buffer: the command buffer that has it in `declared` */
     uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
     const char *looked_as, *came_from;
     unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE) */
@@ -586,12 +589,41 @@ static int lend(struct obj *b, uint32_t id) {
     b->lent = cb_no;
     return 0;
 }
-static void lent_written(void) {
-    writing = "useResource";
+static int lent_written(void) {
+    reading = writing = "useResource";
     for (size_t i = 0; i < lent.n; i++) {
         struct obj *b = get(lent.id[i], K_BUFFER);
-        if (b && b->lent == cb_no) buf_written(b);
+        if (!b || b->lent != cb_no) continue;
+        if (buf_in(b, 0)) return -1;
+        buf_written(b);
     }
+    return 0;
+}
+/* Buffers that the app declared in this command buffer and nothing has read yet. Games declare all that they have loaded, in
+ * every frame, and comparing it takes milliseconds: only a shader that can reach more than what is bound or named needs it */
+static struct { uint32_t *id; size_t n, room; } declared;
+static int declare_use(struct obj *b, uint32_t id) {
+    if (b->declared == cb_no || (in_already(b) && !b->from)) return 0;
+    if (declared.n == declared.room) {
+        const size_t room = declared.room * 2 + 256;
+        uint32_t *more = realloc(declared.id, room * sizeof *more);
+        if (!more) return bad("out of memory");
+        declared.id = more, declared.room = room;
+    }
+    declared.id[declared.n++] = id;
+    b->declared = cb_no;
+    return 0;
+}
+static int declared_in(void) {
+    reading = "useResource";
+    for (size_t i = 0; i < declared.n; i++) {
+        struct obj *b = get(declared.id[i], K_BUFFER);
+        if (!b) continue;
+        b->declared = 0;
+        if (buf_in(b, 0)) return -1;
+    }
+    declared.n = 0;
+    return 0;
 }
 /* The members of argument buffers, from the bytes that the app wrote there; 0 leaves what MA_ENCODE set */
 static int find_handles(const struct ma_stage *s, const struct obj *p, int stage) {
@@ -601,11 +633,18 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         struct obj *b = h[i].buffer < MA_BUFS ? get(s->buf[h[i].buffer].id, K_BUFFER) : NULL;
         const uint64_t base = b ? s->buf[h[i].buffer].offset : 0, at = base + h[i].offset;
         uint64_t v, offset;
-        if (!b || at + sizeof v > b->size) continue;
+        if (!b) continue;
+        if (at + sizeof v > b->size) {
+            if (declared_in()) return -1;
+            continue;
+        }
         if (buf_out_part(b, at, sizeof v)) return -1;
         memcpy(&v, b->p + at, sizeof v);
         struct obj *o = named_by(v, h[i].data ? K_BUFFER : h[i].sampler ? K_SAMPLER : K_TEXTURE, &offset);
-        if (!v || (h[i].data && (!o || offset > o->size))) continue;
+        if (!v || (h[i].data && (!o || offset > o->size))) {
+            if (h[i].data && (v || b->encoded) && declared_in()) return -1; /* what it was before, then */
+            continue;
+        }
         if (h[i].data) {
             reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
@@ -621,7 +660,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         if (o && h[i].write) tex_drawn(o);
         if (rwa_argbuf_encode_texture(b->buf, base, h[i].member, o ? o->tex : NULL, why, sizeof why)) return -1;
     }
-    return 0;
+    return n == 1024 ? declared_in() : 0; /* there may be more */
 }
 /* What the draw being prepared fetches of its vertex buffers, in vertices and instances; off: anything, as far as is known */
 static struct { int on; uint64_t vertex, vertices, instance, instances; } fetched;
@@ -700,7 +739,8 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (p->decl[stage][i].index >= textures && p->decl[stage][i].index < MA_ALL_TEXS) textures = p->decl[stage][i].index + 1;
     memset(b, 0, offsetof(struct bound, tex) + textures * sizeof *b->tex);
     if (p->handles[stage] && !dry && find_handles(s, p, stage)) return -1;
-    if (lent.n && !dry && !p->near[stage]) lent_written();
+    if (declared.n && !dry && p->reaches[stage] && declared_in()) return -1;
+    if (lent.n && !dry && !p->near[stage] && lent_written()) return -1;
     for (unsigned i = 0; i < MA_BUFS; i++) {
         struct obj *o = get(s->buf[i].id, K_BUFFER);
         if (o && s->buf[i].offset > o->size) o = NULL; /* nothing of it is left to read */
@@ -846,6 +886,7 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     o->uses[0] = rwa_compute_buffers(o->cs, 0), o->writes[0] = rwa_compute_buffers(o->cs, 1);
     o->handles[0] = rwa_compute_handles(o->cs, &(struct rwa_handle){0}, 1);
     o->near[0] = rwa_compute_stores_near(o->cs);
+    o->reaches[0] = rwa_compute_reaches(o->cs);
     printf("kernel %s: %.0f ms, %u buffers, %u textures\n", o->name, now_ms() - t, o->ci.buffers, o->decls[0]);
     *r = (struct ma_pipe_info){o->ci.max_threads_per_group, o->ci.thread_execution_width, o->ci.static_shared_bytes,
                                o->ci.argbuf_mask, o->ci.stated_threads};
@@ -925,6 +966,7 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
         o->uses[st] = rwa_render_buffers(o->rp, st, 0), o->writes[st] = rwa_render_buffers(o->rp, st, 1);
         o->handles[st] = rwa_render_handles(o->rp, st, &(struct rwa_handle){0}, 1);
         o->near[st] = rwa_render_stores_near(o->rp, st);
+        o->reaches[st] = rwa_render_reaches(o->rp, st);
     }
     if (rwa_render_cell_bytes(o->rp) > cell_bytes) cell_bytes = rwa_render_cell_bytes(o->rp);
     printf("pipeline %s: %.0f ms\n", o->name, now_ms() - t);
@@ -995,6 +1037,7 @@ static int encode(const struct ma_encode *m) {
     struct obj *into = get(m->into, K_BUFFER);
     snprintf(named, sizeof named, "argument buffer member %u", m->member);
     if (!into) return bad("no such argument buffer");
+    into->encoded = 1;
     if (m->kind == RWA_ARGBUF_TEXTURE) {
         struct obj *t = get(m->id, K_TEXTURE);
         return rwa_argbuf_encode_texture(into->buf, m->at, m->member, t ? t->tex : NULL, why, sizeof why);
@@ -1012,7 +1055,7 @@ static int use(const struct ma_use *m) {
     name_no("use of ", m->id);
     if (b) {
         reading = "useResource";
-        if (buf_in(b, 0)) return -1;
+        if (!copies || b->own ? buf_in(b, 0) : declare_use(b, m->id)) return -1;
         if (copies && m->write && lend(b, m->id)) return -1;
     }
     if (t) {
@@ -2768,7 +2811,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         const int all = c->len >= sizeof *m;
         cb_commit = all ? m->commit : 0;
         if (all && m->waited) waits++;
-        cb_no++, lent.n = 0;
+        cb_no++, lent.n = declared.n = 0;
         return count_end();
     }
     case MA_TILE_PIPE: return tile_pipe(v, end);
