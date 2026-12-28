@@ -3,7 +3,7 @@
 # Windfall on a stock Apple silicon Mac, with the card in a Thunderbolt or USB4 dock. Beside it: Windfall.app,
 # windfall-amdgpu, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
 #   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery)
-#   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 580
+#   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
