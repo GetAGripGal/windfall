@@ -3145,9 +3145,12 @@ static void free_dispatch(struct WfDispatch *d);
     uint64_t _seq; /* place in the queue's order; 0 until enqueued */
     uint32_t _fence; /* submitted and not waited for (commit): complete once this fence passes */
     BOOL _pending;
+    BOOL _handling;             /* its completion handlers are still to run on the thread for them; under gHandlerLock */
+    WindfallCommandBuffer *_nextHandling;
     NSMutableDictionary *_userDictionary; /* MPS keeps per-command-buffer state here (made on first use) */
 }
 - (void)addOp:(WfOp)op;
+- (void)settle;
 @end
 
 @interface WindfallBlitEncoder : NSObject {
@@ -4482,6 +4485,61 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     pthread_mutex_unlock(&q->_orderLock);
 }
 
+/* Completion handlers of command buffers that commit didn't wait for: one thread waits for each in turn and calls them, in the
+ * order of the commits. Without it, every commit with a handler (MPS: each part of a graph) held the CPU until the card was done. */
+static pthread_mutex_t gHandlerLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gHandlerWork = PTHREAD_COND_INITIALIZER, gHandlerDone = PTHREAD_COND_INITIALIZER;
+static WindfallCommandBuffer *gHandlingFirst, *gHandlingLast; /* the first one stays here until its handlers have returned */
+static pthread_t gHandlerThread;
+static BOOL gHandlerThreadUp;
+static void *handler_loop(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&gHandlerLock);
+    for (;;) {
+        while (!gHandlingFirst) pthread_cond_wait(&gHandlerWork, &gHandlerLock);
+        WindfallCommandBuffer *cb = gHandlingFirst;
+        pthread_mutex_unlock(&gHandlerLock);
+        @autoreleasepool {
+            [cb settle];
+            for (id h in cb->_completedHandlers) call_block1(h, cb);
+        }
+        pthread_mutex_lock(&gHandlerLock);
+        gHandlingFirst = cb->_nextHandling;
+        if (!gHandlingFirst) gHandlingLast = nil;
+        cb->_handling = NO;
+        pthread_cond_broadcast(&gHandlerDone);
+        pthread_mutex_unlock(&gHandlerLock);
+        [cb release]; /* perhaps the last one: its buffers go, and the app's blocks */
+        pthread_mutex_lock(&gHandlerLock);
+    }
+    return NULL;
+}
+/* Leaves cb's handlers to the thread. behind: only if it has others to call first. NO: the caller calls them. */
+static BOOL handlers_later(WindfallCommandBuffer *cb, BOOL behind) {
+    pthread_mutex_lock(&gHandlerLock);
+    if (!gHandlerThreadUp && !behind) {
+        gHandlerThreadUp = !pthread_create(&gHandlerThread, NULL, handler_loop, NULL);
+        if (gHandlerThreadUp) pthread_detach(gHandlerThread);
+    }
+    const BOOL later = gHandlerThreadUp && (!behind || gHandlingFirst);
+    if (later) {
+        [cb retain];
+        cb->_handling = YES;
+        if (gHandlingLast) gHandlingLast->_nextHandling = cb;
+        else gHandlingFirst = cb;
+        gHandlingLast = cb;
+        pthread_cond_signal(&gHandlerWork);
+    }
+    pthread_mutex_unlock(&gHandlerLock);
+    return later;
+}
+/* Returns once cb's handlers have run. Not from a handler: the thread would wait for itself. */
+static void handlers_wait(WindfallCommandBuffer *cb) {
+    pthread_mutex_lock(&gHandlerLock);
+    while (cb->_handling && !pthread_equal(pthread_self(), gHandlerThread)) pthread_cond_wait(&gHandlerDone, &gHandlerLock);
+    pthread_mutex_unlock(&gHandlerLock);
+}
+
 @implementation WindfallCommandBuffer
 - (void)dealloc {
     if (_pending) gpu_wait(_fence); /* its buffers stay retained until the GPU is done */
@@ -4532,16 +4590,17 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
 - (BOOL)retainedReferences { return YES; }
 /* A command buffer submitted without waiting: done once its fence passes. */
 - (void)settle {
-    if (!_pending) return;
-    if (!gpu_wait(_fence)) {
-        _error = [[NSError alloc] initWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorTimeout
-                                        userInfo:nil];
-        _status = MTLCommandBufferStatusError;
-    } else {
-        _status = MTLCommandBufferStatusCompleted;
+    if (!__atomic_load_n(&_pending, __ATOMIC_ACQUIRE)) return;
+    const int ok = gpu_wait(_fence);
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT; /* the app's thread and the handlers' may both be here */
+    os_unfair_lock_lock(&lock);
+    if (_pending) {
+        if (!ok) _error = [[NSError alloc] initWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorTimeout userInfo:nil];
+        _status = ok ? MTLCommandBufferStatusCompleted : MTLCommandBufferStatusError;
+        _gpuEnd = host_seconds();
+        __atomic_store_n(&_pending, NO, __ATOMIC_RELEASE);
     }
-    _gpuEnd = host_seconds();
-    _pending = NO;
+    os_unfair_lock_unlock(&lock);
 }
 - (MTLCommandBufferStatus)status {
     /* an app may poll this and never wait */
@@ -4614,8 +4673,8 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
 - (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
-/* Runs the operations in order, now: every operation waits for the GPU, so
- * the command buffer is complete when commit returns. */
+/* Runs the operations in order. The command buffer is complete when commit returns, unless nothing of it is read back
+ * (deferred below): then its fence and the handlers' thread complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
     queue_take_seq(self);
@@ -4666,8 +4725,10 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     if (asyncOk < 0)
         asyncOk = gAsyncSlots && !getenv("WINDFALL_VERIFY") && !getenv("WINDFALL_NANCHECK") &&
                   !gWatchCount;
+    static int asyncHandlers = -1; /* WINDFALL_ASYNC_HANDLERS=0: a commit with completion handlers waits, as before (A/B) */
+    if (asyncHandlers < 0) asyncHandlers = !getenv("WINDFALL_ASYNC_HANDLERS") || atoi(getenv("WINDFALL_ASYNC_HANDLERS"));
     BOOL deferred = NO;
-    if (ok && asyncOk && !profile && !watchOps && !ts_mode() && !_completedHandlers.count) {
+    if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (asyncHandlers || !_completedHandlers.count)) {
         int needFinish = 0;
         for (uint32_t i = 0; i < _opCount && !needFinish; ++i) needFinish = op_needs_finish(&_ops[i]);
         if (!needFinish) {
@@ -4691,7 +4752,13 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
         gStats.commits++;
         _pending = YES;
         os_unfair_lock_unlock(&gPol.gpuLock);
+        /* before the queue's next command buffer, whose handlers come after these */
+        const BOOL here = _completedHandlers.count && !handlers_later(self, NO);
         queue_done_turn(self);
+        if (here) {
+            [self settle];
+            for (id h in _completedHandlers) call_block1(h, self);
+        }
         [self release];
         return;
     }
@@ -4705,7 +4772,6 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     gStats.commits++;
     _gpuEnd = host_seconds();
     os_unfair_lock_unlock(&gPol.gpuLock);
-    queue_done_turn(self);
     if (!ok) {
         _error = [[NSError alloc] initWithDomain:MTLCommandBufferErrorDomain
                                             code:_encodeFailed ? MTLCommandBufferErrorInvalidResource
@@ -4715,12 +4781,18 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     } else {
         _status = MTLCommandBufferStatusCompleted;
     }
-    for (id h in _completedHandlers) call_block1(h, self);
+    const BOOL later = _completedHandlers.count && handlers_later(self, YES);
+    queue_done_turn(self);
+    if (!later)
+        for (id h in _completedHandlers) call_block1(h, self);
     [self release];
 }
 - (void)waitUntilScheduled { }
-- (void)waitUntilCompleted { [self settle]; }
-/* Swift's `await scheduled()` and `await completed()`, mostly called after commit, which has run the handlers */
+- (void)waitUntilCompleted {
+    [self settle];
+    if (_completedHandlers.count) handlers_wait(self);
+}
+/* Swift's `await scheduled()` and `await completed()`, mostly called after commit */
 - (void)__waitUntilScheduledAsync:(MTLCommandBufferHandler)block {
     if (_status > MTLCommandBufferStatusEnqueued) call_block1(block, self);
     else [self addScheduledHandler:block];
@@ -4730,7 +4802,7 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
         [self addCompletedHandler:block];
         return;
     }
-    [self settle];
+    [self waitUntilCompleted];
     call_block1(block, self);
 }
 WF_FORWARDING("MTLCommandBuffer")
