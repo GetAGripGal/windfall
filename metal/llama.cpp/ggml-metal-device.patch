@@ -1,21 +1,22 @@
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index 587ff56..0011e76 100644
+index 587ff56..9f58b37 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
-@@ -58,6 +58,8 @@ set(METALLIB_KERNEL_SOURCES
+@@ -58,6 +58,9 @@ set(METALLIB_KERNEL_SOURCES
      kernels/mul_mv.metal
      kernels/mul_mv_mma.metal
      kernels/mul_mm.metal
 +    kernels/mul_mm_gcn.metal
 +    kernels/mul_mm_wmma.metal
++    kernels/nvidia.metal
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..dc1b963 100644
+index e5d2a85..3efa1bd 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -987,6 +987,37 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -987,6 +987,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -31,6 +32,22 @@ index e5d2a85..dc1b963 100644
 +        res.nr1  = 64;
 +        res.nsg  = 2;
 +        res.smem = 16;     // it uses none
++        return res;
++    }
++
++    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal, for the matrix instruction of Nvidia's cards
++    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32 &&
++        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0) {
++        snprintf(name, 256, "kernel_mul_mm_windfall_%s_f32", ggml_type_name(tsrc0));
++        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++        if (!res.pipeline) {
++            res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        res.nr0  = 128;    // HMMA_M
++        res.nr1  = 64;     // HMMA_N
++        res.nsg  = 4;
++        res.smem = 16;     // its threadgroup memory is its own
 +        return res;
 +    }
 +
@@ -53,38 +70,62 @@ index e5d2a85..dc1b963 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -2029,12 +2060,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
-     // do bounds checks for the mask?
-     const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
+@@ -1293,6 +1340,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     const int16_t r2 = (int16_t) (ne12 / ne02);
+     const int16_t r3 = (int16_t) (ne13 / ne03);
  
-     snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d",
-             "flash_attn_ext",
-             type,
++    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has these three
++    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0) &&
++        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0 && op->src[0]->nb[1] % 8 == 0) {
++        nsg = 2;
++        nr0 = tsrc0 == GGML_TYPE_Q8_0 ? 8*nsg : 4; // rows in nvidia.metal; ggml_metal_op_mul_mat takes q8_0's per threadgroup
++        suffix = "_windfall";
++    }
++
+     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
+ 
+@@ -2048,6 +2104,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
-+    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal
-+    if (nsg == 2) {
-+        snprintf(base, 256, "kernel_flash_attn_ext_wmma_%s_dk%d_dv%d", type, dk, dv);
++    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal;
++    // 1 only with GGML_METAL_NVIDIA=1: the one in nvidia.metal
++    if (nsg <= 2) {
++        snprintf(base, 256, "kernel_flash_attn_ext_%s_%s_dk%d_dv%d", nsg == 1 ? "windfall" : "wmma", type, dk, dv);
 +    }
 +
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
+@@ -2165,6 +2227,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+             dv,
+             qne_suffix);
+ 
++    // 8 simdgroups only with GGML_METAL_NVIDIA=1 (ggml_metal_op_flash_attn_ext): the kernel in nvidia.metal
++    if (nsg == 8) {
++        snprintf(base, 256, "kernel_flash_attn_ext_vec_windfall_%s_dk%d_dv%d", type, dk, dv);
++    }
++
+     snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
+             base,
+             has_mask,
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 33cc74e..2ebb626 100644
+index 33cc74e..1687a36 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -134,6 +134,8 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+@@ -134,6 +134,9 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
      X(MUL_MV,          mul_mv)         \
      X(MUL_MV_MMA,      mul_mv_mma)     \
      X(MUL_MM,          mul_mm)         \
 +    X(MUL_MM_GCN,      mul_mm_gcn)     \
 +    X(MUL_MM_WMMA,     mul_mm_wmma)    \
++    X(NVIDIA,          nvidia)         \
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-@@ -467,6 +469,15 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -467,6 +470,18 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      if (ggml_metal_device_get_props(dev)->has_tensor) {
          [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR"];
      }
@@ -94,13 +135,16 @@ index 33cc74e..2ebb626 100644
 +    if (getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
 +    }
++    if (getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"))) {
++        [prep setObject:@"1" forKey:@"GGML_METAL_NVIDIA"]; // the same for nvidia.metal
++    }
 +    if ([[(id<MTLDevice>) ggml_metal_device_get_obj(dev) name] containsString:@"NVIDIA"]) {
 +        [prep setObject:@"1" forKey:@"MUL_MM_GCN_ALIGNED"]; // these cards stop at a word that isn't at a multiple of 4
 +    }
  #if GGML_METAL_EMBED_LIBRARY
      [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
  #endif
-@@ -1150,6 +1161,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1150,6 +1165,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
          if (dev->mtl_device == nil) {
              dev->mtl_device = MTLCreateSystemDefaultDevice();
  
@@ -123,7 +167,7 @@ index 33cc74e..2ebb626 100644
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1169,10 +1196,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1169,10 +1200,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
@@ -150,27 +194,31 @@ index 33cc74e..2ebb626 100644
                      dev->props.has_bfloat = false;
                  }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6d50985..cbe54d1 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4100,6 +4100,11 @@
+@@ -4099,7 +4099,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
      } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
          // 8x8 simdgroup kernel
 -        const int nqptg = OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
-+        // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal has a kernel for the usual case, 32 queries at a time
++        // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal has a kernel for the usual case, 32 queries at a time.
++        // GGML_METAL_NVIDIA=1: so has kernels/nvidia.metal
 +        static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+        const bool wmma = use_wmma && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
++        static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++        const bool wmma = (use_wmma || use_nvidia) && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
 +            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && ne00 >= 64 && ne00 <= 128 && ne00 % 16 == 0;
 +
 +        const int nqptg = wmma ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
          const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
  
          GGML_ASSERT(nqptg <= 32);
-@@ -4195,13 +4200,13 @@
+@@ -4195,14 +4202,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          };
  
          // simdgroups per threadgroup (a.k.a. warps)
 -        int32_t nsg = ne00 >= 512 ? 8 : 4;
-+        int32_t nsg = wmma ? 2 : ne00 >= 512 ? 8 : 4;
++        int32_t nsg = wmma ? (use_nvidia ? 1 : 2) : ne00 >= 512 ? 8 : 4;
  
          // the quantized KV scratch can exceed the threadgroup limit for large heads
 -        if (fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
@@ -182,3 +230,34 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-m
 +        const size_t smem = wmma ? (32*ne00 + 32*ncpsg)*sizeof(ggml_fp16_t) : fa_smem(nsg);
  
          const int32_t ns10 = nb11_attn/nb10_attn;
+         const int32_t ns20 = nb21_attn/nb20_attn;
+@@ -4413,8 +4420,19 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             }
+         }
+ 
++        // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has a kernel for the usual case that needs no second dispatch
++        static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
++        if (use_nvidia && kv_type == GGML_TYPE_F16 && !use_sparse && !has_rows && !has_sinks && !has_bias && !has_scap && !has_kvpad &&
++            ne00 == ne20 && (ne00 == 64 || ne00 == 128) &&
++            (bid_src0.offs | bid_k.offs | bid_v.offs | bid_dst.offs | nb01 | nb02 | nb03 | nb11_attn | nb12_attn | nb13_attn |
++             nb21_attn | nb22_attn | nb23_attn) % 16 == 0) {
++            nqptg = 1;
++            nsg   = 8; // FA_VEC_NSG
++            nwg   = 1;
++        }
++
+         // fall back to baseline (Q=1) if the tuned config exceeds threadgroup memory
+-        if (fa_vec_smem(nsg, nqptg) > props_dev->max_theadgroup_memory_size) {
++        if (nsg != 8 && fa_vec_smem(nsg, nqptg) > props_dev->max_theadgroup_memory_size) {
+             cfg   = ggml_metal_tuning::fa_vec_baseline_cfg((int) ne00, (int) ne20);
+             nqptg = cfg.Q;  // = 1
+         }
+@@ -4471,7 +4489,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
+         ggml_metal_encoder_set_buffer  (enc, use_sparse ? bid_idx : (has_rows ? ggml_metal_get_buffer_id(kv_rows) : bid_src0), 8);
+ 
+-        const size_t smem = fa_vec_smem(nsg, nqptg);
++        const size_t smem = nsg == 8 ? 16 : fa_vec_smem(nsg, nqptg); // nvidia.metal's threadgroup memory is its own
+ 
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+ 
