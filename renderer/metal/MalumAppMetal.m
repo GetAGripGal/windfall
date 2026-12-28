@@ -164,7 +164,38 @@ static struct {
 } gApp;
 static uint32_t gAppNextId;
 static uint32_t gAppCommits; /* command buffers that the app has committed */
-static uint32_t app_id(void) { return __atomic_add_fetch(&gAppNextId, 1, __ATOMIC_RELAXED); }
+/* The renderer's tables have a place for every ID up to the highest, so they are used again, the one freed longest ago first.
+ * Some rest: a shader that still names what is gone finds nothing there for a while, as before. */
+enum { APP_IDS_REST = 1024 };
+static struct { uint32_t *id, first, count, room; } gAppFree; /* a ring; under setup_lock */
+static uint32_t app_id(void) {
+    uint32_t id = 0;
+    os_unfair_lock_lock(&gApp.setup_lock);
+    if (gAppFree.count > APP_IDS_REST) {
+        id = gAppFree.id[gAppFree.first];
+        gAppFree.first = (gAppFree.first + 1) % gAppFree.room;
+        gAppFree.count--;
+    }
+    os_unfair_lock_unlock(&gApp.setup_lock);
+    return id ? id : __atomic_add_fetch(&gAppNextId, 1, __ATOMIC_RELAXED);
+}
+/* once its MA_FREE is among the setup bytes: whatever takes the ID next comes after that */
+static void app_id_free(uint32_t id) {
+    os_unfair_lock_lock(&gApp.setup_lock);
+    if (gAppFree.count == gAppFree.room) {
+        const uint32_t room = gAppFree.room * 2 + 4096;
+        uint32_t *ids = malloc(room * sizeof *ids);
+        if (ids) {
+            for (uint32_t i = 0; i < gAppFree.count; i++) ids[i] = gAppFree.id[(gAppFree.first + i) % gAppFree.room];
+            free(gAppFree.id);
+            gAppFree.id = ids;
+            gAppFree.room = room;
+            gAppFree.first = 0;
+        }
+    }
+    if (gAppFree.count < gAppFree.room) gAppFree.id[(gAppFree.first + gAppFree.count++) % gAppFree.room] = id;
+    os_unfair_lock_unlock(&gApp.setup_lock);
+}
 
 static void *app_surface(size_t rows, uint32_t *sid) {
     static const char *const key[] = {"IOSurfaceWidth", "IOSurfaceHeight", "IOSurfaceBytesPerElement", "IOSurfaceBytesPerRow"};
@@ -386,6 +417,7 @@ RAVYN_RESOLVE_FALLBACK
     if (_id) {
         struct ma_free m = {{MA_FREE, sizeof m}, _id, 0};
         app_setup(&m, sizeof m);
+        app_id_free(_id);
     }
     [_label release];
     [super dealloc];
