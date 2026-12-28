@@ -229,3 +229,122 @@ typedef decltype(kernel_mul_mm_gcn<q4_K>) mm_t;
 template [[host_name("kernel_mul_mm_gcn_q4_K_f32")]] kernel mm_t kernel_mul_mm_gcn<q4_K>;
 template [[host_name("kernel_mul_mm_gcn_q6_K_f32")]] kernel mm_t kernel_mul_mm_gcn<q6_K>;
 template [[host_name("kernel_mul_mm_gcn_q8_0_f32")]] kernel mm_t kernel_mul_mm_gcn<q8_0>;
+
+// mul_mv_gcn: the same matrices times one column at a time, for generation. Each thread takes 32 weights of a block (16 of
+// q8_0) from MV_ROWS rows as whole words, since AMD's cards turn any byte of a word into a float in one instruction.
+#define MV_ROWS 4 // ggml_metal_library_get_pipeline_mul_mv has it too
+
+struct mv_args { // ggml_metal_kargs_mul_mv
+    int ne00, ne01, ne02;
+    ulong nb00, nb01, nb02, nb03;
+    int ne10, ne11, ne12;
+    ulong nb10, nb11, nb12, nb13;
+    int ne0, ne1, nr0;
+    short r2, r3;
+};
+
+static inline float dot_bytes(uint w, float4 v) { return dot(float4(as_type<uchar4>(w)), v); }
+static inline float sum4(float4 v) { return v.x + v.y + v.z + v.w; }
+
+struct mv_q4_K {
+    enum { BLOCK = 256, BYTES = 144, LANES = 8 };
+    float4 v[8];
+    float lo, hi; // sums of v
+    void column(device const float *y, int t) {
+        device const packed_float4 *p = (device const packed_float4 *)(y + 64 * (t / 2) + 16 * (t & 1));
+        UNROLL (int i = 0; i < 4; i++) v[i] = p[i], v[i + 4] = p[i + 8];
+        lo = sum4(v[0]) + sum4(v[1]) + sum4(v[2]) + sum4(v[3]);
+        hi = sum4(v[4]) + sum4(v[5]) + sum4(v[6]) + sum4(v[7]);
+    }
+    float row(device const uchar *p, int t) const {
+        device const uint *w = (device const uint *)p, *q = w + 4 + 8 * (t / 2) + 4 * (t & 1);
+        const uint w0 = w[0], s0 = w[1], s1 = w[2], s2 = w[3], shift = 16 * (t / 2 & 1);
+        const uint sc = (t < 4 ? s0 : (s2 & 0x0f0f0f0f) | (s0 & 0xc0c0c0c0) >> 2) >> shift;
+        const uint mn = (t < 4 ? s1 : (s2 >> 4 & 0x0f0f0f0f) | (s1 & 0xc0c0c0c0) >> 2) >> shift;
+        float a = 0, b = 0;
+        UNROLL (int i = 0; i < 4; i++) {
+            const uint x = word(q, i);
+            a += dot_bytes(x & 0x0f0f0f0f, v[i]);
+            b += dot_bytes(x >> 4 & 0x0f0f0f0f, v[i + 4]);
+        }
+        const half2 d = as_type<half2>(w0);
+        return float(d.x) * (a * float(sc & 63) + b * float(sc >> 8 & 63)) - float(d.y) * (lo * float(mn & 63) + hi * float(mn >> 8 & 63));
+    }
+};
+
+struct mv_q6_K {
+    enum { BLOCK = 256, BYTES = 210, LANES = 8 };
+    float4 v[8], sums;
+    void column(device const float *y, int t) {
+        device const packed_float4 *p = (device const packed_float4 *)(y + 128 * (t / 4) + 8 * (t & 3));
+        UNROLL (int k = 0; k < 4; k++) {
+            v[2 * k] = p[8 * k], v[2 * k + 1] = p[8 * k + 1];
+            sums[k] = 32 * (sum4(v[2 * k]) + sum4(v[2 * k + 1])); // the weights are stored with 32 added
+        }
+    }
+    float row(device const uchar *p, int t) const {
+        const int half1 = t / 4, i = t & 3;
+        device const uint *l = (device const uint *)(p + 64 * half1 + 8 * i), *h = (device const uint *)(p + 128 + 32 * half1 + 8 * i);
+        device const char *sc = (device const char *)p + 192 + 8 * half1 + i / 2;
+        float4 a = -sums;
+        UNROLL (int j = 0; j < 2; j++) {
+            const uint l0 = word(l, j), l1 = word(l + 8, j), x = word(h, j);
+            a[0] += dot_bytes((l0 & 0x0f0f0f0f) | (x & 0x03030303) << 4, v[j]);
+            a[1] += dot_bytes((l1 & 0x0f0f0f0f) | (x << 2 & 0x30303030), v[2 + j]);
+            a[2] += dot_bytes((l0 >> 4 & 0x0f0f0f0f) | (x & 0x30303030), v[4 + j]);
+            a[3] += dot_bytes((l1 >> 4 & 0x0f0f0f0f) | (x >> 2 & 0x30303030), v[6 + j]);
+        }
+        return float(*(device const half *)(p + 208)) * (a[0] * float(sc[0]) + a[1] * float(sc[2]) + a[2] * float(sc[4]) + a[3] * float(sc[6]));
+    }
+};
+
+struct mv_q8_0 {
+    enum { BLOCK = 32, BYTES = 34, LANES = 2 };
+    float4 v[4];
+    float sum;
+    void column(device const float *y, int t) {
+        device const packed_float4 *p = (device const packed_float4 *)(y + 16 * t);
+        UNROLL (int i = 0; i < 4; i++) v[i] = p[i];
+        sum = 128 * (sum4(v[0]) + sum4(v[1]) + sum4(v[2]) + sum4(v[3]));
+    }
+    float row(device const uchar *p, int t) const {
+        device const uint *q = (device const uint *)(p + 2 + 16 * t);
+        float a = -sum;
+        UNROLL (int i = 0; i < 4; i++) a += dot_bytes(word(q, i) ^ 0x80808080, v[i]); // signed bytes, with 128 added
+        return float(*(device const half *)p) * a;
+    }
+};
+
+template<typename Q>
+kernel void kernel_mul_mv_gcn(
+        constant mv_args & args,
+        device const uchar * src0,
+        device const uchar * src1,
+        device       float * dst,
+        uint3  tg[[threadgroup_position_in_grid]],
+        ushort lane[[thread_index_in_simdgroup]],
+        ushort sg[[simdgroup_index_in_threadgroup]],
+        ushort nsg[[simdgroups_per_threadgroup]]) {
+    const int first = (tg.x * nsg + sg) * MV_ROWS, r1 = tg.y, im = tg.z, i12 = im % args.ne12, i13 = im / args.ne12;
+    const int blocks = args.ne00 / Q::BLOCK, step = 32 / Q::LANES, t = lane % Q::LANES;
+    device const uchar *m = src0 + ulong(i12 / args.r2) * args.nb02 + ulong(i13 / args.r3) * args.nb03;
+    device const float *y = (device const float *)(src1 + ulong(r1) * args.nb11 + ulong(i12) * args.nb12 + ulong(i13) * args.nb13);
+    device const uchar *x[MV_ROWS];
+    UNROLL (int r = 0; r < MV_ROWS; r++) x[r] = m + ulong(min(first + r, args.ne01 - 1)) * args.nb01;
+    float sum[MV_ROWS] = {0};
+    for (int b = lane / Q::LANES; b < blocks; b += step) {
+        Q q;
+        q.column(y + b * Q::BLOCK, t);
+        UNROLL (int r = 0; r < MV_ROWS; r++) sum[r] += q.row(x[r] + b * Q::BYTES, t);
+    }
+    device float *out = dst + ulong(im) * ulong(args.ne0) * ulong(args.ne1) + ulong(r1) * ulong(args.ne0) + first;
+    UNROLL (int r = 0; r < MV_ROWS; r++) {
+        const float s = simd_sum(sum[r]);
+        if (lane == 0 && first + r < args.ne0) out[r] = s;
+    }
+}
+
+typedef decltype(kernel_mul_mv_gcn<mv_q4_K>) mv_t;
+template [[host_name("kernel_mul_mv_gcn_q4_K_f32")]] kernel mv_t kernel_mul_mv_gcn<mv_q4_K>;
+template [[host_name("kernel_mul_mv_gcn_q6_K_f32")]] kernel mv_t kernel_mul_mv_gcn<mv_q6_K>;
+template [[host_name("kernel_mul_mv_gcn_q8_0_f32")]] kernel mv_t kernel_mul_mv_gcn<mv_q8_0>;
