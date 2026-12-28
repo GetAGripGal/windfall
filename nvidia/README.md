@@ -71,6 +71,10 @@ sudo ./windfall-nvidia.mac compute FWDIR
 It takes its memory from the kernel's host window, which nothing else uses while this card is in. macOS can't reset the card
 yet: if a run ends with "NOT stopped cleanly" or is killed, restart the machine before the next one.
 
+On a stock Mac with the card in a dock, [hosts/mac](../hosts/mac/README.md)'s driver extension stands in for the kernel part
+(`nvidia/build.sh mac`). `compute` and `serve` passed on the RTX 3060 in an M4 Mac mini's USB4 dock on 2026-12-28, and the card started
+again after each stop.
+
 ### Metal compute
 
 ```sh

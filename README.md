@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
+| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Other cards may work but are not yet verified.
 
@@ -83,28 +83,28 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700 and an RX 9070 XT.
+macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT and an RTX 3060.
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ❌ | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | ❌ | ❌ | Godot | vkQuake and Godot | vkQuake and Godot |
-| Sleep | Untested | Untested | Untested | Untested | Untested |
-| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ |
-| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ |
-| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ | ❌ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| 3D in one program, started with `windfall-mac draw` | ❌ | ❌ | Godot | vkQuake and Godot | vkQuake and Godot | ❌ |
+| Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
+| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
-|---|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 555.1 |
-| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ❌ | ❌ | Untested | Untested | 95 | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | ❌ | 69 | 66 | 79 | 100 |
+| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | M4's own GPU (10 cores) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
+| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
+| vkQuake at 1920x1080, full screen (fps) | ❌ | ❌ | Untested | Untested | 95 | ❌ | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | ❌ | 69 | 66 | 79 | ❌ | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
@@ -114,7 +114,7 @@ In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code sta
 
 App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
 
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). No other Nvidia card has been tried.
 
 See the [Nvidia README](nvidia/README.md) for more details.
 
