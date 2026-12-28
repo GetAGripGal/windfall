@@ -1314,6 +1314,7 @@ struct PortCase {
     uint32_t repeaters = 0, busy = 0, deaf = 0;
     uint8_t rate = 0x14, lanes = 4; // the link that is wanted; 0 lanes: none comes about
     bool adapterAlone = false;      // an adapter with no monitor behind it
+    bool hdmiFirst = false;         // the picture starts on HDMI, and UEFI's was here
 };
 void run_port(const PortCase &k, const Files &files) {
     current = k.name;
@@ -1341,6 +1342,12 @@ void run_port(const PortCase &k, const Files &files) {
             const windfall::Mode mode = *Display::best_mode(port);
             const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
             display.draw_test(picture);
+            if (k.hdmiFirst) {
+                card.dp.on = true; // UEFI's link
+                display.show(outputs[0], mode, picture);
+                CHECK(card.picture && !card.dp.on && card.dp.dpcd[0x600] == 2);
+                card.pictures = 0;
+            }
             for (uint32_t i = 1; i < 4; i++) { // a failed attempt mustn't spoil the next
                 try {
                     display.show(port, mode, picture);
@@ -1736,7 +1743,8 @@ int main(int argc, char **argv) {
         for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
                                   {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
                                   {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
-                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true}})
+                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
+                                  {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
             run_port(k, files);
         run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);

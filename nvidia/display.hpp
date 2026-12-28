@@ -81,6 +81,7 @@ private:
     int sor_ = -1; // that has the picture
     DpLink link_;
     uint32_t linkDisplay_ = 0;
+    uint32_t portsInUse_ = 0; // DisplayPort connectors with a monitor, by id
     bool moreWatermark_ = false;
     uint64_t pointerImage_ = 0;
     bool pointerOpen_ = false;
