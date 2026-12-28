@@ -1623,13 +1623,15 @@ bool gfx12_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios
     return ok;
 }
 
-int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const ModeRequest &want) {
-    return modeset(bus, fwDir, vbios, true, want);
+int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const ModeRequest &want, wf_display *follow) {
+    return modeset(bus, fwDir, vbios, false, want, follow);
 }
+int gfx12_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display_port(bus, vbios); }
 int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds) {
     return display_watch(bus, fwDir, vbios, host, rounds);
 }
 bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
+const ScreenCalls kGfx12ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
 void gfx12_flip(const Bus &bus, const Gfx10Screen &s, uint64_t mc) { screen_flip(bus, s, mc); }
 bool gfx12_flip_pending(const Bus &bus, const Gfx10Screen &s) { return screen_flip_pending(bus, s); }
 void gfx12_flush(const Bus &bus) { Gpu(bus).flush(); }

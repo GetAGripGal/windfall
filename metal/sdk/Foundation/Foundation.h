@@ -60,11 +60,17 @@ Boolean CFStringGetCString(CFStringRef, char *, CFIndex, CFStringEncoding);
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)s;
 + (instancetype)stringWithFormat:(NSString *)fmt, ...;
++ (instancetype)stringWithString:(NSString *)s;
 - (instancetype)initWithUTF8String:(const char *)s;
 @property (readonly) const char *UTF8String;
 @property (readonly) NSUInteger length;
 @property (readonly) NSString *stringByDeletingLastPathComponent;
 - (NSString *)stringByAppendingPathComponent:(NSString *)name;
+@end
+
+@interface NSMutableString : NSString
+- (void)appendString:(NSString *)s;
+- (void)appendFormat:(NSString *)fmt, ...;
 @end
 
 static inline NSRange NSMakeRange(NSUInteger loc, NSUInteger len) { NSRange r = {loc, len}; return r; }

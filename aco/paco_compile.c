@@ -1028,8 +1028,26 @@ paco_init(char *err, size_t errlen)
    mf_air_keep_int64(true);         /* nir_lower_int64 / ACO */
    mf_air_image_loads(true);        /* lower_textures */
    mf_air_global_size(true);        /* lower_grid_size */
+   mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
    mf_air_constant_tables(!is_nvidia()); /* ACO puts them behind the code */
    ready = true;
+   return true;
+}
+
+/* An Nvidia card stops at a vector that isn't aligned to its whole size. Shaders promise that alignment, but llama.cpp and
+ * Apple's MPS read float4 from any multiple of 4, which Apple's and AMD's cards allow: only the element's own is taken. */
+static bool
+distrust_buffer_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   (void)data;
+   if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo &&
+       in->intrinsic != nir_intrinsic_store_ssbo)
+      return false;
+   const unsigned bits = in->intrinsic == nir_intrinsic_store_ssbo ? in->src[0].ssa->bit_size : in->def.bit_size;
+   if (nir_intrinsic_align(in) <= bits / 8)
+      return false;
+   nir_intrinsic_set_align(in, bits / 8, 0);
    return true;
 }
 
@@ -1064,6 +1082,8 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
       ralloc_free(s);
       return false;
    }
+   if (is_nvidia()) /* not Windfall's own blits, which see to it */
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_buffer_align, nir_metadata_all, NULL);
    return compile_nir(s, kernel, local, tg_len, &air, print_nir, disasm, out, err, errlen);
 }
 
@@ -1253,11 +1273,17 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       return false;
    }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, distrust_shared_align, nir_metadata_all, NULL);
-   if (is_nvidia())
-      return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
+   bool matmul = false;
+   if (is_nvidia()) {
+      NIR_PASS(matmul, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
+      if (!matmul)
+         return compile_nvidia(s, kernel, local, &air, print_nir, disasm, out, err, errlen);
+      snprintf(err, errlen, "%s uses matrix instructions that only GFX11 cards have here", kernel);
+      ralloc_free(s);
+      return false;
+   }
    struct simd32_state ss = {.wg = wg};
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd32, nir_metadata_control_flow, &ss);
-   bool matmul = false;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_wave_matmul, nir_metadata_control_flow, &matmul);
    if (matmul && (g_info.gfx_level != GFX11 || wg % 64)) {
       snprintf(err, errlen, g_info.gfx_level != GFX11 ? "%s uses matrix instructions that only GFX11 cards have here"

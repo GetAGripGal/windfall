@@ -1,42 +1,20 @@
 # Windfall
 
-A Metal driver for AMD Polaris GPUs (RX 400 and RX 500 series), the RX 6700 XT (RDNA2), the Radeon PRO W7700 (RDNA3)
-and the RX 9070 XT (RDNA4), under macOS on hardware Apple never shipped them with: the Raspberry Pi 5 (Pectin or Malum)
-and the Ampere Altra (Malum).
+[![CI](https://github.com/geerlingguy/windfall/actions/workflows/ci.yml/badge.svg)](https://github.com/geerlingguy/windfall/actions/workflows/ci.yml)
+
+A modern Metal AMD/Nvidia driver for macOS on Arm.
 
 <p align="center">
   <img src="docs/images/amd-gpu-raspberry-pi.jpg" alt="A Raspberry Pi 5 next to a Sapphire AMD Radeon graphics card" width="600">
 </p>
 
-## Benchmark results
-
-| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 1360.6 | 423.9 | 1179.5 | 1382.9 | 2534.2 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 109.8 | 62.7 | 123.8 | 128.9 | 182.8 |
-| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | 57-58 | 57-59 | 56-59 | 57-58 |
-
-<sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly
-([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the
-card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.
-
-- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on
-  the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT).
-- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is
-  slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with
-  `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it.
-- **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own
-  HDMI port shows about 28 of those frames a second.
-- **More results:** the Altra's runs, settings and logs are in macos-on-ampere's
-  [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
-
 ## Compatibility
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| M4 Mac mini | Untested | Untested | Untested | Untested | ✅ | Untested |
 
 Other cards may work but are not yet verified.
 
@@ -54,42 +32,56 @@ Other cards may work but are not yet verified.
 
 ## Supported features
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **Displays** | | | | | |
-| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ |
-| DVI | Untested | Untested | – | – | – |
-| Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ |
-| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ❌ |
-| **Graphics and compute** | | | | | |
-| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ |
-| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ |
-| Metal mesh shaders in apps | – | – | Untested | ✅ | Untested |
-| **Video** | | | | | |
-| Hardware video encoder (VCE on Polaris, VCN on newer cards) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ |
-| Hardware video decoder (UVD on Polaris, VCN on newer cards) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ |
-| **Power** | | | | | |
-| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Displays** | | | | | | |
+| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | Untested |
+| DVI | Untested | Untested | – | – | – | – |
+| Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ❌ | ❌ |
+| **Graphics and compute** | | | | | | |
+| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
+| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | Untested |
+| Metal mesh shaders in apps | – | – | Untested | ✅ | Untested | Untested |
+| **Video** | | | | | | |
+| Hardware video encoder (VCE on Polaris, VCN on newer AMD cards, NVENC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Hardware video decoder (UVD on Polaris, VCN on newer AMD cards, NVDEC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| **Power** | | | | | | |
+| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ✅ works, ❌ not supported by Windfall yet, – not on this card.
 
 <sup>1</sup> The PRO W7700 has only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
 <sup>2</sup> On the Raspberry Pi 5.<br>
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700).<br>
-<sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray
-tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
-<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on
-the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra.
+<sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra.
+
+## Benchmark results
+
+| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | Not yet <sup>2</sup> |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 1360.6 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 656.2 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 109.8 | 62.7 | 123.8 | 128.9 | 182.8 | 59.3 |
+| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
+
+<sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
+<sup>2</sup> The first Nvidia card, whose Metal compute is new and not tuned yet. Geekbench's Path Tracer still stops it.
+
+- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT).
+- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it.
+- **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
+- **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's
-[driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT.
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT.
 
 | | |
 |---|:---:|
@@ -114,7 +106,13 @@ macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4
 
 ## Nvidia GPU Support
 
-In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute. The card can also draw the macOS desktop, shown over the Altra's VGA: macos-on-ampere's `harness/astra-nvidia` starts it from boot (3 of 3 boots on 2026-12-27). App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far. DisplayPort is written, but not tried on the card yet. No other Nvidia card has been tried. See the [Nvidia README](nvidia/README.md) for the details.
+In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute. The card can also draw the macOS desktop, shown over the Altra's VGA: macos-on-ampere's `harness/astra-nvidia` starts it from boot (3 of 3 boots on 2026-12-27).
+
+App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
+
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort is written but not tested ([#241](https://github.com/geerlingguy/windfall/pull/241)). What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
+
+See the [Nvidia README](nvidia/README.md) for more details.
 
 ## Install
 
@@ -124,9 +122,7 @@ You need:
 
 - A Polaris card, an RX 6700 XT or a PRO W7700
 - macOS 27.2.1 (26B131) on a Pectin or Malum main branch from Dec 22, 2026 or later
-- For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026
-  or later the port can stay empty, and the desktop takes the resolution of the monitor on the card
-  ([details](amdgpu/README.md#mirroring-the-pis-desktop))
+- For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026 or later the port can stay empty, and the desktop takes the resolution of the monitor on the card ([details](amdgpu/README.md#mirroring-the-pis-desktop))
 
 Build the package on an Apple silicon Mac (Command Line Tools, and `brew install llvm lld meson ninja`):
 
@@ -159,15 +155,11 @@ Metal compute apps can now use the card. Check it with `/usr/local/windfall/wind
 | Go back to the Pi's GPU for the desktop | `sudo windfall desktop off`, then restart |
 | Remove everything | `sudo windfall uninstall`, then restart |
 
-If macOS doesn't start, add `windfall=0` to `cmdline.txt` on the BOOT volume from another computer.
-[package/README.md](package/README.md) has the details: how the package works, switching the desktop, and starting with
-the card powered off.
+If macOS doesn't start, add `windfall=0` to `cmdline.txt` on the BOOT volume from another computer. [package/README.md](package/README.md) has the details: how the package works, switching the desktop, and starting with the card powered off.
 
 ### Ampere Altra (Malum)
 
-Start from an Altra that already boots macOS with
-[macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). From the control machine, with the Altra running
-Linux and `amdgpu` loaded:
+Start from an Altra that already boots macOS with [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). From the control machine, with the Altra running Linux and `amdgpu` loaded:
 
 ```sh
 git submodule update --init malum/windfall
@@ -190,17 +182,13 @@ Add `MALUM_GPU_SCANOUT_ONLY=1` to `boot` for HDMI only. `harness/astra-polaris b
 
 ### Card recording
 
-To draw the desktop on a Polaris card, Windfall needs answers recorded once from Linux's amdgpu with the same card model.
-`harness/astra-polaris record` in macos-on-ampere writes `build/polaris/DEVICE-REV.rec`, which works on both hosts. RDNA
-cards need none. Don't commit recordings, firmware or VBIOS dumps.
+To draw the desktop on a Polaris card, Windfall needs answers recorded once from Linux's amdgpu with the same card model. `harness/astra-polaris record` in macos-on-ampere writes `build/polaris/DEVICE-REV.rec`, which works on both hosts. RDNA cards need none. Don't commit recordings, firmware or VBIOS dumps.
 
 ## Architecture
 
-- **Desktop:** [radeonsi](radeonsi/), Mesa's OpenGL driver for AMD cards, draws WindowServer's frames in its own process
-  ([renderer/](renderer/)).
+- **Desktop:** [radeonsi](radeonsi/), Mesa's OpenGL driver for AMD cards, draws WindowServer's frames in its own process ([renderer/](renderer/)).
 - **Metal compute:** a separate Metal device ([metal/](metal/)) compiles kernels with ACO, Mesa's shader compiler.
-- **Kernel driver:** [kernel/](kernel/) owns the card's ring and memory. [hosts/](hosts/README.md) has what differs
-  between the Pi and the Altra.
+- **Kernel driver:** [kernel/](kernel/) owns the card's ring and memory. [hosts/](hosts/README.md) has what differs between the Pi and the Altra.
 - **Card setup:** [amdgpu/](amdgpu/README.md) starts the card and handles firmware, power management and displays.
 
 ## Build
@@ -223,20 +211,13 @@ radeonsi/build.sh linux    # radeonsi for Linux, run against a stand-in for the 
 
 ## Why "Windfall"
 
-Windfall apples are apples that fell out of a tree. Since this driver might let people use their older, unused GPUs and
-Pis together to run cleanly on Apple's OS, I thought that was a fun name.
+Windfall apples are apples that fell out of a tree. Since this driver might let people use their older, unused GPUs and Pis together to run cleanly on Apple's OS, I thought that was a fun name.
 
-## Licensing
+## License
 
-The repository is GPL-3.0-or-later (`LICENSE`). Code that is linked into Apple's kernel or processes
-(the kernel module, the Metal bundle, the radeonsi winsys and the headers they share) is MIT
-(`LICENSE-MIT`), marked with SPDX lines. See `ACKNOWLEDGMENTS.md` for the projects Windfall learns
-from or downloads.
+The repository is GPL-3.0-or-later (`LICENSE`). Code that is linked into Apple's kernel or processes (the kernel module, the Metal bundle, the radeonsi winsys and the headers they share) is MIT (`LICENSE-MIT`), marked with SPDX lines.
 
-## Provenance
-
-Imported from pectin `53ba281` (Pi 5 tip `d3a6bc8`) and merged with macos-on-ampere `b8e63fc`
-(its copy of pectin `58abd00` plus the Altra's changes).
+See `ACKNOWLEDGMENTS.md` for the projects Windfall learns from or downloads.
 
 ## See also
 

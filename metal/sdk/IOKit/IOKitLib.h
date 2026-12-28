@@ -10,6 +10,8 @@ typedef io_object_t io_registry_entry_t;
 typedef kern_return_t IOReturn;
 typedef uint32_t IOOptionBits;
 #define kIOReturnSuccess 0
+#define kIOReturnNoResources ((IOReturn)0xe00002be)
+#define kIOReturnBusy ((IOReturn)0xe00002d5)
 #define kIOMainPortDefault ((mach_port_t)0)
 typedef struct __CFDictionary *CFMutableDictionaryRef;
 CFMutableDictionaryRef IOServiceMatching(const char *name);
@@ -22,6 +24,9 @@ kern_return_t IOObjectRetain(io_object_t object);
 kern_return_t IOObjectRelease(io_object_t object);
 kern_return_t IOConnectCallScalarMethod(mach_port_t connection, uint32_t selector, const uint64_t *input,
                                         uint32_t inputCnt, uint64_t *output, uint32_t *outputCnt);
+kern_return_t IOConnectCallMethod(mach_port_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt,
+                                  const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt,
+                                  void *outputStruct, size_t *outputStructCnt);
 kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t intoTask,
                                    mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, IOOptionBits options);
 kern_return_t IOConnectUnmapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t fromTask,

@@ -1,0 +1,21 @@
+NAK makes every load of global memory "strong.gpu", which goes to the card's L2 cache each time. llama.cpp's
+matrix-vector kernels ran at a tenth of the memory's speed. Loads that are neither coherent nor volatile are weak now:
+they may come from the processor's own cache, which a barrier (CCTL) and the start of a dispatch empty.
+
+diff --git a/src/nouveau/compiler/nak/from_nir.rs b/src/nouveau/compiler/nak/from_nir.rs
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -3314,8 +3314,12 @@ impl<'a> ShaderFromNir<'a> {
+                 assert!(u32::from(size_B) <= intrin.align());
+                 let order = if intrin.access() & ACCESS_CAN_REORDER != 0 {
+                     MemOrder::Constant
+-                } else {
++                } else if intrin.access() & (ACCESS_COHERENT | ACCESS_VOLATILE)
++                    != 0
++                {
+                     MemOrder::Strong(MemScope::GPU)
++                } else {
++                    MemOrder::Weak
+                 };
+                 let access = MemAccess {
+                     mem_type: MemType::from_size(size_B, false),
