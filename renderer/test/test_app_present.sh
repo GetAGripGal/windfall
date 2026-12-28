@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # An app's command buffer counts as scheduled only once the surface it draws into has its pixels,
-# and it lets go of the app's handlers once they ran; one that comes later runs at once.
+# its handlers are called apart from the queue's work, and it lets go of them once they ran; one that comes later runs at once.
 # With `windfall-mac draw --direct`, a drawable that the app presents itself is shown once, before its own present.
 # Runs its handlers' methods, -schedule and -execute as they are in MalumAppMetal.m, with stand-ins around them (needs clang and GCC's libobjc).
 set -euo pipefail
