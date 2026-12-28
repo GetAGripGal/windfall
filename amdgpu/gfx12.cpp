@@ -1627,6 +1627,7 @@ int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
     return modeset(bus, fwDir, vbios, false, want, follow);
 }
 int gfx12_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display_port(bus, vbios); }
+bool gfx12_sound_connected(const Bus &bus, bool &dp) { return sound_connected(bus, dp); }
 int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds) {
     return display_watch(bus, fwDir, vbios, host, rounds);
 }

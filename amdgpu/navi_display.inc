@@ -1559,7 +1559,6 @@ bool screen_plugged(const Bus &bus, const Gfx10Screen &s) {
     return g.rd(DCN_REG(HPD, DC_HPD_INT_STATUS, s.hpd)) >> 1 & 1;
 }
 
-#if !DCN41
 // Whether the link that shows the picture has a monitor. Read only, and without the sound endpoint's index register:
 // another process may be setting a mode.
 bool sound_connected(const Bus &bus, bool &dp) {
@@ -1571,7 +1570,6 @@ bool sound_connected(const Bus &bus, bool &dp) {
     dp = port.dp;
     return monitor_there(g, port);
 }
-#endif
 
 #if !DCN32
 int display_link(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool on) {
