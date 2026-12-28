@@ -489,9 +489,6 @@ template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t k
 // Matrix times vector for SIMD-groups of 32, with 16-bit floats, two at a time: weights become them without a conversion, as
 // above. q4_K's keep the exponent's 16 on top, and the vector's sum says how much of the result that is. The vector is NV_SHRINK
 // times smaller, so that the sums don't overflow.
-#ifndef NV_ROWS_Q8_0
-#define NV_ROWS_Q8_0 4 // ggml_metal_library_get_pipeline_mul_mv knows it too
-#endif
 #define NV_SHRINK 16.0f
 
 // 4*n values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
@@ -604,7 +601,7 @@ struct nv_row_q6_K { // 210 bytes for 256 weights, each 16 have their own scale.
 };
 
 struct nv_row_q8_0 { // 34 bytes for 32 weights. 8 of them, 32 threads for 8 blocks.
-    enum { rows = NV_ROWS_Q8_0, bytes = 34, weights = 32, vectors = 1, apart = 0, blocks = 8 };
+    enum { rows = 8, bytes = 34, weights = 32, vectors = 1, apart = 0, blocks = 8 };
     typedef nv_values<2> values;
     static int first(int part) { return 2*part; }
     static uint skip(int block, int part) { return (34*block + 2)%8; }

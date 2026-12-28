@@ -79,7 +79,7 @@ index e5d2a85..3efa1bd 100644
 +    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0) &&
 +        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0 && op->src[0]->nb[1] % 8 == 0) {
 +        nsg = 2;
-+        nr0 = 4; // rows in nvidia.metal: 4 for q4_K and q6_K, NV_ROWS_Q8_0 for q8_0
++        nr0 = tsrc0 == GGML_TYPE_Q8_0 ? 8*nsg : 4; // rows in nvidia.metal; ggml_metal_op_mul_mat takes q8_0's per threadgroup
 +        suffix = "_windfall";
 +    }
 +
