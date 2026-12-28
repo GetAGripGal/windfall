@@ -4753,7 +4753,14 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         _pending = YES;
         os_unfair_lock_unlock(&gPol.gpuLock);
         /* before the queue's next command buffer, whose handlers come after these */
-        const BOOL here = _completedHandlers.count && !handlers_later(self, NO);
+        BOOL here = NO;
+        if (_completedHandlers.count) {
+            /* a small upload is done sooner than a thread wakes up */
+            BOOL quick = YES;
+            for (uint32_t i = 0; i < _opCount && quick; ++i) quick = _ops[i].kind != OpDispatch;
+            quick = quick && host_fence_wait(_fence, 1e-4);
+            here = !handlers_later(self, quick);
+        }
         queue_done_turn(self);
         if (here) {
             [self settle];

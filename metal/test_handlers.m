@@ -2,7 +2,7 @@
 // Completion handlers: a commit doesn't wait for the card because of them, they run once each, in order, after the work is done
 // and before waitUntilCompleted returns, and they may use Metal themselves.
 // clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework CoreGraphics test_handlers.m -o test_handlers
-// test_handlers [part of the device's name, default NVIDIA]
+// test_handlers [part of the device's name, default NVIDIA] [stop]: stop ends with a kernel that the card stops at
 #import <Metal/Metal.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -110,6 +110,39 @@ int main(int argc, char **argv) {
             c = [q commandBuffer]; copy(c, p, r); [c commit]; [c waitUntilCompleted]; if (!all(r, (uint32_t)(t + 1) * K)) atomic_fetch_add(&bad, 1); } });
           for (int i = 0; i < 1000 && ran < T * K; i++) usleep(1000);
           check(ran == T * K && !bad, [NSString stringWithFormat:@"8 threads: %d of %d handlers, %d wrong sums", ran, T * K, bad]); }
+        /* buffers that the app has let go of stay until the card is done, also when only a handler is left */
+        { __block int ran = 0; int wrong = 0; dispatch_semaphore_t s = dispatch_semaphore_create(0);
+          for (int r = 0; r < 20; r++) { id<MTLBuffer> sum = [dev newBufferWithLength:N * 4 options:MTLResourceStorageModeShared];
+            @autoreleasepool { id<MTLBuffer> b = zeros(); id<MTLCommandBuffer> c = [queue commandBuffer]; encode(c, spin, b, 20000); encode(c, add, b, 1);
+              [c addCompletedHandler:^(id<MTLCommandBuffer> d) { ran++; dispatch_semaphore_signal(s); }]; [c commit];
+              id<MTLCommandBuffer> e = [queue commandBuffer]; copy(e, b, sum); [e addCompletedHandler:^(id<MTLCommandBuffer> d) { ran++; }]; [e commit]; }
+            @autoreleasepool { for (int k = 0; k < 4; k++) { id<MTLBuffer> x = [dev newBufferWithLength:N * 4 options:MTLResourceStorageModePrivate]; id<MTLCommandBuffer> c = [queue commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e fillBuffer:x range:NSMakeRange(0, N * 4) value:0xee]; [e endEncoding]; [c commit]; } }
+            dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            id<MTLCommandBuffer> c = [queue commandBuffer]; [c addCompletedHandler:^(id<MTLCommandBuffer> d) { }]; [c commit]; [c waitUntilCompleted];
+            uint32_t x = 0; for (int k = 0; k < 20000; k++) x = x * 1664525 + 1013904223; wrong += !all(sum, x + 1); }
+          check(ran == 40 && !wrong, [NSString stringWithFormat:@"buffers that the app let go of: %d of 40 handlers, %d wrong", ran, wrong]); }
+
+        /* llama.cpp's uploads: a small copy by itself, and a semaphore that its handler signals */
+        { __block int ran = 0; int wrong = 0; double times[200]; dispatch_semaphore_t s = dispatch_semaphore_create(0);
+          id<MTLBuffer> from = [dev newBufferWithLength:N * 4 options:MTLResourceStorageModeShared], to = [dev newBufferWithLength:N * 4 options:MTLResourceStorageModePrivate];
+          for (int r = 0; r < 200; r++) { for (int i = 0; i < N; i++) ((uint32_t *)from.contents)[i] = (uint32_t)r + 7;
+            id<MTLCommandBuffer> c = [queue commandBuffer]; copy(c, from, to); [c addCompletedHandler:^(id<MTLCommandBuffer> d) { ran++; dispatch_semaphore_signal(s); }];
+            const double t0 = now(); [c commit]; dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)); times[r] = now() - t0;
+            c = [queue commandBuffer]; copy(c, to, out); [c commit]; [c waitUntilCompleted]; wrong += !all(out, (uint32_t)r + 7); }
+          qsort_b(times, 200, sizeof *times, ^(const void *x, const void *y) { return *(const double *)x < *(const double *)y ? -1 : 1; });
+          check(ran == 200 && !wrong, [NSString stringWithFormat:@"200 small uploads, %d handlers, %d wrong, median %.3f ms from commit to handler", ran, wrong, times[100] * 1e3]); }
+
+        /* errors reach the handler */
+        { __block int state = 0; a = zeros(); for (int i = 0; i < 3; i++) { id<MTLCommandBuffer> b = [queue commandBuffer]; encode(b, spin, a, 200000); [b addCompletedHandler:^(id<MTLCommandBuffer> d) { state = state * 10 + 1; }]; [b commit]; }
+          id<MTLCommandBuffer> c = [queue commandBuffer]; id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
+          [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)]; [e endEncoding]; /* no pipeline */
+          [c addCompletedHandler:^(id<MTLCommandBuffer> d) { state = state * 10 + (d.status == MTLCommandBufferStatusError && d.error ? 2 : 3); }]; [c commit]; [c waitUntilCompleted];
+          check(state == 1112, [NSString stringWithFormat:@"a command buffer that can't run: its handler is called with the error, after the others' (%d)", state]); }
+        if (argc > 2 && !strcmp(argv[2], "stop")) { __block int state = 0;
+          id<MTLCommandBuffer> c = [queue commandBuffer]; id<MTLComputeCommandEncoder> e = [c computeCommandEncoder]; /* no buffer 1 */
+          [e setComputePipelineState:add]; [e setBuffer:a offset:0 atIndex:0]; [e dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)]; [e endEncoding];
+          [c addCompletedHandler:^(id<MTLCommandBuffer> d) { state = d.status == MTLCommandBufferStatusError && d.error ? 2 : 3; }]; double t0 = now(); [c commit]; [c waitUntilCompleted];
+          check(state == 2 && c.status == MTLCommandBufferStatusError, [NSString stringWithFormat:@"the card stops: the handler gets the error, after %.1f s", now() - t0]); }
         printf("%d failed\n", failed);
     }
     return failed != 0;
