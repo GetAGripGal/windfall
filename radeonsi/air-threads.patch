@@ -1,0 +1,46 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -2870,6 +2870,13 @@
+    return false;
+ }
+ 
++static bool threaded;
++void
++rwa_threaded(int on)
++{
++   threaded = on;
++}
++
+ struct rwa_device *
+ rwa_device_open(char *why, size_t why_size)
+ {
+@@ -3031,12 +3038,13 @@
+    }
+ 
+    /* The context, one per device: it is what compiles a shader, binds buffers, launches
+-    * a grid and hands out fences. Flags zero on purpose -- not PIPE_CONTEXT_PREFER_THREADED,
+-    * so there is no Gallium worker thread between this library and the driver. A map held
+-    * across a dispatch (rwa_buffer_map) is a direct mapping of the kernel's buffer only
+-    * while that is true.
++    * a grid and hands out fences. With rwa_threaded, Gallium's threaded context: the driver's half of a draw runs in a
++    * thread of its own. A map held across a dispatch (rwa_buffer_map) stays the buffer's own memory, as nothing here maps
++    * such a buffer again to discard it, and rwa_finish waits for that thread too.
+     */
+-   device->pipe = device->screen->context_create(device->screen, NULL, 0);
++   device->pipe = device->screen->context_create(device->screen, NULL,
++                                                 threaded && strstr(device->screen->get_name(device->screen), "radeonsi")
++                                                    ? PIPE_CONTEXT_PREFER_THREADED : 0);
+    if (!device->pipe) {
+       say(why, why_size, "%s gave no context, so nothing can be dispatched on it",
+           device->screen->get_name(device->screen));
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -60,6 +60,8 @@
+ /* The device. One per Metal device object; it owns the screen and one context.
+  * Returns NULL and fills `why` when there is no GPU to open -- which on this port is the
+  * ordinary case when the kernel was booted without gpu=1. */
++/* whether devices opened from now on have a second thread for the driver's half of the work (default: no) */
++void rwa_threaded(int on);
+ struct rwa_device *rwa_device_open(char *why, size_t why_size);
+ /* Waits until the screen's shader cache has written what it was given */
+ void rwa_device_cache_idle(struct rwa_device *device);

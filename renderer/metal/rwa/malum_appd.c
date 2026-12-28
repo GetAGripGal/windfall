@@ -2835,7 +2835,10 @@ static void died(int sig) {
     raise(sig);
 }
 static int open_device(void) {
+    const char *threads = getenv("WINDFALL_APP_THREADS"); /* 0: the driver works in this thread too, to compare */
+    rwa_threaded(!threads || atoi(threads));
     dev = rwa_device_open(why, sizeof why);
+    rwa_threaded(0); /* the helpers' are for compiling */
     if (!dev) return -1;
     on_card = strstr(rwa_device_name(dev), "llvmpipe") == NULL;
     copies = on_card || getenv("MALUM_APP_COPIES") != NULL; /* the setting: to test the copies on llvmpipe */
