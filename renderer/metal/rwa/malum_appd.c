@@ -140,6 +140,7 @@ struct obj {
     struct rwa_compute *cs;
     struct rwa_compute_info ci;
     int tiles;               /* cs is a tile function */
+    int copies_bytes;        /* ... or MoltenVK's loop over a buffer's bytes */
     struct rwa_render *rp;
     struct rwa_render_info ri;
     struct obj *run[2];      /* a mesh pipeline's object and mesh function */
@@ -160,6 +161,8 @@ struct obj {
     unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE) */
     char name[128];
     uint8_t *code;           /* kept: the library reads constants and linked code from it later */
+    struct ma_render_pipe *asked; /* a render pipeline: the request it was made from, with the ID 0, and then its code */
+    uint64_t sum;            /* ... of all that */
 };
 static struct obj **objs;
 static uint32_t n_objs;
@@ -248,11 +251,41 @@ static void forget(struct obj *o) {
     free(o->own);
     free(o->held);
     free(o->blocks_in);
+    free(o->asked);
     free(o);
+}
+/* Render pipelines that the app dropped, the latest ones, for when it asks for the same again: a game drops and makes all of its
+ * hundreds when its window changes size, half a millisecond each */
+#define SPARES 1024
+static struct obj *spares[SPARES];
+static unsigned spare_at;
+static uint64_t sum_of(const struct ma_render_pipe *m) {
+    const uint8_t *p = (const uint8_t *)m;
+    uint64_t h = m->h.len, v;
+    size_t i = 0;
+    for (; i + 8 <= m->h.len; i += 8) memcpy(&v, p + i, 8), h = (h ^ v) * 0x9e3779b97f4a7c15u, h ^= h >> 32;
+    for (; i < m->h.len; i++) h = (h ^ p[i]) * 0x9e3779b97f4a7c15u;
+    return h;
+}
+static struct obj *spare(const struct ma_render_pipe *m, uint64_t sum) {
+    for (unsigned i = 0; i < SPARES; i++) {
+        struct obj *o = spares[i];
+        if (!o || o->sum != sum || o->asked->h.len != m->h.len || memcmp(o->asked, m, m->h.len)) continue;
+        spares[i] = NULL;
+        return o;
+    }
+    return NULL;
 }
 static void drop(uint32_t id) {
     struct obj *o = id < n_objs ? objs[id] : NULL;
     if (!o) return;
+    if (o->asked) {
+        struct obj **at = &spares[spare_at++ % SPARES], *oldest = *at;
+        *at = o;
+        objs[id] = NULL;
+        if (oldest) settle_in_place(), forget(oldest);
+        return;
+    }
     settle_in_place();
     forget(o);
     objs[id] = NULL;
@@ -887,6 +920,7 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     o->handles[0] = rwa_compute_handles(o->cs, &(struct rwa_handle){0}, 1);
     o->near[0] = rwa_compute_stores_near(o->cs);
     o->reaches[0] = rwa_compute_reaches(o->cs);
+    o->copies_bytes = rwa_compute_copies_bytes(o->cs);
     printf("kernel %s: %.0f ms, %u buffers, %u textures\n", o->name, now_ms() - t, o->ci.buffers, o->decls[0]);
     *r = (struct ma_pipe_info){o->ci.max_threads_per_group, o->ci.thread_execution_width, o->ci.static_shared_bytes,
                                o->ci.argbuf_mask, o->ci.stated_threads};
@@ -976,7 +1010,25 @@ static int render_pipe(const struct ma_render_pipe *m, const uint8_t *end) {
     struct ma_pipe_info r = {0};
     struct obj *o = put(m->id, K_RENDER);
     if (!o) return bad("a pipeline ID in use");
-    return render_code(o, m, (const uint8_t *)(m + 1), end) ? -1 : answer(&r, sizeof r);
+    struct ma_render_pipe *asked = malloc(m->h.len);
+    if (!asked) return bad("out of memory");
+    memcpy(asked, m, m->h.len);
+    asked->id = 0;
+    const uint64_t sum = sum_of(asked);
+    struct obj *same = spare(asked, sum);
+    if (same) {
+        free(asked);
+        forget(o);
+        objs[m->id] = same;
+        return answer(&r, sizeof r);
+    }
+    if (render_code(o, m, (const uint8_t *)(m + 1), end)) {
+        free(asked);
+        return -1;
+    }
+    o->asked = asked;
+    o->sum = sum;
+    return answer(&r, sizeof r);
 }
 static int mesh_pipe(const struct ma_mesh_pipe *m, const uint8_t *end) {
     const uint8_t *at = (const uint8_t *)(m + 1);
@@ -1109,6 +1161,26 @@ static int count(const struct ma_visible *m) {
 }
 
 /* ---- work ---- */
+static int copy(const struct ma_copy *of);
+/* MoltenVK copies what isn't a multiple of 4 bytes in one thread, a byte at a time: 80 ms of the card's time for a game's models.
+ * 1 when it was done as a copy; bytes that overlap are not, for the loop repeats them */
+static int bytes_copied(const struct ma_dispatch *m) {
+    const struct ma_bind *b = m->s.buf;
+    const struct obj *from = get(b[0].id, K_BUFFER), *to = get(b[1].id, K_BUFFER), *info = get(b[2].id, K_BUFFER);
+    uint32_t v[3];
+    for (int i = 0; i < 3; i++)
+        if (m->groups[i] != 1 || m->size[i] != 1 || m->threads[i] > 1) return 0;
+    if (m->indirect || m->region_buffer || !from || !to || !info || info->dirty || info->hidden || info->size < sizeof v ||
+        b[2].offset > info->size - sizeof v || from->own || to->own)
+        return 0;
+    memcpy(v, info->p + b[2].offset, sizeof v);
+    const uint64_t at = b[0].offset + v[0], into = b[1].offset + v[1], n = v[2];
+    if (at > from->size || n > from->size - at || into > to->size || n > to->size - into) return 0;
+    if (from->p < to->p + to->size && to->p < from->p + from->size && from->p + at < to->p + into + n && to->p + into < from->p + at + n)
+        return 0;
+    const struct ma_copy c = {.h = {MA_COPY_BB, sizeof c}, .src = b[0].id, .dst = b[1].id, .src_offset = at, .dst_offset = into, .bytes = n};
+    return copy(&c) ? -1 : 1;
+}
 static int dispatch(const struct ma_dispatch *m) {
     struct obj *p = get(m->pipe, K_COMPUTE);
     if (!p || !p->cs || p->tiles) return bad("a dispatch without its kernel");
@@ -1129,6 +1201,10 @@ static int dispatch(const struct ma_dispatch *m) {
         if (from) groups[0] = groups[1] = groups[2] = 1;
     }
     if (!groups[0] || !groups[1] || !groups[2]) return 0;
+    if (p->copies_bytes) {
+        const int done = bytes_copied(m);
+        if (done) return done < 0 ? -1 : 0;
+    }
     struct bound b;
     struct rwa_bindings r;
     if (bind(&m->s, p, 0, 0, &b, &r, 0)) {

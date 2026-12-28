@@ -1,0 +1,71 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3792,6 +3792,23 @@
+ rwa_compute_reaches(const struct rwa_compute *compute)
+ {
+    return reaches_of(&compute->info);
++}
++
++/* MoltenVK's own kernel, by its name, its arguments' and their types and sizes: it's compiled on the user's Mac */
++int
++rwa_compute_copies_bytes(const struct rwa_compute *compute)
++{
++   static const struct { const char *name, *type; } args[3] = { { "src", "uchar" }, { "dst", "uchar" }, { "info", "CopyInfo" } };
++   const struct air_shader_info *info = &compute->info;
++   if (!info->entry_point || strcmp(info->entry_point, "cmdCopyBufferBytes") || info->num_resources != 3)
++      return 0;
++   for (unsigned i = 0; i < 3; i++) {
++      const struct air_resource *r = &info->resources[i];
++      if (r->index > 2 || !r->name || !r->type_name || strcmp(r->name, args[r->index].name) ||
++          strcmp(r->type_name, args[r->index].type) || (r->index == 2 && r->size != 12))
++         return 0;
++   }
++   return rwa_compute_buffers(compute, 0) == 7 && rwa_compute_buffers(compute, 1) == 2;
+ }
+ 
+ int
+@@ -5211,7 +5228,10 @@
+             size_t row, size_t image, bool to_texture)
+ {
+    struct pipe_context *pipe = device->pipe;
+-   static size_t sent; /* since the last wait: a part keeps host memory until the card has it, and the Pi 5 has 16 MiB */
++   /* A part keeps host memory until the card has it, and the Pi 5 has 16 MiB: what was sent since the last flush, and the
++    * fence of as much before it. Waiting for that alone lets the card copy while the processor fills the next */
++   static size_t sent, most_sent;
++   static struct pipe_fence_handle *before;
+    char late[256];
+    const unsigned tall = util_format_get_blockheight(res->format), rows = util_format_get_nblocksy(res->format, box->height);
+    const size_t line = util_format_get_stride(res->format, box->width);
+@@ -5228,8 +5248,19 @@
+          uint8_t *at = bytes + z * image + y * row;
+          const unsigned n = util_format_get_nblocksy(res->format, part.height);
+          const size_t bytes_in = line * n * part.depth;
+-         if (to_texture && sent && sent + bytes_in > 4 * RWA_COPY_BYTES) {
+-            if (finish_or_say_why(device, true, "texels", late, sizeof late))
++         if (to_texture && !most_sent) {
++            struct pipe_memory_info memory = { 0 };
++            if (device->screen->query_memory_info)
++               device->screen->query_memory_info(device->screen, &memory);
++            most_sent = MAX2((size_t)memory.total_staging_memory * 1024 / 8, 2 * RWA_COPY_BYTES);
++         }
++         if (to_texture && sent && sent + bytes_in > most_sent) {
++            struct pipe_fence_handle *now = NULL;
++            pipe->flush(pipe, &now, 0);
++            const bool done = !before || device->screen->fence_finish(device->screen, NULL, before, RWA_FENCE_TIMEOUT_NS);
++            device->screen->fence_reference(device->screen, &before, now);
++            device->screen->fence_reference(device->screen, &now, NULL);
++            if (!done || !before)
+                return false;
+             sent = 0;
+          }
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -163,6 +163,8 @@
+ /* whether it can read buffers that neither those are nor rwa_compute_handles tells of */
+ int rwa_compute_reaches(const struct rwa_compute *compute);
+ int rwa_render_reaches(const struct rwa_render *render, int fragment);
++/* whether it is MoltenVK's loop that copies bytes from buffer 0 to 1: three words in buffer 2, from where, to where and how many */
++int rwa_compute_copies_bytes(const struct rwa_compute *compute);
+ /* whether those are all it writes: nothing through the members of an argument buffer, whatever the app says of them */
+ int rwa_compute_stores_near(const struct rwa_compute *compute);
+ int rwa_render_stores_near(const struct rwa_render *render, int fragment);
