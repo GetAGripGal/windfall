@@ -2,8 +2,8 @@
 
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
-Mac mini** (macOS 27.2.1, RX 9070 XT in an ADT-UT3G dock): `start` and all 135 checks of `test` passed on 2026-12-26.
-The other cards, long loads and sleep are untested there. Pectin and Malum have Windfall's driver in their own kernel;
+Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26 and a PRO W7700 since 2026-12-28: `start` and `test`
+pass on both, and Godot ran for two hours on the RX 9070 XT. The RX 6700 XT and sleep are untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
@@ -62,8 +62,8 @@ the monitor stayed black. `desktop` says so when that happens; log out and in ag
 
 ## 3D (unfinished)
 
-`package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested with our own programs and
-vkQuake (Vulkan, through MoltenVK). With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
+`package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested on an RX 9070 XT with our own programs,
+Godot (Metal) and vkQuake (Vulkan, through MoltenVK). With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
 card's own monitor. Without vsync it's slower than on the M4: it mostly waits for macOS to give back an image to draw into.
 
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
