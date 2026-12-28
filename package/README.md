@@ -84,6 +84,8 @@ On a Navi card, a monitor that lists sound in its EDID shows up as a sound outpu
 - `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to
   `/var/log/windfall.log`
 
+The card sends silence between sounds: a monitor can stay mute for a moment when sound starts, and would swallow short ones.
+
 The RX 6700 XT sends sound over HDMI only in modes above 165 MHz (not at 1920x1080 and 60 Hz), and Polaris cards send
 none.
 

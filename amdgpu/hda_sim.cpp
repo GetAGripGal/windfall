@@ -58,6 +58,7 @@ struct Controller {
         }
         if (id == 0xf02) return node - 1;
         if (id == 0xf09) return node == 5 && monitor ? 3u << 30 : 0;
+        if (id == 0xf06 || id == 0xf07) return set[node << 16 | (id - 0x800)];
         if (id == 0x780) return sink = v, 0;
         if (id == 0xf81) return sink == 2 ? 4 : sink >= 5 && sink < 9 ? uint32_t("LG\1K"[sink - 5]) : 0;
         set[node << 16 | id] = v;
@@ -124,6 +125,12 @@ bool check_controller() {
     hda.written(16384 * 5 + 16370, 16384 * 6 + 26); // across the ring's end
     for (uint32_t i = 0; i < 40; ++i)
         if (reinterpret_cast<int16_t *>(c->ram)[(16370 + i) % 16384 * 2] != int16_t(i + 1)) return printf("sample %u is not in RAM\n", i), false;
+    c->set[4 << 16 | 0x70d] = 7;
+    hda.keep(); // nothing to do
+    if (!is(4, 0x70d, 7)) return false;
+    c->set[4 << 16 | 0x706] = c->set[5 << 16 | 0x707] = 0; // a new mode
+    hda.keep();
+    if (!is(4, 0x70d, 1) || !is(4, 0x706, 0x10) || !is(5, 0x707, 0x40) || !(c->regs[sd] & 2)) return false;
     c->r32(sd + 4) = 65532;
     if (hda.position() != 16383) return false;
     hda.stop();
@@ -172,6 +179,16 @@ bool check_clock() {
     }
     for (const int16_t v : out)
         if (v) return printf("an old sample stays\n"), false;
+    // The next app joins the clock while it runs
+    const uint64_t join = s->consumed + 600;
+    s->ring[join % WF_SOUND_FRAMES * 2] = 1;
+    bool heard = false;
+    for (unsigned i = 0; i < 20; ++i) {
+        now += 5 * 54000; // the pace without a player
+        clock.tick(uint32_t(uint64_t(double(now - t0) / kTicks * kRate) % WF_SOUND_FRAMES), now, out.data());
+        if (clock.frames() < join) heard |= out[join % WF_SOUND_FRAMES * 2] == 32767;
+    }
+    if (!heard) return printf("the next sound is lost\n"), false;
     // The thread sleeps for 1.5 seconds: the count goes on in the right lap
     now += uint64_t(1.5 * kTicks);
     const double real = double(now - t0) / kTicks * kRate;
