@@ -45,7 +45,7 @@ struct ma_cmd {
 struct ma_begin {
     struct ma_cmd cmd;
     uint32_t commit; /* what ma_ctl.commits was once the app committed it; 0: not a command buffer of the app's */
-    uint32_t waited; /* for an event, which the app may signal after it wrote more */
+    uint32_t waited; /* for an event that came after the app may have written more */
 };
 
 enum {
