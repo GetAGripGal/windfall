@@ -515,6 +515,12 @@ constant short FC_nv_ne12 [[function_constant(FC_MUL_MV + 2)]];
 constant short FC_nv_r2   [[function_constant(FC_MUL_MV + 3)]];
 constant short FC_nv_r3   [[function_constant(FC_MUL_MV + 4)]];
 
+// The card fetches a line again for each load that comes before the first one's data. So one load per row, a word of each 32
+// bytes, asks for the data NV_AHEAD steps early.
+#ifndef NV_AHEAD
+#define NV_AHEAD 1
+#endif
+
 template<typename row_t>
 kernel void kernel_mul_mv_windfall(
         constant ggml_metal_kargs_mul_mv & args,
@@ -539,16 +545,35 @@ kernel void kernel_mul_mv_windfall(
 #define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + 8*i); }
 #define NV_GETY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].get(l >> 5); }
 #define NV_ADDROW(r) sum[r] += xc[r].dot(part, yc);
+#if NV_AHEAD
+    const int step = row_t::bytes*row_t::blocks, pieces = step > 1024 ? 2 : 1;
+    device const char * ahead = x - row_t::bytes*ib + NV_AHEAD*step + (l*(step/pieces)/32 & ~3);
+    uint seen = 0;
+#define NV_TOUCH(r) t[r] = *(device const uint *) (ahead + r*row); if (pieces > 1) t[4 + r] = *(device const uint *) (ahead + r*row + step/2);
+#endif
     for (; ib < nb; ib += row_t::blocks) {
         row_t xc[NV_ROWS];
+#if NV_AHEAD
+        uint t[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        if (ib - l/parts + (NV_AHEAD + 1)*row_t::blocks <= nb) {
+            NV_EACH4(NV_TOUCH)
+        }
+        ahead += step;
+#endif
         nv_16 yc[row_t::vectors];
         NV_EACH4(NV_FETCHX)
         NV_EACH4(NV_FETCHY)
         NV_EACH4(NV_GETY)
         NV_EACH4(NV_ADDROW)
+#if NV_AHEAD
+        seen |= t[0] | t[1] | t[2] | t[3] | t[4] | t[5] | t[6] | t[7];
+#endif
         x += row_t::bytes*row_t::blocks;
         y += row_t::weights/4*row_t::blocks;
     }
+#if NV_AHEAD
+    sum[0] += float(seen & uint(l >> 5)); // 0, but the compiler doesn't know, or it would leave the loads out
+#endif
     nv_store(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
 }
 
