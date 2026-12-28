@@ -81,28 +81,28 @@ Other cards may work but are not yet verified.
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT and a PRO W7700.
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 6700 XT, a PRO W7700 and an RX 9070 XT.
 
-| | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|
-| Metal compute in Windfall's own tests | ✅ | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ | ✅ |
-| Connecting the dock while macOS runs | ✅ | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | vkQuake and Godot | vkQuake and Godot |
-| Sleep | Untested | Untested |
-| Desktop and apps drawn by the card | ❌ | ❌ |
-| The card in every app's list of GPUs | ❌ | ❌ |
-| System Integrity Protection on | ❌ | ❌ |
+| | RX 6700 XT | PRO W7700 | RX 9070 XT |
+|---|:---:|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ | ✅ |
+| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | Godot | vkQuake and Godot | vkQuake and Godot |
+| Sleep | Untested | Untested | Untested |
+| Desktop and apps drawn by the card | ❌ | ❌ | ❌ |
+| The card in every app's list of GPUs | ❌ | ❌ | ❌ |
+| System Integrity Protection on | ❌ | ❌ | ❌ |
 
-| Benchmark on the M4 Mac mini | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
-|---|---:|---:|---:|
-| Geekbench 7 Metal GPU | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 2268 | 2584.1 | 555.1 |
-| Llama 3.2 3B token generation (tokens/s) | 147.6 | 199.4 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | Untested | 95 | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | 66 | 79 | 100 |
+| Benchmark on the M4 Mac mini | RX 6700 XT | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
+|---|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 1180 | 2268 | 2584.1 | 555.1 |
+| Llama 3.2 3B token generation (tokens/s) | 127.7 | 147.6 | 199.4 | 45.9 |
+| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | 95 | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | 69 | 66 | 79 | 100 |
 
 ## Nvidia GPU Support
 
