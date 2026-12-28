@@ -92,21 +92,17 @@ public:
         w32(stream + 24, uint32_t(bus.bus + kBdl));
         w32(stream + 28, uint32_t((bus.bus + kBdl) >> 32));
 
-        verb(o.pin, 0x705, 0), verb(o.converter, 0x705, 0);    // power: D0
-        verb(o.pin, 0x701, o.choice);                          // which converter
-        verb(o.converter, 0x2, kFormat);
-        verb(o.converter, 0x70d, 1);                           // digital
-        verb(o.converter, 0x706, kTag << 4);
-        if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
-        verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
-        verb(o.pin, 0x789, 0);                                 // ATI: channels in pairs
-        verb(o.pin, 0x777, 1);                                 // ATI: channels 0 and 1 on, the others off
-        for (uint32_t v = 0x778; v <= 0x77a; ++v) verb(o.pin, v, 0);
-        verb(o.pin, 0x707, 0x40);                              // output on
+        connect(o);
         if (gone) return false;
         w8(stream, r8(stream) | 2); // RUN
         playing = &o;
         return true;
+    }
+    // For a stream that runs on through a new mode: sets the output up again if it forgot the stream.
+    void keep() {
+        if (!playing) return;
+        const bool same = verb(playing->converter, 0xf06, 0) == kTag << 4 && verb(playing->pin, 0xf07, 0) == 0x40;
+        if (!same && !gone) printf("Sound: the output forgot its stream\n"), connect(*playing);
     }
     void stop() {
         w8(stream, r8(stream) & ~2);
@@ -156,6 +152,19 @@ private:
     }
     bool fail(const char *what) { return printf("Sound: %s\n", what), gone = true, false; }
 
+    void connect(const Output &o) {
+        verb(o.pin, 0x705, 0), verb(o.converter, 0x705, 0);    // power: D0
+        verb(o.pin, 0x701, o.choice);                          // which converter
+        verb(o.converter, 0x2, kFormat);
+        verb(o.converter, 0x70d, 1);                           // digital
+        verb(o.converter, 0x706, kTag << 4);
+        if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
+        verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
+        verb(o.pin, 0x789, 0);                                 // ATI: channels in pairs
+        verb(o.pin, 0x777, 1);                                 // ATI: channels 0 and 1 on, the others off
+        for (uint32_t v = 0x778; v <= 0x77a; ++v) verb(o.pin, v, 0);
+        verb(o.pin, 0x707, 0x40);                              // output on
+    }
     void start_rings() { // 256 commands of 4 bytes, 256 answers of 8
         w8(kCorbCtl, 0), w8(kRirbCtl, 0);
         wait([&] { return !(r8(kCorbCtl) & 2) && !(r8(kRirbCtl) & 2); });
