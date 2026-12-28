@@ -23,8 +23,8 @@ environment variables:
   and checks its products. `=2` takes 256 rows at a time instead of 128, which
   is faster on an RX 6700 XT (prompts of Llama 3.2 3B Q4_K_M: 1178 against 1061
   tokens per second); on Polaris only `=1` has been measured.
-- `GGML_METAL_MUL_MV_GCN=1`: generate with `mul_mm_gcn.metal`'s kernels for one column at a time, for Q4_K, Q6_K and
-  Q8_0. They take about 40% fewer instructions than the stock ones on AMD's cards. Speed not measured yet.
+- `GGML_METAL_MUL_MV_GCN=q4_K:4_0,q6_K:4_1`: being tried: generate with `mul_mm_gcn.metal`'s kernels for one column at a
+  time for these types (Q4_K, Q6_K, Q8_0), with 2, 4 or 8 rows per simdgroup and one of the ways to read them listed there.
 - `GGML_METAL_MUL_MM_WMMA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, multiply every quantized type with `mul_mm_wmma.metal`,
   which uses the 16x16 matrix instruction of RDNA3 cards. Weights and activations are rounded to 16-bit floats. Flash
   attention with 16-bit keys and values uses it too, for heads of 64 to 128 values. Mixtures of experts keep the stock

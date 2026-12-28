@@ -886,7 +886,7 @@ static void print_prof(void) {
                 gProf[i].total * 1e3, 100 * gProf[i].total / (all > 0 ? all : 1), (unsigned long long)gProf[i].count,
                 gProf[i].total / gProf[i].count * 1e6, gProf[i].max * 1e6, gProf[i].name);
 }
-/* WINDFALL_PROFILE=gpu: GPU timestamps (EVENT_WRITE_EOP, BOTTOM_OF_PIPE_TS, 64-bit GPU
+/* WINDFALL_PROFILE=gpu (gpu-sizes: each size of grid by itself): GPU timestamps (EVENT_WRITE_EOP, BOTTOM_OF_PIPE_TS, 64-bit GPU
  * clock) after every dispatch of a batch, so a kernel's time is measured inside the batch it
  * normally runs in, without a submission per operation. The clock is the reference: 27 MHz, Navi 100 MHz. */
 enum { kTsMax = 512, kTsHz = 27000000, kTsHzGfx10 = 100000000 };
@@ -895,12 +895,15 @@ static struct {
     uint32_t n;
     uint64_t at;               /* VRAM offset of the batch's timestamp slots */
     const char *name[kTsMax];  /* name of dispatch i of the batch */
+    uint32_t groups[kTsMax][3];
 } gTs;
 static const char *gTsNext;    /* set by record_op before a dispatch */
+static int gTsSizes;
 static int ts_mode(void) {
     if (gTsMode < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
-        gTsMode = e && !strcmp(e, "gpu") && !gPol.nvidia; /* not written for Nvidia yet */
+        gTsSizes = e && !strcmp(e, "gpu-sizes");
+        gTsMode = e && (gTsSizes || !strcmp(e, "gpu")) && !gPol.nvidia; /* not written for Nvidia yet */
     }
     return gTsMode;
 }
@@ -939,13 +942,14 @@ static int host_marker_wait(uint32_t seq) {
         }
     }
 }
-static void gpu_ts_after_dispatch(void) {
+static void gpu_ts_after_dispatch(const uint32_t groups[3]) {
     if (!ts_mode() || gTs.n + 1 >= kTsMax) return;
     if (!gTs.n) {
         /* slot 0: the batch's start (after the first dispatch was queued: CP is idle before it) */
         gTs.at = gSlotArena[gSlot] + kArenaBytes - kTsMax * 8u;
     }
     gTs.name[gTs.n] = gTsNext ? gTsNext : "(dispatch)";
+    memcpy(gTs.groups[gTs.n], groups, sizeof gTs.groups[0]);
     ts_emit(vram_mc(gTs.at + 8u * (gTs.n + 1)));
     gTs.n++;
 }
@@ -961,6 +965,7 @@ static struct submit_log *gLog;
 static uint32_t gLogCount;
 static int gLogOf[2] = {-1, -1}; /* the submission in each slot, not read yet */
 static double gCommitAt;
+static void print_log(void);
 static int log_mode(void) {
     static int on = -1;
     if (on < 0) {
@@ -969,6 +974,7 @@ static int log_mode(void) {
         on = e && !strcmp(e, "submits") && gPol.gfx10;
         if (on) gLog = calloc(kLogMax, sizeof *gLog);
         on = gLog != NULL;
+        if (on) atexit(print_log);
     }
     return on;
 }
@@ -1026,7 +1032,12 @@ static void ts_batch_done(void) {
     vram_read_begin();
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
-        if (t[i + 1] >= t[i]) prof_add(gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
+        if (t[i + 1] >= t[i]) {
+            char name[96];
+            const uint32_t *g = gTs.groups[i];
+            if (gTsSizes) snprintf(name, sizeof name, "%.60s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
+            prof_add(gTsSizes ? name : gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
+        }
     gTs.n = 0;
 }
 static int batch_flush(void) {
@@ -1439,7 +1450,7 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
                 (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
     }
-    gpu_ts_after_dispatch();
+    gpu_ts_after_dispatch(groups);
     return tableMc;
 }
 
@@ -4648,7 +4659,6 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
         profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode() &&
                   strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
-        if (log_mode()) atexit(print_log);
     }
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
         ok = record_op(&_ops[i]);
