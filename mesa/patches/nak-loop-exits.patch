@@ -1,0 +1,50 @@
+Loops that threads leave at different times, without a sync in every round. NAK had all threads wait for each other at the
+end of each round, also those that had left, and then sorted them by a number in a register: nine instructions or more per
+round. Only a `continue` needs that. Without one, the threads that go on reach the end together, and the others can go to
+the sync after the loop at once.
+
+diff --git a/src/nouveau/compiler/nak_nir_lower_cf.c b/src/nouveau/compiler/nak_nir_lower_cf.c
+--- a/src/nouveau/compiler/nak_nir_lower_cf.c
++++ b/src/nouveau/compiler/nak_nir_lower_cf.c
+@@ -249,6 +249,25 @@
+    return num_preds > 1;
+ }
+ 
++/** Whether a continue in the list goes to the loop around it */
++static bool
++has_continue(struct exec_list *cf_list)
++{
++   foreach_list_typed(nir_cf_node, node, node, cf_list) {
++      if (node->type == nir_cf_node_block) {
++         nir_instr *last = nir_block_last_instr(nir_cf_node_as_block(node));
++         if (last && last->type == nir_instr_type_jump &&
++             nir_instr_as_jump(last)->type == nir_jump_continue)
++            return true;
++      } else if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         if (has_continue(&nif->then_list) || has_continue(&nif->else_list))
++            return true;
++      }
++   }
++   return false;
++}
++
+ static void
+ lower_cf_list(nir_builder *b, nir_def *esc_reg, struct scope *parent_scope,
+               struct exec_list *cf_list)
+@@ -347,10 +366,14 @@
+          nir_goto(b, head_block);
+          push_block(b, head_block, break_scope.divergent);
+ 
++         /* Without a continue, the threads that are still in the loop reach
++          * its end together, and those that leave it wait at the break sync.
++          */
+          struct scope cont_scope = push_scope(b, SCOPE_TYPE_LOOP_CONT,
+                                               &break_scope,
+                                               nir_loop_is_divergent(loop),
+-                                              nir_loop_is_divergent(loop),
++                                              nir_loop_is_divergent(loop) &&
++                                              has_continue(&loop->body),
+                                               cont_block);
+ 
+          lower_cf_list(b, esc_reg, &cont_scope, &loop->body);
