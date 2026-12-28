@@ -1125,10 +1125,11 @@ bool open(uint64_t scanMc, uint32_t W, uint32_t H, uint32_t pitch) {
 }
 
 #ifdef WINDFALL_MAC
-// The virtual display's frames on Navi 48: copied to the surface that is not shown, which is then flipped in at the
+// The virtual display's frames on Navi 32 and 48: copied to the surface that is not shown, which is then flipped in at the
 // next vertical blank.
 struct NaviDesktop {
     windfall::amdgpu::Bus bus{};
+    const windfall::amdgpu::ScreenCalls *calls = nullptr;
     windfall::amdgpu::Gfx10Screen screen{};
     uint64_t home = 0;             // the surface `modeset` filled; the other one is behind it, as the kernel has it
     bool second = false;           // shown: the other one
@@ -1140,7 +1141,7 @@ constexpr uint64_t kSecondSurface = 32u << 20;
 constexpr uint32_t kNaviPiece = 32u << 10; // GFX11 and later copy less than this in one packet (Mesa's si_cp_dma.c)
 
 bool navi_flip(NaviDesktop &d, bool second) {
-    windfall::amdgpu::gfx12_flip(d.bus, d.screen, d.home + (second ? kSecondSurface : 0));
+    d.calls->flip(d.bus, d.screen, d.home + (second ? kSecondSurface : 0));
     d.second = second;
     return true;
 }
@@ -1164,7 +1165,7 @@ bool navi_copy(const uint8_t *base, size_t stride, const uint32_t (&rect)[4]) {
 
 int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4], unsigned count) {
     NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
-    for (int i = 0; windfall::amdgpu::gfx12_flip_pending(d.bus, d.screen) && i < 200; ++i) usleep(250); // still shown until then
+    for (int i = 0; d.calls->flip_pending(d.bus, d.screen) && i < 200; ++i) usleep(250); // still shown until then
     g.scanMc = d.home + (d.second ? 0 : kSecondSurface);
     const uint32_t all[1][4] = {{0, 0, g.W, g.H}};
     bool ok = true;
@@ -1222,7 +1223,7 @@ struct NaviDirect {
             if (!(f = static_cast<const RvRxsFile *>(map(RV_RXD_PATH, false)))) return false;
             head = f->head; // an earlier program's
         }
-        const bool latched = !windfall::amdgpu::gfx12_flip_pending(d.bus, d.screen);
+        const bool latched = !d.calls->flip_pending(d.bus, d.screen);
         if (!live(d.screen, now)) {
             if (on) { // the next frame of the desktop fills both of its surfaces
                 navi_home(&d);
@@ -1255,7 +1256,7 @@ struct NaviDirect {
             say(ack->pending, 0);
             return on;
         }
-        windfall::amdgpu::gfx12_flip(d.bus, d.screen, f->mc[index]);
+        d.calls->flip(d.bus, d.screen, f->mc[index]);
         pending = head;
         return on = true;
     }
@@ -3338,6 +3339,32 @@ int mirror_navi(const Device &dev, const windfall::amdgpu::Bus &bus, windfall::a
 #endif
 }
 
+#ifdef WINDFALL_MAC
+// desktop on a stock Mac: a virtual display of macOS's, copied into the picture `modeset` put up
+int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Screen &screen,
+                 const windfall::amdgpu::ScreenCalls &calls, void (*flushCard)(const windfall::amdgpu::Bus &), const char *name,
+                 uint32_t monitorId, const Video &video, bool left, bool cpuCopy) {
+    static dmadesk::NaviDesktop desk;
+    static void (*flushVram)(const windfall::amdgpu::Bus &);
+    flushVram = flushCard;
+    desk.bus = bus, desk.calls = &calls, desk.screen = screen, desk.home = screen.home;
+    dmadesk::navi_home(&desk); // an earlier desktop may have ended on the other surface
+    windfall_desktop::Target target{reinterpret_cast<volatile uint32_t *>(dev.vram + (16u << 20)), screen.width, screen.height,
+                                    screen.pitch, [](void *c) { flushVram(static_cast<dmadesk::NaviDesktop *>(c)->bus); }, &desk};
+    if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
+        dmadesk::g_navi = &desk.screen;
+        target.copy_rects = dmadesk::navi_copy_rects;
+        target.gpu_stats = dmadesk::stats;
+    }
+    target.home = dmadesk::navi_home;
+    target.direct = dmadesk::navi_direct;
+    target.name = name, target.product = dev.deviceId;
+    if (monitorId) target.serial = monitorId;
+    target.seconds = video.seconds;
+    return windfall_desktop::run(target, video.fps, left);
+}
+#endif
+
 int g_naviConnector = -1; // --connector
 // Navi 22: posting, the state of its blocks, and the graphics engine's first tests (gfx10.cpp).
 int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir, const char *path,
@@ -3458,7 +3485,8 @@ int play_sound() {
 
 int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir, const char *path,
                const char *check, const char *card, const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz,
-               int profile, const char *modeName, const Video &video, bool scanout, bool fullFrames) {
+               int profile, const char *modeName, const Video &video, [[maybe_unused]] bool left, [[maybe_unused]] bool cpuCopy,
+               [[maybe_unused]] bool scanout, [[maybe_unused]] bool fullFrames) {
     windfall::amdgpu::Bus bus = navi_bus(dev);
     const Rom rom{dev.rom};
     windfall::amdgpu::Gfx10Vbios vbios{};
@@ -3501,18 +3529,32 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
         return set_navi_mode([&](wf_display *follow) { return windfall::amdgpu::gfx11_modeset(bus, fwDir, vbios, want, follow); });
     }
+#ifdef WINDFALL_MAC
+    if (cmd == "desktop") {
+        windfall::amdgpu::Gfx10Screen screen;
+        return windfall::amdgpu::gfx11_screen(bus, vbios, screen)
+                   ? desktop_navi(dev, bus, screen, windfall::amdgpu::kGfx11ScreenCalls, windfall::amdgpu::gfx11_flush, "Radeon PRO W7700",
+                                  windfall::amdgpu::gfx11_monitor_id(bus, vbios), video, left, cpuCopy)
+                   : 1;
+    }
+#else
     if (cmd == "desktop") {
         windfall::amdgpu::Gfx10Screen screen;
         return windfall::amdgpu::gfx11_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, windfall::amdgpu::kGfx11ScreenCalls, video, scanout, fullFrames) : 1;
     }
+#endif
 #ifdef WINDFALL_MALUM
     if (cmd == "mirror-off") return mirror(dev, false);
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx11_display_watch);
 #endif
     if (cmd == "display-status") return windfall::amdgpu::gfx11_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx11_display_edid(bus, vbios);
+    if (cmd == "describe") { // what gfx-init --card writes, for a card that runs already; nothing may draw meanwhile
+        if (!card) die("describe needs --card FILE");
+        return windfall::amdgpu::gfx11_write_card(bus, fwDir, vbios, card) ? 0 : 1;
+    }
     if (cmd == "gfx-reset") return windfall::amdgpu::gfx11_reset(bus);
-    if (cmd != "post") die("'%s' does not support Navi 32 yet (only info, regs, post, modeset, desktop --scanout, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init and gfx-reset)", cmd.c_str());
+    if (cmd != "post") die("'%s' does not support Navi 32 yet (only info, regs, post, modeset, desktop --scanout, or desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, clocks, gfx-status, gfx-test, run-kernel, gfx-init, describe and gfx-reset)", cmd.c_str());
     return post_navi(dev, ctx, scratch7);
 }
 
@@ -3568,26 +3610,12 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx12_display_watch);
 #endif
 #ifdef WINDFALL_MAC
-    if (cmd == "desktop") { // a virtual display of macOS's, copied into the picture `modeset` put up
+    if (cmd == "desktop") {
         windfall::amdgpu::Gfx10Screen screen;
-        if (!windfall::amdgpu::gfx12_screen(bus, vbios, screen)) return 1;
-        static dmadesk::NaviDesktop desk;
-        desk.bus = bus, desk.screen = screen, desk.home = screen.home;
-        dmadesk::navi_home(&desk); // an earlier desktop may have ended on the other surface
-        windfall_desktop::Target target{reinterpret_cast<volatile uint32_t *>(dev.vram + (16u << 20)), screen.width, screen.height,
-                                        screen.pitch, [](void *c) { windfall::amdgpu::gfx12_flush(static_cast<dmadesk::NaviDesktop *>(c)->bus); },
-                                        &desk};
-        if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
-            dmadesk::g_navi = &desk.screen;
-            target.copy_rects = dmadesk::navi_copy_rects;
-            target.gpu_stats = dmadesk::stats;
-        }
-        target.home = dmadesk::navi_home;
-        target.direct = dmadesk::navi_direct;
-        target.name = "Radeon RX 9070 XT", target.product = dev.deviceId;
-        if (const uint32_t id = windfall::amdgpu::gfx12_monitor_id(bus, vbios)) target.serial = id;
-        target.seconds = video.seconds;
-        return windfall_desktop::run(target, video.fps, left);
+        return windfall::amdgpu::gfx12_screen(bus, vbios, screen)
+                   ? desktop_navi(dev, bus, screen, windfall::amdgpu::kGfx12ScreenCalls, windfall::amdgpu::gfx12_flush, "Radeon RX 9070 XT",
+                                  windfall::amdgpu::gfx12_monitor_id(bus, vbios), video, left, cpuCopy)
+                   : 1;
     }
 #else
     if (cmd == "desktop") {
@@ -3761,7 +3789,7 @@ int main(int argc, char **argv) {
 
     if (navi32) {
         const int r = run_navi32(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
-                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, modeName, video, scanout, fullFrames);
+                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, modeName, video, left, cpuCopy, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
     }

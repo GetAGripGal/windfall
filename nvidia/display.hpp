@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // A picture on a GA10x card's own outputs. The GSP firmware finds the monitors and runs clocks and links; the picture itself goes
 // through the display engine's channels. The steps follow nouveau (Linux, MIT): rm/r535/disp.c and rm/r570/disp.c in
-// nvkm/subdev/gsp, and dispnv50. HDMI up to 340 MHz; DisplayPort isn't written yet.
+// nvkm/subdev/gsp, and dispnv50. HDMI up to 340 MHz, and DisplayPort up to four lanes of
+// 5.4 Gbit/s with one monitor behind each connector.
 #pragma once
 #include "compute.hpp"
+#include "dp_link.hpp"
 #include "modes.hpp"
 
 namespace windfall::nvidia {
@@ -19,7 +21,11 @@ public:
         bool connected = false, monitorKnown = false;
         Monitor monitor; // from its EDID, if monitorKnown
         uint8_t edid[128] = {}; // its first block
+        DpSink sink;            // over DisplayPort: what it and the way to it can do
+        uint32_t repeaters = 0; // on that way, each with its own training
         bool hdmi_port() const;
+        bool display_port() const; // sends DisplayPort; the connector may also have an adapter to HDMI, which doesn't
+        bool can_send(const Mode &mode) const;
         std::string name() const; // of the connector
     };
     std::vector<Output> outputs(); // asks the firmware again each time
@@ -40,8 +46,9 @@ public:
     // The pointer: 128x128 premultiplied pixels, for every show() from now on, which begins with it hidden
     void pointer_image(uint64_t vram) { pointerImage_ = vram; }
     bool pointer(bool on, int32_t x, int32_t y); // its top left corner, in the picture's pixels. False: not now
-    static bool can_send(const Mode &mode);
     void hide();
+    bool lost(const Output &output); // a DisplayPort monitor is there, but receives no link: it was off, or away. show() brings it back
+    DpLink link() const { return link_; } // DisplayPort's, while a picture is on; otherwise 0 lanes
     uint32_t line(); // the line that head 0 is sending now: it changes while a picture is on
     static const Mode *best_mode(const Output &output); // the first, which the monitor prefers, that this code can send
 
@@ -60,13 +67,21 @@ private:
     void update(bool withWindow); // sends the core's settings, and waits until the card uses them
     uint64_t make_lut(bool half);
     template <class F> void wait(const char *what, F done);
+    DpChannel aux(uint32_t display);
+    void look_at_sink(Output &output);
+    bool train(const Output &output, uint32_t target, DpLink link);
+    void start_link(const Output &output, const Mode &mode);
+    void end_link();
 
     Compute &c_;
-    bool started_ = false, opened_ = false;
+    bool started_ = false, opened_ = false, prepared_ = false; // prepared: the core has the settings that stay
     uint32_t heads_ = 0, headMask_ = 0, windows_ = 0;
     uint64_t instance_ = 0, objects_ = 0, notifier_ = 0, inputLut_ = 0, outputLut_ = 0;
     Channel core_, window_;
     int sor_ = -1; // that has the picture
+    DpLink link_;
+    uint32_t linkDisplay_ = 0;
+    bool moreWatermark_ = false;
     uint64_t pointerImage_ = 0;
     bool pointerOpen_ = false;
     uint32_t width_ = 0, height_ = 0; // the picture's

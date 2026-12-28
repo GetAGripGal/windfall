@@ -1471,6 +1471,17 @@ int display_port(const Bus &bus, const Gfx10Vbios &vbios) {
     return 0;
 }
 
+// A number for the monitor on the link in use, the same each time; 0 without one
+[[maybe_unused]] uint32_t monitor_id(const Bus &bus, const Gfx10Vbios &vbios) {
+    Gpu g(bus);
+    Port port{};
+    uint8_t edid[128];
+    if (!open_gpu(g, false) || !open_port(g, vbios, port) || !read_edid(g, port, 0, edid) || !windfall::edid_block_ok(edid)) return 0;
+    uint32_t id = 0x811c9dc5;
+    for (const uint8_t b : edid) id = (id ^ b) * 0x01000193;
+    return id;
+}
+
 bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     Gpu g(bus);
     Port port{};

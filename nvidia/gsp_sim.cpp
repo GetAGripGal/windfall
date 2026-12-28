@@ -5,9 +5,10 @@
 // Offsets are written out here, not taken from gsp_abi.hpp, so that a mistake there shows.
 // Then compute.cpp: the stand-in takes channels and page tables, and the card carries out the commands for a compute shader.
 // It doesn't execute the shader's code: it checks that the code arrives and does the same work itself.
-// And display.cpp: the card takes the channels and settings for a picture on HDMI (display_sim.inc).
+// And display.cpp: the card takes the channels and settings for a picture on HDMI or DisplayPort (display_sim.inc).
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144; for the GB202 if it has gb202/)
 #include "compute.hpp"
+#include "dp_sim.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -18,6 +19,7 @@
 #include "shared_test.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -1518,13 +1520,76 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
     printf("%-36s %s\n", name, error.empty() ? "all pictures right" : error.c_str());
 }
 
+// A picture on DisplayPort: which link comes about, over which way
+struct PortCase {
+    const char *name;
+    uint8_t goodRate = 0x14, goodLanes = 4; // what the cable carries
+    uint32_t repeaters = 0, busy = 0, deaf = 0;
+    uint8_t rate = 0x14, lanes = 4; // the link that is wanted; 0 lanes: none comes about
+    bool adapterAlone = false;      // an adapter with no monitor behind it
+};
+void run_port(const PortCase &k, const Files &files) {
+    current = k.name;
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.dp.edid = Card::monitor_edid();
+    card.dp.plugged = true, card.uefiSor = 0x901;
+    card.dp.goodRate = k.goodRate, card.dp.goodLanes = k.goodLanes, card.dp.deaf = k.deaf;
+    card.repeaters = k.repeaters, card.dpBusy = k.busy;
+    if (k.adapterAlone) card.dp.dpcd[5] = 1, card.dp.dpcd[0x80] = 3, card.dp.dpcd[0x200] = 0;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    std::string error;
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        Display display(compute);
+        display.start();
+        const auto outputs = display.outputs();
+        const auto &port = outputs[1];
+        CHECK(port.display_port() && port.connected == !k.adapterAlone && port.monitorKnown == port.connected);
+        if (port.connected) {
+            CHECK(port.repeaters == k.repeaters && port.sink.rate == 0x14 && port.sink.lanes == 4 && port.monitor.modes.size() == 1);
+            const windfall::Mode mode = *Display::best_mode(port);
+            const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
+            display.draw_test(picture);
+            for (uint32_t i = 1; i < 4; i++) { // a failed attempt mustn't spoil the next
+                try {
+                    display.show(port, mode, picture);
+                    CHECK(card.pictures == i && !display.lost(port));
+                } catch (const Error &) {
+                    CHECK(!card.picture);
+                    if (i == 3) throw;
+                }
+                CHECK(display.link().rate == k.rate && display.link().lanes == k.lanes);
+            }
+            card.dp.forget();
+            CHECK(display.lost(port));
+            display.show(outputs[0], mode, picture); // to HDMI
+            CHECK(!card.dp.on && display.link().lanes == 0 && !display.lost(outputs[0]));
+        }
+        display.stop();
+        CHECK(card.objects.empty() && !card.picture && !card.dp.on);
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    CHECK(error == (k.lanes ? "" : "DisplayPort: the link doesn't train") && !card.dp.on);
+    CHECK(!card.dp.problems);
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", k.name, !error.empty() ? error.c_str() : k.adapterAlone ? "nothing connected" : "all pictures right");
+}
+
 // macOS's desktop on the monitor: the kernel's side is made up here
-void run_screen(const char *name, Fault fault, const Files &files) {
+void run_screen(const char *name, Fault fault, const Files &files, Screen::Port port = Screen::Hdmi) {
     current = name;
     Card card(fault, files);
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
+    card.dp.plugged = port == Screen::DisplayPort, card.uefiSor = port == Screen::DisplayPort ? 0x901 : 0x101;
+    card.dp.edid = Card::monitor_edid();
     const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
     Gsp gsp(card, pci, files.fw, read_rom(card));
     uint32_t offered = 0, held = 0, rate = 0;
@@ -1553,7 +1618,7 @@ void run_screen(const char *name, Fault fault, const Files &files) {
         CHECK(!(base & (2 * M - 1)) && handoff[6] >= base + 3 * step + 65536);                                   // clients get other memory
         for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i); // but reach this
         for (uint32_t i = 0; i < 65536; i += 4) CHECK(!card.vram<uint32_t>(base + 3 * step + i));
-        const bool on = screen.begin(host);
+        const bool on = screen.begin(host, port);
         CHECK(on == (fault == NONE));
         const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screen.tick(); };
         if (on) {
@@ -1590,6 +1655,24 @@ void run_screen(const char *name, Fault fault, const Files &files) {
             state.slot = 1 + state.slot % 3;
             ticks(1);
             CHECK((card.pointerAt & 0xffff) >= 4096 && card.pictureAt == base + (state.slot - 1) * step);
+        }
+        if (on && port == Screen::DisplayPort) { // the monitor is switched off and on
+            const uint32_t pictures = card.pictures, flips = card.flips;
+            card.dp.plugged = false, card.dp.forget();
+            ticks(5000);
+            CHECK(card.pictures == pictures);
+            card.dp.plugged = true, card.dp.goodLanes = 0; // and at first it takes no link
+            ticks(5000);
+            CHECK(card.pictures == pictures && !card.picture && !held);
+            state.slot = 1 + state.slot % 3;
+            ticks(2);
+            CHECK(card.flips == flips);
+            card.dp.goodLanes = 4;
+            ticks(2100);
+            CHECK(card.pictures == pictures + 1 && card.pictureAt == base + (state.slot - 1) * step && !held && card.dp.receives());
+            state.slot = 1 + state.slot % 3;
+            ticks(2);
+            CHECK(card.flips == flips + 1 && card.pictures == pictures + 1);
         }
         display.stop();
         compute.stop();
@@ -1891,6 +1974,12 @@ int main(int argc, char **argv) {
         run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
         run_screen("desktop on HDMI", NONE, files);
         run_screen("desktop without a monitor", NO_MONITOR, files);
+        for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
+                                  {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
+                                  {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
+                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true}})
+            run_port(k, files);
+        run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
         blackwell(files);

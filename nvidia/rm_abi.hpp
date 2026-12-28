@@ -104,6 +104,7 @@ enum DisplayCommand : uint32_t {
     kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
     kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
     kHeadMask = 0x730287, kOutputInfo = 0x73028b, kHdmiSink = 0x730293, kAssignSor = 0x731152, kManualDisplayPort = 0x731365,
+    kAuxChannel = 0x731341, kTrainLink = 0x731343, kConfigureStream = 0x731362, kDisplayPortCaps = 0x731369,
 };
 struct DisplayStaticInfo {
     uint32_t caps, windows;
@@ -164,5 +165,34 @@ static_assert(offsetof(AssignSor, sor) == 40 && sizeof(AssignSor) == 80);
 struct HdmiSink { uint32_t subdevice, display, caps; };
 struct HdmiEnable { uint8_t subdevice, padding0[3]; uint32_t display; uint8_t enable, padding1[3]; };
 static_assert(sizeof(HdmiEnable) == 12);
+// DisplayPort. One request to the monitor; command: the upper four bits of its first byte
+struct AuxChannel {
+    uint32_t subdevice, display;
+    uint8_t addressOnly, padding[3];
+    uint32_t command, address;
+    uint8_t data[16];
+    uint32_t size, reply, retryMs; // size: less one in the question, not in the answer; reply: AuxReply
+};
+static_assert(sizeof(AuxChannel) == 48);
+constexpr uint32_t kAuxTimeout = 3; // the other replies are as the monitor sent them
+struct TrainLink { uint32_t subdevice, display, command, data, error, retryMs, eightLanes; };
+enum TrainCommand : uint32_t { kSetLanes = 1, kSetRate = 2, kEnhancedFraming = 1 << 7, kTrainRepeater = 1 << 13 };
+struct DisplayPortCaps {
+    uint32_t subdevice, sor, maxRate, versions, fasterRates, minCompressedClock;
+    uint8_t multiStream, compression, moreWatermark, noPc2, singleHeadMst, errorCorrection, repeaters, overridesRate, flushes, spread, padding0[2];
+    uint8_t compressionSupported, padding1[3];
+    uint32_t compressionLimits[6];
+};
+static_assert(offsetof(DisplayPortCaps, compressionSupported) == 36 && sizeof(DisplayPortCaps) == 64);
+struct ConfigureStream {
+    uint32_t subdevice, head, sor, linkB;
+    uint8_t override_, multiStream, padding0[2];
+    uint32_t singleHeadMst, horizontalBlank, verticalBlank, colorFormat; // blanks: in symbols of the link
+    uint8_t twoHeads, padding1[3];
+    struct { uint32_t slotStart, slotEnd, bandwidth, timeslice, sendAct, pipeline, audioRight; } mst;
+    uint8_t enhancedFraming, padding2[3];
+    uint32_t unit, watermark, audioRight;
+};
+static_assert(offsetof(ConfigureStream, mst) == 40 && offsetof(ConfigureStream, unit) == 72 && sizeof(ConfigureStream) == 84);
 
 } // namespace windfall::nvidia::rm

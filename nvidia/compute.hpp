@@ -93,6 +93,7 @@ private:
     uint64_t vram_alloc(uint64_t size, uint64_t alignment, bool clear);     // from the end of VRAM
     uint64_t vram_alloc_low(uint64_t size, uint64_t alignment, bool clear); // from its start, where BAR1 reaches
     std::vector<uint8_t> control(uint32_t client, uint32_t object, uint32_t command, const void *params, size_t size);
+    uint32_t try_control(uint32_t client, uint32_t object, uint32_t command, void *params, size_t size); // 0, or why it's refused; `params` may tell more
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
     void make_client(uint32_t client);

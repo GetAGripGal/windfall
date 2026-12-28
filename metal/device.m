@@ -1362,7 +1362,7 @@ static int batch_reserve_dispatch(const struct paco_header *h, const WfImages *i
     }
     const struct paco_nv_grid g = nvidia_grid(h, groups, partial);
     const uint64_t launches = paco_nv_launches(&g);
-    const uint64_t arena = dataBytes + launches * paco_nv_block_bytes(nvidia_table_bytes(h, images));
+    const uint64_t arena = dataBytes + launches * paco_nv_block_bytes(h->gfx, nvidia_table_bytes(h, images));
     const uint64_t dwords = launches * WF_NV_LAUNCH_DWORDS + WF_NV_BARRIER_DWORDS + WF_NV_TABLES_DWORDS + 3 * WF_NV_FENCE_DWORDS;
     if (arena > kArenaBytes || dwords + kListPrefix > kIbBytes / 4) {
         fprintf(stderr, "[WindfallMetal] a grid of %ux%ux%u threadgroups takes too many launches\n", groups[0], groups[1], groups[2]);

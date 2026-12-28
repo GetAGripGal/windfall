@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| M4 Mac mini | Untested | Untested | Untested | Untested | ✅ | Untested |
+| M4 Mac mini | Untested | Untested | Untested | ✅ | ✅ | Untested |
 
 Other cards may work but are not yet verified.
 
@@ -36,7 +36,7 @@ Other cards may work but are not yet verified.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Displays** | | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | Untested |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | – | – | – | – |
 | Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -66,43 +66,43 @@ Other cards may work but are not yet verified.
 
 | Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | Not yet <sup>2</sup> |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 1360.6 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 109.8 | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [74222](https://browser.geekbench.com/v7/gpu/553600) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
-<sup>2</sup> Geekbench's Path Tracer fails on this card, the first from Nvidia, so there is no score yet.
+<sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.
 
-- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_NVIDIA=1` on the RTX 3060).
-- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it.
+- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5, `GGML_METAL_NVIDIA=1` on the RTX 3060).
+- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it. The RTX 3060 ran with [`--clocks max`](nvidia/README.md).
 - **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
 - **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT.
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 9070 XT and a PRO W7700.
 
-| | |
-|---|:---:|
-| Metal compute in Windfall's own tests | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ |
-| Connecting the dock while macOS runs | ✅ |
-| A second Mac display on the card's HDMI port, drawn by the Mac's GPU | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ |
-| 3D in one program, on its own monitor | Our own tests and vkQuake |
-| RX 6700 XT and PRO W7700 | Untested |
-| Sleep | Untested |
-| Desktop and apps drawn by the card | ❌ |
-| The card in every app's list of GPUs | ❌ |
-| System Integrity Protection on | ❌ |
+| | PRO W7700 | RX 9070 XT |
+|---|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ |
+| Connecting the dock while macOS runs | Untested | ✅ |
+| Geekbench 7, started with `windfall-mac run` | Untested | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | Untested | vkQuake and Godot |
+| Sleep | Untested | Untested |
+| Desktop and apps drawn by the card | ❌ | ❌ |
+| The card in every app's list of GPUs | ❌ | ❌ |
+| System Integrity Protection on | ❌ | ❌ |
 
 | Benchmark on the M4 Mac mini | RX 9070 XT | M4's own GPU (10 cores) |
 |---|---:|---:|
 | Geekbench 7 Metal GPU | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 2557.8 | 549.8 |
-| Llama 3.2 3B token generation (tokens/s) | 190.9 | 46.6 |
+| Llama 3.2 3B prompt processing (tokens/s) | 2584.1 | 555.1 |
+| Llama 3.2 3B token generation (tokens/s) | 199.4 | 45.9 |
 | vkQuake at 1920x1080, full screen (fps) | 95 | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | 79 | 100 |
 
 ## Nvidia GPU Support
 
@@ -110,7 +110,7 @@ In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code sta
 
 App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
 
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort is written but not tested ([#241](https://github.com/geerlingguy/windfall/pull/241)). What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried. Compute for Blackwell cards (RTX PRO 6000) is written, but has only run on a simulated card.
 
 See the [Nvidia README](nvidia/README.md) for more details.
 
