@@ -96,6 +96,7 @@ static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void 
     return 0;
 }
 typedef IMP MalumIMP;
+#define app_compose(d) ((void)0)
 #include "direct.inc"
 
 @interface Queue : Object { @public uint32_t _stalled; id _tell; pthread_t _on[2]; int _slots; }

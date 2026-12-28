@@ -23,8 +23,10 @@ extern int *__error(void);
 extern long read(int fd, void *buf, size_t n);
 extern void *realloc(void *p, size_t n);
 extern void *pthread_self(void);
+extern int pthread_main_np(void);
 extern id dispatch_queue_create(const char *label, id attr);
 extern void dispatch_async(id queue, void (^block)(void));
+extern struct dispatch_queue_s _dispatch_main_q;
 extern void dispatch_sync(id queue, void (^block)(void));
 extern id dispatch_data_create(const void *p, size_t n, id queue, id destructor);
 extern void *IOSurfaceCreate(id properties);
@@ -509,6 +511,19 @@ static id app_frame_key(void) {
     static id key; /* two threads at once: one string too many */
     if (!key) key = [app_str(MALUM_FRAME_KEY) retain];
     return key;
+}
+/* In full screen, WindowServer would give the surface itself to the display. With the frame in VRAM its texels are old, so
+ * the layer asks to be drawn like any other */
+static void app_compose(id drawable) {
+    static int frames; /* since then: a new layer needs it too */
+    if (gApp.state == 1 && gApp.ctl->frames) frames = 1;
+    id layer = frames ? app_o(drawable, "layer") : nil;
+    SEL set = sel_registerName("setAllowsDisplayCompositing:");
+    if (!app_b(layer, "allowsDisplayCompositing") || ![layer respondsToSelector:set]) return;
+    static uint32_t told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED)) app_log("app: WindowServer draws its frames, also in full screen");
+    if (pthread_main_np()) ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, set, NO);
+    else dispatch_async((id)&_dispatch_main_q, ^{ ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, set, NO); });
 }
 
 static id app_buffer_of(Class c, MalumAppDevice *dev, size_t len, NSUInteger options) {
@@ -2142,7 +2157,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
-- (void)presentDrawable:(id)d { if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
+- (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
 /* memory that only the app can see: to the renderer before a run, back after it */
@@ -2216,6 +2231,7 @@ static uint32_t app_show(MalumAppTexture *t, uint32_t how) {
 }
 static void app_present(id self, SEL sel) {
     MalumAppTexture *t = app_drawn(self);
+    app_compose(self);
     if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL) && (t->_kept || app_direct())) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
     gAppPresent(self, sel);
 }

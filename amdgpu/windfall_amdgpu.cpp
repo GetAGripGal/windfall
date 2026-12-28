@@ -1455,6 +1455,7 @@ struct RxsFollower {
                     ack->taken = 0;
                     ack->pending = 0;
                     ack->promises = 1;
+                    ack->foreign = 0;
                     ack->version = RV_RXS_VERSION;
                     ack->magic = RV_RXS_ACK_MAGIC;
                 }
@@ -1523,6 +1524,11 @@ struct RxsFollower {
     double since = 0;                        // when the oldest frame not shown yet appeared
     uint64_t swapped = 0, redrawn = 0;       // frames shown at their swap; pictures replaced before it
     double flagAt = -1;
+    // WindowServer gives a full-screen app's own surface to the display and draws no frames meanwhile: the Pi's display
+    // has the picture then. Believed at the second such swap or after 100 ms, so one odd swap doesn't flicker.
+    unsigned foreign = 0;                    // swaps in a row of surfaces that no frame was drawn into
+    double foreignAt = 0;                    // when the first of them came
+    bool away = false;
 
     bool step(const Device &dev, double now, uint32_t W, uint32_t H, uint32_t pitchPx, uint64_t piAddr, uint64_t swap) {
         if (now - flagAt >= 0.5) {
@@ -1544,8 +1550,10 @@ struct RxsFollower {
                 if (ack) __atomic_store_n(&ack->generation, 0ull, __ATOMIC_RELEASE);
             }
             if (on) printf("  WindowServer stopped showing its own frames: mirroring the Pi's display again\n");
-            on = false;
+            on = away = false;
+            foreign = 0;
             pending = 0;
+            if (ack) __atomic_store_n(&ack->foreign, 0ull, __ATOMIC_RELEASE);
             if (ack) __atomic_store_n(&ack->pending, 0ull, __ATOMIC_RELEASE);
             return false;
         }
@@ -1553,6 +1561,7 @@ struct RxsFollower {
         if (g0 != gen) {
             gen = g0;
             used = pending = lastHead = due = 0;
+            foreign = 0, away = false;
             __atomic_store_n(&ack->taken, 0ull, __ATOMIC_RELEASE);
             __atomic_store_n(&ack->pending, 0ull, __ATOMIC_RELEASE);
             __atomic_store_n(&ack->generation, g0, __ATOMIC_RELEASE);
@@ -1568,8 +1577,36 @@ struct RxsFollower {
             lastSwap = swap;
             // one that is promised but not published yet counts: it is shown when it comes
             const uint64_t newest = std::max(head, __atomic_load_n(&f->promised, __ATOMIC_ACQUIRE));
-            for (uint64_t k = newest; k > used && newest - k < RV_RXS_RING; --k)
-                if ((k > head ? f->surface[k % RV_RXS_RING] : surface(k)) == uint32_t(swap)) { due = k; break; }
+            uint64_t k = newest;
+            while (k && newest - k < RV_RXS_RING && (k > head ? f->surface[k % RV_RXS_RING] : surface(k)) != uint32_t(swap)) --k;
+            const bool ours = k && newest - k < RV_RXS_RING;
+            if (ours && k > used) due = k;
+            if (ours || !head || !surface(head)) {
+                foreign = 0;
+                if (away && ours && due <= used && used == head) due = head, used = head - 1; // nothing newer: that one again
+            } else if (!foreign++) {
+                foreignAt = now;
+            }
+        }
+        if (!foreign) {
+            if (away) { // its next frame is due: until then not the Pi's display, which misses what the card draws
+                on = true;
+                add_damage(0, 0, W, H);
+            }
+            away = false;
+        } else if (!atOnce && !away && (foreign > 1 || now - foreignAt > 0.1)) {
+            away = true;
+            if (on) printf("  WindowServer shows an app's own surface (%u): mirroring the Pi's display\n", uint32_t(swap));
+        }
+        __atomic_store_n(&ack->foreign, away ? swap & 0xffffffff : 0, __ATOMIC_RELEASE);
+        if (away) { // the last frame's buffer stays ours, to be shown again
+            if (pending) {
+                if (flip_pending(dev)) return on;
+                __atomic_store_n(&ack->taken, pending, __ATOMIC_SEQ_CST);
+                __atomic_store_n(&ack->pending, 0ull, __ATOMIC_SEQ_CST);
+                pending = 0;
+            }
+            return on = false;
         }
         if (pending) { // one flip at a time: a flip replaced before it latched could not be told apart
             if (flip_pending(dev)) return on;
@@ -1641,6 +1678,7 @@ struct RxsFollower {
 
     // Stop: WindowServer sees no heartbeat and goes back to the Pi's display.
     void close() {
+        if (ack) __atomic_store_n(&ack->foreign, 0ull, __ATOMIC_RELEASE);
         if (ack) __atomic_store_n(&ack->beat, 0ull, __ATOMIC_RELEASE);
     }
 };
