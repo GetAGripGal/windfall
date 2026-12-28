@@ -533,6 +533,25 @@ static void small_upload_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         }
     }
     check(ok && !wrong, [NSString stringWithFormat:@"480 small uploads into private memory (%lu wrong words)", (unsigned long)wrong]);
+
+    /* llama.cpp waits only for the last one, and expects the older ones to have completed */
+    id<MTLBuffer> large = [dev newBufferWithLength:64u << 20 options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> word = [dev newBufferWithBytes:data length:4 options:MTLResourceStorageModeShared];
+    NSUInteger early = 0;
+    for (uint32_t r = 0; r < 10; ++r) {
+        id<MTLCommandBuffer> slow = [q commandBuffer], quick = [q commandBuffer];
+        id<MTLBlitCommandEncoder> e = [slow blitCommandEncoder];
+        for (uint32_t i = 0; i < 32; ++i) [e fillBuffer:large range:NSMakeRange(0, large.length) value:(uint8_t)i];
+        [e endEncoding];
+        [slow commit];
+        e = [quick blitCommandEncoder];
+        [e copyFromBuffer:word sourceOffset:0 toBuffer:priv destinationOffset:0 size:4];
+        [e endEncoding];
+        [quick commit];
+        [quick waitUntilCompleted];
+        early += slow.status != MTLCommandBufferStatusCompleted;
+    }
+    check(!early, [NSString stringWithFormat:@"a small upload completes after the work before it (%lu of 10 too early)", (unsigned long)early]);
 }
 
 static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {

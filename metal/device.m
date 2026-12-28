@@ -3234,6 +3234,7 @@ static void free_dispatch(struct WfDispatch *d);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    uint32_t _pendingFence; /* its last commit that didn't count as completed at once (late_add); under gpuLock */
     /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
     pthread_mutex_t _handlerLock;
     pthread_cond_t _handlerCond;
@@ -4992,7 +4993,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         gStats.prepare += t1 - t0;
         gStats.record += (t2 - t1) - gpuRecord;
         gStats.commits++;
-        const BOOL now = quick && late_add(self, _fence);
+        /* never before an earlier command buffer of its queue: an app that waits for the last one relies on that */
+        const uint32_t before = _queue->_pendingFence;
+        const BOOL now = quick && (!before || gpu_fence_done(before) || host_fence_wait(before, 0)) && late_add(self, _fence);
+        if (!now) _queue->_pendingFence = _fence;
         _pending = !now;
         if (now) {
             _gpuEnd = host_seconds();
