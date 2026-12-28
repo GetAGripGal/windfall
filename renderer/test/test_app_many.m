@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
                     memset(want[i] + 2, (int)byte, 32), changes[4]++;
                 }
                 [bl endEncoding];
-                const uint32_t t = any(LINES);
+                const uint32_t t = any(2) ? 0 : any(LINES); /* the first often more than once in a command buffer */
                 MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
                 r.colorAttachments[0].texture = over[t];
                 r.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
                 [[c renderCommandEncoderWithDescriptor:r] endEncoding];
                 for (uint32_t k = 0; k < words[t]; k++) want[t][k] = byte;
                 changes[5]++;
-                const uint32_t w = any(LINES), from = (uint32_t)rand();
+                const uint32_t w = any(2) ? 0 : any(LINES), from = (uint32_t)rand();
                 id<MTLComputeCommandEncoder> two = [c computeCommandEncoder]; /* one command writes both */
                 [two setComputePipelineState:halves];
                 [two setTexture:half[w][0] atIndex:0];

@@ -502,6 +502,15 @@ static int tex_rounded(struct obj *r) {
     pending = 1;
     return 0;
 }
+static unsigned commands; /* counts what goes to the card: a texture is marked as written before its command is there */
+/* another texture over the same bytes has newer ones */
+static int others_newer(const struct obj *r) {
+    const struct obj *b = get(r->memory, K_BUFFER);
+    if (!b || !b->drawn_over) return 0;
+    for (const struct obj *o = b->linear; o; o = o->linear)
+        if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
+    return 0;
+}
 static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
@@ -510,6 +519,7 @@ static int tex_in(struct obj *t) {
         if (codes_out(r)) return -1;
         r->seen = 0;
     }
+    if (others_newer(r) && linear_out(get(r->memory, K_BUFFER))) return -1;
     if (r->seen == cb_no) return 0;
     r->seen = cb_no;
     if (r->ahead) return 0;
@@ -520,7 +530,6 @@ static int tex_in(struct obj *t) {
     if (unpacked(r)) return blocks_write(r, 0, 0, zero3, size, r->texels, r->stride, 0, (uint64_t)r->stride * r->shape.height);
     return rwa_texture_write(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why);
 }
-static unsigned commands; /* counts what goes to the card: a texture is marked as written before its command is there */
 static void tex_dirty(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->texels && !unpacked(r)) {
@@ -547,6 +556,7 @@ static int tex_out(struct obj *r) {
     const size_t bytes = (size_t)r->stride * r->shape.height;
     if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) return r->known = 0, -1;
     struct obj *b = get(r->memory, K_BUFFER);
+    if (b) linear_old(b);
     if (b && b->seen && buf_changed_at(b, (uint64_t)(r->texels - b->p), bytes)) return -1; /* the card has a copy of them there, too */
     if (copies && (r->last || (r->last = malloc(bytes)))) memcpy(r->last, r->texels, bytes), r->known = 1;
     return 0;
