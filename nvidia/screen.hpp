@@ -18,22 +18,31 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
     std::function<void()> hold;            // a mode change begins
     std::function<void(uint32_t)> shown;   // and is over; the rate in mHz
     std::function<State(uint64_t)> state;  // the argument: where in VRAM the pointer's picture goes
+    // A stock Mac (mac_screen.hpp), which draws a display of its own for the monitor: which of its modes to use, for good
+    std::function<size_t(const std::vector<Mode> &)> choose;
+    std::function<void(uint32_t)> taken; // no buffer but this slot's is on the monitor any more
 };
 
 class Screen {
 public:
-    static constexpr uint32_t kBuffers = 3, kBufferMiB = 32;
+    static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or less, if the constructor is told so
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
-    Screen(Compute &compute, Display &display); // after Compute::start(), before share()
+    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB); // after Compute::start(), before share()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
+    uint64_t buffer_bytes() const { return uint64_t(mib_) << 20; }
     uint32_t frames() const { return frames_; }
+    uint32_t width() const { return width_; }
+    uint32_t height() const { return height_; }
+    uint32_t pitch() const; // in bytes
+    const Monitor &monitor() const { return output_.monitor; }
 
 private:
     Display::Picture picture(uint32_t slot) const;
     bool set(const Mode &mode);
+    bool fits(uint32_t width, uint32_t height) const;
 
     Compute &c_;
     Display &d_;
@@ -41,9 +50,10 @@ private:
     Display::Output output_;
     std::vector<Mode> modes_;
     Mode now_{};
+    uint32_t mib_; // of each buffer
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
-    uint32_t shown_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
+    uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
     bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train; tried again when the monitor answers
     ScreenHost::State last_{};
 };

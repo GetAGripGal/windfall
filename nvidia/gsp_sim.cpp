@@ -9,6 +9,7 @@
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
 #include "compute.hpp"
 #include "dp_sim.hpp"
+#include "mac_screen.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -1481,6 +1482,65 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// A stock Mac's display on it: `serve` and `desktop` talk through a file
+void run_mac_screen(const Files &files) {
+    current = "a stock Mac's display";
+    const char *path = "/tmp/windfall-nvidia-sim.screen";
+    MacScreen *const mine = MacScreen::open(true, path), *const theirs = MacScreen::open(false, path);
+    CHECK(mine && theirs && !MacScreen::open(false, "/tmp/windfall-nvidia-sim.none"));
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    ScreenHost host;
+    host.hold = [] {};
+    host.shown = [&](uint32_t r) { mine->millihertz = r; };
+    host.state = [&](uint64_t) { return ScreenHost::State{mine->slot(Screen::kBuffers), 0, 0, false}; };
+    host.taken = [&](uint32_t slot) { MacScreen::put(mine->taken, slot); };
+    host.choose = [](const std::vector<windfall::Mode> &) { return size_t(0); };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        Screen screen(compute, display, 16);
+        display.start();
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20;
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        CHECK(handoff[6] >= base + 48 * M && handoff[6] < base + 64 * M && screen.buffer_bytes() == 16 * M);
+        CHECK(screen.begin(host) && screen.width() == 1280 && screen.height() == 720 && screen.pitch() == 5120 && mine->millihertz == 60000);
+        const auto shows = [&](uint32_t slot) {
+            for (int i = 0; i < 3; i++) screen.tick();
+            return card.pictureAt == base + (slot - 1) * 16 * M && MacScreen::get(theirs->taken) == slot;
+        };
+        CHECK(shows(1));
+        MacScreen::put(theirs->wanted, 3);
+        CHECK(shows(1)); // from nobody
+        theirs->client = getpid();
+        CHECK(shows(3));
+        for (uint32_t i = 0; i < 50; i++) {
+            MacScreen::put(theirs->wanted, 2 + i % 2);
+            CHECK(shows(2 + i % 2));
+        }
+        MacScreen::put(theirs->wanted, 4);
+        CHECK(shows(1)); // no such buffer
+        MacScreen::put(theirs->wanted, 2);
+        CHECK(shows(2));
+        theirs->client = 0; // it is gone
+        CHECK(shows(1) && card.pictures == 1);
+        display.stop();
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    unlink(path);
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 void run_case(Fault fault, const Files &files) {
     const Case &c = kCases[fault];
     current = c.name;
@@ -1781,6 +1841,7 @@ int main(int argc, char **argv) {
                                   {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
             run_port(k, files);
         run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
+        run_mac_screen(files);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
     }

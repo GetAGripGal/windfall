@@ -33,7 +33,7 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 
 An RTX 3060 needs no VBIOS file and no password: `./windfall-mac start` downloads Nvidia's firmware the first time (61 MiB, from
 linux-firmware) and leaves `windfall-nvidia serve` ([nvidia/README.md](../../nvidia/README.md)) running in the background, because the
-card's firmware wants somebody to answer it. Metal compute only: no display, no 3D.
+card's firmware wants somebody to answer it. No 3D yet.
 
 - For benchmarks, `./windfall-mac start --clocks max` keeps the card in its fastest state. llama.cpp also wants
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
@@ -52,6 +52,16 @@ monitor is untested. The RX 6700 XT can't do this on a Mac yet. In Terminal on t
 WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
 WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
+
+An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set when the card starts:
+
+```sh
+./windfall-mac stop
+./windfall-mac start --monitor any --mode 1280x720@60   # --monitor hdmi or dp for one of several; without --mode its own best
+./windfall-mac desktop
+```
+
+Its DisplayPort outputs are untested on a Mac.
 
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and

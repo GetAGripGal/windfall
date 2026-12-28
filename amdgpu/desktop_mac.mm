@@ -219,7 +219,7 @@ int run(const Target &target, double fps, bool left) {
             desc.maxPixelsHigh = target.height;
             // About 96 dpi, so macOS picks a 1x scale for the mode.
             desc.sizeInMillimeters = CGSizeMake(target.width * 25.4 / 96.0, target.height * 25.4 / 96.0);
-            desc.vendorID = 0x1002;
+            desc.vendorID = target.vendor;
             desc.productID = target.product;
             desc.terminationHandler = ^(id, id) {
               if (g_leaving) return;
@@ -261,8 +261,18 @@ int run(const Target &target, double fps, bool left) {
             CGDisplayConfigRef cfg = nullptr;
             if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess) {
                 CGConfigureDisplayOrigin(cfg, displayID, x, int32_t(main.origin.y));
+                // macOS remembers the size this display had the last time, and also offers smaller ones
+                NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(displayID, nullptr));
+                for (id m in modes) {
+                    CGDisplayModeRef mode = (__bridge CGDisplayModeRef)m;
+                    if (CGDisplayModeGetWidth(mode) != target.width || CGDisplayModeGetHeight(mode) != target.height ||
+                        CGDisplayModeGetPixelWidth(mode) != target.width)
+                        continue;
+                    CGConfigureDisplayWithDisplayMode(cfg, displayID, mode, nullptr);
+                    break;
+                }
                 if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) != kCGErrorSuccess)
-                    fprintf(stderr, "could not move the display; drag it in System Settings > Displays\n");
+                    fprintf(stderr, "could not place the display or set its size; do that in System Settings > Displays\n");
             }
         }
 
