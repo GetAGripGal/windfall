@@ -77,7 +77,7 @@ index e5d2a85..dc1b963 100644
 +    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has these three
 +    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
 +    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0) &&
-+        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0) {
++        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0 && op->src[0]->nb[1] % 8 == 0) {
 +        nsg = 2;
 +        nr0 = 4; // NV_ROWS
 +        suffix = "_windfall";

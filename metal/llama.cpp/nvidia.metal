@@ -373,47 +373,69 @@ template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t k
 #define NV_SHRINK 16.0f
 #define NV_EACH8(X) NV_EACH4(X) X(4) X(5) X(6) X(7)
 
-// 16 values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
-struct nv_16 {
-    float4 f[4];
-    half2 v[8];
+// 4*n values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
+template<int n>
+struct nv_values {
+    float4 f[n];
+    half2 v[2*n];
     float sum;
     void fetch(device const float4 * p) {
-#define NV_FETCH16(i) f[i] = p[i];
-        NV_EACH4(NV_FETCH16)
+#define NV_FETCHV(i) if (i < n) { f[i%n] = p[i]; }
+        NV_EACH4(NV_FETCHV)
     }
     // zero: a 0 that the compiler doesn't know. It keeps two values together in a register, or it would work with each alone.
     void get(uint zero) {
         sum = 0.0f;
-#define NV_GET16(i) { \
-            const float4 a = f[i]*(1.0f/NV_SHRINK); \
-            v[2*i]     = as_type<half2>(as_type<uint>(half2(half(a.x), half(a.z))) | zero); \
-            v[2*i + 1] = as_type<half2>(as_type<uint>(half2(half(a.y), half(a.w))) | zero); \
-            sum += f[i].x + f[i].y + f[i].z + f[i].w; }
-        NV_EACH4(NV_GET16)
+#define NV_GETV(i) if (i < n) { \
+            const float4 f4 = f[i%n], a = f4*(1.0f/NV_SHRINK); \
+            v[2*(i%n)]     = as_type<half2>(as_type<uint>(half2(half(a.x), half(a.z))) | zero); \
+            v[2*(i%n) + 1] = as_type<half2>(as_type<uint>(half2(half(a.y), half(a.w))) | zero); \
+            sum += f4.x + f4.y + f4.z + f4.w; }
+        NV_EACH4(NV_GETV)
     }
 };
 
-// A thread's weights of one row, 16 from every 32: fetch reads them, dot multiplies them with the vector's
+// Blocks of 210 and 34 bytes start at any even address, and 8 bytes from there would be 4 loads. So a thread reads the one or
+// two aligned 8 bytes that they are in: skip (0, 2, 4 or 6) is where they start, p that many bytes before them.
+// The card also spends time on every 128 bytes that a load touches, so neighboring threads should read neighboring bytes.
+struct nv_8bytes {
+    uint2 a, b;
+    void fetch(device const char * p, uint skip) {
+        a = *(device const uint2 *) p;
+        b = *(device const uint2 *) (p + (skip ? 8 : 0));
+    }
+    uint2 get(uint skip) const {
+        const bool odd = skip & 4;
+        const uint x = odd ? a.y : a.x, y = odd ? b.x : a.y, z = odd ? b.y : b.x;
+        const uint shift = 8*(skip & 2);
+        return uint2(uint(as_type<ulong>(uint2(x, y)) >> shift), uint(as_type<ulong>(uint2(y, z)) >> shift));
+    }
+};
+
+// A thread's weights of one row: fetch reads them, dot multiplies them with the vector's. A SIMD-group takes blocks blocks at a
+// time, of which each thread has vectors pieces of the vector, apart float4s from each other.
 #define NV_DOT(r, i, x) r = fma(as_type<half2>(x), y.v[i], r);
 static inline float nv_total(half2 r) { return float(r.x) + float(r.y); }
 
 struct nv_row_q4_K { // 144 bytes for 256 weights, each 32 have their own scale and offset. 64 of them, 32 threads for 4 blocks.
-    enum { bytes = 144, weights = 256, vectors = 2, blocks = 4 };
+    enum { bytes = 144, weights = 256, vectors = 2, apart = 8, blocks = 4 };
+    typedef nv_values<4> values;
+    static int first(int part) { return 16*(part/2) + 4*(part%2); } // float4 of the vector
+    static uint skip(int block, int part) { return 0; }
     uint4 w, h;
-    void fetch(device const char * x, int part) {
+    void fetch(device const char * x, int part, uint skip) {
         device const uint4 * p = (device const uint4 *) x;
         w = p[1 + part], h = p[0];
     }
-    float dot(int part, thread const nv_16 * y2) const {
+    float dot(int part, uint skip, thread const values * y2) const {
         half2 r0 = 0.0f, r1 = 0.0f;
         {
-            thread const nv_16 & y = y2[0];
+            thread const values & y = y2[0];
 #define NV_LOW4(i)  NV_DOT(r0, (2*i), ((w[i] << 6) & 0x03c003c0u) | 0x4c004c00u) NV_DOT(r0, (2*i + 1), ((w[i] >> 2) & 0x03c003c0u) | 0x4c004c00u)
             NV_EACH4(NV_LOW4)
         }
         {
-            thread const nv_16 & y = y2[1];
+            thread const values & y = y2[1];
 #define NV_HIGH4(i) NV_DOT(r1, (2*i), ((w[i] << 2) & 0x03c003c0u) | 0x4c004c00u) NV_DOT(r1, (2*i + 1), ((w[i] >> 6) & 0x03c003c0u) | 0x4c004c00u)
             NV_EACH4(NV_HIGH4)
         }
@@ -427,53 +449,58 @@ struct nv_row_q4_K { // 144 bytes for 256 weights, each 32 have their own scale 
     }
 };
 
-struct nv_row_q6_K { // 210 bytes for 256 weights, each 16 have their own scale. 64 of them, 32 threads for 8 blocks.
-    enum { bytes = 210, weights = 256, vectors = 4, blocks = 8 };
-    uint2 l[2], m[2], h[2], scales;
+struct nv_row_q6_K { // 210 bytes for 256 weights, each 16 have their own scale. 32 of them, 32 threads for 4 blocks.
+    enum { bytes = 210, weights = 256, vectors = 4, apart = 8, blocks = 4 };
+    typedef nv_values<2> values;
+    static int first(int part) { return 32*(part/4) + 2*(part%4); }
+    static uint skip(int block, int part) { return (210*block)%8; }
+    nv_8bytes l, m, h, s;
     half d;
-    void fetch(device const char * x, int part) {
-        device const char * p = x + 64*(part/2) + 16*(part%2), * q = x + 128 + 32*(part/2) + 16*(part%2);
-        l[0] = nv_words2(p),      l[1] = nv_words2(p + 8);
-        m[0] = nv_words2(p + 32), m[1] = nv_words2(p + 40);
-        h[0] = nv_words2(q),      h[1] = nv_words2(q + 8);
-        scales = nv_words2(x + 192 + 8*(part/2));
+    void fetch(device const char * x, int part, uint skip) {
+        device const char * p = x - skip, * q = p + 64*(part/4) + 8*(part%4);
+        l.fetch(q, skip);
+        m.fetch(q + 32, skip);
+        h.fetch(q + 128 - 32*(part/4), skip);
+        s.fetch(p + 192 + 8*(part/4), skip);
         d = *(device const half *) (x + 208);
     }
-    float dot(int part, thread const nv_16 * y4) const {
+    float dot(int part, uint skip, thread const values * y4) const {
+        const uint2 lw = l.get(skip), mw = m.get(skip), hw = h.get(skip), sc = s.get(skip) >> 8*(part%4/2); // its bytes 0 and 2
         float r[4];
         // 64 + 32 + q, and minus 96, which is exact
-#define NV_DOT6(i, b) s = fma(as_type<half2>(((b) & 0x03f003f0u) | 0x54005400u) - NV_HALF2(96.0f), y.v[i], s);
-#define NV_WORD6(i, f) { const uint t = f((i/2), (i%2)); NV_DOT6((2*i), t << 4) NV_DOT6((2*i + 1), t >> 4) }
+#define NV_DOT6(i, b) s2 = fma(as_type<half2>(((b) & 0x03f003f0u) | 0x54005400u) - NV_HALF2(96.0f), y.v[i], s2);
+#define NV_WORD6(i, f) { const uint t = f(i); NV_DOT6((2*i), t << 4) NV_DOT6((2*i + 1), t >> 4) }
 #define NV_BITS(l, h) (((l) & 0x0f0f0f0fu) | ((h) & 0x30303030u))
-#define NV_T0(i, j) NV_BITS(l[i][j], h[i][j] << 4)
-#define NV_T1(i, j) NV_BITS(m[i][j], h[i][j] << 2)
-#define NV_T2(i, j) NV_BITS(l[i][j] >> 4, h[i][j])
-#define NV_T3(i, j) NV_BITS(m[i][j] >> 4, h[i][j] >> 2)
-#define NV_PART6(n) { thread const nv_16 & y = y4[n]; half2 s = 0.0f; \
-            NV_WORD6(0, NV_T##n) NV_WORD6(1, NV_T##n) NV_WORD6(2, NV_T##n) NV_WORD6(3, NV_T##n) \
-            r[n] = NV_SHRINK*nv_total(s); }
+#define NV_T0(i) NV_BITS(lw[i], hw[i] << 4)
+#define NV_T1(i) NV_BITS(mw[i], hw[i] << 2)
+#define NV_T2(i) NV_BITS(lw[i] >> 4, hw[i])
+#define NV_T3(i) NV_BITS(mw[i] >> 4, hw[i] >> 2)
+#define NV_PART6(n) { thread const values & y = y4[n]; half2 s2 = 0.0f; NV_WORD6(0, NV_T##n) NV_WORD6(1, NV_T##n) r[n] = NV_SHRINK*nv_total(s2); }
         NV_EACH4(NV_PART6)
-        const uint2 sc = scales >> 8*(part%2); // bytes 0 and 2 of both
         return float(d)*(float((char) (sc.x & 0xff))*r[0] + float((char) ((sc.x >> 16) & 0xff))*r[1]
              + float((char) (sc.y & 0xff))*r[2] + float((char) ((sc.y >> 16) & 0xff))*r[3]);
     }
 };
 
-struct nv_row_q8_0 { // 34 bytes for 32 weights. 16 of them, 32 threads for 16 blocks.
-    enum { bytes = 34, weights = 32, vectors = 1, blocks = 16 };
-    uint2 w[2];
+struct nv_row_q8_0 { // 34 bytes for 32 weights. 8 of them, 32 threads for 8 blocks.
+    enum { bytes = 34, weights = 32, vectors = 1, apart = 0, blocks = 8 };
+    typedef nv_values<2> values;
+    static int first(int part) { return 2*part; }
+    static uint skip(int block, int part) { return (34*block + 2)%8; }
+    nv_8bytes w;
     half d;
-    void fetch(device const char * x, int part) {
-        w[0] = nv_words2(x + 2 + 16*part), w[1] = nv_words2(x + 2 + 16*part + 8);
+    void fetch(device const char * x, int part, uint skip) {
+        w.fetch(x + 2 - skip + 8*part, skip);
         d = *(device const half *) x;
     }
-    float dot(int part, thread const nv_16 * y1) const {
-        thread const nv_16 & y = y1[0];
+    float dot(int part, uint skip, thread const values * y1) const {
+        thread const values & y = y1[0];
+        const uint2 v = w.get(skip);
         half2 r = 0.0f;
         // 256 + 128 + q, and minus 384, which is exact
 #define NV_DOT8(i, b) r = fma(as_type<half2>((((b) & 0x03fc03fcu) ^ 0x02000200u) | 0x5c005c00u) - NV_HALF2(384.0f), y.v[i], r);
-#define NV_WORD8(i) NV_DOT8((2*i), w[i/2][i%2] << 2) NV_DOT8((2*i + 1), w[i/2][i%2] >> 6)
-        NV_EACH4(NV_WORD8)
+#define NV_WORD8(i) NV_DOT8((2*i), v[i] << 2) NV_DOT8((2*i + 1), v[i] >> 6)
+        NV_EACH2(NV_WORD8)
         return float(d)*NV_SHRINK*nv_total(r);
     }
 };
@@ -489,25 +516,6 @@ static inline void nv_store(thread float * sum, int l, int first_row, int rows, 
     if (l < 4 && first_row + l < rows) {
         dst[first_row + l] = s;
     }
-}
-
-static inline float nv_6(uint w, int n) { return as_type<float>(((n < 3 ? w << (17 - 8*n) : w >> 7) & 0x7e0000) | 0x3f800000); }
-
-// x: the block, half: which 128 of its values, c: from which of 32 columns 8 are this thread's, y: 4 rows of the vector's, s: their sums
-static inline float nv_q6_K(device const char * x, int part, int c, thread const float * y, thread const float * s) {
-    const uint2 l0 = nv_words2(x + 64*part + c), l1 = nv_words2(x + 64*part + 32 + c), h = nv_words2(x + 128 + 32*part + c);
-    const uint2 scales = nv_words2(x + 192 + 8*part);
-    const float d = float(*(device const half *) (x + 208));
-    const uint2 sc = c & 16 ? scales : scales << 8; // bytes 1 and 3 of both
-    float r0 = -1.5f*s[0], r1 = -1.5f*s[1], r2 = -1.5f*s[2], r3 = -1.5f*s[3];
-#define NV_BITS(l, h) (((l) & 0x0f0f0f0f) | ((h) & 0xf0f0f0f0))
-    const uint t0[2] = { NV_BITS(l0.x, h.x << 4), NV_BITS(l0.y, h.y << 4) }, t1[2] = { NV_BITS(l1.x, h.x << 2), NV_BITS(l1.y, h.y << 2) };
-    const uint t2[2] = { NV_BITS(l0.x >> 4, h.x), NV_BITS(l0.y >> 4, h.y) }, t3[2] = { NV_BITS(l1.x >> 4, h.x >> 2), NV_BITS(l1.y >> 4, h.y >> 2) };
-#define NV_ADD6(i) \
-    r0 += nv_6(t0[(i)/4], (i)%4)*y[i];      r1 += nv_6(t1[(i)/4], (i)%4)*y[8 + i]; \
-    r2 += nv_6(t2[(i)/4], (i)%4)*y[16 + i]; r3 += nv_6(t3[(i)/4], (i)%4)*y[24 + i];
-    NV_EACH4(NV_ADD6) NV_ADD6(4) NV_ADD6(5) NV_ADD6(6) NV_ADD6(7)
-    return d*64.0f*(float((char)(sc.x >> 8))*r0 + float(int(sc.x) >> 24)*r1 + float((char)(sc.y >> 8))*r2 + float(int(sc.y) >> 24)*r3);
 }
 
 constant short FC_nv_nsg  [[function_constant(FC_MUL_MV + 0)]];
@@ -529,19 +537,18 @@ kernel void kernel_mul_mv_windfall(
     const int parts = 32/row_t::blocks, part = l%parts, nb = args.ne00/row_t::weights;
     int ib = l/parts;
     device const char * x = src0 + (ulong) first_row*args.nb01 + (i12/FC_nv_r2)*args.nb02 + (i13/FC_nv_r3)*args.nb03 + row_t::bytes*ib;
-    // the thread's 16 of each 32 values
     device const float4 * y = (device const float4 *) (src1 + r1*args.nb11 + i12*args.nb12 + i13*args.nb13)
-        + row_t::weights/4*ib + 8*row_t::vectors*(part/2) + 4*(part%2);
-    const uint row = args.nb01;
+        + row_t::weights/4*ib + row_t::first(part);
+    const uint row = args.nb01, skip = row_t::skip(ib, part); // the same for all rows and steps, as their sizes are multiples of 8
     float sum[NV_ROWS] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-#define NV_FETCHX(r) xc[r].fetch(x + r*row, part);
-#define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + 8*i); }
+#define NV_FETCHX(r) xc[r].fetch(x + r*row, part, skip);
+#define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + row_t::apart*i); }
 #define NV_GETY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].get(l >> 5); }
-#define NV_ADDROW(r) sum[r] += xc[r].dot(part, yc);
+#define NV_ADDROW(r) sum[r] += xc[r].dot(part, skip, yc);
     for (; ib < nb; ib += row_t::blocks) {
         row_t xc[NV_ROWS];
-        nv_16 yc[row_t::vectors];
+        typename row_t::values yc[row_t::vectors];
         NV_EACH4(NV_FETCHX)
         NV_EACH4(NV_FETCHY)
         NV_EACH4(NV_GETY)
