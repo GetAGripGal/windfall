@@ -1104,6 +1104,7 @@ static int encode(const struct ma_encode *m) {
 }
 static int use(const struct ma_use *m) {
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
+    if (b && copies && !b->own && !m->write && b->declared == cb_no) return 0; /* games declare thousands, for each encoder */
     name_no("use of ", m->id);
     if (b) {
         reading = "useResource";
@@ -1590,12 +1591,8 @@ static int draw(const struct ma_draw *m) {
         }
         if (f) fclose(f);
     }
-    double t0 = now_ms();
     rwa_same_pass(dev);
     if (render(p, &d)) return -1;
-    /* a slow draw is llvmpipe compiling a shader variant for this state */
-    static unsigned slow_draws;
-    if (now_ms() - t0 > 100 && slow_draws++ < 300) printf("slow draw %s: %.0f ms\n", p->name, now_ms() - t0);
     /* RenderBox's path coverage, saved after each step that makes or reads it */
     if (dump && traced < 400 && (strstr(p->name, "path_") || strstr(p->name, "accumulator")))
         for (unsigned i = 0; i < pass.colors && i < 2; i++) {
@@ -2999,7 +2996,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
     if (record) rec_start(atoi(record));
     uint8_t *in = malloc(MA_DATA_SIZE); /* the app can't change a command while it is checked, nor can a reply overwrite it */
     if (!in) return 1;
-    for (unsigned logged = 0, lost = 0, slow = 0;;) {
+    for (unsigned logged = 0, lost = 0, slow = 0, slow_draws = 0;;) {
         uint32_t want = __atomic_load_n(&ctl->req, __ATOMIC_ACQUIRE);
         if (want == done) {
             /* a wait that ran out with a request there: its wake was lost, or it came just then */
@@ -3027,12 +3024,19 @@ static int serve(char **argv, uint32_t id, const char *record) {
                 break;
             }
             why[0] = 0;
-            int failed = run(c, in + at + c->len);
-            const double t1 = now_ms(), took = t1 - t0; /* one reading for each command: many are tiny */
-            t0 = t1;
-            if (took > longest) {
-                longest = took;
-                memcpy(longest_name, named, sizeof named);
+            int failed;
+            if (c->type == MA_USE && c->len >= sizeof(struct ma_use)) /* most of a game's, and shorter than reading the clock */
+                failed = use((const void *)c);
+            else {
+                failed = run(c, in + at + c->len);
+                const double t1 = now_ms(), took = t1 - t0;
+                t0 = t1;
+                if (took > longest) {
+                    longest = took;
+                    memcpy(longest_name, named, sizeof named);
+                }
+                /* llvmpipe compiling a shader variant for this state */
+                if (c->type == MA_DRAW && took > 100 && slow_draws++ < 300) printf("slow %s: %.0f ms\n", named, took);
             }
             if (failed) {
                 if (!refused++) snprintf(ctl->err, sizeof ctl->err, "%s: %s", named, why);
