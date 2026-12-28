@@ -4567,10 +4567,32 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
 /* float4 windfall_matmul16(float4 sum, half4 a[4], half4 b[4], uint pick): Windfall's own, for the matrix unit of cards
  * whose waves have 64 lanes (metal/llama.cpp/mul_mm_wmma.metal explains the arguments). The 64 threads of a wave compute one
  * 16 x 16 piece of a product together. paco_compile.c finishes it: 'pick' waits in neg_hi_amd, which float inputs leave free. */
+/* float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b): the matrix unit of Nvidia's cards, whose warps have 32
+ * lanes (metal/llama.cpp/nvidia.metal explains the arguments). 16 x 16 times 16 x 8. */
+static void
+emit_warp_matmul(struct ctx *c, LLVMValueRef inst)
+{
+   nir_builder *b = &c->b;
+   nir_def *v[4];
+   for (unsigned i = 0; i < 4; i++) {
+      v[i] = getd(c, LLVMGetOperand(inst, i));
+      if (c->failed)
+         return;
+   }
+   nir_def *a[8];
+   for (unsigned i = 0; i < 8; i++)
+      a[i] = nir_channel(b, v[1 + i / 4], i % 4);
+   set_def(c, inst, nir_cmat_muladd_nv(b, 4, nir_vec(b, a, 8), v[3], v[0])); /* paco_nak.c adds the flags */
+}
+
 static void
 emit_wave_matmul(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs)
 {
    nir_builder *b = &c->b;
+   if (g_keep_subgroup_ops && nargs == 4) {
+      emit_warp_matmul(c, inst);
+      return;
+   }
    if (!g_keep_subgroup_ops || nargs != 10) {
       fail(c, "%s is not supported here", name);
       return;
@@ -4597,7 +4619,7 @@ emit_wave_matmul(struct ctx *c, LLVMValueRef inst, const char *name, unsigned na
 }
 
 /* Metal's compiler refuses __asm("air. ...") in shaders compiled from source, so they define a noinline
- * windfall_matmul16() with any body: here its calls become calls of air.windfall_matmul16. */
+ * windfall_matmul16() or windfall_matmul16x8() with any body: here its calls become calls of air.windfall_matmul16. */
 static void
 declare_wave_matmul(LLVMModuleRef mod, LLVMContextRef lctx)
 {

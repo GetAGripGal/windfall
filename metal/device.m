@@ -527,7 +527,8 @@ static int gpu_wait(uint32_t fence);
 enum { PM4_DMA_DATA = 0x50 };
 /* debug, Nvidia: WINDFALL_NV_CHECK=1 keeps a copy of each slot's launches and tables, and compares it with the card's once
  * the card is done with them. A difference is a kernel that wrote where it shouldn't: WINDFALL_PROFILE=1 as well has each
- * operation wait, which tells which one. If the card stopped, it lists the submission's launches. */
+ * operation wait, which tells which one. The kernels' code is compared too: a little of it each time, all of it when the
+ * card stopped. Then the submission's launches are listed as well. */
 enum { kCheckLaunches = 4096 };
 static struct {
     uint8_t *copy; /* NULL: nothing to compare */
@@ -544,7 +545,64 @@ static int nv_check_on(void) {
     return on;
 }
 static void vram_read_any(void *dst, uint64_t offset, uint64_t n);
+static struct WfCodeCheck {
+    uint64_t offset, bytes;
+    uint8_t *copy;
+    char name[48];
+    struct WfCodeCheck *next;
+} *gCodeCheck;
+static pthread_mutex_t gCodeCheckLock = PTHREAD_MUTEX_INITIALIZER;
+static void nv_check_code(int all) {
+    static uint32_t round;
+    const uint64_t step = all ? 32 : 2048, from = all ? 0 : round++ % (step / 32) * 32;
+    uint32_t shown = 0;
+    pthread_mutex_lock(&gCodeCheckLock);
+    for (struct WfCodeCheck *c = gCodeCheck; c; c = c->next) {
+        for (uint64_t i = from; i + 32 <= c->bytes && shown < 16; i += step) {
+            uint32_t got[8], want[8];
+            vram_read_any(got, c->offset + i, 32);
+            memcpy(want, c->copy + i, 32);
+            if (!memcmp(got, want, 32)) continue;
+            ++shown;
+            fprintf(stderr, "[WindfallMetal] CHECK code of %s at 0x%llx, +0x%llx: %08x %08x %08x %08x, was %08x %08x %08x %08x\n", c->name,
+                    (unsigned long long)vram_mc(c->offset), (unsigned long long)i, got[0], got[1], got[2], got[3], want[0], want[1], want[2],
+                    want[3]);
+            memcpy(c->copy + i, got, 32); /* once is enough */
+        }
+    }
+    pthread_mutex_unlock(&gCodeCheckLock);
+    if (shown) fprintf(stderr, "[WindfallMetal] CHECK code changed by submission %u at the latest\n", gCompleted);
+}
+static void nv_check_add_code(uint64_t offset, uint64_t bytes, const uint32_t *code, const char *name) {
+    if (offset + bytes > gPol.vramBytes) return; /* above the aperture */
+    struct WfCodeCheck *c = calloc(1, sizeof *c);
+    if (c) c->copy = malloc(bytes);
+    if (!c || !c->copy) {
+        free(c);
+        return;
+    }
+    memcpy(c->copy, code, bytes);
+    c->offset = offset;
+    c->bytes = bytes;
+    snprintf(c->name, sizeof c->name, "%s", name);
+    pthread_mutex_lock(&gCodeCheckLock);
+    c->next = gCodeCheck;
+    gCodeCheck = c;
+    pthread_mutex_unlock(&gCodeCheckLock);
+}
+static void nv_check_drop_code(uint64_t offset) {
+    pthread_mutex_lock(&gCodeCheckLock);
+    struct WfCodeCheck **at = &gCodeCheck, *c;
+    while (*at && (*at)->offset != offset) at = &(*at)->next;
+    if ((c = *at)) {
+        *at = c->next;
+        free(c->copy);
+        free(c);
+    }
+    pthread_mutex_unlock(&gCodeCheckLock);
+}
 static void nv_check(int slot, int stopped) {
+    nv_check_code(stopped);
     if (!gCheck[slot].copy || !gCheck[slot].bytes) return;
     const uint64_t bytes = gCheck[slot].bytes;
     uint8_t *now = malloc(bytes);
@@ -576,7 +634,7 @@ static void slot_ready(void) {
 }
 /* Submits dwords of ib from the current slot; returns the fence, 0 on failure. */
 static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
-    slot_ready();
+    gpu_wait(gSlotFence[gSlot]); /* not slot_ready: its check would be of this batch, before the card has run it */
     const uint64_t ibOffset = gSlotIb[gSlot];
     uint64_t ibMc = vram_mc(ibOffset);
     if (gHostLists) dwords = host_list(ib, dwords, &ibMc);
@@ -717,6 +775,13 @@ static int gpu_wait_inner(uint32_t fence) {
     if (!gpu_fence_done(fence)) gCompleted = fence;
     if (gPol.nvidia && host_fence_missing(fence)) { /* WAIT ends for a channel that was lost too */
         fprintf(stderr, "[WindfallMetal] the card stopped at submission %u: a kernel of this program's failed\n", fence);
+        static int once;
+        if (nv_check_on() && !once++) { /* whoever waits; the slots hold this submission and the one before or after it */
+            fprintf(stderr, "[WindfallMetal] CHECK slots: submissions %u and %u, arenas 0x%llx and 0x%llx\n", gSlotFence[0], gSlotFence[1],
+                    (unsigned long long)vram_mc(gSlotArena[0]), (unsigned long long)vram_mc(gSlotArena[1]));
+            nv_check(0, 1);
+            nv_check(1, 1);
+        }
         return 0;
     }
     return 1;
@@ -3466,6 +3531,7 @@ static int code_place(uint64_t bytes, int high, uint64_t *offset) {
 }
 /* The GPU must be done with the kernel. */
 static void code_free(uint64_t offset) {
+    if (nv_check_on()) nv_check_drop_code(offset);
     pthread_mutex_lock(&gCodeLock);
     struct WfCodeBlock **at = &gCode;
     while (*at && (offset < (*at)->offset || offset >= (*at)->offset + (*at)->size)) at = &(*at)->next;
@@ -3519,6 +3585,7 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         v.inlineCount = k->inline_samplers;
         for (uint32_t i = 0; i < k->inline_samplers; ++i) v.inlinePlace[i] = (uint16_t)nv_sampler_place(k->inline_sampler[i]);
         p->_variants[p->_variantCount] = v;
+        if (nv_check_on()) nv_check_add_code(v.codeOffset, (uint64_t)k->h.code_dw * 4u, k->code, p->_name);
         wf_log("compiled %s for %ux%ux%u: %u dwords, %u SGPRs, %u VGPRs, %u bytes LDS, %.1f ms", p->_name,
                     l[0], l[1], l[2], k->h.code_dw, k->h.num_sgprs, k->h.num_vgprs, k->h.lds_bytes,
                     (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
@@ -4654,8 +4721,8 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
     _encoding = YES;
     return [e autorelease];
 }
-/* Concurrent: dispatches between memory barriers may overlap on RDNA3 and
- * RDNA4 cards, for about 4 to 12% on token generation. WINDFALL_CONCURRENT=1
+/* Concurrent: dispatches between memory barriers may overlap on RDNA3,
+ * RDNA4 and Nvidia cards, for about 4 to 12% on token generation. WINDFALL_CONCURRENT=1
  * allows it on other cards, 0 forbids it. On Polaris two overlapping
  * kernel_rope_norm_f32 dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
  * limits registers or the shader; cause unknown). */
@@ -4664,7 +4731,7 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
     static int allow = -1;
     if (allow < 0) {
         const char *v = getenv("WINDFALL_CONCURRENT");
-        allow = v ? atoi(v) != 0 : gPol.gfx11 || gPol.gfx12;
+        allow = v ? atoi(v) != 0 : gPol.gfx11 || gPol.gfx12 || gPol.nvidia;
     }
     if (e && t == MTLDispatchTypeConcurrent && allow) e->_concurrent = YES;
     return e;
