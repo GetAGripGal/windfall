@@ -23,7 +23,8 @@ float4 windfall_matmul16x8(float4 sum, half4 a0, half4 a1, half4 b) {
 // Written out, because Metal's compiler leaves such loops rolled and indexes the arrays at run time
 #define NV_EACH2(X) X(0) X(1)
 #define NV_EACH4(X) X(0) X(1) X(2) X(3)
-#define NV_EACH16(X) NV_EACH4(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+#define NV_EACH8(X) NV_EACH4(X) X(4) X(5) X(6) X(7)
+#define NV_EACH16(X) NV_EACH8(X) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
 
 // 2 words at a multiple of 2 bytes
 static inline uint2 nv_words2(device const char * p) { return as_type<uint2>(ushort4(*(device const packed_ushort4 *) p)); }
@@ -339,6 +340,125 @@ template [[host_name("kernel_flash_attn_ext_windfall_f16_dk96_dv96")]]   kernel 
 template [[host_name("kernel_flash_attn_ext_windfall_f16_dk112_dv112")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<112>;
 template [[host_name("kernel_flash_attn_ext_windfall_f16_dk128_dv128")]] kernel flash_attn_ext_hmma_t kernel_flash_attn_ext_hmma<128>;
 
+// Flash attention for one query at a time, as when a model writes, with F16 keys and values: FA_VEC_NSG SIMD-groups for each head,
+// 32 keys in each at a time. Thread 8*y + x has values 8*x to 8*x + 7, of each 64, of keys 4*n + y. Its key is 4*x + y. The
+// stock kernel spreads a head over 32 threadgroups, which another dispatch adds up.
+constant bool FC_nv_fv_has_mask [[function_constant(FC_FLASH_ATTN_EXT_VEC + 0)]];
+#define FA_VEC_NSG 8
+
+template<short DK> // head size of keys and values, 64 or 128
+kernel void kernel_flash_attn_ext_vec_nv(
+        constant ggml_metal_kargs_flash_attn_ext_vec & args,
+        device const char * src0,
+        device const char * k,
+        device const char * v,
+        device const char * mask,
+        device const char * sinks,
+        device const char * pad,
+        device       char * dst,
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    enum { P = DK/64, PN = P*4 }; // a thread's pieces of 8 values, and its pairs
+    threadgroup float2 to[FA_VEC_NSG*32*P];
+    threadgroup float2 ts[FA_VEC_NSG]; // the largest exponent, and the sum of the weights
+
+    const int l = tiisg, x = l%8, y = l/8, iq1 = tgpig.x, iq2 = tgpig.y, iq3 = tgpig.z;
+    const uint64_t ikv2 = iq2/(args.ne02/args.ne_12_2), ikv3 = iq3/(args.ne03/args.ne_12_3);
+
+    device const float4 * q4 = (device const float4 *) (src0 + (ulong) iq1*args.nb01 + iq2*args.nb02 + iq3*args.nb03) + 2*x;
+    k += ikv2*args.nb12 + ikv3*args.nb13 + y*args.nb11 + 16*x;
+    v += ikv2*args.nb22 + ikv3*args.nb23 + y*args.nb21 + 16*x;
+    device const half * m = (device const half *) (mask + (ulong) iq1*args.nb31 + (iq2%args.ne32)*args.nb32 + (iq3%args.ne33)*args.nb33) + 4*x + y;
+
+    float4 q[2*P];
+    float2 o[PN]; // sums of values, up to the factor 1/S
+    float M = -FLT_MAX/2, S = 0.0f;
+#define FV_P(X) X(0) if (P > 1) { X(1) }
+#define FV_START(p) q[2*(p)%(2*P)] = q4[16*(p)], q[(2*(p) + 1)%(2*P)] = q4[16*(p) + 1]; \
+    o[4*(p)%PN] = 0.0f, o[(4*(p) + 1)%PN] = 0.0f, o[(4*(p) + 2)%PN] = 0.0f, o[(4*(p) + 3)%PN] = 0.0f;
+    FV_P(FV_START)
+
+    for (int ic = 32*sgitg; ic < args.ne11; ic += 32*FA_VEC_NSG) {
+        uint4 kb[8][P], vb[8][P];
+#define FV_FETCHK(n) { device const uint4 * a = (device const uint4 *) (k + (ulong) (ic + 4*n)*args.nb11); kb[n][0] = a[0]; if (P > 1) { kb[n][P - 1] = a[8]; } }
+#define FV_FETCHV(n) { device const uint4 * a = (device const uint4 *) (v + (ulong) (ic + 4*n)*args.nb21); vb[n][0] = a[0]; if (P > 1) { vb[n][P - 1] = a[8]; } }
+        NV_EACH8(FV_FETCHK)
+        NV_EACH8(FV_FETCHV)
+
+        // s = Q*K^T, summed up over the threads with the same y
+        float r[8];
+#define FV_DOTP(n, p) { const half4 a = as_type<half4>(kb[n][p].xy), b = as_type<half4>(kb[n][p].zw); \
+            r[n] += dot(float4(a), q[2*(p)]) + dot(float4(b), q[2*(p) + 1]); }
+#define FV_DOT(n) r[n] = 0.0f; FV_DOTP(n, 0) if (P > 1) { FV_DOTP(n, (P - 1)) }
+        NV_EACH8(FV_DOT)
+#define FV_ADD4(i) r[i] = (x & 4 ? r[i + 4] : r[i]) + simd_shuffle_xor(x & 4 ? r[i] : r[i + 4], 4);
+        NV_EACH4(FV_ADD4)
+#define FV_ADD2(i) r[i] = (x & 2 ? r[i + 2] : r[i]) + simd_shuffle_xor(x & 2 ? r[i] : r[i + 2], 2);
+        NV_EACH2(FV_ADD2)
+        float s = ((x & 1 ? r[1] : r[0]) + simd_shuffle_xor(x & 1 ? r[0] : r[1], 1))*args.scale;
+        if (FC_nv_fv_has_mask) {
+            s += float(m[ic]);
+        }
+
+        // softmax so far: each new maximum scales what is there down
+        const float most = max(M, simd_max(s)), ms = exp(M - most);
+        s = exp(s - most);
+        M = most;
+        S = S*ms + simd_sum(s);
+
+        // o = o*ms + s*V
+        half2 w[8];
+#define FV_WEIGHT(n) { const half h = half(simd_shuffle(s, ushort(8*y + n))); w[n] = half2(h, h); }
+        NV_EACH8(FV_WEIGHT)
+#define FV_SUM(i, p, c) { half2 t = as_type<half2>(vb[0][p].c)*w[0]; \
+            t = fma(as_type<half2>(vb[1][p].c), w[1], t); t = fma(as_type<half2>(vb[2][p].c), w[2], t); t = fma(as_type<half2>(vb[3][p].c), w[3], t); \
+            t = fma(as_type<half2>(vb[4][p].c), w[4], t); t = fma(as_type<half2>(vb[5][p].c), w[5], t); t = fma(as_type<half2>(vb[6][p].c), w[6], t); \
+            t = fma(as_type<half2>(vb[7][p].c), w[7], t); o[4*(p) + i] = o[4*(p) + i]*ms + float2(t); }
+#define FV_VALUES(p) FV_SUM(0, ((p)%P), x) FV_SUM(1, ((p)%P), y) FV_SUM(2, ((p)%P), z) FV_SUM(3, ((p)%P), w)
+        FV_P(FV_VALUES)
+    }
+
+    // over the threads with the same x: thread y keeps pair y of each piece
+#define FV_XOR2(a, n) float2(simd_shuffle_xor((a).x, n), simd_shuffle_xor((a).y, n))
+#define FV_PUT(p) { const int i = 4*((p)%P); \
+        const float2 a0 = o[i], a1 = o[i + 1], a2 = o[i + 2], a3 = o[i + 3]; \
+        const float2 k0 = y & 2 ? a2 : a0, k1 = y & 2 ? a3 : a1, g0 = y & 2 ? a0 : a2, g1 = y & 2 ? a1 : a3; \
+        const float2 b0 = k0 + FV_XOR2(g0, 16), b1 = k1 + FV_XOR2(g1, 16); \
+        const float2 kept = y & 1 ? b1 : b0, given = y & 1 ? b0 : b1; \
+        to[(sgitg*32 + l)*P + (p)%P] = kept + FV_XOR2(given, 8); }
+    FV_P(FV_PUT)
+    if (l == 0) {
+        ts[sgitg] = float2(M, S);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgitg != 0) {
+        return;
+    }
+
+    // over the SIMD-groups
+    float2 all[FA_VEC_NSG];
+#define FV_ALL(g) all[g] = ts[g];
+    NV_EACH8(FV_ALL)
+    const float most = max(max(max(all[0].x, all[1].x), max(all[2].x, all[3].x)), max(max(all[4].x, all[5].x), max(all[6].x, all[7].x)));
+    float total = 0.0f;
+    float2 out[P];
+#define FV_OUT0(p) out[(p)%P] = 0.0f;
+    FV_P(FV_OUT0)
+#define FV_OUT(g) { const float f = exp(all[g].x - most); total += all[g].y*f; out[0] += to[(g*32 + l)*P]*f; if (P > 1) { out[P - 1] += to[(g*32 + l)*P + P - 1]*f; } }
+    NV_EACH8(FV_OUT)
+    const float f = total == 0.0f ? 0.0f : 1.0f/total;
+    device float2 * d = (device float2 *) ((device float *) dst + ((ulong) (iq3*args.ne2 + iq1)*args.ne1 + iq2)*DK) + 4*x + y;
+    d[0] = out[0]*f;
+    if (P > 1) {
+        d[32] = out[P - 1]*f;
+    }
+}
+
+typedef decltype(kernel_flash_attn_ext_vec_nv<64>) flash_attn_ext_vec_nv_t;
+template [[host_name("kernel_flash_attn_ext_vec_windfall_f16_dk64_dv64")]]   kernel flash_attn_ext_vec_nv_t kernel_flash_attn_ext_vec_nv<64>;
+template [[host_name("kernel_flash_attn_ext_vec_windfall_f16_dk128_dv128")]] kernel flash_attn_ext_vec_nv_t kernel_flash_attn_ext_vec_nv<128>;
+
 typedef decltype(kernel_mul_mm_hmma<nv_weights_q4_K>) mul_mm_hmma_t;
 #define HMMA_KERNELS(type, nl) \
 template [[host_name("kernel_mul_mm_windfall_" #type "_f32")]] kernel mul_mm_hmma_t kernel_mul_mm_hmma<nv_weights<block_##type, nl, dequantize_##type>>;
@@ -371,7 +491,6 @@ template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t k
 // times smaller, so that the sums don't overflow.
 #define NV_ROWS 4 // of src0 per SIMD-group
 #define NV_SHRINK 16.0f
-#define NV_EACH8(X) NV_EACH4(X) X(4) X(5) X(6) X(7)
 
 // 4*n values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
 template<int n>
