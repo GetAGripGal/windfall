@@ -1,0 +1,168 @@
+The card has a pipe for integers, which starts an instruction every two cycles, and one for multiplications.
+Address arithmetic used only the integer pipe. In blocks with too much of it, shifts and additions become IMAD now.
+
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -534,6 +534,9 @@
+     pass!(s, opt_dce);
+     pass!(s, opt_instr_sched_prepass);
+     pass!(s, opt_loop_steps);
++    if nak.sm >= 70 {
++        pass!(s, opt_int_pipes);
++    }
+     pass!(s, assign_regs);
+     pass!(s, lower_par_copies);
+     pass!(s, lower_copy_swap);
+--- a/src/nouveau/compiler/nak/lib.rs
++++ b/src/nouveau/compiler/nak/lib.rs
+@@ -19,6 +19,7 @@
+ mod opt_instr_sched_common;
+ mod opt_instr_sched_postpass;
+ mod opt_instr_sched_prepass;
++mod opt_int_pipes;
+ mod opt_jump_thread;
+ mod opt_lop;
+ mod opt_loop_steps;
+--- /dev/null
++++ b/src/nouveau/compiler/nak/opt_int_pipes.rs
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: MIT
++
++use crate::ir::*;
++
++/// A GPR that IMad can read as it is
++fn plain_gpr(src: &Src) -> bool {
++    src.is_unmodified()
++        && src
++            .src_ref
++            .as_ssa()
++            .is_some_and(|ssa| ssa.file() == RegFile::GPR)
++}
++
++fn gpr_dst(dst: &Dst) -> bool {
++    dst.as_ssa().is_some_and(|ssa| ssa.file() == RegFile::GPR)
++}
++
++/// The same result from a multiplication
++fn as_imad(op: &Op) -> Option<OpIMad> {
++    let (dst, srcs) = match op {
++        // low << shift
++        Op::Shf(shf) => {
++            let SrcRef::Imm32(shift) = shf.shift.src_ref else {
++                return None;
++            };
++            if shf.right
++                || shf.dst_high
++                || !matches!(shf.data_type, IntType::I32 | IntType::U32)
++                || !shf.shift.is_unmodified()
++                || shift >= 32
++                || !plain_gpr(&shf.low)
++            {
++                return None;
++            }
++            let scale = Src::new_imm_u32(1 << shift);
++            (&shf.dst, [shf.low.clone(), scale, Src::ZERO])
++        }
++        // (a << shift) + b
++        Op::Lea(lea) => {
++            if lea.dst_high
++                || !lea.overflow.is_none()
++                || !lea.intermediate_mod.is_none()
++                || lea.shift >= 32
++                || !plain_gpr(&lea.a)
++                || !plain_gpr(&lea.b)
++            {
++                return None;
++            }
++            let scale = Src::new_imm_u32(1 << lea.shift);
++            (&lea.dst, [lea.a.clone(), scale, lea.b.clone()])
++        }
++        // a + b
++        Op::IAdd3(add) => {
++            if add.overflow.iter().any(|o| !o.is_none()) {
++                return None;
++            }
++            let mut regs = Vec::new();
++            for src in &add.srcs {
++                if plain_gpr(src) {
++                    regs.push(src.clone());
++                } else if !(src.is_unmodified()
++                    && matches!(src.src_ref, SrcRef::Zero))
++                {
++                    return None;
++                }
++            }
++            let [a, b] = <[Src; 2]>::try_from(regs).ok()?;
++            (&add.dst, [a, Src::new_imm_u32(1), b])
++        }
++        _ => return None,
++    };
++    gpr_dst(dst).then(|| OpIMad {
++        dst: dst.clone(),
++        srcs,
++        signed: false,
++    })
++}
++
++/// Instructions of the integer pipe
++fn is_int_pipe(op: &Op) -> bool {
++    matches!(
++        op,
++        Op::IAdd3(_)
++            | Op::IAdd3X(_)
++            | Op::IAbs(_)
++            | Op::IMnMx(_)
++            | Op::ISetP(_)
++            | Op::Lea(_)
++            | Op::LeaX(_)
++            | Op::Lop3(_)
++            | Op::Mov(_)
++            | Op::PLop3(_)
++            | Op::Prmt(_)
++            | Op::Sel(_)
++            | Op::Sgxt(_)
++            | Op::Shf(_)
++            | Op::FMnMx(_)
++            | Op::FSet(_)
++            | Op::FSetP(_)
++    )
++}
++
++/// Instructions of the multiplier's pipe
++fn is_mul_pipe(op: &Op) -> bool {
++    matches!(op, Op::IMad(_) | Op::FAdd(_) | Op::FFma(_) | Op::FMul(_))
++}
++
++impl Shader<'_> {
++    /// An SM starts an integer instruction every two cycles in each of its four
++    /// parts (GA102 whitepaper: 16 INT32 for 32 threads).  IMad goes to the
++    /// pipe of the multiplier instead.  Blocks full of address arithmetic keep
++    /// only the first one busy, so some shifts and additions become IMad.
++    pub fn opt_int_pipes(&mut self) {
++        for f in &mut self.functions {
++            for block in f.blocks.iter_mut() {
++                let count = |is_pipe: fn(&Op) -> bool| {
++                    let uniform =
++                        |d: &Dst| d.file().is_some_and(|f| f.is_uniform());
++                    let instrs = block.instrs.iter();
++                    instrs
++                        .filter(|i| {
++                            is_pipe(&i.op) && !i.dsts().iter().any(uniform)
++                        })
++                        .count()
++                };
++                let mut excess =
++                    count(is_int_pipe).saturating_sub(count(is_mul_pipe)) / 2;
++                for instr in &mut block.instrs {
++                    if excess == 0 {
++                        break;
++                    }
++                    if let Some(imad) = as_imad(&instr.op) {
++                        instr.op = imad.into();
++                        excess -= 1;
++                    }
++                }
++            }
++        }
++    }
++}
