@@ -507,9 +507,9 @@ static uint32_t gSlotFence[2];
 static int gSlot, gAsyncSlots; /* gAsyncSlots: the second slot exists */
 static double gWaitAll; /* every fence wait, stats */
 static volatile uint32_t gSubmitted, gCompleted; /* last fence submitted / known complete */
-/* On a coherent host every submission ends by writing its own number to host memory, and waiting for it reads that
- * word: no PCIe access, and no kernel call that sleeps past the end. The word is in the page after the staging area,
- * a cache line away from the completion marker. WINDFALL_HOST_FENCE=0: off (A/B). */
+/* On a coherent host, and with an Nvidia card on any, every submission ends by writing its own number to host memory, and
+ * waiting for it reads that word: no PCIe access, and no kernel call that sleeps past the end. The word is in the page
+ * after the staging area, a cache line away from the completion marker. WINDFALL_HOST_FENCE=0: off (A/B). */
 enum { kHostFenceAt = 128 };
 static int gHostFenceOn;
 static uint32_t gHostFenceSeq, gHostFenceIb; /* last number given out; the one in the batch being submitted, or 0 */
@@ -700,6 +700,7 @@ static int host_fence_wait(uint32_t fence, double seconds) {
         const uint32_t *word = (const uint32_t *)(uintptr_t)(gHost.cpu + gHost.bytes + kHostFenceAt);
         const double t0 = now_s();
         for (uint64_t spins = 1;; ++spins) {
+            sys_dcache_flush(word, sizeof *word);
             if ((int32_t)(__atomic_load_n(word, __ATOMIC_ACQUIRE) - seq) >= 0) return 1;
             if (seconds <= 0) return 0;
             __asm__ volatile("yield");
@@ -1985,7 +1986,7 @@ static void host_open(void) {
         return;
     }
     gHost.checked = 1;
-    if (gHost.coherent && (!getenv("WINDFALL_HOST_FENCE") || atoi(getenv("WINDFALL_HOST_FENCE")))) {
+    if ((gHost.coherent || gPol.nvidia) && (!getenv("WINDFALL_HOST_FENCE") || atoi(getenv("WINDFALL_HOST_FENCE")))) {
         const uint32_t zero[2] = {0, 0}; /* the last process's number may still be there */
         host_write(gHost.bytes + kHostFenceAt, zero, sizeof zero);
         gHostFenceOn = 1;

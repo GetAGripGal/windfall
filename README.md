@@ -116,6 +116,8 @@ App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-2
 
 llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). No other Nvidia card has been tried.
 
+On the Raspberry Pi 5 the package has what an RTX 3060 needs for Metal compute, but it has only run against a simulated card so far ([details](package/README.md#nvidia-cards)).
+
 See the [Nvidia README](nvidia/README.md) for more details.
 
 ## Install
@@ -128,7 +130,7 @@ You need:
 - macOS 27.2.1 (26B131) on a Pectin or Malum main branch from Dec 22, 2026 or later
 - For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026 or later the port can stay empty, and the desktop takes the resolution of the monitor on the card ([details](amdgpu/README.md#mirroring-the-pis-desktop))
 
-Build the package on an Apple silicon Mac (Command Line Tools, and `brew install llvm lld meson ninja`):
+Build the package on an Apple silicon Mac (Command Line Tools, and `brew install llvm lld meson ninja`; for an Nvidia card also `rust bindgen cbindgen`):
 
 ```sh
 package/build.sh        # build/windfall-pi5.tar.gz

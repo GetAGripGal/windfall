@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
-// The Pi 5 module's entry: finds an AMD card behind PCIe1, assigns its BARs, publishes it as a PCI device, runs its
-// VBIOS and starts Windfall's service on it. From pectin's drivers/pci/pcie1_devices.cpp (geerlingguy/pectin a01e5ce).
+// The Pi 5 module's entry: finds an AMD or Nvidia card behind PCIe1, assigns its BARs, publishes it as a PCI
+// device, runs an AMD card's VBIOS and starts Windfall's service on it. From pectin's drivers/pci/pcie1_devices.cpp (geerlingguy/pectin a01e5ce).
 #include "addon_slot.h"
 #include "atom_bios.hpp"
 #include "pcie_bars.hpp"
 #include "windfall_accel.hpp"
 
 namespace windfall {
+void publish_nvidia(const Card &card) noexcept; // windfall_accel_nvidia.cpp
 namespace {
 namespace atom = windfall::pci::atom;
 // The BCM2712's external root complex. The host has trained its link and opened the inbound windows.
@@ -107,14 +108,15 @@ void open_switch(Pci &pci, uint64_t limit) {
         cfg_wr(port, 0, kBridgeCommand, (cfg_rd(port, 0, kBridgeCommand) & 0xffffu) | 6u);
     }
 }
+constexpr uint32_t kAmd = 0x1002, kNvidia = 0x10de;
 // Resizable BAR (PCI Express 7.8.6): the biggest VRAM window up to 1 GiB, as window 0 has 2 GiB.
-void grow_vram_bar(Pci &pci) {
+void grow_vram_bar(Pci &pci, uint32_t index) {
     for (uint32_t at = 0x100, hops = 0; at >= 0x100 && hops < 48; ++hops) {
         const uint32_t head = cfg_rd(pci, 0, uint16_t(at));
         if (!present(head)) return;
         if ((head & 0xffff) == 0x15) {
             const uint32_t sizes = cfg_rd(pci, 0, uint16_t(at + 4)) >> 4, control = cfg_rd(pci, 0, uint16_t(at + 8));
-            if (control & 7) return; // not BAR0
+            if ((control & 7) != index) return;
             for (uint32_t size = 10; size > (control >> 8 & 0x3f); --size) // 2^size MiB
                 if (sizes >> size & 1) return cfg_wr(pci, 0, uint16_t(at + 8), (control & ~0x3f00u) | size << 8);
             return;
@@ -519,6 +521,52 @@ bool navi(const Function &f) { // RX 6700 XT, PRO W7700, RX 9070 and 9070 XT
     return f.id == 0x73df1002u || f.id == 0x74701002u || f.id == 0x75501002u;
 }
 
+// On Pectin the card is an IOGPU, as its V3D is, and WindowServer may use it. On Malum its own IOGPU drives
+// WindowServer, so the card is an IOAccelerator; that class exists once IOGraphicsFamily is loaded.
+bool host_has_iogpu(const State *state) { return state->host->name[0] == 'p'; }
+bool accelerator_family(bool acceleratorOnly) {
+    return !acceleratorOnly || !kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+}
+
+// An Nvidia card posts itself. windfall-nvidia starts its firmware, which takes about 90 MiB of the host window; the rest
+// is for clients. Contiguous RAM of that size is there only this early, and it is never given back.
+void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
+    const pcie1::Bar *regs = nullptr, *vram = nullptr;
+    for (unsigned i = 0; i < state->barCount; ++i) {
+        const auto &bar = state->bars[i];
+        if (bar.function != f.fn || !bar.address) continue;
+        if (bar.index == 0) regs = &bar;
+        if (bar.index == 1) vram = &bar;
+    }
+    if (!regs || !vram || regs->size != 16u << 20) return klog("[windfall] function %u: not the BARs of an Nvidia GPU\n", f.fn);
+    DeviceDmaRegion host;
+    uint32_t mib = 256;
+    while (mib >= 128 && !host.alloc(size_t(mib) << 20, 1u << 21)) mib -= 64;
+    if (!host.desc) return klog("[windfall] function %u: no 128 MiB of contiguous RAM for the card\n", f.fn);
+    // Memory and bus mastering on, INTx off: nobody would answer an interrupt.
+    cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xffffu) | 0x406u);
+    const bool acceleratorOnly = !host_has_iogpu(state);
+    klog("[windfall] function %u Nvidia GPU, VRAM window %llu MiB, host window %u MiB at 0x%llx\n", f.fn,
+         (unsigned long long)(vram->size >> 20), mib, (unsigned long long)host.phys);
+    if (!accelerator_family(acceleratorOnly)) return;
+    publish_nvidia({.nub = dev,
+                    .vramCpu = kWinCpu + (vram->address - kWinPci),
+                    .vramBytes = vram->size,
+                    .regsCpu = kWinCpu + (regs->address - kWinPci),
+                    .regsBytes = uint32_t(regs->size),
+                    .vramMiB = 0,
+                    .device = uint16_t(f.id >> 16),
+                    .revision = uint8_t(f.classRevision),
+                    .subsystem = f.subsystem,
+                    .rom = nullptr,
+                    .romBytes = 0,
+                    .hostPa = host.phys,
+                    .hostBytes = host.size_bytes,
+                    .hostCtx = state->host,
+                    .capsOff = 0,
+                    .acceleratorOnly = acceleratorOnly});
+}
+
 constexpr uint32_t kDisplayCaps = WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP;
 
 void probe_display(State *state, Pci &pci, const Function &f, IOService *dev, uint64_t next) {
@@ -556,11 +604,8 @@ void probe_display(State *state, Pci &pci, const Function &f, IOService *dev, ui
             const auto &bar = state->bars[i];
             if (bar.function == f.fn && bar.address && bar.prefetch && (!vram || bar.size > vram->size)) vram = &bar;
         }
-        // On Pectin the card is an IOGPU, as its V3D is, and WindowServer may use it. On Malum its own IOGPU drives
-        // WindowServer, so the card is an IOAccelerator; that class exists once IOGraphicsFamily is loaded.
-        const bool acceleratorOnly = state->host->name[0] != 'p';
-        const bool family = !acceleratorOnly || !kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
-        if (family && vram && (late || (posted && posted != 0xffffffffu)))
+        const bool acceleratorOnly = !host_has_iogpu(state);
+        if (accelerator_family(acceleratorOnly) && vram && (late || (posted && posted != 0xffffffffu)))
             windfall::publish({.nub = dev,
                                .vramCpu = kWinCpu + (vram->address - kWinPci),
                                .vramBytes = vram->size,
@@ -596,9 +641,10 @@ void start(const addon_host *host) noexcept {
     const bool behind = pci.bus != 1;
     if (behind) klog("[windfall] PCIe1 switch 0x%08x, the card is on bus %u\n", port, pci.bus);
     const uint32_t id0 = cfg_rd(pci, 0, 0x00);
-    // The host's own NVMe drive, and anything else that is not an AMD GPU, stays as it is.
-    if ((id0 & 0xffff) != 0x1002 || cfg_rd(pci, 0, 0x08) >> 24 != 0x03)
-        return klog("[windfall] PCIe1 device 0x%08x is not an AMD GPU\n", id0);
+    // The host's own NVMe drive, and anything else that is not a GPU for us, stays as it is.
+    const bool nvidia = (id0 & 0xffff) == kNvidia;
+    if ((!nvidia && (id0 & 0xffff) != kAmd) || cfg_rd(pci, 0, 0x08) >> 24 != 0x03)
+        return klog("[windfall] PCIe1 device 0x%08x is not an AMD or Nvidia GPU\n", id0);
     const uint32_t status = rc.rd32(kLinkStatus) >> 16;
     const uint8_t link_gen = status & 15, link_width = (status >> 4) & 63;
 
@@ -621,7 +667,7 @@ void start(const addon_host *host) noexcept {
         cfg_wr(pci, fn, 0x04, cfg_rd(pci, fn, 0x04) & ~0x7u & 0xFFFFu);
         auto &f = state->functions[state->count++];
         f = {fn, id, cfg_rd(pci, fn, 0x08), cfg_rd(pci, fn, 0x2C), nullptr};
-        if (!fn && navi(f)) grow_vram_bar(pci);
+        if (!fn && (navi(f) || (id & 0xffff) == kNvidia)) grow_vram_bar(pci, (id & 0xffff) == kNvidia ? 1 : 0);
         size_bars(state, pci, fn);
     }
     if (!state->count) return;
@@ -644,7 +690,7 @@ void start(const addon_host *host) noexcept {
         auto &f = state->functions[i];
         // Memory decode. Bus mastering only for an AMD GPU, whose accelerator gives it host
         // memory through its GART (WindfallAccelerator HOSTALLOC), and for its HD Audio
-        // function, which reads the samples from there.
+        // function, which reads the samples from there. probe_nvidia() turns it on for an Nvidia GPU.
         const uint32_t classCode = f.classRevision >> 16;
         const bool amdGpu = (f.id & 0xFFFFu) == 0x1002u && (classCode >> 8 == 0x03 || classCode == 0x0403);
         if (end) cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xFFFFu & ~0x7u) | (amdGpu ? 0x6u : 0x2u));
@@ -656,7 +702,10 @@ void start(const addon_host *host) noexcept {
                      (unsigned long long)bar.size, bar.wide ? " 64-bit" : "", bar.prefetch ? " prefetch" : "");
         }
         f.service = publish(state, f, link_gen, link_width);
-        if (f.service && end && (f.classRevision >> 24) == 0x03) probe_display(state, pci, f, f.service, end);
+        if (f.service && end && (f.classRevision >> 24) == 0x03) {
+            if (nvidia) probe_nvidia(state, pci, f, f.service);
+            else probe_display(state, pci, f, f.service, end);
+        }
         klog("[windfall] PCIe1 function %u id=0x%08x class=0x%06x Gen%u x%u %s\n", f.fn, f.id, f.classRevision >> 8,
              link_gen, link_width, f.service ? "published" : "not published");
     }

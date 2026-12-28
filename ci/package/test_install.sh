@@ -33,10 +33,13 @@ cp "$1" "$t/pkg/windfall-image"
 cp "$2" "$t/pkg/windfall-kernel.so"
 cp "$root/package/windfall" "$root/renderer/desktop/windfall-desktop" "$root"/amdgpu/desk-a*.sh "$t/pkg/"
 for n in a b; do printf '%s  %s\n' "$(echo "fetched $n.bin" | sha256sum | cut -d' ' -f1)" "$n.bin"; done >"$t/pkg/firmware.sha256"
+printf '%s  gsp.bin\n' "$(echo "fetched gsp.bin" | sha256sum | cut -d' ' -f1)" >"$t/pkg/nvidia.sha256"
+echo 2 >"$t/nvidia" # what `ready` says: no such card
+printf '#!/bin/sh\n[ "$1" != ready ] || exit "$(cat "%s/nvidia")"\necho "nvidia $*" >>"%s/calls"\n' "$t" "$t" >"$t/pkg/windfall-nvidia"
 printf '#!/bin/sh\n[ "$1" != gfx-ready ] || exit 1\necho "tool $*" >>"%s/calls"\n' "$t" >"$t/pkg/windfall-amdgpu"
 cp "$t/pkg/windfall-amdgpu" "$t/pkg/windfall-metal-test"
 echo encoder >"$t/pkg/WindfallVideo.dylib"
-chmod +x "$t/pkg/windfall-amdgpu" "$t/pkg/windfall"
+chmod +x "$t/pkg/windfall-amdgpu" "$t/pkg/windfall-nvidia" "$t/pkg/windfall"
 echo 1.0 >"$t/pkg/VERSION"
 export PATH="$t/bin:$PATH" WINDFALL_DESTDIR="$t/dest" WINDFALL_BOOT="$t/boot" SUDO_USER=tester
 inst=$t/dest/usr/local/windfall
@@ -46,7 +49,7 @@ says() { grep -q "$1" <<<"$("$inst/windfall" status)"; }
 cmp -s "$t/boot/kernel_2712.img" "$t/host.img" && fail "the kernel did not change"
 [ -f "$t/dest/Library/GPUBundles/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" ] || fail "no bundle"
 [ -f "$t/dest/Library/Audio/Plug-Ins/HAL/WindfallSound.driver/Contents/MacOS/WindfallSound" ] || fail "no sound plug-in"
-for n in card audio video; do
+for n in card audio video nvidia; do
     python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' \
         "$t/dest/Library/LaunchDaemons/org.windfall.$n.plist" || fail "$n.plist"
 done
@@ -57,6 +60,26 @@ says "Windfall 1.0 is installed" || fail status
 grep -q -- "tool gfx-init --fw firmware --card card.txt --power-limit 110" "$t/calls" || fail "start: $(cat "$t/calls")"
 [ ! -e "$t/dest/var/run/windfall-start.lock" ] || fail "lock left behind"
 
+# an Nvidia card: a job of its own fetches its firmware and starts it, and AMD's tool stays away from it
+"$inst/windfall" serve-nvidia >/dev/null || fail "serve-nvidia without such a card"
+! grep -q "^nvidia" "$t/calls" || fail "windfall-nvidia ran without a card"
+! "$inst/windfall" nvidia identify >/dev/null 2>&1 || fail "nvidia without a card"
+echo 1 >"$t/nvidia"
+lines=$(wc -l <"$t/calls")
+! "$inst/windfall" start >/dev/null 2>&1 || fail "start on an Nvidia card"
+[ "$(wc -l <"$t/calls")" = "$lines" ] || fail "windfall-amdgpu ran on an Nvidia card"
+"$inst/windfall" serve-nvidia >/dev/null || fail serve-nvidia
+[ "$(tail -1 "$t/calls")" = "nvidia serve $inst/nvidia-firmware" ] || fail "serve-nvidia: $(tail -1 "$t/calls")"
+[ "$(cat "$inst/nvidia-firmware/gsp.bin")" = "fetched gsp.bin" ] || fail "no Nvidia firmware"
+says "the card is not running" || fail "status of an Nvidia card that doesn't run"
+echo 0 >"$t/nvidia"
+says "the card is running" || fail "status of an Nvidia card"
+"$inst/windfall" nvidia start --clocks max >/dev/null || fail "nvidia start"
+"$inst/windfall" serve-nvidia >/dev/null || fail "serve-nvidia with options"
+[ "$(tail -1 "$t/calls")" = "nvidia serve $inst/nvidia-firmware --clocks max" ] || fail "options: $(tail -1 "$t/calls")"
+echo 2 >"$t/nvidia"
+[ "$(wc -l <"$t/fetches")" = 3 ] || fail "fetched again: $(wc -l <"$t/fetches")"
+
 echo 1.1 >"$t/pkg/VERSION"
 # as an install from before 2026-12 leaves it
 mv "$inst/firmware" "$inst/polaris-fw"
@@ -65,7 +88,7 @@ touch "$inst/polaris-metal-test"
 "$t/pkg/windfall" install >/dev/null || fail update
 says "Windfall 1.1 is installed" || fail "status after the update"
 [ -f "$inst/gfx-init.args" ] || fail "the update lost the settings"
-[ "$(wc -l <"$t/fetches")" = 2 ] || fail "the update fetched the firmware again"
+[ "$(wc -l <"$t/fetches")" = 3 ] || fail "the update fetched the firmware again"
 left=$(find "$t/dest" -name 'PectinPolaris*' -o -name 'polaris-*')
 [ -z "$left" ] || fail "old names after the update: $left"
 

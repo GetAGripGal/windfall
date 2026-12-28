@@ -53,6 +53,7 @@ void IOServiceClose(io_connect_t) { kernel.open--; }
 void IOObjectRelease(io_object_t) {}
 unsigned mach_task_self() { return 1; }
 kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const uint64_t *, uint32_t, uint64_t *out, uint32_t *n) {
+    if (c == 9 && !selector && *n == 9) return out[8] = WF_CAP_COHERENT, 0;
     if (c != 9 || (selector == 6 ? *n != 7 : selector != 8 || *n != 2)) return 1;
     if (selector == 6) out[0] = kernel.device, out[5] = kernel.registerBytes;
     else out[0] = kernel.address, out[1] = kernel.window.size();
@@ -388,6 +389,26 @@ public:
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
     void barrier() override {}
+    // Without snooping the CPU works on copies of the card's memory. A line goes one way in sync(), as in a cache.
+    void sync(const void *p, size_t size) override {
+        if (snoops) return;
+        const auto *const at = static_cast<const uint8_t *>(p);
+        for (auto &c : cached_) {
+            if (at < c.cpu.data() || at >= c.cpu.data() + c.cpu.size()) continue;
+            const size_t first = size_t(at - c.cpu.data());
+            CHECK(first + size <= c.cpu.size());
+            for (size_t line = first / 64 * 64; line < first + size; line += 64) {
+                const bool dirty = memcmp(&c.cpu[line], &c.clean[line], 64), written = memcmp(&c.memory[line], &c.clean[line], 64);
+                if (dirty && written) bad("a line of host memory written by the CPU and the card");
+                if (dirty) memcpy(&c.memory[line], &c.cpu[line], 64);
+                else if (written) memcpy(&c.cpu[line], &c.memory[line], 64);
+                memcpy(&c.clean[line], &c.cpu[line], 64);
+            }
+            return;
+        }
+        bad("sync() of memory that isn't the card's");
+    }
+    inline static bool snoops = true; // false: the Pi 5
     bool full = false;
     // High addresses as on the Altra, and no two pieces of 2 MiB next to each other
     Memory alloc(size_t size) override {
@@ -396,11 +417,16 @@ public:
         store_.push_back(std::make_unique<Bytes>(size));
         Memory m;
         m.cpu = store_.back()->data();
+        uint8_t *memory = m.cpu;
+        if (!snoops) {
+            cached_.push_back({Bytes(size), Bytes(size), Bytes(size)});
+            m.cpu = cached_.back().cpu.data(), memory = cached_.back().memory.data();
+        }
         m.size = size;
         for (size_t offset = 0; offset < size; offset += 2 * M) {
             next_ -= 6 * M;
             const size_t n = std::min<size_t>(size - offset, 2 * M);
-            pieces[next_] = {m.cpu + offset, n};
+            pieces[next_] = {memory + offset, n};
             for (size_t i = 0; i < n; i += 4096) m.pages.push_back(next_ + i);
         }
         return m;
@@ -1259,6 +1285,8 @@ public:
     std::map<uint32_t, uint32_t> other;
     std::map<uint64_t, std::pair<uint8_t *, size_t>> pieces;
     std::vector<std::unique_ptr<Bytes>> store_;
+    struct Cached { Bytes cpu, memory, clean; }; // clean: both, when they were last the same
+    std::vector<Cached> cached_;
     uint64_t next_ = 0x90000000000, time = 0, started = 0;
     uint64_t wprLow = 0, wprHigh = 0, wprEnd = 0, vgaAt = 0, libos = 0, arguments = 0, commands = 0, status = 0;
     uint32_t vga = 0, fuses = 1, elements = 0, calls = 0;
@@ -1546,7 +1574,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const uint64_t before = 0x7770002; // the firmware's
             card.set_vram(card.bar1Root, before);
             const auto host = compute.host_buffer(1 << 20);
-            const uint64_t window = 0x90000000, taken = 3 * M;
+            const uint64_t window = Card::snoops ? 0x90000000 : 0x1300000000, taken = 3 * M; // the Altra's, and a Pi 5's with 16 GB
             card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
@@ -1637,6 +1665,7 @@ void check_macos(const Files &files) {
     config[1] = 0x100006;
     kernel.open = 0;
     {
+        CHECK(KextBus::state() == 1);
         KextBus kext;
         const PciInfo &i = kext.info;
         CHECK(i.bar0 == 0x20000000 && i.bar1 == 0x280000000000 && i.bar3 == 0x280400000000 && i.id == 0x250310de);
@@ -1729,6 +1758,11 @@ int main(int argc, char **argv) {
         check_broken_files(files);
         check_qmd();
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        Card::snoops = false;
+        printf("without snooping:\n");
+        run_case(NONE, files);
+        run_compute(kComputeCases[0], files);
+        Card::snoops = true;
         run_display("picture on HDMI", NONE, nullptr, files);
         run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
         run_screen("desktop on HDMI", NONE, files);

@@ -48,12 +48,32 @@ public:
     KextBus(const KextBus &) = delete;
     KextBus &operator=(const KextBus &) = delete;
 
+    // 0: the kernel has the card's channels, so apps can use it. 1: it hasn't yet. 2: no Nvidia card. Not only for root
+    static int state() {
+        const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(WF_SERVICE_CLASS));
+        io_connect_t c = 0;
+        if (!service) return 2;
+        const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &c);
+        IOObjectRelease(service);
+        if (error != KERN_SUCCESS) return 2;
+        uint64_t ids[7] = {}, info[9] = {};
+        uint32_t n = 7, m = 9;
+        const bool card = IOConnectCallScalarMethod(c, WF_SEL_IDS, nullptr, 0, ids, &n) == KERN_SUCCESS && ids[5] == kRegisters;
+        const bool runs = card && IOConnectCallScalarMethod(c, WF_SEL_INFO, nullptr, 0, info, &m) == KERN_SUCCESS && info[8] & WF_CAP_NVIDIA;
+        IOServiceClose(c);
+        return runs ? 0 : card ? 1 : 2;
+    }
+
     void allow_dma() {
         uint64_t window[2] = {};
         uint32_t n = 2;
         if (IOConnectCallScalarMethod(connection_, WF_SEL_HOST, nullptr, 0, window, &n) != KERN_SUCCESS || !window[1])
             fail("the kernel has no host memory for the card");
         if (!(config(4) & 4)) fail("the kernel left the card's DMA off");
+        uint64_t kernel[9] = {};
+        n = 9;
+        if (IOConnectCallScalarMethod(connection_, WF_SEL_INFO, nullptr, 0, kernel, &n) != KERN_SUCCESS || n < 9) fail("the kernel's Windfall is too old");
+        coherent_ = kernel[8] & WF_CAP_COHERENT;
         window_ = reinterpret_cast<uint8_t *>(map(WF_MAP_HOST_WINDOW, window[1], "host memory"));
         address_ = window[0];
         size_ = window[1];
@@ -76,6 +96,14 @@ public:
         __sync_synchronize();
 #endif
     }
+    // macOS maps RAM cacheable even where the kernel asks for write-combined.
+    void sync([[maybe_unused]] const void *p, [[maybe_unused]] size_t size) override {
+#ifdef __aarch64__
+        if (coherent_) return;
+        for (uintptr_t a = uintptr_t(p) & ~uintptr_t(63); a < uintptr_t(p) + size; a += 64) __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    }
     Memory alloc(size_t size) override {
         if (!window_) fail("no memory for the card yet");
         size = (size + 4095) & ~size_t(4095);
@@ -86,6 +114,7 @@ public:
         for (size_t i = 0; i < size; i += 4096) m.pages.push_back(address_ + used_ + i);
         used_ += size;
         memset(m.cpu, 0, size);
+        sync(m.cpu, size);
         return m;
     }
     uint64_t bar1_size() override {
@@ -148,6 +177,7 @@ private:
     volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
     uint64_t vramSize_ = 0;
     uint8_t *window_ = nullptr;
+    bool coherent_ = false;
     uint64_t address_ = 0, size_ = 0, used_ = 0;
 };
 

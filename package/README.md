@@ -21,6 +21,21 @@ Navi cards (the RX 6700 XT, the PRO W7700 and the RX 9070 XT) have a PCIe switch
 enlarges the card's VRAM window to 1 GiB and publishes the card; `windfall start` then posts it and loads its firmware.
 Such a card drives one display: an HDMI port, or a DisplayPort monitor or passive HDMI adapter.
 
+## Nvidia cards
+
+Not run on a Pi with a real card yet. An RTX 3060 should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop and
+apps, on the Pi's own HDMI port. The card's ports, sound and video encoder stay off, so leave `mirror` and `desktop` off.
+
+- The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
+- launchd's `org.windfall.nvidia` starts the card at boot. The first time it downloads the card's firmware (61 MiB) and tries
+  again until there is internet. It logs to `/var/log/windfall.log`.
+- `sudo windfall nvidia stop` and `start` stop and start the card. `start --clocks max` keeps its clocks high, also after
+  restarts; a plain `start` goes back.
+- `sudo windfall nvidia compute` is the card's own test, with the job stopped.
+- If the log says "NOT stopped cleanly", or `windfall-nvidia` was killed, cut the card's power before the next start: nothing
+  on the Pi can reset it.
+- Without Homebrew's `rust`, `bindgen` and `cbindgen` on the Mac that builds the package, Metal leaves the card alone.
+
 ## The mirror
 
 `mirror on` lets your account run `windfall-amdgpu` as root without a password, because the login item that copies the

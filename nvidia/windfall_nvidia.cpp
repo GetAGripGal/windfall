@@ -549,6 +549,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         const Memory &m = gsp.log_buffer(i);
         if (!m.cpu) continue;
         try {
+            bus.sync(m.cpu, m.size);
             write_file(std::string(logs) + "/" + Gsp::log_name(i) + ".bin", m.cpu, m.size);
         } catch (const Error &e) {
             printf("%s\n", e.what());
@@ -561,7 +562,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none]\n");
     return 2;
 }
 
@@ -575,6 +576,9 @@ int main(int argc, char **argv) try {
         CardBus bus;
         return print_identity(bus);
     }
+#ifdef WINDFALL_MALUM
+    if (command == "ready" && argc == 2) return KextBus::state();
+#endif
     if (command == "save-rom" && argc == 3) {
         CardBus bus;
         const auto rom = read_rom(bus);

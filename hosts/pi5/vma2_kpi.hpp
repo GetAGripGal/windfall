@@ -78,9 +78,15 @@ void kpi_IOLockLock(windfall::IOLock *) KPI("_IOLockLock");
 void kpi_IOLockUnlock(windfall::IOLock *) KPI("_IOLockUnlock");
 void kpi_IORecursiveLockLock(windfall::IORecursiveLock *) KPI("_IORecursiveLockLock");
 void kpi_IORecursiveLockUnlock(windfall::IORecursiveLock *) KPI("_IORecursiveLockUnlock");
+int kpi_IOLockSleep(windfall::IOLock *, void *event, uint32_t interruptible) KPI("_IOLockSleep");
+int kpi_IOLockSleepDeadline(windfall::IOLock *, void *event, uint64_t deadline, uint32_t interruptible)
+    KPI("_IOLockSleepDeadline");
+void kpi_IOLockWakeup(windfall::IOLock *, void *event, bool oneThread) KPI("_IOLockWakeup");
+void *kpi_IOCreateThread(void (*fn)(void *), void *ctx) KPI("_IOCreateThread");
 int kpi_PE_parse_boot_argn(const char *name, void *out, int bytes) KPI("_PE_parse_boot_argn");
 void kpi_clock_get_uptime(uint64_t *) KPI("_clock_get_uptime");
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *ns) KPI("_absolutetime_to_nanoseconds");
+void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *abstime) KPI("_nanoseconds_to_absolutetime");
 int kpi_OSKextLoadKextWithIdentifier(const char *id) KPI("_OSKextLoadKextWithIdentifier");
 
 void *kpi_OSMetaClass_preModLoad(const char *kmod) KPI("__ZN11OSMetaClass10preModLoadEPKc");
@@ -88,6 +94,7 @@ int kpi_OSMetaClass_postModLoad(void *handle) KPI("__ZN11OSMetaClass11postModLoa
 void kpi_OSMetaClass_ctor(windfall::OSMetaClass *, const char *name, const windfall::OSMetaClass *super,
                           unsigned bytes) KPI("__ZN11OSMetaClassC2EPKcPKS_j");
 void kpi_OSMetaClass_instanceConstructed(const windfall::OSMetaClass *) KPI("__ZNK11OSMetaClass19instanceConstructedEv");
+void kpi_OSObject_retain(const windfall::OSObject *) KPI("__ZNK8OSObject6retainEv");
 void kpi_OSObject_release(const windfall::OSObject *) KPI("__ZNK8OSObject7releaseEv");
 windfall::OSData *kpi_OSData_withBytes(const void *, unsigned bytes) KPI("__ZN6OSData9withBytesEPKvj");
 windfall::OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t bits) KPI("__ZN8OSNumber10withNumberEyj");
@@ -365,7 +372,8 @@ struct DeviceDmaRegion {
             release();
             return false;
         }
-        mem_zero(cached, bytes);
+        auto *words = static_cast<uint64_t *>(cached); // up to 256 MiB, for which bytes would take a while
+        for (size_t i = 0; i < bytes / 8; ++i) words[i] = 0;
         cpu_cache_clean_inv(cached, bytes);
         __asm__ volatile ("dsb sy" ::: "memory");
         phys = address;
