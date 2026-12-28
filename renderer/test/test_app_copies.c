@@ -1821,9 +1821,9 @@ static int faced(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
-/* 40 textures, 8 of them with a second sampler, which has no texel past the edge: only one of them is there */
+/* 100 textures, 8 of them with a second sampler, which has no texel past the edge: only one of them is there */
 static int pairs(struct side *s, const uint8_t *air, uint32_t n) {
-    static const uint32_t there[] = {0, 7, 31, 32, 39};
+    static const uint32_t there[] = {0, 7, 31, 32, 99};
     float *b = (void *)(s->mem + at[SMALL]);
     len = 0;
     struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
@@ -1851,7 +1851,7 @@ static int pairs(struct side *s, const uint8_t *air, uint32_t n) {
         for (int a = 0; a < 3; a++) d->size[a] = d->groups[a] = 1;
         add(MA_END, sizeof(struct ma_cmd));
         if (post(s)) return 1;
-        if (b[0] != 7 * (there[i] + 1) || b[1] != 0) return printf("texture %u of 40: %f and %f\n", there[i], b[0], b[1]), 1;
+        if (b[0] != 7 * (there[i] + 1) || b[1] != 0) return printf("texture %u of 100: %f and %f\n", there[i], b[0], b[1]), 1;
     }
     return 0;
 }

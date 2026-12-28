@@ -75,7 +75,7 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-zink.patch")
     # NVK, Mesa's Vulkan driver for Nvidia cards, on Windfall's kernel part, and on macOS linked to Zink
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-nvkmd.patch")
-    # Zink with as many textures per shader as PIPE_MAX_SAMPLERS says, up to 64
+    # Zink with as many textures per shader as PIPE_MAX_SAMPLERS says, up to 128
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-units.patch")
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$PROJECT/mesa/patches/nak-unordered.patch")
     cp "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h "$tmp/src/nouveau/vulkan/nvkmd/"
@@ -223,7 +223,7 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-image-arrays.patch")
         # Work left out for want of memory is its own command buffer's error, not an earlier one's that is still waited for
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-left-out.patch")
-        # On Zink, 64 pairs of a texture and a sampler for a shader: Godot's have more than 32
+        # On Zink, 128 pairs of a texture and a sampler for a shader: Godot's have more than 64
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-units.patch")
         # Mesa 26.3.3 marks a function's output parameter with is_return, not main's nir_parameter_out
         perl -pi -e 's/\.mode = nir_parameter_out,/.is_return = true,/' "$tmp/src/compiler/air/air_to_nir.c"
@@ -350,7 +350,7 @@ linux)
 esac
 flags=""
 for f in ${FLAGS[@]+"${FLAGS[@]}"}; do flags+="'$f', "; done
-[ -z "$NVIDIA" ] || ARGS+=", '-DPIPE_MAX_SAMPLERS=64'" # textures of a shader with Zink
+[ -z "$NVIDIA" ] || ARGS+=", '-DPIPE_MAX_SAMPLERS=128'" # textures of a shader with Zink
 cat > "$ROOT/cross.ini" <<EOF
 [binaries]
 c = '$CC'
@@ -423,7 +423,7 @@ CARD=(ac_windfall_drm "$FIXUP" mac_stubs)
 RENDERER=(-DGALLIUM_RADEONSI -DWINDFALL_MIRROR=1)
 if [ -n "$NVIDIA" ]; then # NVK reaches the kernel module itself (nvkmd_windfall.c)
     CARD=("$FIXUP" mac_stubs)
-    RENDERER=(-DWINDFALL_ZINK -DWINDFALL_NVK -DPIPE_MAX_SAMPLERS=64)
+    RENDERER=(-DWINDFALL_ZINK -DWINDFALL_NVK -DPIPE_MAX_SAMPLERS=128)
     # NVK's tables name every Vulkan function there is, as weak symbols: those that nobody has must become null
     TBDS+=("-Wl,-undefined,dynamic_lookup")
 fi

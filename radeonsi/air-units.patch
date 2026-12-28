@@ -1,12 +1,38 @@
 diff --git a/air_metal.c b/air_metal.c
-index 32f795a..e924ab0 100644
+index 32f795a..89c71f8 100644
 --- a/air_metal.c
 +++ b/air_metal.c
-@@ -2253,10 +2253,11 @@ is_nvc0(struct pipe_screen *screen)
+@@ -110,6 +110,7 @@ static simple_mtx_t view_lock = SIMPLE_MTX_INITIALIZER;
+ 
+ /* Metal's texture indices, 0 to 127, and Gallium's samplers */
+ #define RWA_MAX_TEXTURES AIR_MAX_TEXTURES
++#define RWA_PAIRS (2 * RWA_MAX_TEXTURES) /* pair_units: a unit's sampler, and after all of those its texture */
+ #define SWIZZLED (1u << 30) /* so that a swizzle to four zeros isn't none */
+ #define RWA_MAX_SAMPLERS 32
+ /* how many textures and images the screen has slots for, and whether a shader can take them by handle (air_place_textures) */
+@@ -125,7 +126,7 @@ struct stage_cache_entry {
+    void *cso;
+    unsigned refs;
+    mesa_shader_stage stage;
+-   uint8_t sw_pair[RWA_MAX_TEXTURES];   /* a software screen's sampler pairing, part of the answer */
++   uint8_t sw_pair[RWA_PAIRS];   /* a software screen's sampler pairing, part of the answer */
+    void *nir;          /* the stage as it was compiled, serialized, for another device */
+    size_t nir_size;
+ };
+@@ -446,7 +447,7 @@ struct rwa_compute {
+     */
+    struct rwa_slot slots[RWA_MAX_TEXTURES];
+    void *own_sampler[RWA_MAX_SAMPLERS];
+-   uint8_t pair[RWA_MAX_TEXTURES];   /* Zink's units (pair_units) */
++   uint8_t pair[RWA_PAIRS];   /* Zink's units (pair_units) */
+ 
+    /* and which sampler slots a shadow instruction reads, so a stage binds the
+     * comparing state object into those and the plain one everywhere else: struct
+@@ -2253,30 +2254,31 @@ is_nvc0(struct pipe_screen *screen)
     return !strncmp(screen->get_name(screen), "NV", 2);
  }
  
-+#define RWA_UNITS MIN2(PIPE_MAX_SAMPLERS, RWA_MAX_TEXTURES / 2)
++#define RWA_UNITS MIN2(PIPE_MAX_SAMPLERS, RWA_MAX_TEXTURES)
  /* Zink's shaders name one unit for a texture and its sampler; Metal chooses the two apart. A texture keeps its own unit for
 - * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[32 + u] - 1 with sampler
 + * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[RWA_UNITS + u] - 1 with sampler
@@ -16,7 +42,12 @@ index 32f795a..e924ab0 100644
  #define PAIR_FACES 0xff
  static bool
  pair_units(nir_shader *nir, uint8_t *pair)
-@@ -2268,15 +2269,15 @@ pair_units(nir_shader *nir, uint8_t *pair)
+ {
+-   memset(pair, 0, RWA_MAX_TEXTURES);
++   memset(pair, 0, RWA_PAIRS);
+    nir_foreach_function_impl(impl, nir) { /* the units that are taken as they are */
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
              nir_tex_instr *tex = instr->type == nir_instr_type_tex ? nir_instr_as_tex(instr) : NULL;
              if (!tex)
                 continue;
@@ -36,7 +67,7 @@ index 32f795a..e924ab0 100644
     nir_foreach_function_impl(impl, nir) {
        nir_foreach_block(block, impl) {
           nir_foreach_instr(instr, block) {
-@@ -2288,24 +2289,24 @@ pair_units(nir_shader *nir, uint8_t *pair)
+@@ -2288,24 +2290,24 @@ pair_units(nir_shader *nir, uint8_t *pair)
              if (nir_tex_instr_need_sampler(tex)) {
                 if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
                    /* an array of textures: its elements are the units from its first to the last one used */
@@ -72,7 +103,7 @@ index 32f795a..e924ab0 100644
              }
              tex->texture_index = tex->sampler_index = u;
           }
-@@ -3093,7 +3094,7 @@ rwa_device_open(char *why, size_t why_size)
+@@ -3093,7 +3095,7 @@ rwa_device_open(char *why, size_t why_size)
                        strstr(device->screen->get_name(device->screen), "radeonsi") || is_zink(device->screen) || is_nvc0(device->screen) ? 1 : 0;
     if (is_zink(device->screen) || is_nvc0(device->screen)) {
        const struct pipe_shader_caps *caps = &device->screen->shader_caps[MESA_SHADER_FRAGMENT];
@@ -81,7 +112,7 @@ index 32f795a..e924ab0 100644
        fixed_images = true;
     }
     if (strstr(device->screen->get_name(device->screen), "radeonsi"))
-@@ -6815,7 +6816,7 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
+@@ -6815,7 +6817,7 @@ compute_state_for(struct rwa_compute *compute, const unsigned block[3], int grid
        return NULL;
     }
     if (device->paired && !pair_units(cs, compute->pair)) {
@@ -90,7 +121,16 @@ index 32f795a..e924ab0 100644
        ralloc_free(cs);
        return NULL;
     }
-@@ -7994,7 +7995,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+@@ -6962,7 +6964,7 @@ fragment_done(struct rwa_device *device)
+    if (device->kept.num_images)
+       pipe->set_shader_images(pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_images, NULL);
+    if (device->kept.num_samplers) {
+-      void *none[RWA_MAX_SAMPLERS + 8] = { 0 };
++      void *none[MAX2(RWA_MAX_SAMPLERS, RWA_UNITS) + 8] = { 0 };
+       pipe->bind_sampler_states(pipe, MESA_SHADER_FRAGMENT, 0, device->kept.num_samplers, none);
+    }
+ }
+@@ -7994,7 +7996,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
     memset(images, 0, last_slot * sizeof(images[0]));
     memset(view_of, 0, last_slot * sizeof(view_of[0]));
     memset(image_of, 0, last_slot * sizeof(image_of[0]));
@@ -99,7 +139,7 @@ index 32f795a..e924ab0 100644
     unsigned num_views = 0, num_images = 0, num_samplers = 0;
  
     /* the module's constant tables, where softpipe and llvmpipe read them (constant_data_to_ubo); ir3 takes
-@@ -8385,15 +8386,15 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+@@ -8385,15 +8387,15 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
  
     /* Zink: a unit's texture and sampler (pair_units) */
     if (device->paired && sw_pair) {
@@ -120,7 +160,7 @@ index 32f795a..e924ab0 100644
              say(why, why_size, "no view of a cube's faces");
              return -1;
           }
-@@ -8418,7 +8419,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
+@@ -8418,7 +8420,7 @@ bind_stage(struct rwa_device *device, mesa_shader_stage stage,
      * for it or not: see default_sampler() -- softpipe dereferences the state of every
      * unit the shader touches, so a slot left empty is a crash rather than a default.
      */
@@ -129,7 +169,27 @@ index 32f795a..e924ab0 100644
        if (!views[i] || samplers[i])
           continue;
        samplers[i] = stage == MESA_SHADER_COMPUTE ? default_sampler(device) : null_sampler(device);
-@@ -11726,8 +11727,8 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+@@ -8482,7 +8484,7 @@ unbind_stage(struct rwa_device *device, mesa_shader_stage stage,
+    if (bound->num_images)
+       pipe->set_shader_images(pipe, stage, 0, 0, bound->num_images, NULL);
+    if (bound->num_samplers) {
+-      void *none[RWA_MAX_SAMPLERS + 8] = { 0 };
++      void *none[MAX2(RWA_MAX_SAMPLERS, RWA_UNITS) + 8] = { 0 };
+       pipe->bind_sampler_states(pipe, stage, 0, bound->num_samplers, none);
+    }
+ }
+@@ -11515,8 +11517,8 @@ struct rwa_render {
+     * every such draw came out black on the host (tools/air/glassref, 28 October). Each sample
+     * is renumbered to its texture's unit and its sampler is bound there (bind_stage).
+     */
+-   uint8_t frag_sw_pair[RWA_MAX_TEXTURES];
+-   uint8_t vert_sw_pair[RWA_MAX_TEXTURES];
++   uint8_t frag_sw_pair[RWA_PAIRS];
++   uint8_t vert_sw_pair[RWA_PAIRS];
+    /* SOFTPIPE ONLY: the attachments the fragment stage reads with a framebuffer fetch, copied
+     * before each draw for it to read (sw_fbfetch_instr) */
+    unsigned sw_fbfetch;
+@@ -11726,8 +11728,8 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
     if (device->software && sw_pair)
        software_pair_samplers(clone, sw_pair);
     if (device->paired && !pair_units(clone, sw_pair)) {
@@ -140,3 +200,21 @@ index 32f795a..e924ab0 100644
        ralloc_free(clone);
        return NULL;
     }
+@@ -11749,7 +11751,7 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, uint8_t *sw_pair, cha
+     */
+    blake3_hash key;
+    bool cached = true;
+-   uint8_t pair[RWA_MAX_TEXTURES] = { 0 };
++   uint8_t pair[RWA_PAIRS] = { 0 };
+    if ((device->software || device->paired) && sw_pair)
+       memcpy(pair, sw_pair, sizeof(pair));
+    if (cached) {
+@@ -14137,7 +14139,7 @@ probe_white_fs(struct rwa_device *device)
+       out->data.driver_location = 0;
+       nir_store_var(&b, out, nir_imm_vec4(&b, 1.0f, 1.0f, 1.0f, 1.0f), 0xf);
+       b.shader->num_outputs = 1;
+-      uint8_t sw_pair[RWA_MAX_TEXTURES] = { 0 };
++      uint8_t sw_pair[RWA_PAIRS] = { 0 };
+       char why[256];
+       probe_white_cso = make_stage_cso(device, b.shader, sw_pair, why, sizeof(why));
+       ralloc_free(b.shader);
