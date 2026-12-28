@@ -37,7 +37,7 @@ template <class F> void append(std::vector<uint32_t> &c, uint32_t words, F write
 
 std::array<uint32_t, 64> make_qmd(const Shader &s, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups) {
     std::array<uint32_t, 64> q;
-    const wf_nv_dispatch d{code, constants, constantBytes, s.registers, s.barriers, 0, {s.localSize, 1, 1}, {groups, 1, 1}};
+    const wf_nv_dispatch d{code, constants, constantBytes, s.registers, s.barriers, 0, 0, {s.localSize, 1, 1}, {groups, 1, 1}};
     wf_nv_qmd(q.data(), &d);
     return q;
 }
