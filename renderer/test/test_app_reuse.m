@@ -141,7 +141,9 @@ static void copies(void) {
                 }
                 const uint32_t n = arc4random_uniform(k ? 40 : 9000), off = 4 * arc4random_uniform(8);
                 uint32_t info[3] = {arc4random_uniform(SIZE - 9100), arc4random_uniform(SIZE - 9100), n};
-                if (from == to && k == 1) info[1] = info[0] + 1 + arc4random_uniform(6); /* overlaps: the loop repeats bytes */
+                /* within one buffer, next to each other or anywhere: never overlapping, which Metal doesn't allow */
+                if (from == to && k == 1) info[1] = info[0] + n + arc4random_uniform(6);
+                while (from == to && info[0] < info[1] + n && info[1] < info[0] + n) info[1] = arc4random_uniform(SIZE - 9100);
                 [en setComputePipelineState:loop];
                 [en setBuffer:b[from] offset:off atIndex:0];
                 [en setBuffer:b[to] offset:off atIndex:1];
