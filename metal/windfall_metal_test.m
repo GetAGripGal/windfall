@@ -495,6 +495,45 @@ static uint32_t to_bfloat(float f) { /* the nearest one, the even one halfway */
 }
 
 /* bfloat: every value widened, floats rounded to it, and sums and products */
+/* As llama.cpp fills its inputs: a buffer per value, gone once its copy into private memory has completed */
+static void small_upload_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { kRounds = 40, kUploads = 12, kMost = 20480 };
+    id<MTLBuffer> priv = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> back = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModeShared];
+    static const NSUInteger sizes[] = {4, 8, 512, 12288, kMost};
+    static uint32_t data[kMost / 4];
+    NSUInteger wrong = 0;
+    BOOL ok = YES;
+    for (uint32_t r = 0; r < kRounds; ++r) {
+        @autoreleasepool {
+            for (uint32_t u = 0; u < kUploads; ++u) {
+                const NSUInteger n = sizes[(r + u) % 5];
+                @autoreleasepool {
+                    for (NSUInteger i = 0; i < n / 4; ++i) data[i] = (r << 20 | u << 14) + (uint32_t)i;
+                    id<MTLBuffer> src = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
+                    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                    id<MTLCommandBuffer> cb = [q commandBuffer];
+                    id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+                    [e copyFromBuffer:src sourceOffset:0 toBuffer:priv destinationOffset:u * kMost size:n];
+                    [e endEncoding];
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { dispatch_semaphore_signal(done); }];
+                    [cb commit];
+                    ok &= !dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                    ok &= cb.status == MTLCommandBufferStatusCompleted;
+                }
+            }
+            ok &= run(q, ^(id<MTLBlitCommandEncoder> e) {
+                [e copyFromBuffer:priv sourceOffset:0 toBuffer:back destinationOffset:0 size:kUploads * kMost];
+            });
+            const uint32_t *w = back.contents;
+            for (uint32_t u = 0; u < kUploads; ++u)
+                for (NSUInteger i = 0; i < sizes[(r + u) % 5] / 4; ++i)
+                    wrong += w[u * (kMost / 4) + i] != (r << 20 | u << 14) + (uint32_t)i;
+        }
+    }
+    check(ok && !wrong, [NSString stringWithFormat:@"480 small uploads into private memory (%lu wrong words)", (unsigned long)wrong]);
+}
+
 static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void bf(device const bfloat *in [[buffer(0)]], device uint *b [[buffer(1)]], device bfloat4 *four [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -1877,6 +1916,8 @@ int main(int argc, char **argv) {
               @"copy from a private buffer, then a fill, in one command buffer");
         check(handled, @"completed handler ran with status completed");
         check(awaited == 2, @"waiting for completion without a thread, from before and after the commit");
+
+        small_upload_checks(dev, q);
 
         printf("Compute, through MTLLibrary, MTLComputePipelineState and MTLComputeCommandEncoder:\n");
         @autoreleasepool {
