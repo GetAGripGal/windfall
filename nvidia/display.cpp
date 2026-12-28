@@ -103,6 +103,8 @@ std::vector<Display::Output> Display::outputs() {
         } catch (const Error &) { // refused: the monitor doesn't answer
         }
         all.push_back(o);
+        if (o.connected && o.display_port()) portsInUse_ |= id;
+        else portsInUse_ &= ~id;
     }
     return all;
 }
@@ -367,6 +369,13 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
         if (off.size() > none) {
             push(core_, off);
             update(false);
+            // Left with a link but no picture, a monitor on another port may keep waking to look for one: it's told to sleep
+            for (uint32_t left = portsInUse_ & ~o.id; left; left &= left - 1) {
+                Output other;
+                other.id = left & -left;
+                dp_write(aux(other.id), 0x600, uint8_t(2)); // SET_POWER: asleep
+                train(other, 0, {kDpRates[0], 0});
+            }
         }
     }
 
