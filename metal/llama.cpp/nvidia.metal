@@ -492,9 +492,6 @@ template [[host_name("kernel_mul_mm_windfall_q8_0_f32")]] kernel mul_mm_hmma_t k
 #ifndef NV_ROWS_Q8_0
 #define NV_ROWS_Q8_0 4 // ggml_metal_library_get_pipeline_mul_mv knows it too
 #endif
-#ifndef NV_ROTATE
-#define NV_ROTATE 1
-#endif
 #define NV_SHRINK 16.0f
 
 // 4*n values of the vector: fetch reads them, get makes them 16-bit floats, in the pairs 0 and 2, 1 and 3, 4 and 6 and so on
@@ -665,7 +662,7 @@ kernel void kernel_mul_mv_windfall(
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
-    const int l = tiisg, r1 = tgpig.y, im = tgpig.z, group = tgpig.x*FC_nv_nsg + sgitg, first_row = group*row_t::rows;
+    const int l = tiisg, r1 = tgpig.y, im = tgpig.z, first_row = (tgpig.x*FC_nv_nsg + sgitg)*row_t::rows;
     const uint i12 = im%FC_nv_ne12, i13 = im/FC_nv_ne12;
     const int parts = 32/row_t::blocks, part = l%parts, ib = l/parts, nb = args.ne00/row_t::weights;
     device const char * x0 = src0 + (ulong) first_row*args.nb01 + (i12/FC_nv_r2)*args.nb02 + (i13/FC_nv_r3)*args.nb03 + row_t::bytes*ib;
@@ -682,23 +679,15 @@ kernel void kernel_mul_mv_windfall(
 #define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + row_t::apart*i); }
 #define NV_GETY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].get(l >> 5); }
 #define NV_ADDROW(r) sum[r] += xc[r].dot(part, skip, yc);
-    // Neighboring SIMD-groups start at different columns. Side by side they would read addresses a fixed distance apart, which
-    // can all be in the same few of the card's memory channels.
-    const int steps = (nb + row_t::blocks - 1)/row_t::blocks;
-    int step = NV_ROTATE ? group%steps : 0;
-    for (int i = 0; i < steps; i++) {
-        const int at = step*row_t::blocks;
-        step = step + 1 == steps ? 0 : step + 1;
-        if (ib + at < nb) {
-            device const char * x = x0 + row_t::bytes*at;
-            device const float4 * y = y0 + row_t::weights/4*at;
-            row_t xc[row_t::rows];
-            typename row_t::values yc[row_t::vectors];
-            NV_ALLROWS(NV_FETCHX)
-            NV_EACH4(NV_FETCHY)
-            NV_EACH4(NV_GETY)
-            NV_ALLROWS(NV_ADDROW)
-        }
+    for (int at = 0; ib + at < nb; at += row_t::blocks) {
+        device const char * x = x0 + row_t::bytes*at;
+        device const float4 * y = y0 + row_t::weights/4*at;
+        row_t xc[row_t::rows];
+        typename row_t::values yc[row_t::vectors];
+        NV_ALLROWS(NV_FETCHX)
+        NV_EACH4(NV_FETCHY)
+        NV_EACH4(NV_GETY)
+        NV_ALLROWS(NV_ADDROW)
     }
     nv_store<row_t::rows>(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
 }
