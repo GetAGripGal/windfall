@@ -39,7 +39,7 @@ int malum_appd(int, char **);
 int main(int c, char **v) { return malum_appd(c, v); }
 C
 for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$wf/renderer/etc2.c"; do
-    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE \
+    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DWINDFALL_FRAMES_H='<stdint.h>' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE \
         -DWINDFALL_ZINK -DWINDFALL_NVC0 $inc -Imesa/src/mesa -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 # what those libraries need of Mesa's own

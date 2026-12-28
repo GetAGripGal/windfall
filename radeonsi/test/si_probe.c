@@ -24,6 +24,8 @@
 #include "pipe/p_screen.h"
 #include "pipe/p_state.h"
 #include "radeonsi/si_public.h"
+#include "drm-uapi/drm_fourcc.h"
+#include "frontend/winsys_handle.h"
 #include "util/u_inlines.h"
 #include "util/xmlconfig.h"
 #include "util/driconf.h"
@@ -256,6 +258,69 @@ static void texture_test(struct pipe_screen *screen, struct pipe_context *ctx, c
    }
    check(name, px && !wrong);
    pipe_resource_reference(&tex, NULL);
+}
+
+/* An app's frame on its way to the desktop (renderer/metal/malum_frame.h): from a tiled texture into rows in a block of
+ * the kernel's, and from there, found by its address, into another tiled texture */
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc) __attribute__((weak));
+void ac_windfall_frame_free(unsigned name) __attribute__((weak));
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes) __attribute__((weak));
+static void frame_test(struct pipe_screen *screen, struct pipe_context *ctx)
+{
+   enum { W = 1366, H = 770, PITCH = (W * 4 + 255) & ~255 };
+   if (!ac_windfall_frame_alloc)
+      return;
+   uint64_t mc = 0;
+   const unsigned name = ac_windfall_frame_alloc(PITCH * H, &mc);
+   if (!name) {
+      printf("no VRAM left for a frame\n");
+      return;
+   }
+   struct pipe_resource templ = {
+      .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_B8G8R8A8_UNORM, .width0 = W, .height0 = H,
+      .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+   };
+   struct winsys_handle own = {.type = WINSYS_HANDLE_TYPE_FD, .handle = name, .stride = PITCH, .modifier = DRM_FORMAT_MOD_LINEAR};
+   struct winsys_handle guest = own;
+   struct pipe_resource *from = screen->resource_create(screen, &templ), *to = screen->resource_create(screen, &templ);
+   templ.bind |= PIPE_BIND_LINEAR;
+   struct pipe_resource *out = screen->resource_from_handle(screen, &templ, &own, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
+   guest.handle = ac_windfall_frame_guest(mc, PITCH * H);
+   struct pipe_resource *in = guest.handle ? screen->resource_from_handle(screen, &templ, &guest, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE) : NULL;
+   check("a frame by its address", from && to && out && in && guest.handle == name);
+   check("no frame outside the apps' memory", !ac_windfall_frame_guest(mc - ((uint64_t)name << 20), 4096) && !ac_windfall_frame_guest(~0ull << 20, 4096) &&
+                                                 !ac_windfall_frame_guest(mc + 4096, 4096) && !ac_windfall_frame_guest(mc, 1ull << 50));
+   if (from && to && out && in) {
+      uint32_t *img = malloc(W * H * 4);
+      for (unsigned i = 0; i < W * H; i++)
+         img[i] = i * 2654435761u;
+      const struct pipe_box box = {.width = W, .height = H, .depth = 1};
+      ctx->texture_subdata(ctx, from, 0, PIPE_MAP_WRITE, &box, img, W * 4, 0);
+      ctx->resource_copy_region(ctx, out, 0, 0, 0, 0, from, 0, &box);
+      ctx->flush(ctx, NULL, 0);
+      ctx->resource_copy_region(ctx, to, 0, 0, 0, 0, in, 0, &box);
+      ctx->flush(ctx, NULL, 0);
+      struct pipe_transfer *t;
+      const uint32_t *px = pipe_texture_map(ctx, to, 0, 0, PIPE_MAP_READ, 0, 0, W, H, &t);
+      unsigned wrong = 0;
+      for (unsigned i = 0; px && i < W * H; i++)
+         wrong += px[i / W * t->stride / 4 + i % W] != img[i];
+      if (px)
+         ctx->texture_unmap(ctx, t);
+      printf("a frame through VRAM: %u of %u pixels wrong\n", wrong, W * H);
+      check("a frame through VRAM", px && !wrong);
+      free(img);
+   }
+   pipe_resource_reference(&from, NULL);
+   pipe_resource_reference(&to, NULL);
+   pipe_resource_reference(&out, NULL);
+   pipe_resource_reference(&in, NULL);
+   ctx->flush(ctx, NULL, 0);
+   ac_windfall_frame_free(name);
+   uint64_t again = 0;
+   const unsigned next = ac_windfall_frame_alloc(PITCH * H, &again);
+   check("a frame's memory is given back", next && again == mc);
+   ac_windfall_frame_free(next);
 }
 
 /* Real 3D: a 256x256 tiled BGRA8 target with a Z32 depth buffer. A green quad at depth 0.5, a red triangle in front
@@ -851,6 +916,7 @@ int main(int argc, char **argv)
    texture_test(screen, ctx, "linear texture upload", PIPE_BIND_LINEAR, true);
    texture_test(screen, ctx, "tiled texture upload", 0, true);
    texture_test(screen, ctx, "texture clear", 0, false);
+   frame_test(screen, ctx);
    triangle_test(screen, ctx);
    scratch_test(screen, ctx);
    order_test(screen, ctx);

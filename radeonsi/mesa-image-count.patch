@@ -1,0 +1,14 @@
+--- a/src/compiler/nir/nir_gather_info.c
++++ b/src/compiler/nir/nir_gather_info.c
+@@ -1090,7 +1090,10 @@
+ 
+       shader->info.num_textures += glsl_type_get_sampler_count(var->type) +
+                                    glsl_type_get_texture_count(var->type);
+-      shader->info.num_images += glsl_type_get_image_count(var->type);
++      /* Windfall: radeonsi takes images 0 to num_images - 1 and finds each by its binding, so gaps count, and overlaps once */
++      const unsigned images = glsl_type_get_image_count(var->type);
++      if (images)
++         shader->info.num_images = MAX2(shader->info.num_images, var->data.binding + images);
+    }
+ 
+    /* these types may not initially be marked bindless */
