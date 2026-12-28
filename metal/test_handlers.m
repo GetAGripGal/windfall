@@ -4,6 +4,7 @@
 // clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework CoreGraphics test_handlers.m -o test_handlers
 // test_handlers [part of the device's name, default NVIDIA] [stop]: stop ends with a kernel that the card stops at
 #import <Metal/Metal.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -90,16 +91,41 @@ int main(int argc, char **argv) {
           id<MTLCommandBuffer> c = [queue commandBuffer]; copy(c, a, out); [c commit]; [c waitUntilCompleted];
           check(!lost && most <= 3 && all(out, 400), [NSString stringWithFormat:@"three frames in flight (at most %d), 200 frames, the right sum", most]); }
 
-        /* a handler that commits and waits itself */
+        /* a handler that commits */
         { a = zeros(); dispatch_semaphore_t s = dispatch_semaphore_create(0); __block int ok = 0; id<MTLBuffer> b = a;
           id<MTLCommandBuffer> c = [queue commandBuffer]; encode(c, add, a, 5);
           [c addCompletedHandler:^(id<MTLCommandBuffer> d) {
-            id<MTLCommandBuffer> e = [queue commandBuffer]; encode(e, add, b, 6); [e addCompletedHandler:^(id<MTLCommandBuffer> f) { ok++; }]; [e commit]; [e waitUntilCompleted];
-            id<MTLCommandBuffer> g = [queue commandBuffer]; copy(g, b, out); [g commit]; [g waitUntilCompleted]; ok += all(out, 11) * 10; dispatch_semaphore_signal(s); }];
+            id<MTLCommandBuffer> e = [queue commandBuffer]; encode(e, add, b, 6); copy(e, b, out); [e addCompletedHandler:^(id<MTLCommandBuffer> f) { ok += all(out, 11); dispatch_semaphore_signal(s); }]; [e commit]; ok += 10; }];
           [c commit];
           const int in = !dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-          c = [queue commandBuffer]; [c addCompletedHandler:^(id<MTLCommandBuffer> d) { }]; encode(c, add, a, 1); [c commit]; [c waitUntilCompleted];
-          check(in && ok == 11, @"a handler commits work of its own and waits for it"); }
+          check(in && ok == 11, @"a handler commits work of its own, whose handler comes after it"); }
+
+        /* a queue's handler that waits for another queue's, committed later: with a kernel, and with only a copy */
+        for (int kernel = 1; kernel >= 0; kernel--) { __block int waited = 0; int ends = 0; id<MTLCommandQueue> other = [dev newCommandQueue]; a = zeros();
+          for (int r = 0; r < 20; r++) { dispatch_semaphore_t s = dispatch_semaphore_create(0), end = dispatch_semaphore_create(0);
+            id<MTLCommandBuffer> c = [queue commandBuffer]; encode(c, add, a, 1);
+            [c addCompletedHandler:^(id<MTLCommandBuffer> d) { waited += !dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)); dispatch_semaphore_signal(end); }]; [c commit];
+            id<MTLCommandBuffer> e = [other commandBuffer]; if (kernel) encode(e, add, zeros(), 1); else copy(e, zeros(), out);
+            [e addCompletedHandler:^(id<MTLCommandBuffer> d) { dispatch_semaphore_signal(s); }]; [e commit];
+            ends += !dispatch_semaphore_wait(end, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)); if (waited != r + 1) break; }
+          check(waited == 20 && ends == 20, [NSString stringWithFormat:@"a handler waits for another queue's, %s: %d of 20", kernel ? "a kernel" : "a copy", waited]); }
+
+        /* one queue's kernels and small copies, committed by several threads: a handler at a time */
+        { __block _Atomic int in = 0, overlap = 0, ran = 0; enum { T = 4, K = 100 };
+          dispatch_apply(T, dispatch_get_global_queue(0, 0), ^(size_t t) { id<MTLBuffer> x = zeros(), y = zeros();
+            for (int k = 0; k < K; k++) @autoreleasepool { id<MTLCommandBuffer> c = [queue commandBuffer]; if ((k + t) % 3) copy(c, x, y); else encode(c, add, x, 1);
+              [c addCompletedHandler:^(id<MTLCommandBuffer> d) { if (atomic_fetch_add(&in, 1)) atomic_fetch_add(&overlap, 1); usleep(20); atomic_fetch_sub(&in, 1); atomic_fetch_add(&ran, 1); }]; [c commit]; } });
+          for (int i = 0; i < 1000 && ran < T * K; i++) usleep(1000);
+          check(ran == T * K && !overlap, [NSString stringWithFormat:@"one queue, 4 threads: %d of 400 handlers, %d at the same time as another", ran, overlap]); }
+
+        /* queues that the app lets go of while handlers are still to run */
+        { __block _Atomic int ran = 0;
+          for (int r = 0; r < 200; r++) @autoreleasepool { id<MTLCommandQueue> q = [dev newCommandQueue];
+            for (int k = 0; k < 3; k++) { id<MTLCommandBuffer> c = [q commandBuffer]; encode(c, spin, a, 1000); [c addCompletedHandler:^(id<MTLCommandBuffer> d) { atomic_fetch_add(&ran, 1); }]; [c commit]; } }
+          for (int i = 0; i < 5000 && ran < 600; i++) usleep(1000);
+          check(ran == 600, [NSString stringWithFormat:@"200 queues let go of at once: %d of 600 handlers", ran]);
+          mach_msg_type_number_t threads = 0; thread_act_array_t list; usleep(2500000); task_threads(mach_task_self(), &list, &threads);
+          check(threads < 100, [NSString stringWithFormat:@"their threads end: %u are left", threads]); }
 
         /* many threads, each with a queue */
         { enum { T = 8, K = 60 }; __block _Atomic int ran = 0, bad = 0;

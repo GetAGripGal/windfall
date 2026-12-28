@@ -3118,6 +3118,7 @@ typedef struct {
 } WfOp;
 static void free_dispatch(struct WfDispatch *d);
 
+@class WindfallCommandBuffer;
 @interface WindfallCommandQueue : NSObject {
 @public
     id _device;
@@ -3128,6 +3129,12 @@ static void free_dispatch(struct WfDispatch *d);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
+    pthread_mutex_t _handlerLock;
+    pthread_cond_t _handlerCond;
+    WindfallCommandBuffer *_handlingFirst, *_handlingLast; /* the first one stays here until its handlers have returned */
+    pthread_t _handlerRunner; /* who calls the first one's, if _handlerRuns */
+    BOOL _handlerRuns, _handlerThreadUp;
 }
 @end
 
@@ -3145,7 +3152,7 @@ static void free_dispatch(struct WfDispatch *d);
     uint64_t _seq; /* place in the queue's order; 0 until enqueued */
     uint32_t _fence; /* submitted and not waited for (commit): complete once this fence passes */
     BOOL _pending;
-    BOOL _handling;             /* its completion handlers are still to run on the thread for them; under gHandlerLock */
+    BOOL _handling, _handleHere; /* its completion handlers are still to run, and by commit; under the queue's _handlerLock */
     WindfallCommandBuffer *_nextHandling;
     NSMutableDictionary *_userDictionary; /* MPS keeps per-command-buffer state here (made on first use) */
 }
@@ -4485,59 +4492,80 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     pthread_mutex_unlock(&q->_orderLock);
 }
 
-/* Completion handlers of command buffers that commit didn't wait for: one thread waits for each in turn and calls them, in the
- * order of the commits. Without it, every commit with a handler (MPS: each part of a graph) held the CPU until the card was done. */
-static pthread_mutex_t gHandlerLock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gHandlerWork = PTHREAD_COND_INITIALIZER, gHandlerDone = PTHREAD_COND_INITIALIZER;
-static WindfallCommandBuffer *gHandlingFirst, *gHandlingLast; /* the first one stays here until its handlers have returned */
-static pthread_t gHandlerThread;
-static BOOL gHandlerThreadUp;
-static void *handler_loop(void *unused) {
-    (void)unused;
-    pthread_mutex_lock(&gHandlerLock);
+/* Completion handlers run in the order of the commits, and one queue's never wait for another's: its handlers may wait for
+ * them. Those of a command buffer that commit didn't wait for run on a thread of the queue's, which ends when it has had
+ * nothing to do for a second. Without it, every commit with a handler (MPS: each part of a graph) held the CPU until the
+ * card was done. */
+static void handlers_call(WindfallCommandQueue *q, WindfallCommandBuffer *cb) { /* with _handlerLock held, cb the first; so it returns */
+    q->_handlerRunner = pthread_self();
+    q->_handlerRuns = YES;
+    pthread_mutex_unlock(&q->_handlerLock);
+    @autoreleasepool {
+        [cb settle];
+        for (id h in cb->_completedHandlers) call_block1(h, cb);
+    }
+    pthread_mutex_lock(&q->_handlerLock);
+    q->_handlingFirst = cb->_nextHandling;
+    if (!q->_handlingFirst) q->_handlingLast = nil;
+    q->_handlerRuns = cb->_handling = NO;
+    pthread_cond_broadcast(&q->_handlerCond);
+    pthread_mutex_unlock(&q->_handlerLock);
+    [cb release]; /* perhaps the last one: its buffers go, and the app's blocks */
+    pthread_mutex_lock(&q->_handlerLock);
+}
+static void *handler_loop(void *queue) {
+    WindfallCommandQueue *q = queue;
+    pthread_mutex_lock(&q->_handlerLock);
     for (;;) {
-        while (!gHandlingFirst) pthread_cond_wait(&gHandlerWork, &gHandlerLock);
-        WindfallCommandBuffer *cb = gHandlingFirst;
-        pthread_mutex_unlock(&gHandlerLock);
-        @autoreleasepool {
-            [cb settle];
-            for (id h in cb->_completedHandlers) call_block1(h, cb);
+        while (!q->_handlingFirst || q->_handlingFirst->_handleHere) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec++;
+            if (pthread_cond_timedwait(&q->_handlerCond, &q->_handlerLock, &until) && !q->_handlingFirst) {
+                q->_handlerThreadUp = NO;
+                pthread_mutex_unlock(&q->_handlerLock);
+                [q release];
+                return NULL;
+            }
         }
-        pthread_mutex_lock(&gHandlerLock);
-        gHandlingFirst = cb->_nextHandling;
-        if (!gHandlingFirst) gHandlingLast = nil;
-        cb->_handling = NO;
-        pthread_cond_broadcast(&gHandlerDone);
-        pthread_mutex_unlock(&gHandlerLock);
-        [cb release]; /* perhaps the last one: its buffers go, and the app's blocks */
-        pthread_mutex_lock(&gHandlerLock);
+        handlers_call(q, q->_handlingFirst);
     }
-    return NULL;
 }
-/* Leaves cb's handlers to the thread. behind: only if it has others to call first. NO: the caller calls them. */
-static BOOL handlers_later(WindfallCommandBuffer *cb, BOOL behind) {
-    pthread_mutex_lock(&gHandlerLock);
-    if (!gHandlerThreadUp && !behind) {
-        gHandlerThreadUp = !pthread_create(&gHandlerThread, NULL, handler_loop, NULL);
-        if (gHandlerThreadUp) pthread_detach(gHandlerThread);
+/* cb's handlers are the queue's next. here: commit calls them, if none are still to run. YES: it has to (handlers_here). */
+static BOOL handlers_add(WindfallCommandBuffer *cb, BOOL here) {
+    WindfallCommandQueue *q = cb->_queue;
+    pthread_mutex_lock(&q->_handlerLock);
+    here = here && !q->_handlingFirst;
+    if (!here && !q->_handlerThreadUp) {
+        pthread_t t;
+        q->_handlerThreadUp = !pthread_create(&t, NULL, handler_loop, [q retain]);
+        if (q->_handlerThreadUp) pthread_detach(t);
+        else [q release], here = YES;
     }
-    const BOOL later = gHandlerThreadUp && (!behind || gHandlingFirst);
-    if (later) {
-        [cb retain];
-        cb->_handling = YES;
-        if (gHandlingLast) gHandlingLast->_nextHandling = cb;
-        else gHandlingFirst = cb;
-        gHandlingLast = cb;
-        pthread_cond_signal(&gHandlerWork);
-    }
-    pthread_mutex_unlock(&gHandlerLock);
-    return later;
+    [cb retain];
+    cb->_handling = YES;
+    cb->_handleHere = here;
+    if (q->_handlingLast) q->_handlingLast->_nextHandling = cb;
+    else q->_handlingFirst = cb;
+    q->_handlingLast = cb;
+    if (!here) pthread_cond_broadcast(&q->_handlerCond);
+    pthread_mutex_unlock(&q->_handlerLock);
+    return here;
 }
-/* Returns once cb's handlers have run. Not from a handler: the thread would wait for itself. */
+static void handlers_here(WindfallCommandBuffer *cb) {
+    WindfallCommandQueue *q = cb->_queue;
+    pthread_mutex_lock(&q->_handlerLock);
+    while (q->_handlingFirst != cb) pthread_cond_wait(&q->_handlerCond, &q->_handlerLock);
+    handlers_call(q, cb);
+    pthread_mutex_unlock(&q->_handlerLock);
+}
+/* Returns once cb's handlers have run, or at once in a handler of the same queue, which would wait for itself */
 static void handlers_wait(WindfallCommandBuffer *cb) {
-    pthread_mutex_lock(&gHandlerLock);
-    while (cb->_handling && !pthread_equal(pthread_self(), gHandlerThread)) pthread_cond_wait(&gHandlerDone, &gHandlerLock);
-    pthread_mutex_unlock(&gHandlerLock);
+    WindfallCommandQueue *q = cb->_queue;
+    pthread_mutex_lock(&q->_handlerLock);
+    while (cb->_handling && !(q->_handlerRuns && pthread_equal(pthread_self(), q->_handlerRunner)))
+        pthread_cond_wait(&q->_handlerCond, &q->_handlerLock);
+    pthread_mutex_unlock(&q->_handlerLock);
 }
 
 @implementation WindfallCommandBuffer
@@ -4674,7 +4702,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
 /* Runs the operations in order. The command buffer is complete when commit returns, unless nothing of it is read back
- * (deferred below): then its fence and the handlers' thread complete it. */
+ * (deferred below): then its fence and the thread for its handlers complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
     queue_take_seq(self);
@@ -4759,13 +4787,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
             BOOL quick = YES;
             for (uint32_t i = 0; i < _opCount && quick; ++i) quick = _ops[i].kind != OpDispatch;
             quick = quick && host_fence_wait(_fence, 1e-4);
-            here = !handlers_later(self, quick);
+            here = handlers_add(self, quick);
         }
         queue_done_turn(self);
-        if (here) {
-            [self settle];
-            for (id h in _completedHandlers) call_block1(h, self);
-        }
+        if (here) handlers_here(self);
         [self release];
         return;
     }
@@ -4788,10 +4813,9 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     } else {
         _status = MTLCommandBufferStatusCompleted;
     }
-    const BOOL later = _completedHandlers.count && handlers_later(self, YES);
+    const BOOL here = _completedHandlers.count && handlers_add(self, YES);
     queue_done_turn(self);
-    if (!later)
-        for (id h in _completedHandlers) call_block1(h, self);
+    if (here) handlers_here(self);
     [self release];
 }
 - (void)waitUntilScheduled { }
@@ -4820,10 +4844,14 @@ WF_FORWARDING("MTLCommandBuffer")
     if ((self = [super init])) {
         pthread_mutex_init(&_orderLock, NULL);
         pthread_cond_init(&_orderCond, NULL);
+        pthread_mutex_init(&_handlerLock, NULL);
+        pthread_cond_init(&_handlerCond, NULL);
     }
     return self;
 }
 - (void)dealloc {
+    pthread_cond_destroy(&_handlerCond);
+    pthread_mutex_destroy(&_handlerLock);
     pthread_cond_destroy(&_orderCond);
     pthread_mutex_destroy(&_orderLock);
     [_label release];
