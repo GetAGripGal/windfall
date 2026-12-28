@@ -13,6 +13,7 @@
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -495,6 +496,45 @@ static uint32_t to_bfloat(float f) { /* the nearest one, the even one halfway */
 }
 
 /* bfloat: every value widened, floats rounded to it, and sums and products */
+/* As llama.cpp fills its inputs: a buffer per value, gone once its copy into private memory has completed */
+static void small_upload_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { kRounds = 40, kUploads = 12, kMost = 20480 };
+    id<MTLBuffer> priv = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> back = [dev newBufferWithLength:kUploads * kMost options:MTLResourceStorageModeShared];
+    static const NSUInteger sizes[] = {4, 8, 512, 12288, kMost};
+    static uint32_t data[kMost / 4];
+    NSUInteger wrong = 0;
+    BOOL ok = YES;
+    for (uint32_t r = 0; r < kRounds; ++r) {
+        @autoreleasepool {
+            for (uint32_t u = 0; u < kUploads; ++u) {
+                const NSUInteger n = sizes[(r + u) % 5];
+                @autoreleasepool {
+                    for (NSUInteger i = 0; i < n / 4; ++i) data[i] = (r << 20 | u << 14) + (uint32_t)i;
+                    id<MTLBuffer> src = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
+                    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                    id<MTLCommandBuffer> cb = [q commandBuffer];
+                    id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+                    [e copyFromBuffer:src sourceOffset:0 toBuffer:priv destinationOffset:u * kMost size:n];
+                    [e endEncoding];
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { dispatch_semaphore_signal(done); }];
+                    [cb commit];
+                    ok &= !dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                    ok &= cb.status == MTLCommandBufferStatusCompleted;
+                }
+            }
+            ok &= run(q, ^(id<MTLBlitCommandEncoder> e) {
+                [e copyFromBuffer:priv sourceOffset:0 toBuffer:back destinationOffset:0 size:kUploads * kMost];
+            });
+            const uint32_t *w = back.contents;
+            for (uint32_t u = 0; u < kUploads; ++u)
+                for (NSUInteger i = 0; i < sizes[(r + u) % 5] / 4; ++i)
+                    wrong += w[u * (kMost / 4) + i] != (r << 20 | u << 14) + (uint32_t)i;
+        }
+    }
+    check(ok && !wrong, [NSString stringWithFormat:@"480 small uploads into private memory (%lu wrong words)", (unsigned long)wrong]);
+}
+
 static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void bf(device const bfloat *in [[buffer(0)]], device uint *b [[buffer(1)]], device bfloat4 *four [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -503,7 +543,20 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    b[i * 4 + 1] = as_type<ushort>(bfloat(as_type<float>(0x3f000000u + i * 997u)));\n"
         "    b[i * 4 + 2] = as_type<ushort>(bfloat(y + z)) | uint(as_type<ushort>(bfloat(y * z))) << 16;\n"
         "    b[i * 4 + 3] = uint(y < z) | uint(as_type<ushort>(-y)) << 16;\n"
-        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n";
+        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n"
+        "kernel void bfm(device const bfloat *in [[buffer(0)]], device float *f [[buffer(1)]], device bfloat *b [[buffer(2)]],\n"
+        "                threadgroup bfloat *t [[threadgroup(0)]], ushort i [[thread_index_in_threadgroup]]) {\n"
+        "    t[i * 2] = in[64 + i * 2];\n"
+        "    t[i * 2 + 1] = in[65 + i * 2];\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    simdgroup_bfloat8x8 x, y, z, w = make_filled_simdgroup_matrix<bfloat, 8>(bfloat(3.0f));\n"
+        "    simdgroup_float8x8 s = make_filled_simdgroup_matrix<float, 8>(0.5f);\n"
+        "    simdgroup_load(x, in, 8);\n"
+        "    simdgroup_load(y, t, 8);\n"
+        "    simdgroup_multiply_accumulate(s, x, y, s);\n"
+        "    simdgroup_multiply(z, y, w);\n"
+        "    simdgroup_store(s, f, 8);\n"
+        "    simdgroup_store(z, b, 8); }\n";
     NSError *err = nil;
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.languageVersion = MTLLanguageVersion3_1;
@@ -536,6 +589,29 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
     check(ran && !(widened | rounded | math | vectors), [NSString stringWithFormat:@"bfloat (of %u: %u widened, %u rounded, %u sums and products, %u vectors wrong)%s",
                                                          n, widened, rounded, math, vectors, p ? "" : err.description.UTF8String]);
+
+    /* simdgroup_matrix of bfloat, as ggml multiplies BF16 and FP4 weights. Small whole numbers: every result is exact */
+    p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bfm"] error:&err] : nil;
+    int m[128];
+    for (uint32_t i = 0; i < 128; ++i) ((uint16_t *)in.contents)[i] = (uint16_t)to_bfloat((float)(m[i] = (int)(arc4random() % 7) - 3));
+    const BOOL multiplied = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:in offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:four offset:0 atIndex:2];
+        [e setThreadgroupMemoryLength:128 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        int xy = 0, rows = 0;
+        for (uint32_t k = 0; k < 8; ++k) {
+            xy += m[i / 8 * 8 + k] * m[64 + k * 8 + i % 8];
+            rows += m[64 + i / 8 * 8 + k];
+        }
+        wrong += ((const float *)b.contents)[i] != (float)xy + 0.5f || ((const uint16_t *)four.contents)[i] != to_bfloat(3.0f * (float)rows);
+    }
+    check(multiplied && !wrong, [NSString stringWithFormat:@"simdgroup_matrix 8x8 of bfloat (%u of 64 wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
 
 /* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
@@ -1939,6 +2015,8 @@ int main(int argc, char **argv) {
               @"copy from a private buffer, then a fill, in one command buffer");
         check(handled, @"completed handler ran with status completed");
         check(awaited == 2, @"waiting for completion without a thread, from before and after the commit");
+
+        small_upload_checks(dev, q);
 
         printf("Compute, through MTLLibrary, MTLComputePipelineState and MTLComputeCommandEncoder:\n");
         @autoreleasepool {

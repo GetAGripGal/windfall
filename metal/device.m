@@ -408,6 +408,7 @@ static struct {
     int cached, coherent;
     volatile uint8_t *window; /* the whole host window's mapping (WF_CAP_HOST_WINDOW), else NULL */
     uint64_t windowOffset;    /* ALLOC's offset of our block (WF_HOST_OFFSET + x) */
+    int checked;              /* the card reads and writes it right */
 } gHost;
 /* Round 26-28 (host-test): a CPU store to the "write-combined" mapping was
  * not visible to the GPU after a dsb, nor after sys_dcache_flush (a no-op on
@@ -714,6 +715,8 @@ static int host_fence_missing(uint32_t fence) {
             return !host_fence_wait(fence, 0.1) && __atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence;
     return 0;
 }
+static volatile int gPoll = -1; /* 1: the fence word at gFenceOff in VRAM can be read from here */
+static uint64_t gFenceOff;
 static int gpu_wait_inner(uint32_t fence) {
     if (host_fence_wait(fence, 5.0)) {
         if ((int32_t)(fence - gCompleted) > 0) gCompleted = fence;
@@ -735,16 +738,14 @@ static int gpu_wait_inner(uint32_t fence) {
      * of the aperture (writeback + 192, amdgpu/gfx8.cpp), which this process
      * has mapped, so spin on it here; it is only trusted once it has matched what WAIT
      * returned. WINDFALL_POLL=0 turns this off. */
-    static volatile int poll = -1;
-    static uint64_t fenceOff;
-    if (poll < 0) {
+    if (gPoll < 0) {
         const char *e = getenv("WINDFALL_POLL");
-        poll = (!e || atoi(e)) && !gPol.nvidia ? 2 : 0;
-        fenceOff = gPol.clientOffset + gPol.clientBytes + (64u << 10) + 192u;
-        if (fenceOff + 4 > gPol.apertureBytes) poll = 0;
+        gPoll = (!e || atoi(e)) && !gPol.nvidia ? 2 : 0;
+        gFenceOff = gPol.clientOffset + gPol.clientBytes + (64u << 10) + 192u;
+        if (gFenceOff + 4 > gPol.apertureBytes) gPoll = 0;
     }
-    if (poll == 1) {
-        const volatile uint32_t *f = (const volatile uint32_t *)(gPol.vram + fenceOff);
+    if (gPoll == 1) {
+        const volatile uint32_t *f = (const volatile uint32_t *)(gPol.vram + gFenceOff);
         const double p0 = now_s();
         for (uint64_t spins = 0;; ++spins) {
             const uint32_t now = *f;
@@ -760,11 +761,11 @@ static int gpu_wait_inner(uint32_t fence) {
     n = 1;
     const CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
     kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_WAIT, w, 2, &last, &n);
-    if (kr == KERN_SUCCESS && poll == 1 && (uint32_t)last != *(const volatile uint32_t *)(gPol.vram + fenceOff))
-        poll = 0; /* not the fence word after all */
-    if (kr == KERN_SUCCESS && poll == 2 && (uint32_t)last == *(const volatile uint32_t *)(gPol.vram + fenceOff)) {
-        poll = 1;
-        wf_log("polling the fence at aperture offset 0x%llx", (unsigned long long)fenceOff);
+    if (kr == KERN_SUCCESS && gPoll == 1 && (uint32_t)last != *(const volatile uint32_t *)(gPol.vram + gFenceOff))
+        gPoll = 0; /* not the fence word after all */
+    if (kr == KERN_SUCCESS && gPoll == 2 && (uint32_t)last == *(const volatile uint32_t *)(gPol.vram + gFenceOff)) {
+        gPoll = 1;
+        wf_log("polling the fence at aperture offset 0x%llx", (unsigned long long)gFenceOff);
     }
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "[WindfallMetal] WAIT for fence %llu failed after %.1f s: 0x%x\n",
@@ -787,6 +788,11 @@ static int gpu_wait_inner(uint32_t fence) {
     return 1;
 }
 static void gpu_wait_idle(void) { gpu_wait(gSubmitted); }
+/* 1: the card has finished everything submitted. 0: it hasn't, or finding out would take a kernel call */
+static int gpu_idle(void) {
+    if (gpu_fence_done(gSubmitted) || host_fence_wait(gSubmitted, 0)) return 1;
+    return gPoll == 1 && (int32_t)(*(const volatile uint32_t *)(gPol.vram + gFenceOff) - gSubmitted) >= 0;
+}
 /* The CPU reads VRAM through the card's HDP, which caches. Only the kernel can invalidate that cache, and WAIT does;
  * a fence polled from here (gpu_wait_inner) does not. Without it, a small readback now and then returned what the CPU
  * had written to the same place before (llama.cpp's test-backend-ops: 1 in 5546 "sentinel mismatch").
@@ -952,7 +958,7 @@ static void print_prof(void) {
                 gProf[i].total * 1e3, 100 * gProf[i].total / (all > 0 ? all : 1), (unsigned long long)gProf[i].count,
                 gProf[i].total / gProf[i].count * 1e6, gProf[i].max * 1e6, gProf[i].name);
 }
-/* WINDFALL_PROFILE=gpu: GPU timestamps (EVENT_WRITE_EOP, BOTTOM_OF_PIPE_TS, 64-bit GPU
+/* WINDFALL_PROFILE=gpu (gpu-sizes: each size of grid by itself): GPU timestamps (EVENT_WRITE_EOP, BOTTOM_OF_PIPE_TS, 64-bit GPU
  * clock) after every dispatch of a batch, so a kernel's time is measured inside the batch it
  * normally runs in, without a submission per operation. The clock is the reference: 27 MHz, Navi 100 MHz. */
 enum { kTsMax = 512, kTsHz = 27000000, kTsHzGfx10 = 100000000 };
@@ -961,12 +967,15 @@ static struct {
     uint32_t n;
     uint64_t at;               /* VRAM offset of the batch's timestamp slots */
     const char *name[kTsMax];  /* name of dispatch i of the batch */
+    uint32_t groups[kTsMax][3];
 } gTs;
 static const char *gTsNext;    /* set by record_op before a dispatch */
+static int gTsSizes;
 static int ts_mode(void) {
     if (gTsMode < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
-        gTsMode = e && !strcmp(e, "gpu") && !gPol.nvidia; /* not written for Nvidia yet */
+        gTsSizes = e && !strcmp(e, "gpu-sizes");
+        gTsMode = e && (gTsSizes || !strcmp(e, "gpu")) && !gPol.nvidia; /* not written for Nvidia yet */
     }
     return gTsMode;
 }
@@ -1005,15 +1014,92 @@ static int host_marker_wait(uint32_t seq) {
         }
     }
 }
-static void gpu_ts_after_dispatch(void) {
+static void gpu_ts_after_dispatch(const uint32_t groups[3]) {
     if (!ts_mode() || gTs.n + 1 >= kTsMax) return;
     if (!gTs.n) {
         /* slot 0: the batch's start (after the first dispatch was queued: CP is idle before it) */
         gTs.at = gSlotArena[gSlot] + kArenaBytes - kTsMax * 8u;
     }
     gTs.name[gTs.n] = gTsNext ? gTsNext : "(dispatch)";
+    memcpy(gTs.groups[gTs.n], groups, sizeof gTs.groups[0]);
     ts_emit(vram_mc(gTs.at + 8u * (gTs.n + 1)));
     gTs.n++;
+}
+/* WINDFALL_PROFILE=submits: when the program committed and submitted each submission and when the card started and ended
+ * it, so that the card's idle time between them shows. The card writes its clock behind the host fence, 16 bytes per slot. */
+enum { kLogMax = 4096, kLogAt = 256 };
+struct submit_log {
+    double commit, submit; /* now_s() */
+    uint64_t start, end;   /* the card's clock */
+    uint32_t dispatches, dwords;
+};
+static struct submit_log *gLog;
+static uint32_t gLogCount;
+static int gLogOf[2] = {-1, -1}; /* the submission in each slot, not read yet */
+static double gCommitAt;
+static void print_log(void);
+static int log_mode(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINDFALL_PROFILE");
+        if (e && !strcmp(e, "submits") && !gHost.checked) return 0; /* not open yet */
+        on = e && !strcmp(e, "submits") && gPol.gfx10;
+        if (on) gLog = calloc(kLogMax, sizeof *gLog);
+        on = gLog != NULL;
+        if (on) {
+            const uint64_t zero[2] = {0, 0}; /* the last process's clocks may still be there */
+            for (int i = 0; i < 2; ++i) host_write(gHost.bytes + kLogAt + 64u * i, zero, sizeof zero);
+            atexit(print_log);
+        }
+    }
+    return on;
+}
+static void log_clock(int end) {
+    static int started;
+    if (!log_mode() || (end && !started)) return;
+    started = !end;
+    ib_end_of_pipe(WF10_BOTTOM_OF_PIPE_TS, 0, 3, gHost.mc + gHost.bytes + kLogAt + 64u * gSlot + 8u * end, 0);
+}
+static void log_read(int slot) {
+    if (gLogOf[slot] < 0) return;
+    const uint64_t at = gHost.bytes + kLogAt + 64u * slot, zero[2] = {0, 0}; /* each slot in a cache line of its own */
+    uint64_t t[2] = {0, 0};
+    for (const double t0 = now_s(); !(t[0] && t[1]) && now_s() - t0 < 0.01;) host_read(t, at, sizeof t); /* can come after the fence */
+    host_write(at, zero, sizeof zero);
+    gLog[gLogOf[slot] % kLogMax].start = t[0];
+    gLog[gLogOf[slot] % kLogMax].end = t[1];
+    gLogOf[slot] = -1;
+}
+static void log_submit(void) { /* right before gpu_submit */
+    if (!log_mode() || !gCommitAt) return;
+    slot_ready();
+    log_read(gSlot);
+    gLogOf[gSlot] = (int)gLogCount;
+    gLog[gLogCount++ % kLogMax] = (struct submit_log){gCommitAt, now_s(), 0, 0, gBatch.dispatches, gBatch.n};
+}
+static void print_log(void) {
+    gpu_wait_idle();
+    log_read(0);
+    log_read(1);
+    const uint32_t n = gLogCount < kLogMax ? gLogCount : kLogMax, from = gLogCount - n;
+    double lag = 1e300, busy = 0, idle = 0;
+    for (uint32_t i = from; i < gLogCount; ++i) { /* the clocks' offset: no submission starts before it was made */
+        const struct submit_log *l = &gLog[i % kLogMax];
+        const double d = (double)l->start / kTsHzGfx10 - l->submit;
+        if (d < lag) lag = d;
+    }
+    fprintf(stderr, "[WindfallMetal] SUBMITS ms: commit, submit, card starts, card ends, idle before it; dispatches, dwords\n");
+    for (uint32_t i = from; i < gLogCount; ++i) {
+        const struct submit_log *l = &gLog[i % kLogMax], *z = &gLog[from % kLogMax], *b = i > from ? &gLog[(i - 1) % kLogMax] : l;
+        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / kTsHzGfx10 : 0;
+        busy += (double)(l->end - l->start) / kTsHzGfx10;
+        idle += gap;
+        if (gLogCount - i <= 64)
+            fprintf(stderr, "[WindfallMetal] SUBMITS %10.3f %10.3f %10.3f %10.3f %7.3f %5u %6u\n", (l->commit - z->submit) * 1e3,
+                    (l->submit - z->submit) * 1e3, ((double)l->start / kTsHzGfx10 - lag - z->submit) * 1e3,
+                    ((double)l->end / kTsHzGfx10 - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
+    }
+    fprintf(stderr, "[WindfallMetal] SUBMITS last %u: card busy %.1f ms, idle between them %.1f ms\n", n, busy * 1e3, idle * 1e3);
 }
 static void ts_batch_start(void) {
     if (!ts_mode()) return;
@@ -1027,16 +1113,23 @@ static void ts_batch_done(void) {
     vram_read_begin();
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
-        if (t[i + 1] >= t[i]) prof_add(gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
+        if (t[i + 1] >= t[i]) {
+            char name[96];
+            const uint32_t *g = gTs.groups[i];
+            if (gTsSizes) snprintf(name, sizeof name, "%.60s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
+            prof_add(gTsSizes ? name : gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
+        }
     gTs.n = 0;
 }
 static int batch_flush(void) {
     int ok = 1;
     if (gBatch.n) {
+        log_clock(1);
         host_fence_emit();
         ib_pad();
         wf_log("submit: %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
         const int tsSlot = gSlot;
+        log_submit();
         const double t0 = now_s();
         ok = gpu_submit_and_wait(gBatch.dw, gBatch.n);
         gStats.gpu += now_s() - t0;
@@ -1061,9 +1154,11 @@ static uint32_t batch_flush_async(int *ok) {
     uint32_t fence = 0;
     *ok = 1;
     if (gBatch.n) {
+        log_clock(1);
         host_fence_emit();
         ib_pad();
         wf_log("submit (async): %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
+        log_submit();
         fence = gpu_submit(gBatch.dw, gBatch.n);
         *ok = fence != 0;
         gTs.n = 0;
@@ -1100,7 +1195,11 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
 /* Room for one dispatch with arenaBytes of tables and data (each piece
  * rounded to 256 bytes), and dwords of commands. */
 static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
-    if (!gBatch.n && !gBatch.arena) slot_ready(); /* a fresh batch: its slot's last submission must be done */
+    if (!gBatch.n && !gBatch.arena) {
+        slot_ready(); /* a fresh batch: its slot's last submission must be done */
+        log_read(gSlot);
+        log_clock(0);
+    }
     if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
     return batch_flush();
 }
@@ -1434,7 +1533,7 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
                 (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
     }
-    gpu_ts_after_dispatch();
+    gpu_ts_after_dispatch(groups);
     return tableMc;
 }
 
@@ -1885,6 +1984,7 @@ static void host_open(void) {
         host_close();
         return;
     }
+    gHost.checked = 1;
     if (gHost.coherent && (!getenv("WINDFALL_HOST_FENCE") || atoi(getenv("WINDFALL_HOST_FENCE")))) {
         const uint32_t zero[2] = {0, 0}; /* the last process's number may still be there */
         host_write(gHost.bytes + kHostFenceAt, zero, sizeof zero);
@@ -2065,6 +2165,7 @@ static const uint64_t kPiece = 16ull << 20;
     BOOL _gpuUsed;       /* a command buffer has used it; under gDirtyLock */
     BOOL _vramSet;       /* its first contents are in VRAM */
     BOOL _hostSet;     /* newBufferWithBytes: _host isn't zeros */
+    BOOL _idle;        /* the card is done with the only command buffer that used it (late_reap) */
 }
 - (void)gpuWroteFrom:(uint64_t)start to:(uint64_t)end;
 @end
@@ -2312,7 +2413,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
         os_unfair_lock_unlock(&gPol.gpuLock);
     }
     if (!_placed) { /* else the heap's block goes with the heap */
-        gpu_wait_idle(); /* the GPU may still use the block */
+        if (!_idle) gpu_wait_idle(); /* the GPU may still use the block */
         heap_free(_offset, _allocLength);
     }
     pieces_unwatch(self, 0, _hostBytes);
@@ -2400,6 +2501,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     if (!_host || _preparedGen == gPol.commitGen) return;
     const BOOL fresh = !_preparedGen; /* no command buffer has used it yet */
     _preparedGen = gPol.commitGen;
+    _idle = NO;
     if (_managed) {
         managed_upload(self, fresh);
         return;
@@ -3156,6 +3258,7 @@ static void free_dispatch(struct WfDispatch *d);
     CFTimeInterval _gpuStart, _gpuEnd;
     uint64_t _seq; /* place in the queue's order; 0 until enqueued */
     uint32_t _fence; /* submitted and not waited for (commit): complete once this fence passes */
+    uint64_t _gen;   /* its commit's gPol.commitGen */
     BOOL _pending;
     _Atomic BOOL _handling;
     BOOL _handleHere; /* its completion handlers are still to run, and by commit; under the queue's _handlerLock */
@@ -4511,10 +4614,52 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     pthread_mutex_unlock(&q->_orderLock);
 }
 
+/* Command buffers that only copy a little into private memory count as completed once they are submitted: whatever can see
+ * the copy waits for the card or runs on it later. llama.cpp waits for six of them per token. They stay here until the card is done. Under gpuLock. */
+enum { kLate = 8, kQuickBytes = 64u << 10 };
+static struct {
+    WindfallCommandBuffer *cb;
+    uint32_t fence;
+} gLate[kLate];
+static BOOL quick_ops(const WfOp *ops, uint32_t count) {
+    uint64_t bytes = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (ops[i].kind != OpCopy || ops[i].dst->_host || !ops[i].src->_host) return NO;
+        bytes += ops[i].length;
+    }
+    return count && bytes <= kQuickBytes;
+}
+/* Takes the finished ones off the list (at most kLate), to be released without gpuLock; returns how many. */
+static uint32_t late_reap(WindfallCommandBuffer **done) {
+    uint32_t n = 0;
+    BOOL any = NO;
+    for (int i = 0; i < kLate; ++i) any |= gLate[i].cb != nil;
+    if (any && gpu_idle()) gCompleted = gSubmitted;
+    for (int i = 0; i < kLate; ++i) {
+        WindfallCommandBuffer *cb = gLate[i].cb;
+        if (!cb || !gpu_fence_done(gLate[i].fence)) continue;
+        for (uint32_t k = 0; k < cb->_opCount; ++k)
+            if (cb->_ops[k].src->_preparedGen == cb->_gen) cb->_ops[k].src->_idle = YES;
+        done[n++] = cb;
+        gLate[i].cb = nil;
+    }
+    return n;
+}
+static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
+    for (int i = 0; i < kLate; ++i)
+        if (!gLate[i].cb) {
+            gLate[i].cb = [cb retain];
+            gLate[i].fence = fence;
+            return YES;
+        }
+    return NO;
+}
+
 /* Completion handlers run in the order of the commits, and one queue's never wait for another's: its handlers may wait for
  * them. They run on a thread of the queue's, which ends when it has had nothing to do for a second. Without it, every
  * commit with a handler (MPS: each part of a graph) held the CPU until the card was done. commit itself runs none: one may
  * wait for what the same thread commits next. */
+/* These short looks don't use sched_yield: with it, llama.cpp's prompts were 5 to 19% slower on a busy Pi 5 */
 #define HANDLER_LOOK_S 2e-4
 #define HANDLER_MOMENT_S 1e-4
 static void handlers_call(WindfallCommandQueue *q, WindfallCommandBuffer *cb) { /* with _handlerLock held, cb the first; so it returns */
@@ -4543,7 +4688,7 @@ static void *handler_loop(void *queue) {
         while (!q->_handlingFirst || q->_handlingFirst->_handleHere) {
             if (now_s() < q->_handlerLook) {
                 pthread_mutex_unlock(&q->_handlerLock);
-                while (!q->_handlerWork && now_s() < q->_handlerLook) sched_yield();
+                while (!q->_handlerWork && now_s() < q->_handlerLook) __asm__ volatile("yield");
                 pthread_mutex_lock(&q->_handlerLock);
                 if (q->_handlerWork) continue;
             }
@@ -4601,7 +4746,7 @@ static void handlers_moment(WindfallCommandBuffer *cb) {
     const BOOL inside = q->_handlerRuns && pthread_equal(pthread_self(), q->_handlerRunner);
     pthread_mutex_unlock(&q->_handlerLock);
     const double until = now_s() + HANDLER_MOMENT_S;
-    while (!inside && cb->_handling && now_s() < until) sched_yield();
+    while (!inside && cb->_handling && now_s() < until) __asm__ volatile("yield");
 }
 static void handlers_here(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
@@ -4768,9 +4913,12 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     _gpuStart = host_seconds();
     /* Upload once, record every operation (one submission, or more when the
      * indirect buffer or the arena fills), wait, then read back once. */
-    ++gPol.commitGen;
+    _gen = ++gPol.commitGen;
+    WindfallCommandBuffer *late[kLate];
+    const uint32_t lateCount = late_reap(late);
     int ok = !_encodeFailed;
     const double t0 = now_s();
+    gCommitAt = t0;
     for (uint32_t i = 0; i < _opCount && ok; ++i) mark_reads(&_ops[i]);
     for (uint32_t i = 0; i < _opCount && ok; ++i) prepare_op(&_ops[i]);
     vram_barrier();
@@ -4778,11 +4926,17 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     const double gpu0 = gStats.gpu;
     /* WINDFALL_WATCH: each operation is its own submission, checked after it */
     const int watchOps = gWatchCount > 0 && getenv("WINDFALL_WATCH_OPS");
-    static int profile = -1;
+    static int profile = -1, early;
     if (profile < 0) {
-        profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode();
+        profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode() &&
+                  strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
+        /* While the card has nothing to do, submit what is recorded so far, if it is 16 dispatches or more.
+         * WINDFALL_EARLY=N: that many; 0: off (A/B) */
+        const char *e = getenv("WINDFALL_EARLY");
+        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount && !gPol.nvidia ? (e ? atoi(e) : 16) : 0;
     }
+    uint32_t checkAt = (uint32_t)early;
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
         ok = record_op(&_ops[i]);
         if (ok && profile) {
@@ -4793,6 +4947,11 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
                      : _ops[i].kind == OpSync   ? "(synchronize)"
                                                 : "(blit copy)",
                      now_s() - p0);
+        }
+        if (early && gBatch.dispatches + (uint32_t)early < checkAt) checkAt = (uint32_t)early; /* a new batch */
+        if (ok && early && gBatch.dispatches >= checkAt) {
+            checkAt += (uint32_t)early;
+            if (gpu_idle()) batch_flush_async(&ok);
         }
         if (ok && watchOps) {
             ok = batch_flush();
@@ -4808,18 +4967,22 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     static int asyncHandlers = -1; /* WINDFALL_ASYNC_HANDLERS=0: a commit with completion handlers waits, as before (A/B) */
     if (asyncHandlers < 0) asyncHandlers = !getenv("WINDFALL_ASYNC_HANDLERS") || atoi(getenv("WINDFALL_ASYNC_HANDLERS"));
     BOOL deferred = NO;
-    if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (asyncHandlers || !_completedHandlers.count)) {
+    static int quickOk = -1; /* see gLate. WINDFALL_QUICK=0: off (A/B) */
+    if (quickOk < 0) quickOk = !gPol.nvidia && (!getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK")));
+    const BOOL quick = quickOk && quick_ops(_ops, _opCount);
+    if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (quick || asyncHandlers || !_completedHandlers.count)) {
         int needFinish = 0;
         for (uint32_t i = 0; i < _opCount && !needFinish; ++i) needFinish = op_needs_finish(&_ops[i]);
         if (!needFinish) {
             _fence = batch_flush_async(&ok);
+            if (!_fence && early) _fence = gSubmitted; /* all of it was submitted early */
             deferred = ok && _fence;
         }
     }
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush();
+        ok = batch_flush() && (!early || gpu_wait(gSubmitted));
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;
@@ -4830,18 +4993,24 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         gStats.prepare += t1 - t0;
         gStats.record += (t2 - t1) - gpuRecord;
         gStats.commits++;
-        _pending = YES;
+        const BOOL now = quick && late_add(self, _fence);
+        _pending = !now;
+        if (now) {
+            _gpuEnd = host_seconds();
+            _status = MTLCommandBufferStatusCompleted;
+        }
         os_unfair_lock_unlock(&gPol.gpuLock);
         /* before the queue's next command buffer, whose handlers come after these */
-        BOOL here = NO, quick = _completedHandlers.count != 0;
-        if (quick) {
-            for (uint32_t i = 0; i < _opCount && quick; ++i) quick = _ops[i].kind != OpDispatch;
-            quick = quick && host_fence_wait(_fence, 1e-4);
+        BOOL here = NO, moment = _completedHandlers.count != 0;
+        if (moment) {
+            for (uint32_t i = 0; i < _opCount && moment; ++i) moment = _ops[i].kind != OpDispatch;
+            moment = moment && (now || host_fence_wait(_fence, 1e-4));
             here = handlers_add(self);
         }
         queue_done_turn(self);
+        for (uint32_t i = 0; i < lateCount; ++i) [late[i] release];
         if (here) handlers_here(self);
-        else if (quick) handlers_moment(self);
+        else if (moment) handlers_moment(self);
         [self release];
         return;
     }
@@ -4855,6 +5024,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     gStats.commits++;
     _gpuEnd = host_seconds();
     os_unfair_lock_unlock(&gPol.gpuLock);
+    for (uint32_t i = 0; i < lateCount; ++i) [late[i] release];
     if (!ok) {
         _error = [[NSError alloc] initWithDomain:MTLCommandBufferErrorDomain
                                             code:_encodeFailed ? MTLCommandBufferErrorInvalidResource
