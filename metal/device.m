@@ -949,6 +949,71 @@ static void gpu_ts_after_dispatch(void) {
     ts_emit(vram_mc(gTs.at + 8u * (gTs.n + 1)));
     gTs.n++;
 }
+/* WINDFALL_PROFILE=submits: when the program committed and submitted each submission and when the card started and ended
+ * it, so that the card's idle time between them shows. The card writes its clock behind the host fence, 16 bytes per slot. */
+enum { kLogMax = 4096, kLogAt = 256 };
+struct submit_log {
+    double commit, submit; /* now_s() */
+    uint64_t start, end;   /* the card's clock */
+    uint32_t dispatches, dwords;
+};
+static struct submit_log *gLog;
+static uint32_t gLogCount;
+static int gLogOf[2] = {-1, -1}; /* the submission in each slot, not read yet */
+static double gCommitAt;
+static int log_mode(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINDFALL_PROFILE");
+        if (e && !strcmp(e, "submits") && !gHostFenceOn) return 0; /* not open yet */
+        on = e && !strcmp(e, "submits") && gPol.gfx10;
+        if (on) gLog = calloc(kLogMax, sizeof *gLog);
+        on = gLog != NULL;
+    }
+    return on;
+}
+static void log_clock(int end) {
+    static int started;
+    if (!log_mode() || (end && !started)) return;
+    started = !end;
+    ib_end_of_pipe(WF10_BOTTOM_OF_PIPE_TS, 0, 3, gHost.mc + gHost.bytes + kLogAt + 16u * gSlot + 8u * end, 0);
+}
+static void log_read(int slot) {
+    if (gLogOf[slot] < 0) return;
+    memcpy(&gLog[gLogOf[slot] % kLogMax].start, (const uint8_t *)(uintptr_t)gHost.cpu + gHost.bytes + kLogAt + 16u * slot, 16);
+    gLogOf[slot] = -1;
+}
+static void log_submit(void) { /* right before gpu_submit */
+    if (!log_mode() || !gCommitAt) return;
+    slot_ready();
+    log_read(gSlot);
+    gLogOf[gSlot] = (int)gLogCount;
+    gLog[gLogCount++ % kLogMax] = (struct submit_log){gCommitAt, now_s(), 0, 0, gBatch.dispatches, gBatch.n};
+}
+static void print_log(void) {
+    gpu_wait_idle();
+    log_read(0);
+    log_read(1);
+    const uint32_t n = gLogCount < kLogMax ? gLogCount : kLogMax, from = gLogCount - n;
+    double lag = 1e300, busy = 0, idle = 0;
+    for (uint32_t i = from; i < gLogCount; ++i) { /* the clocks' offset: no submission starts before it was made */
+        const struct submit_log *l = &gLog[i % kLogMax];
+        const double d = (double)l->start / kTsHzGfx10 - l->submit;
+        if (d < lag) lag = d;
+    }
+    fprintf(stderr, "[WindfallMetal] SUBMITS ms: commit, submit, card starts, card ends, idle before it; dispatches, dwords\n");
+    for (uint32_t i = from; i < gLogCount; ++i) {
+        const struct submit_log *l = &gLog[i % kLogMax], *z = &gLog[from % kLogMax], *b = i > from ? &gLog[(i - 1) % kLogMax] : l;
+        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / kTsHzGfx10 : 0;
+        busy += (double)(l->end - l->start) / kTsHzGfx10;
+        idle += gap;
+        if (gLogCount - i <= 64)
+            fprintf(stderr, "[WindfallMetal] SUBMITS %10.3f %10.3f %10.3f %10.3f %7.3f %5u %6u\n", (l->commit - z->submit) * 1e3,
+                    (l->submit - z->submit) * 1e3, ((double)l->start / kTsHzGfx10 - lag - z->submit) * 1e3,
+                    ((double)l->end / kTsHzGfx10 - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
+    }
+    fprintf(stderr, "[WindfallMetal] SUBMITS last %u: card busy %.1f ms, idle between them %.1f ms\n", n, busy * 1e3, idle * 1e3);
+}
 static void ts_batch_start(void) {
     if (!ts_mode()) return;
     gTs.n = 0;
@@ -967,10 +1032,12 @@ static void ts_batch_done(void) {
 static int batch_flush(void) {
     int ok = 1;
     if (gBatch.n) {
+        log_clock(1);
         host_fence_emit();
         ib_pad();
         wf_log("submit: %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
         const int tsSlot = gSlot;
+        log_submit();
         const double t0 = now_s();
         ok = gpu_submit_and_wait(gBatch.dw, gBatch.n);
         gStats.gpu += now_s() - t0;
@@ -995,9 +1062,11 @@ static uint32_t batch_flush_async(int *ok) {
     uint32_t fence = 0;
     *ok = 1;
     if (gBatch.n) {
+        log_clock(1);
         host_fence_emit();
         ib_pad();
         wf_log("submit (async): %u dwords, %u dispatches", gBatch.n, gBatch.dispatches);
+        log_submit();
         fence = gpu_submit(gBatch.dw, gBatch.n);
         *ok = fence != 0;
         gTs.n = 0;
@@ -1034,7 +1103,11 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
 /* Room for one dispatch with arenaBytes of tables and data (each piece
  * rounded to 256 bytes), and dwords of commands. */
 static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
-    if (!gBatch.n && !gBatch.arena) slot_ready(); /* a fresh batch: its slot's last submission must be done */
+    if (!gBatch.n && !gBatch.arena) {
+        slot_ready(); /* a fresh batch: its slot's last submission must be done */
+        log_read(gSlot);
+        log_clock(0);
+    }
     if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
     return batch_flush();
 }
@@ -4562,6 +4635,7 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     ++gPol.commitGen;
     int ok = !_encodeFailed;
     const double t0 = now_s();
+    gCommitAt = t0;
     for (uint32_t i = 0; i < _opCount && ok; ++i) mark_reads(&_ops[i]);
     for (uint32_t i = 0; i < _opCount && ok; ++i) prepare_op(&_ops[i]);
     vram_barrier();
@@ -4571,8 +4645,10 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
     const int watchOps = gWatchCount > 0 && getenv("WINDFALL_WATCH_OPS");
     static int profile = -1;
     if (profile < 0) {
-        profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode();
+        profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode() &&
+                  strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
+        if (log_mode()) atexit(print_log);
     }
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
         ok = record_op(&_ops[i]);
