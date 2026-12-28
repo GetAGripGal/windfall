@@ -13,7 +13,10 @@ static NSString *const source =
     @"#include <metal_stdlib>\nusing namespace metal;\n"
      "kernel void sum(const device uint *b [[buffer(0)]], constant uint2 &n [[buffer(1)]], device uint *to [[buffer(2)]]) {"
      "  uint h = 0; for (uint i = 0; i < n.x; i++) h = h * 31 + b[i]; to[n.y] = h; }"
-     "kernel void bump(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = b[i] * 5 + 3; }";
+     "kernel void bump(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = b[i] * 5 + 3; }"
+     "kernel void halves(texture2d<uint, access::write> a [[texture(0)]], texture2d<uint, access::write> b [[texture(1)]],"
+     "  constant uint &from [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {"
+     "  uint v = from + at.y * a.get_width() + at.x; a.write(uint4(v), at); b.write(uint4(~v), at); }";
 static uint32_t any(uint32_t n) { return (uint32_t)rand() % n; }
 enum { BUFS = 200, ROUNDS = 250, FLIGHT = 3, LINES = 8, ROW = 1024 };
 static uint32_t *want[BUFS], words[BUFS];
@@ -34,8 +37,9 @@ int main(int argc, char **argv) {
         if (!l) return printf("FAIL %s\n", e.description.UTF8String), 1;
         id<MTLComputePipelineState> sum = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"sum"] error:&e];
         id<MTLComputePipelineState> bump = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"bump"] error:&e];
+        id<MTLComputePipelineState> halves = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"halves"] error:&e];
         static id<MTLBuffer> b[BUFS];
-        id<MTLTexture> over[LINES]; /* of the first buffers' bytes */
+        id<MTLTexture> over[LINES], half[LINES][2]; /* of the first buffers' bytes, and of the first and the last half of them */
         for (int i = 0; i < BUFS; i++) {
             words[i] = i < LINES ? ROW * 4 : i % 40 == 9 ? 80000 : 64 + any(3000); /* some larger than 256 KB */
             want[i] = malloc(words[i] * 4);
@@ -46,11 +50,13 @@ int main(int argc, char **argv) {
             t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             t.storageMode = b[i].storageMode;
             over[i] = [b[i] newTextureWithDescriptor:t offset:0 bytesPerRow:ROW * 4];
+            t.usage = MTLTextureUsageShaderWrite, t.height = 2;
+            for (uint32_t k = 0; k < 2; k++) half[i][k] = [b[i] newTextureWithDescriptor:t offset:k * 2 * ROW * 4 bytesPerRow:ROW * 4];
         }
         id<MTLBuffer> to[FLIGHT];
         id<MTLCommandBuffer> last[FLIGHT] = {nil};
         static uint32_t sums[FLIGHT][BUFS + 1][2]; /* which buffer, and its hash */
-        uint32_t n[FLIGHT] = {0}, wrong = 0, reads = 0, changes[6] = {0};
+        uint32_t n[FLIGHT] = {0}, wrong = 0, reads = 0, changes[7] = {0};
         for (int f = 0; f < FLIGHT; f++) to[f] = [d newBufferWithLength:sizeof sums[0] options:0];
         for (int round = 0; round < ROUNDS + FLIGHT; round++) @autoreleasepool {
             const int f = round % FLIGHT, alone = any(3) == 0;
@@ -113,7 +119,7 @@ int main(int argc, char **argv) {
                     memset(want[i] + 2, (int)byte, 32), changes[4]++;
                 }
                 [bl endEncoding];
-                const uint32_t t = any(LINES);
+                const uint32_t t = any(2) ? 0 : any(LINES); /* the first often more than once in a command buffer */
                 MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
                 r.colorAttachments[0].texture = over[t];
                 r.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -121,12 +127,22 @@ int main(int argc, char **argv) {
                 [[c renderCommandEncoderWithDescriptor:r] endEncoding];
                 for (uint32_t k = 0; k < words[t]; k++) want[t][k] = byte;
                 changes[5]++;
+                const uint32_t w = any(2) ? 0 : any(LINES), from = (uint32_t)rand();
+                id<MTLComputeCommandEncoder> two = [c computeCommandEncoder]; /* one command writes both */
+                [two setComputePipelineState:halves];
+                [two setTexture:half[w][0] atIndex:0];
+                [two setTexture:half[w][1] atIndex:1];
+                [two setBytes:&from length:4 atIndex:0];
+                [two dispatchThreads:MTLSizeMake(ROW, 2, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                [two endEncoding];
+                for (uint32_t k = 0; k < 2 * ROW; k++) want[w][k] = from + k, want[w][2 * ROW + k] = ~(from + k);
+                changes[6]++;
             }
             [c commit];
             last[f] = c;
         }
-        printf("%s %u reads of %d buffers, changed %u times by the CPU, %u replaced, %u by a kernel, %u copies, %u fills, %u passes: %u wrong\n",
-               wrong ? "FAIL" : "PASS", reads, BUFS, changes[0], changes[1], changes[2], changes[3], changes[4], changes[5], wrong);
+        printf("%s %u reads of %d buffers, changed %u times by the CPU, %u replaced, %u by a kernel, %u copies, %u fills, %u passes, %u pairs of textures: %u wrong\n",
+               wrong ? "FAIL" : "PASS", reads, BUFS, changes[0], changes[1], changes[2], changes[3], changes[4], changes[5], changes[6], wrong);
         for (int i = 0; i < BUFS; i++) wrong += memcmp(b[i].contents, want[i], words[i] * 4) != 0;
         printf("%s ... and the CPU finds them all as they should be\n", wrong ? "FAIL" : "PASS");
         return !!wrong;
