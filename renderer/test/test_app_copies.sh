@@ -69,7 +69,7 @@ int main(int c, char **v) {
 }
 C
 for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$here/test_app_streams.c" "$here/test_app_reflection.c"; do
-    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
+    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DWINDFALL_FRAMES_H='<stdint.h>' -DTARGET_ALTRA=1 -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 llvm="$("$LLVM_CONFIG" --libdir)"
 # Mesa uses libdrm where it is installed

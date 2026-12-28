@@ -7,6 +7,7 @@
  * reflection of stitchable functions, and which limits CoreImage reads.
  */
 #include "malum_app_proto.h"
+#include "malum_frame.h"
 #include "malum_app_rates.h"
 
 typedef struct mg_lock AppLock;
@@ -29,6 +30,8 @@ extern id dispatch_data_create(const void *p, size_t n, id queue, id destructor)
 extern void *IOSurfaceCreate(id properties);
 extern uint32_t IOSurfaceGetPixelFormat(void *surface);
 extern void *IOSurfaceCopyValue(void *surface, void *key);
+extern void IOSurfaceSetValue(void *surface, void *key, void *value);
+extern void IOSurfaceRemoveValue(void *surface, void *key);
 
 @interface NSObject (MalumAppHints)
 + (id)numberWithUnsignedLong:(NSUInteger)v;
@@ -41,6 +44,7 @@ extern void *IOSurfaceCopyValue(void *surface, void *key);
 - (NSUInteger)count;
 - (id)objectAtIndex:(NSUInteger)i;
 - (const void *)bytes;
+- (id)initWithBytes:(const void *)p length:(NSUInteger)n;
 - (NSUInteger)length;
 - (id)bitcodeData;
 - (void)present;
@@ -500,6 +504,12 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
 - (void)copySurface:(int)in;
 @end
 static uint32_t app_show(MalumAppTexture *t, uint32_t how);
+static uint32_t gAppFramed; /* a surface has had a frame's place on it */
+static id app_frame_key(void) {
+    static id key; /* two threads at once: one string too many */
+    if (!key) key = [app_str(MALUM_FRAME_KEY) retain];
+    return key;
+}
 
 static id app_buffer_of(Class c, MalumAppDevice *dev, size_t len, NSUInteger options) {
     size_t at = 0;
@@ -638,6 +648,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 @implementation MalumAppTexture
 - (const char *)protocols { return "MTLTexture MTLResource MTLAllocation"; }
 - (void)dealloc {
+    if (_kept) app_show(self, MA_SHOW_BACK); /* other programs may still have the surface */
     [_linear release];
     [_parent release];
     if (_surface) CFRelease(_surface);
@@ -751,6 +762,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
 /* texels between the app's memory and the texture; write: from src, else to dst */
 /* between the surface and the memory that the renderer sees */
 - (void)copySurface:(int)in {
+    if (!in && __atomic_load_n(&gAppFramed, __ATOMIC_ACQUIRE)) IOSurfaceRemoveValue(_surface, app_frame_key());
     if (IOSurfaceLock(_surface, in ? 1 : 0, NULL)) { app_log("app: a surface that cannot be locked"); return; }
     uint8_t *p = IOSurfaceGetPlaneCount(_surface) ? IOSurfaceGetBaseAddressOfPlane(_surface, _plane)
                                                   : IOSurfaceGetBaseAddress(_surface);
@@ -2166,31 +2178,45 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 static int app_direct(void) {
     static int want = -1;
     if (want < 0) want = getenv("WINDFALL_DIRECT") != NULL;
-    return want;
+    return want || (gApp.state == 1 && gApp.ctl->frames); /* or that the desktop takes from VRAM */
 }
 static MalumAppTexture *app_drawn(id drawable) {
     if (![drawable respondsToSelector:@selector(texture)]) return nil;
     id t = [drawable texture];
     return [t isKindOfClass:objc_getClass("MalumAppTexture")] ? [(MalumAppTexture *)t root] : nil;
 }
-- (MalumAppTexture *)toShow { return app_direct() && _npresent == 1 ? app_drawn(_present[0]) : nil; }
+- (MalumAppTexture *)toShow {
+    MalumAppTexture *t = _npresent == 1 ? app_drawn(_present[0]) : nil;
+    return t && (t->_kept || app_direct()) ? t : nil;
+}
 /* MoltenVK never tells the command buffer: it calls the drawable's own present once that is scheduled, when its pixels are
  * there (-execute). From the second frame on they stay on the card, as with presentDrawable:. */
 typedef void (*AppPresent)(id, SEL);
 static AppPresent gAppPresent;
+/* what the renderer said of a frame: the surface tells the desktop where it is, or gets its texels back */
+static void app_shown(MalumAppTexture *t, const struct ma_shown *s) {
+    if (t->_surface && s->at) {
+        const struct malum_frame f = {s->at, (uint32_t)t->_w, (uint32_t)t->_h, s->pitch, (uint32_t)t->_pf, gApp.ctl->server, 0};
+        __atomic_store_n(&gAppFramed, 1, __ATOMIC_RELEASE);
+        id data = [[objc_getClass("NSData") alloc] initWithBytes:&f length:sizeof f];
+        IOSurfaceSetValue(t->_surface, app_frame_key(), data);
+        [data release];
+        if (!IOSurfaceLock(t->_surface, 0, NULL)) IOSurfaceUnlock(t->_surface, 0, NULL); /* new contents, for its readers */
+    } else if (t->_surface && t->_kept && !(s->how & MA_SHOWN)) [t copySurface:0];
+    t->_kept = s->how & MA_SHOWN_KEEPS;
+}
 static uint32_t app_show(MalumAppTexture *t, uint32_t how) {
     const struct { struct ma_cmd begin; struct ma_show show; struct ma_cmd end; } m = {
         {MA_BEGIN, sizeof m.begin}, {{MA_SHOW, sizeof m.show}, t->_id, how}, {MA_END, sizeof m.end}};
     char err[400];
-    uint32_t shown = 0;
+    struct ma_shown shown = {0, 0, 0};
     if (app_run((const uint8_t *)&m, sizeof m, err, sizeof err, &shown, sizeof shown)) app_log("app: a frame not shown: %s", err);
-    if (t->_kept && !(shown & MA_SHOWN)) [t copySurface:0]; /* they came back */
-    t->_kept = shown & MA_SHOWN_KEEPS;
-    return shown;
+    app_shown(t, &shown);
+    return shown.how;
 }
 static void app_present(id self, SEL sel) {
     MalumAppTexture *t = app_drawn(self);
-    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL)) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
+    if (t && !__atomic_exchange_n(&t->_sent, 0, __ATOMIC_ACQ_REL) && (t->_kept || app_direct())) app_show(t, t->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW);
     gAppPresent(self, sel);
 }
 static void app_hook_present(void) {
@@ -2207,7 +2233,7 @@ static void app_hook_present(void) {
     if (from == to && !show) return;
     const struct ma_cmd begin = {MA_BEGIN, sizeof begin}, end = {MA_END, sizeof end};
     char err[400];
-    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, MA_SHOW_NOW};
+    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, show && show->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW};
     const size_t more = show ? sizeof shows : 0;
     uint8_t *b = malloc(to - from + more + 16);
     memcpy(b, &begin, 8);
@@ -2215,10 +2241,10 @@ static void app_hook_present(void) {
     memcpy(b + 8 + to - from, &shows, more);
     memcpy(b + 8 + to - from + more, &end, 8);
     [self copyIn:1];
-    uint32_t shown = 0;
+    struct ma_shown shown = {0, 0, 0};
     int rc = app_run(b, to - from + more + 16, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0);
-    _shown = shown & MA_SHOWN ? show : nil;
-    if (show) show->_kept = 0, __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
+    _shown = shown.how & MA_SHOWN ? show : nil;
+    if (show) app_shown(show, &shown), __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];

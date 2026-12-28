@@ -4741,6 +4741,15 @@ static int wf_drawn_by_card(const char *prog) {
     return 0;
 }
 
+/* A game draws, whether `windfall apps` names it or not: by its bundle's own word, as Launch Services reads it */
+static int wf_game(void) {
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    id kind = [info objectForKey:@"LSApplicationCategoryType"], mode = [info objectForKey:@"LSSupportsGameMode"];
+    if (!mode) mode = [info objectForKey:@"GCSupportsGameMode"];
+    return ([kind isKindOfClass:[NSString class]] && [kind hasPrefix:@"public.app-category."] && [kind hasSuffix:@"games"]) ||
+           ([mode respondsToSelector:@selector(boolValue)] && [mode boolValue]);
+}
+
 /* Apple's own programs (icon services, the Dock, Safari, ...) get no device: their frameworks take any device they
  * find, then need textures and render pipelines this compute-only device lacks, and icon services crashed with it
  * (boot 58). WINDFALL_SYSTEM=1 lists it there anyway, =0 hides it everywhere. */
@@ -4754,7 +4763,7 @@ static int wf_for_this_process(void) {
     static const char *const kApple[] = {"/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/"};
     for (size_t i = 0; i < sizeof kApple / sizeof kApple[0]; ++i)
         if (!strncmp(path, kApple[i], strlen(kApple[i]))) return 0;
-    return !wf_drawn_by_card(getprogname());
+    return !wf_drawn_by_card(getprogname()) && !wf_game();
 }
 
 @interface WindfallDevice : _MTLDevice {

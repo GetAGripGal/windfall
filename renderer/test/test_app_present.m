@@ -55,7 +55,24 @@ struct app_handlers { id *b; int n, ran; };
 
 /* what direct mode uses: the app's drawable, its texture and the renderer */
 #include "../metal/malum_app_proto.h"
-@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; } @end
+#include "../metal/malum_frame.h"
+static struct ma_ctl control = {.server = 5};
+static struct { int state; struct ma_ctl *ctl; } gApp = {1, &control};
+@interface NSData : Object { @public struct malum_frame _frame; } @end
+@implementation NSData
++ (id)alloc { return class_createInstance(self, 0); }
+- (id)initWithBytes:(const void *)p length:(NSUInteger)n { return memcpy(&_frame, p, n == sizeof _frame ? n : 0), self; }
+- (void)release { }
+@end
+static uint32_t gAppFramed;
+static id app_frame_key(void) { return nil; }
+static int IOSurfaceLock(void *s, uint32_t how, uint32_t *seed) { return 0; }
+static int IOSurfaceUnlock(void *s, uint32_t how, uint32_t *seed) { return note("changed"), 0; }
+static void IOSurfaceSetValue(void *s, id key, id v) {
+    const struct malum_frame *f = &((NSData *)v)->_frame;
+    note(f->at == 77 && f->w == 3 && f->h == 2 && f->pitch == 256 && f->format == 80 && f->pid == 5 ? "placed" : "misplaced");
+}
+@interface MalumAppTexture : Object { @public uint32_t _id, _sent, _kept; void *_surface; NSUInteger _w, _h, _pf; } @end
 @implementation MalumAppTexture
 - (void)copySurface:(int)in { note(in ? "in" : "back"); }
 - (id)root { return self; }
@@ -67,15 +84,15 @@ struct app_handlers { id *b; int n, ran; };
 - (BOOL)respondsToSelector:(SEL)s { return sel_isEqual(s, @selector(texture)); }
 - (void)present { note("present"); }
 @end
-static uint32_t reply;
+static struct ma_shown reply;
 static int app_run(const uint8_t *b, size_t len, char *err, size_t errlen, void *out, size_t outlen) {
     const struct ma_cmd *begin = (const void *)b;
     const struct ma_show *show = (const void *)(b + begin->len);
     const struct ma_cmd *end = (const void *)((const uint8_t *)show + show->h.len);
     const int ok = begin->type == MA_BEGIN && show->h.type == MA_SHOW && show->tex == 9 && end->type == MA_END &&
-                   (const uint8_t *)end + end->len == b + len && outlen == 4;
+                   (const uint8_t *)end + end->len == b + len && outlen == sizeof reply;
     note(!ok ? "malformed" : show->how == MA_SHOW_KEEP ? "keep" : "show");
-    memcpy(out, &reply, 4);
+    memcpy(out, &reply, sizeof reply);
     return 0;
 }
 typedef IMP MalumIMP;
@@ -168,16 +185,29 @@ int main(void) {
         int ok = !strcmp(seen, want);
         printf("%s presents by itself, direct %d, sent %d: %s\n", ok ? "ok  " : "FAIL", direct, sent, seen);
         failed |= !ok;
-        if (!direct) continue;
+        control.frames = !direct, app_hook_present(); /* either has the plug-in ask */
         t->_surface = t; /* a surface whose texels stay on the card, twice, and come back when the monitor has no use for them */
         seen[0] = 0;
-        reply = MA_SHOWN_KEEPS, [d present];
-        reply = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
+        reply.how = MA_SHOWN_KEEPS, [d present];
+        reply.how = MA_SHOWN | MA_SHOWN_KEEPS, [d present];
         ok = t->_kept != 0;
-        reply = 0, [d present];
+        reply.how = 0, [d present];
+        control.frames = 0;
         [d present];
-        ok &= !t->_kept && !strcmp(seen, "keep present keep present keep back present keep present");
+        ok &= !t->_kept && !strcmp(seen, direct ? "keep present keep present keep back present keep present"
+                                                       : "keep present keep present keep back present present");
         printf("%s ... kept on the card: %s\n", ok ? "ok  " : "FAIL", seen);
+        failed |= !ok;
+        seen[0] = 0; /* the desktop takes them from VRAM, then no longer */
+        reply = (struct ma_shown){MA_SHOWN | MA_SHOWN_KEEPS, 256, 77};
+        t->_w = 3, t->_h = 2, t->_pf = 80, control.frames = 1;
+        [d present];
+        control.frames = 0, reply = (struct ma_shown){0, 0, 0};
+        [d present];
+        [d present];
+        ok = !t->_kept && !strcmp(seen, direct ? "keep placed changed present keep back present keep present"
+                                               : "keep placed changed present keep back present present");
+        printf("%s ... for the desktop: %s\n", ok ? "ok  " : "FAIL", seen);
         failed |= !ok;
     }
     return failed;

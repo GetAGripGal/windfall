@@ -13,7 +13,7 @@
 #define MA_HELLO "org.malum.gpu.hello"
 #define MA_READY "org.malum.gpu.ready" /* its state is 1 while the daemon runs */
 #define MA_MAGIC 0x4d475041u
-#define MA_VERSION 9u
+#define MA_VERSION 10u
 #define MA_ROW 65536u      /* bytes per row of every surface we create */
 #define MA_CTL_ROWS 1031u  /* an unusual height, to tell our control surface from others before mapping it */
 #define MA_DATA 65536u     /* offset of the request and reply data */
@@ -34,6 +34,7 @@ struct ma_ctl {
     uint32_t refused;  /* commands that failed */
     uint32_t out_len;  /* bytes of reply in data */
     uint32_t server;   /* the renderer's process ID */
+    uint32_t frames;   /* 1: the desktop takes frames from VRAM, so a present sends MA_SHOW */
     char err[1000];
 };
 
@@ -69,7 +70,7 @@ enum {
     MA_RATES,   /* the pass's rasterization rate map, right after MA_PASS */
     MA_FAR_TEXTURE, /* a texture past the first MA_TEXS */
     MA_RESOLVE, /* a depth or stencil of several samples into textures of one */
-    MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is a uint32_t */
+    MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is struct ma_shown */
     MA_LAST = MA_SHOW,
 };
 
@@ -77,12 +78,13 @@ enum {
 struct ma_arena { struct ma_cmd h; uint32_t id, surface; uint64_t size; };
 struct ma_buffer { struct ma_cmd h; uint32_t id, arena; uint64_t offset, size; uint32_t hidden, pad; }; /* hidden: private storage, which the app never reads or writes */
 struct ma_free { struct ma_cmd h; uint32_t id, pad; };
-/* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT). With MA_SHOW_KEEP, for an app that presents after
+/* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT), or while ma_ctl.frames is set. With MA_SHOW_KEEP, for an app that presents after
  * the command buffer that draws, the texels of the next frames stay on the card until their own MA_SHOW: MA_SHOWN_KEEPS in
  * the reply. MA_SHOW_BACK only brings them back. */
 enum { MA_SHOW_NOW, MA_SHOW_KEEP, MA_SHOW_BACK }; /* how */
-enum { MA_SHOWN = 1 /* on the card's monitor from VRAM, and the app's memory has older texels */, MA_SHOWN_KEEPS = 2 };
+enum { MA_SHOWN = 1 /* on the card's monitor or its way to the desktop from VRAM, and the app's memory has older texels */, MA_SHOWN_KEEPS = 2 };
 struct ma_show { struct ma_cmd h; uint32_t tex, how; };
+struct ma_shown { uint32_t how, pitch; uint64_t at; }; /* at: the frame for the desktop (malum_frame.h), or 0 */
 struct ma_texture {
     struct ma_cmd h;
     uint32_t id, format, type, w, height, depth, layers, levels, samples, usage;
