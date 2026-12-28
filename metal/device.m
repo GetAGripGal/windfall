@@ -633,7 +633,7 @@ static void slot_ready(void) {
 }
 /* Submits dwords of ib from the current slot; returns the fence, 0 on failure. */
 static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
-    slot_ready();
+    gpu_wait(gSlotFence[gSlot]); /* not slot_ready: its check would be of this batch, before the card has run it */
     const uint64_t ibOffset = gSlotIb[gSlot];
     uint64_t ibMc = vram_mc(ibOffset);
     if (gHostLists) dwords = host_list(ib, dwords, &ibMc);
