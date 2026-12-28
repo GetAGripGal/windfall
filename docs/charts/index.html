@@ -45,6 +45,12 @@
   .amd { --c: var(--amd); } .nvidia { --c: var(--nvidia); } .intel { --c: var(--intel); } .builtin { --c: var(--builtin); }
   .value { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 8px; white-space: nowrap; }
   .value small { color: var(--muted); font-size: 13px; margin-left: 6px; }
+  .cell:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 4px; }
+  .rows .on .bar { filter: brightness(1.15); }
+  #tip { position: fixed; z-index: 1; left: 0; top: 0; max-width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 9px 12px;
+         border: 1px solid var(--grid); border-radius: 6px; background: var(--bg); box-shadow: 0 4px 16px rgba(0,0,0,0.25); font-size: 13px; pointer-events: none; }
+  #tip b { display: block; font-size: 14px; }
+  #tip span { display: block; color: var(--muted); }
   .axis { grid-column: 2; position: relative; height: 20px; color: var(--muted); font-size: 13px; }
   .axis span { position: absolute; transform: translateX(-50%); }
   .gridlines { grid-column: 2; position: relative; pointer-events: none; }
@@ -190,25 +196,25 @@
       source: 'Pi 5 with 16 GB on Raspberry Pi OS, Ollama, January 2025 (geerlingguy/ai-benchmarks issue 7).' },
     // For reference: averages of the results people uploaded to Geekbench, not runs with Windfall.
     { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'],
-      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
+      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 64-core GPU averages 333,629.' },
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'],
-      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474.' },
+      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 60-core GPU averages 224,474.' },
     { card: 'Built-in GPU', system: 'm2ultra', geekbench: [221091, 'average'],
-      source: '76-core GPU, average from the same page.' },
+      source: '76-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
     { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
-      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' },
+      source: 'Average on browser.geekbench.com/mac-benchmarks, 2026-12-28, which doesn\'t say whether the 48-core or 64-core GPU.' },
     { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'],
-      source: '20-core GPU, average from the same page. The 16-core GPU averages 126,421.' },
+      source: '20-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 126,421.' },
     { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'],
-      source: '20-core GPU, average from the same page. The 16-core GPU averages 102,350.' },
+      source: '20-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 102,350.' },
     { card: 'Built-in GPU', system: 'm6mini', geekbench: [89177, 'average'],
-      source: '12-core GPU, average from the same page.' },
+      source: '12-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
     { card: 'Built-in GPU', system: 'm2promini', geekbench: [82723, 'average'],
-      source: '19-core GPU, average from the same page. The 16-core GPU averages 74,202.' },
+      source: '19-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28. The 16-core GPU averages 74,202.' },
     { card: 'Built-in GPU', system: 'm2mini', geekbench: [43556, 'average'],
-      source: '10-core GPU, average from the same page.' },
+      source: '10-core GPU, average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' },
     { card: 'Built-in GPU', system: 'm1mini', geekbench: [28487, 'average'],
-      source: 'Average from the same page.' }
+      source: 'Average on browser.geekbench.com/mac-benchmarks, 2026-12-28.' }
   ];
 
   var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
@@ -240,7 +246,7 @@
   function build(m, sort) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
-      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key) };
+      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), source: r.source };
     });
     if (!rows.length) return null;
     var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
@@ -271,6 +277,7 @@
       if (r.remark) val.appendChild(el('small', null, r.remark));
       cell.appendChild(val);
       grid.appendChild(cell);
+      details(lab, cell, r, c.m.unit);
     });
     var axis = el('div', 'axis'); axis.style.gridRow = c.rows.length + 1;
     c.ticks.forEach(function (t) { var s = el('span', null, tick(t)); s.style.left = (t / c.max * 100) + '%'; axis.appendChild(s); });
@@ -282,6 +289,43 @@
     fig.appendChild(b);
     return fig;
   }
+
+  // Details of a bar (card, date, driver version), on hover, tap or keyboard focus.
+  var tip = document.body.appendChild(el('div')), tipCell = null;
+  tip.id = 'tip'; tip.hidden = true; tip.setAttribute('role', 'tooltip');
+  function hideTip() {
+    if (tipCell) { tipCell.classList.remove('on'); tipCell.removeAttribute('aria-describedby'); }
+    tipCell = null; tip.hidden = true;
+  }
+  function details(lab, cell, r, unit) {
+    function show(x, y) {
+      if (tipCell !== cell) {
+        hideTip(); tipCell = cell; cell.classList.add('on'); cell.setAttribute('aria-describedby', 'tip');
+        tip.textContent = '';
+        tip.appendChild(el('b', null, r.card + ', ' + SYSTEMS[r.system]));
+        tip.appendChild(document.createTextNode(r.text + (unit === 'score' ? '' : ' ' + unit) + (r.remark ? ' (' + r.remark + ')' : '')));
+        tip.appendChild(el('span', null, r.source));
+        tip.hidden = false;
+      }
+      var w = tip.offsetWidth, h = tip.offsetHeight;
+      tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - w - 8)) + 'px';
+      tip.style.top = (y + 18 + h > innerHeight - 8 ? Math.max(8, y - h - 12) : y + 18) + 'px';
+    }
+    cell.tabIndex = 0; cell.setAttribute('role', 'img');
+    cell.setAttribute('aria-label', r.card + ', ' + SYSTEMS[r.system] + ': ' + r.text + ' ' + unit + (r.remark ? ', ' + r.remark : ''));
+    [lab, cell].forEach(function (e) {
+      e.addEventListener('pointermove', function (ev) { if (ev.pointerType !== 'touch') show(ev.clientX, ev.clientY); });
+      e.addEventListener('pointerleave', function (ev) { if (ev.pointerType !== 'touch') hideTip(); });
+      e.addEventListener('click', function (ev) { show(ev.clientX, ev.clientY); ev.stopPropagation(); });
+    });
+    cell.addEventListener('focus', function () {
+      if (cell.matches(':focus-visible')) { var b = cell.getBoundingClientRect(); show(b.left, b.top + b.height / 2); }
+    });
+    cell.addEventListener('blur', hideTip);
+  }
+  document.addEventListener('click', hideTip);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideTip(); });
+  addEventListener('scroll', hideTip, { passive: true });
 
   // A 3840x2160 canvas styled like the video graphics; laid out in 1920x1080 units at 2x.
   function draw(c) {
