@@ -3390,6 +3390,7 @@ static pthread_mutex_t gCompileLock = PTHREAD_MUTEX_INITIALIZER; /* paco_compile
     NSUInteger _maxThreads;
     uint32_t _lds;
     uint32_t _tgMask; /* [[threadgroup(n)]] buffer arguments */
+    BOOL _commands; /* the descriptor asked for supportIndirectCommandBuffers */
 }
 @end
 
@@ -3586,7 +3587,9 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 - (NSUInteger)threadExecutionWidth { return 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _lds; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { (void)d; return 0; }
-- (BOOL)supportIndirectCommandBuffers { return YES; }
+/* Only what was asked for: Geekbench 7 puts any pipeline that says YES into indirect command buffers, also one with
+ * textures, which they cannot bind. */
+- (BOOL)supportIndirectCommandBuffers { return _commands; }
 - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
 WF_FORWARDING("MTLComputePipelineState")
 @end
@@ -4937,8 +4940,10 @@ static int wf_for_this_process(void) {
                                  reflection:(id *)refl error:(NSError **)err {
     (void)opts;
     if (refl) *refl = nil;
-    return new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
-                                [desc maxTotalThreadsPerThreadgroup], err);
+    WindfallComputePipeline *p = new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
+                                                      [desc maxTotalThreadsPerThreadgroup], err);
+    if (p) p->_commands = [desc supportIndirectCommandBuffers];
+    return p;
 }
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)desc error:(NSError **)err {
     return [self newComputePipelineStateWithDescriptor:desc options:0 reflection:NULL error:err];
