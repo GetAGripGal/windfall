@@ -4659,6 +4659,7 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
  * them. They run on a thread of the queue's, which ends when it has had nothing to do for a second. Without it, every
  * commit with a handler (MPS: each part of a graph) held the CPU until the card was done. commit itself runs none: one may
  * wait for what the same thread commits next. */
+/* These short looks don't use sched_yield: on a busy machine other programs may then run for milliseconds */
 #define HANDLER_LOOK_S 2e-4
 #define HANDLER_MOMENT_S 1e-4
 static void handlers_call(WindfallCommandQueue *q, WindfallCommandBuffer *cb) { /* with _handlerLock held, cb the first; so it returns */
@@ -4687,7 +4688,7 @@ static void *handler_loop(void *queue) {
         while (!q->_handlingFirst || q->_handlingFirst->_handleHere) {
             if (now_s() < q->_handlerLook) {
                 pthread_mutex_unlock(&q->_handlerLock);
-                while (!q->_handlerWork && now_s() < q->_handlerLook) sched_yield();
+                while (!q->_handlerWork && now_s() < q->_handlerLook) __asm__ volatile("yield");
                 pthread_mutex_lock(&q->_handlerLock);
                 if (q->_handlerWork) continue;
             }
@@ -4745,7 +4746,7 @@ static void handlers_moment(WindfallCommandBuffer *cb) {
     const BOOL inside = q->_handlerRuns && pthread_equal(pthread_self(), q->_handlerRunner);
     pthread_mutex_unlock(&q->_handlerLock);
     const double until = now_s() + HANDLER_MOMENT_S;
-    while (!inside && cb->_handling && now_s() < until) sched_yield();
+    while (!inside && cb->_handling && now_s() < until) __asm__ volatile("yield");
 }
 static void handlers_here(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
