@@ -12,7 +12,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
+| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | M4 Mac mini | Untested | Untested | Untested | ✅ | ✅ | Untested |
 
@@ -40,7 +40,7 @@ Other cards may work but are not yet verified.
 | DVI | Untested | Untested | – | – | – | – |
 | Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | Untested | ❌ |
+| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ✅ | ❌ |
 | **Graphics and compute** | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -120,7 +120,7 @@ See the [Nvidia README](nvidia/README.md) for more details.
 
 You need:
 
-- A Polaris card, an RX 6700 XT or a PRO W7700
+- A Polaris card, an RX 6700 XT, a PRO W7700 or an RX 9070 XT
 - macOS 27.2.1 (26B131) on a Pectin or Malum main branch from Dec 22, 2026 or later
 - For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026 or later the port can stay empty, and the desktop takes the resolution of the monitor on the card ([details](amdgpu/README.md#mirroring-the-pis-desktop))
 
@@ -148,7 +148,7 @@ Metal compute apps can now use the card. Check it with `/usr/local/windfall/wind
 | Put it back after a Pectin or Malum update | `sudo windfall install`, then restart |
 | Show the desktop on the card's HDMI port | `sudo windfall mirror on` |
 | Let the card draw the desktop (needs a [recording](#card-recording); keep the mirror on) | `sudo windfall desktop card.rec pipelines.bin`, then restart |
-| The same on an RX 6700 XT or PRO W7700, which need no recording | `sudo windfall desktop on`, then restart |
+| The same on an RX 6700 XT, PRO W7700 or RX 9070 XT, which need no recording | `sudo windfall desktop on`, then restart |
 | Let the card draw an app, such as Maps | `sudo windfall apps Maps`, then open it again |
 | Encode video on a PRO W7700 or RX 9070 XT | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | The same, decoding on the card too | `windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |

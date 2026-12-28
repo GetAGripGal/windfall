@@ -189,7 +189,7 @@ An RX 9070 XT runs under macOS on an Ampere Altra (2026-12-24, `navi48-mac-1` to
 
 `--fw` needs these linux-firmware files: `psp_14_0_3_sos`, `smu_14_0_3`, `sdma_7_0_1` and `gc_12_0_1_` `pfp`, `me`, `mec`, `uni_mes`, `imu` and `rlc`, and `dcn_4_0_1_dmcub` (each `.bin`).
 
-On a Pi 5, `gfx-init` also runs the card's VBIOS first, `info` lists the connectors, and `desktop --scanout` shows the Pi's desktop. Sound over HDMI or DisplayPort isn't written for this card yet.
+It runs on a Raspberry Pi 5 too (2026-12-28): the desktop at 1920x1080 over HDMI and DisplayPort with a hardware pointer, sound over HDMI, Metal compute and apps' windows, at 12 to 15 W idle. There `gfx-init` runs the card's VBIOS first.
 
 ## Metal kernels
 
