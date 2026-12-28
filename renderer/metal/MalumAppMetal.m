@@ -2456,8 +2456,11 @@ static void app_hook_present(void) {
         [self runFrom:at to:_acts[i].at later:NULL];
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
-        if (_acts[i].kind) [_acts[i].event raise:_acts[i].value until:_until];
-        else {
+        if (_acts[i].kind) {
+            /* it also says that the queue's earlier command buffers are done */
+            if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) dispatch_sync(_queue->_back, ^{ });
+            [_acts[i].event raise:_acts[i].value until:_until];
+        } else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
             int stall = ![_acts[i].event wait:_acts[i].value ms:20];
             if (stall) {
@@ -2485,6 +2488,7 @@ static void app_hook_present(void) {
         return;
     }
     _queue->_on[0] = 0;
+    _thread = 0; /* before another thread sets it: a block of the app's may run on this one next, and wait */
     __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     dispatch_async(_queue->_back, ^{
         MalumAppQueue *q = _queue;
@@ -2512,6 +2516,7 @@ static void app_hook_present(void) {
     __atomic_store_n(&_status, _error ? 5 : 4, __ATOMIC_RELEASE);
     [self busy:-1];
     if (_slot) _slot = 0, [_queue close];
+    _thread = 0; /* as in -execute */
     dispatch_async(_queue->_tell, ^{
         _thread = _queue->_on[1] = pthread_self();
         app_tell(self, &_completed);
