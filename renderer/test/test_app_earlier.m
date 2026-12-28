@@ -13,11 +13,11 @@ static NSString *const source =
      "kernel void work(device uint *b [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) {"
      "  uint h = b[i]; for (uint k = 0; k < n; k++) h = h * 1664525 + k; b[i] = h; }";
 enum { W = 1280, H = 720, TRIES = 20 };
-static id<MTLComputePipelineState> pipe;
+static id<MTLComputePipelineState> work;
 static id<MTLBuffer> load;
 static void slow(id<MTLCommandBuffer> c, uint32_t loops) {
     id<MTLComputeCommandEncoder> en = [c computeCommandEncoder];
-    [en setComputePipelineState:pipe];
+    [en setComputePipelineState:work];
     [en setBuffer:load offset:0 atIndex:0];
     [en setBytes:&loops length:4 atIndex:1];
     [en dispatchThreads:MTLSizeMake(1 << 18, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
@@ -42,14 +42,14 @@ int main(void) {
         id<MTLDevice> d = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> q = [d newCommandQueue];
         id<MTLLibrary> l = [d newLibraryWithSource:source options:nil error:&e];
-        pipe = l ? [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"work"] error:&e] : nil;
+        work = l ? [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"work"] error:&e] : nil;
         printf("device: %s\n", d.name.UTF8String);
-        if (!pipe) return printf("FAIL %s\n", e.description.UTF8String), 1;
+        if (!work) return printf("FAIL %s\n", e.description.UTF8String), 1;
         load = [d newBufferWithLength:1 << 20 options:MTLResourceStorageModePrivate];
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget;
         td.storageMode = MTLStorageModeShared;
-        IOSurfaceRef surface[2];
+        static IOSurfaceRef surface[2]; /* a block can't take an array */
         id<MTLTexture> pic[2];
         for (int i = 0; i < 2; i++) {
             surface[i] = IOSurfaceCreate((__bridge CFDictionaryRef) @{(id)kIOSurfaceWidth: @(W), (id)kIOSurfaceHeight: @(H),
