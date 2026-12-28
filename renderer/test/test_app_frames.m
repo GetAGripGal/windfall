@@ -81,9 +81,13 @@ int main(int argc, char **argv) {
         id<MTLCommandBuffer> last[FLIGHT] = {nil}, of[PICS] = {nil};
         uint32_t holds[PICS] = {0}, drawn = 0, reads = 0, across = 0, waits = 0, writes = 0, wrong = 0;
         uint64_t turns = 0, after = 0;
+        int fresh = -1;
         for (uint32_t r = 0; r < ROUNDS; r++) @autoreleasepool {
             [last[r % FLIGHT] waitUntilCompleted];
-            const int p = (int)any(PICS), kind = (int)any(10);
+            /* often the picture just drawn is read, up to 3 ms later: when it is there for the renderer, but maybe not here */
+            const int next = fresh >= 0 && any(2), p = next ? fresh : (int)any(PICS), kind = next ? 7 : (int)any(10);
+            if (next) usleep(any(3000));
+            fresh = kind < 7 ? p : -1;
             id<MTLCommandBuffer> c = [(kind == 8 ? q2 : q) commandBuffer];
             want[r] = ~0u;
             if (kind != 8 && after) [c encodeWaitForEvent:turn value:after], after = 0; /* the other queue has read it */
