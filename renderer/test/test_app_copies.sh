@@ -45,6 +45,9 @@ if [ "$(cat mesa/.sum 2>/dev/null)" != "$sum" ]; then
     for p in "${patches[@]:1}"; do patch -s -d mesa/src/compiler/air -p1 < "$p"; done
     echo "$sum" > mesa/.sum
 fi
+# From air-draws.patch, which needs those for the cards: a field that is only a hint, and that this front end leaves alone
+grep -q fragment_same mesa/src/compiler/air/air_metal.h ||
+    perl -0pi -e 's/^\tunsigned primitive;/\tint fragment_same;\n$&/m or die "air_metal.h: no primitive\n"' mesa/src/compiler/air/air_metal.h
 printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_CONFIG" > native.ini
 [ -f build/build.ninja ] || meson setup build mesa --native-file native.ini -Dbuildtype=release \
     -Dgallium-drivers=llvmpipe,softpipe -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
@@ -68,9 +71,9 @@ int main(int c, char **v) {
     return malum_appd(c, v);
 }
 C
-# rwa_dispatch_from is in air-views.patch, which comes after the patch for Nvidia's drivers; on the CPU it would say 0 too
+# From patches after the one for Nvidia's drivers. On the CPU rwa_dispatch_from would say 0 too, a shader may reach any buffer, and the others do nothing
 for f in main.c mesa/src/compiler/air/air_metal.c "$wf/renderer/metal/rwa/malum_appd.c" "$wf/compiler/air_stitch.c" "$here/test_app_streams.c" "$here/test_app_reflection.c"; do
-    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DTARGET_ALTRA=1 '-Drwa_dispatch_from(kernel, buffer, at)=0' -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
+    eval "clang $defs -DWINDFALL_DIRECT_H='\"$here/app_direct.h\"' -DWINDFALL_FRAMES_H='<stdint.h>' -DTARGET_ALTRA=1 '-Drwa_dispatch_from(kernel, buffer, at)=0' '-Drwa_same_pass(device)=(void)0' '-Drwa_targets_done(device)=(void)0' '-Drwa_threaded(on)=(void)0' '-Drwa_compute_reaches(kernel)=1' '-Drwa_render_reaches(render, fragment)=1' '-Drwa_compute_copies_bytes(kernel)=0' '-Drwa_picture_create(device)=NULL' '-Drwa_picture_begin(picture, texture)=-1' '-Drwa_picture_wait(picture, bytes, stride, why, size)=-1' '-Drwa_picture_end(picture)=(void)0' -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE $inc -O2 -g -std=gnu11 -w -c '$f' -o '$(basename "$f" .c).o'"
 done
 llvm="$("$LLVM_CONFIG" --libdir)"
 # Mesa uses libdrm where it is installed

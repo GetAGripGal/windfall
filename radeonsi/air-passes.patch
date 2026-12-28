@@ -1,0 +1,182 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -96,6 +96,7 @@
+ /* a texture's view is made on first use, and contexts sharing a screen may get there together */
+ static simple_mtx_t view_lock = SIMPLE_MTX_INITIALIZER;
+ #include "util/half_float.h"
++#include "util/u_framebuffer.h"
+ #include "util/u_inlines.h"
+ #include "util/u_gen_mipmap.h"
+ #include "util/u_sampler.h"
+@@ -209,6 +210,8 @@
+     * wrong (rwa_texture_from_surface).
+     */
+    bool software;
++   struct pipe_framebuffer_state targets; /* of the last draw, still bound: rwa_targets_done. The context holds the references */
++   bool targets_bound, same_pass;
+    bool plain_srgb_writes;       /* the card stores what a shader writes to an sRGB image without the curve */
+ 
+    /* What this screen requires of a buffer offset, per binding, read once. Only an
+@@ -5225,6 +5228,7 @@
+    struct pipe_box box;
+    size_t row;
+ 
++   rwa_targets_done(texture->device);
+    if (!bytes) {
+       say(why, why_size, "no bytes to write into a texture");
+       return -1;
+@@ -6834,6 +6838,22 @@
+    rwa_draws_waited = wait;
+ }
+ 
++void
++rwa_same_pass(struct rwa_device *device)
++{
++   device->same_pass = true;
++}
++
++void
++rwa_targets_done(struct rwa_device *device)
++{
++   device->same_pass = false;
++   if (!device->targets_bound)
++      return;
++   device->targets_bound = false;
++   device->pipe->set_framebuffer_state(device->pipe, &(struct pipe_framebuffer_state){ 0 });
++}
++
+ static int
+ finish_or_say_why(struct rwa_device *device, bool required, const char *what,
+                   char *why, size_t why_size)
+@@ -7419,7 +7439,7 @@
+  * buffer that has none, or whose buffer is gone, is named 0. */
+ static struct pipe_resource *
+ buffer_names(struct rwa_device *device, const struct air_shader_info *info, const struct rwa_buffer_bind *table,
+-             unsigned table_count)
++             unsigned table_count, unsigned *offset)
+ {
+    uint32_t names[PIPE_MAX_SHADER_BUFFERS][4] = { 0 };
+    for (unsigned i = 0; table && i < MIN2(table_count, AIR_NAMES_BUFFER); i++)
+@@ -7452,9 +7472,10 @@
+       }
+       memcpy(names[AIR_NAMES_BUFFER], (uint32_t[]){ (uint32_t)at, (uint32_t)(at >> 32), MAX2(device->num_named, 1) }, 12);
+    }
+-   struct pipe_resource *res = pipe_buffer_create(device->screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_STREAM, sizeof(names));
+-   if (res)
+-      device->pipe->buffer_subdata(device->pipe, res, PIPE_MAP_WRITE, 0, sizeof(names), names);
++   /* a part of a larger buffer: every draw with pointers needs these, and a buffer of its own for each took longer */
++   struct pipe_resource *res = NULL;
++   u_upload_data_ref(device->pipe->stream_uploader, 0, sizeof(names), MAX2(device->ssbo_offset_align, 64), names, offset, &res);
++   u_upload_unmap(device->pipe->stream_uploader);
+    return res;
+ }
+ 
+@@ -7830,12 +7851,14 @@
+       if (r->unused)
+          continue;      /* (check_bindings did not require it) */
+       if (r->names) {
+-         struct pipe_resource *names = buffer_names(device, info, table, table_count);
++         unsigned names_at = 0;
++         struct pipe_resource *names = buffer_names(device, info, table, table_count, &names_at);
+          if (!names) {
+             say(why, why_size, "%s encodes commands, and there is no memory for the names of its buffers", name);
+             return -1;
+          }
+-         sb[r->index] = (struct pipe_shader_buffer){ .buffer = names, .buffer_size = names->width0 };
++         sb[r->index] = (struct pipe_shader_buffer){ .buffer = names, .buffer_offset = names_at,
++                                                      .buffer_size = PIPE_MAX_SHADER_BUFFERS * 16 };
+          num_ssbo = MAX2(num_ssbo, r->index + 1);
+          copies[num_copies++] = names;
+          continue;
+@@ -9376,6 +9399,7 @@
+    struct pipe_context *pipe = device->pipe;
+    const unsigned level = at[0] + t->view_level;
+ 
++   rwa_targets_done(device);
+    if (t->res->format != PIPE_FORMAT_R32G32B32A32_FLOAT || t->res->nr_samples > 1 || t->res->target == PIPE_TEXTURE_3D ||
+        !(t->res->bind & PIPE_BIND_SHADER_IMAGE) || level > t->res->last_level || to->kind >= ARRAY_SIZE(device->round_res)) {
+       say(why, why_size, "this texture's texels cannot be rounded");
+@@ -9504,6 +9528,7 @@
+ int
+ rwa_finish(struct rwa_device *device, char *why, size_t why_size)
+ {
++   rwa_targets_done(device);
+    return finish_or_say_why(device, false, "work", why, why_size);
+ }
+ 
+@@ -13831,6 +13856,29 @@
+    return probe_white_cso;
+ }
+ 
++/* whether a stage writes anything but its targets: a later draw of the pass may read it */
++static bool
++stores(const struct air_shader_info *info)
++{
++   return !info->stores_near || writes_memory(info);
++}
++
++static bool
++samples_targets(const struct rwa_bindings *bindings, const struct pipe_framebuffer_state *fb)
++{
++   for (unsigned i = 0; i < bindings->texture_count; i++) {
++      const struct pipe_resource *res = bindings->textures[i] ? bindings->textures[i]->res : NULL;
++      if (!res)
++         continue;
++      if (res == fb->zsbuf.texture)
++         return true;
++      for (unsigned c = 0; c < fb->nr_cbufs; c++)
++         if (res == fb->cbufs[c].texture)
++            return true;
++   }
++   return false;
++}
++
+ int
+ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+                 char *why, size_t why_size)
+@@ -14139,7 +14187,19 @@
+       fb.zsbuf.first_layer = draw->depth_layer;
+       fb.zsbuf.last_layer = last_layer_of(draw->depth, fb.zsbuf.level, draw->depth_layer, draw->layers);
+    }
+-   pipe->set_framebuffer_state(pipe, &fb);
++   /* Each change of the targets waits for all earlier pixels and empties the caches of the color and depth units. A pass
++    * needs that once, not for each draw. */
++   const bool llvmpipe = !strncmp(device->screen->get_name(device->screen), "llvmpipe", 8);
++   const bool keeps = device->same_pass && !llvmpipe && !device->software && !render->si_fbfetch && !render->sw_fbfetch &&
++                      !stores(&render->finfo) && (render->generated_vertex || !stores(&render->vinfo)) &&
++                      !samples_targets(&draw->vertex, &fb) && !samples_targets(&draw->fragment, &fb);
++   if (!keeps)
++      rwa_targets_done(device);
++   if (!device->targets_bound || !util_framebuffer_state_equal(&device->targets, &fb)) {
++      pipe->set_framebuffer_state(pipe, &fb);
++      device->targets = fb;
++      device->targets_bound = !llvmpipe;
++   }
+    if (pipe->set_min_samples)
+       pipe->set_min_samples(pipe, render->per_sample ? samples : 1);
+ 
+@@ -14523,8 +14583,8 @@
+     * sampler state (rwa_sampler_destroy).
+     */
+    /* llvmpipe keeps its own reference, and a change of framebuffer ends its scene: one scene per pass, not per draw. */
+-   if (strncmp(device->screen->get_name(device->screen), "llvmpipe", 8) != 0)
+-      pipe->set_framebuffer_state(pipe, &(struct pipe_framebuffer_state){ 0 });
++   if (!keeps || rc)
++      rwa_targets_done(device);
+    if (velem != render->velem) {
+       pipe->bind_vertex_elements_state(pipe, render->velem);
+       pipe->delete_vertex_elements_state(pipe, velem);
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -828,6 +828,11 @@
+                        const struct rwa_buffer_bind *table, unsigned table_count,
+                        const unsigned tile[2], const unsigned threads[2], char *why, size_t why_size);
+ 
++/* Before rwa_render_draw: the next call for this device is likely another draw into the same textures, so they stay bound
++ * after this one. Every other call that uses a texture, or what a draw wrote, needs rwa_targets_done first: it empties the
++ * card's caches, so that shaders may read the targets. */
++void rwa_same_pass(struct rwa_device *device);
++void rwa_targets_done(struct rwa_device *device);
+ /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
+ int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
+ /* Hand what was recorded so far to the GPU, without waiting: it starts while the rest of the frame comes in */

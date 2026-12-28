@@ -20,9 +20,9 @@ static uint64_t rec_left;
 static struct rec_arena *rec_arenas;
 
 static void rec_put(uint32_t type, uint32_t id, uint64_t at, const void *p, uint64_t len) {
+    if (!rec_file) return;
     struct rec_head h = {type, id, at, len, now_ms()};
     uint64_t bytes = sizeof h + (p ? len : 0);
-    if (!rec_file) return;
     if (bytes > rec_left || fwrite(&h, sizeof h, 1, rec_file) != 1 || (p && len && fwrite(p, len, 1, rec_file) != 1)) {
         printf("app %d: the recording ends here: no room\n", (int)ctl->pid);
         fclose(rec_file);
