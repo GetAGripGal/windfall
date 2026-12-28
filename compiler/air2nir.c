@@ -275,6 +275,7 @@ static bool g_image_loads; /* see mf_air_image_loads */
 static bool g_global_size; /* see mf_air_global_size */
 static bool g_barrier_flags; /* see mf_air_barrier_flags */
 static bool g_constant_tables; /* see mf_air_constant_tables */
+static uint32_t g_private_words = UINT32_MAX; /* see mf_air_private_words */
 static bool g_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
 /* bfloat, or a vector of it: no GPU arithmetic here works on it, so its values are their 16 bits, an integer (see
@@ -6949,6 +6950,12 @@ mf_air_constant_tables(bool on)
    g_constant_tables = on;
 }
 
+void
+mf_air_private_words(uint32_t most)
+{
+   g_private_words = most;
+}
+
 struct nir_shader *
 mf_air_to_nir(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
               const struct mf_air_constants *constants, struct mf_air_varyings *varyings,
@@ -7360,7 +7367,15 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
       NIR_PASS(_, c.b.shader, nir_opt_constant_folding);
       if (g_constant_tables) /* a run-time index into 2048 words would be 2047 selects */
          NIR_PASS(_, c.b.shader, nir_opt_large_constants, glsl_get_natural_size_align_bytes, 16);
-      NIR_PASS(_, c.b.shader, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX);
+      if (g_private_words != UINT32_MAX) { /* but not constant tables, which every thread would have to fill first */
+         struct set *tables = _mesa_pointer_set_create(NULL);
+         nir_foreach_function_temp_variable(var, nir_shader_get_entrypoint(c.b.shader))
+            if (var->name && !strcmp(var->name, "ctab"))
+               _mesa_set_add(tables, var);
+         NIR_PASS(_, c.b.shader, nir_lower_indirect_var_derefs_to_if_else_trees, tables);
+         _mesa_set_destroy(tables, NULL);
+      }
+      NIR_PASS(_, c.b.shader, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, g_private_words);
       NIR_PASS(_, c.b.shader, nir_lower_vars_to_ssa);
    }
    if (!c.failed && c.has_subgroups && !g_keep_subgroup_ops) {

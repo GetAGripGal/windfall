@@ -104,8 +104,9 @@ expect() { # kernel, what to count in its code, how often
     fi
 }
 expect row 'ld\.global.*\.[us](8|16) ' 0      # the scale and 8 values: 2 pairs of words
-expect row 'ld\.global.*weak\.b64 .*wr:' 2
-expect row 'ld\.global.*weak\.b32 .*wr:' 8  # and 8 floats
+expect row 'ld\.global.*weak\.b64 .*wr:' 4      # in two copies of the loop, of which one runs: the floats' address decides
+expect row 'ld\.global.*weak\.b128 .*wr:' 2     # if they are aligned to 16 bytes, they come as whole vectors
+expect row 'ld\.global.*weak\.b32 .*wr:' 8      # otherwise one by one
 expect row 'i2f' 0 # small integers don't need the conversion unit
 expect plain 'ld\.global.*weak\.b32 ' 2
 expect plain 'cctl\.global' 2 # writes back, then empties

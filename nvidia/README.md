@@ -95,10 +95,15 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
   The plug-in needs a `windfall-nvidia` that is as new as itself.
 - Each program has a channel of its own while there are free ones, so a kernel that stops the card takes only its program off it.
 - The card stops at a load that isn't aligned to its size. Neighboring bytes and halves are read as whole words, and vectors in
-  buffers element by element, because llama.cpp and Apple's MPS don't keep to Metal's alignment (`aco/test/loads.sh`).
+  buffers element by element, because llama.cpp and Apple's MPS don't keep to Metal's alignment (`aco/test/loads.sh`). If a
+  vector's address depends on strides from the arguments, the kernel has both ways and picks one when it starts.
+- Loads take hundreds of cycles, so they start early: loads behind a condition carry it themselves, and small loops around
+  loads run four rounds at once. `metal/test_loads.m` compares such kernels with the CPU.
 - `WINDFALL_NV_CHECK=1` finds kernels that write over the launches, and lists what ran when the card stopped.
-- Not done: scratch memory (kernels that spill or index private arrays), GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy
-  engines. A kernel that needs the first fails when its pipeline is made.
+- Registers that don't fit and private arrays of more than 8 words are in scratch memory, 4 KiB per thread at most. Each process
+  has its own area for as many threads as the largest GA10x card runs. Smaller arrays are branches over registers. With 32 words,
+  a stack for walking a tree, those took 1.5 times as long as scratch memory.
+- Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
 
 ### Monitors on the card's own outputs
 
@@ -133,6 +138,7 @@ then 3840x2160, both at 60 Hz. UEFI's own picture on that port must go off first
 got stuck. The picture was right, and still there after the monitor had been off for 10 seconds; that monitor kept its link meanwhile.
 With the cable pulled and put back, `serve` noticed the lost link and set it up again. HDMI works with
 the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while UEFI's picture is on a DisplayPort monitor beside it.
+That monitor is then told to sleep and its link goes off: before, an LG flashed "no input" every 15 to 30 seconds. With this it stays dark.
 Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
 firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two

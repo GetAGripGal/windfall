@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| M4 Mac mini | Untested | ✅ | ✅ | ✅ | ✅ | Untested |
+| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 
 Other cards may work but are not yet verified.
 
@@ -68,43 +68,43 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 | Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [74222](https://browser.geekbench.com/v7/gpu/553600) |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1706 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 113.3 |
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [79398](https://browser.geekbench.com/v7/gpu/554743) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1141.7 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1784 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 107.4 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 114.8 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
 <sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.
 
 - **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT in the Pi 5, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX 3060).
-- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it. The RTX 3060 ran with [`--clocks max`](nvidia/README.md).
+- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it, except on the RX 460, whose prompts are 25% faster with it. The RTX 3060 ran with [`--clocks max`](nvidia/README.md).
 - **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
 - **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
 ### Apple silicon Macs
 
-macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 580, an RX 6700 XT, a PRO W7700 and an RX 9070 XT.
+macOS has no AMD driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700 and an RX 9070 XT.
 
-| | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
-|---|:---:|:---:|:---:|:---:|
-| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ |
-| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | ❌ | Godot | vkQuake and Godot | vkQuake and Godot |
-| Sleep | Untested | Untested | Untested | Untested |
-| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ |
-| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ |
-| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ❌ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | ❌ | ❌ | Godot | vkQuake and Godot | vkQuake and Godot |
+| Sleep | Untested | Untested | Untested | Untested | Untested |
+| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ |
+| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ |
+| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-| Benchmark on the M4 Mac mini | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
-|---|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 424.1 | 1180 | 2268 | 2584.1 | 555.1 |
-| Llama 3.2 3B token generation (tokens/s) | 64.1 | 127.7 | 147.6 | 199.4 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ❌ | Untested | Untested | 95 | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | 69 | 66 | 79 | 100 |
+| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | M4's own GPU (10 cores) |
+|---|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
+| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 555.1 |
+| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 45.9 |
+| vkQuake at 1920x1080, full screen (fps) | ❌ | ❌ | Untested | Untested | 95 | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | ❌ | 69 | 66 | 79 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
