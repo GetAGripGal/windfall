@@ -11,11 +11,11 @@
 <meta name="claude:search" content="Bar charts comparing AMD and Nvidia graphics cards under macOS on Arm, in a Raspberry Pi 5, an Ampere Altra and an M4 Mac mini, with each computer's built-in CPU or GPU as the baseline. Benchmarks are Geekbench 7 Metal, llama.cpp with Llama 3.2 3B, 1B and Qwen4 35B A3B, Godot and vkQuake. Bars can be sorted by speed, card or system, and each chart saves as a 4K PNG.">
 <style>
   :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd;
-          --pi5: #00b894; --altra: #257de0; --m4mini: #f47230; }
+          --link: #257de0; --amd: #d9262e; --nvidia: #76b900; --intel: #257de0; --builtin: #8a8a8a; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
-          --pi5: #00a888; --altra: #338ced; --m4mini: #e76624; } }
+          --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; } }
   :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
-          --pi5: #00a888; --altra: #338ced; --m4mini: #e76624; }
+          --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; }
   :root[data-theme="light"] { color-scheme: light; }
   body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
          font: 15px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; }
@@ -24,12 +24,12 @@
   h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
   a { color: inherit; }
   .intro { font-size: 17px; margin: 0 0 6px; }
-  .intro a { color: var(--altra); font-weight: 600; }
+  .intro a { color: var(--link); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; max-width: 75ch; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
                    color: var(--fg); cursor: pointer; }
-  button:hover, select:hover { border-color: var(--altra); }
+  button:hover, select:hover { border-color: var(--link); }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 30px; padding: 0; list-style: none; }
   .legend i { display: inline-block; width: 14px; height: 14px; margin-right: 7px; border-radius: 3px; vertical-align: -2px; background: var(--c); }
   figure { margin: 0 0 44px; }
@@ -41,9 +41,7 @@
   .label span { color: var(--muted); font-size: 13px; }
   .cell { position: relative; height: 38px; }
   .bar { position: absolute; left: 0; top: 7px; bottom: 7px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--c); }
-  .pi5 { --c: var(--pi5); } .altra { --c: var(--altra); } .m4mini { --c: var(--m4mini); }
-  /* Built-in CPU or GPU: the system's color, striped. */
-  .builtin, .legend .builtin { background: repeating-linear-gradient(135deg, var(--c) 0 5px, color-mix(in srgb, var(--c) 45%, var(--bg)) 5px 10px); }
+  .amd { --c: var(--amd); } .nvidia { --c: var(--nvidia); } .intel { --c: var(--intel); } .builtin { --c: var(--builtin); }
   .value { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 8px; white-space: nowrap; }
   .value small { color: var(--muted); font-size: 13px; margin-left: 6px; }
   .axis { grid-column: 2; position: relative; height: 20px; color: var(--muted); font-size: 13px; }
@@ -65,7 +63,7 @@
 <main>
 <h1>Windfall benchmark charts</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
-<p class="lede">These charts compare graphics cards running on it in different computers. Striped bars are each computer's
+<p class="lede">These charts compare graphics cards running on it in different computers. Gray bars are a computer's
 built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
@@ -84,7 +82,7 @@ built-in CPU or GPU, without a card.</p>
   // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
-      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. The Ampere Altra has no built-in GPU.' },
+      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. The Ultra Macs are averages of uploaded results, for reference. The Ampere Altra has no built-in GPU.' },
     { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
     { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
@@ -107,16 +105,30 @@ built-in CPU or GPU, without a card.</p>
       note: '1920x1080, full screen, no vsync.' }
   ];
 
+  // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
+  var VENDORS = {
+    amd: { name: 'AMD', color: '#e5383b' },
+    nvidia: { name: 'Nvidia', color: '#76b900' },
+    intel: { name: 'Intel', color: '#338ced' },
+    builtin: { name: 'Built-in CPU or GPU', color: '#8a8a8a' }
+  };
+
+  // Every card's vendor, in the order of "By card".
+  var CARDS = {
+    'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
+    'RTX 3060': 'nvidia',
+    'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
+  };
+
+  // Every computer, in the order of "By system".
   var SYSTEMS = {
-    pi5: { name: 'Raspberry Pi 5', color: '#00a888' },
-    altra: { name: 'Ampere Altra', color: '#338ced' },
-    m4mini: { name: 'M4 Mac mini', color: '#e76624' }
+    pi5: 'Raspberry Pi 5', altra: 'Ampere Altra', m4mini: 'M4 Mac mini',
+    m5ultra: 'M5 Ultra Mac Studio', m3ultra: 'M3 Ultra Mac Studio', m1ultra: 'M1 Ultra Mac Studio'
   };
 
   // One entry per card and system. Only measured results: leave out what wasn't run.
   // A result is a number, or [number, 'remark'] to show a remark beside it. gb: the result's number on browser.geekbench.com/v7/gpu/.
   // To add a card, copy an entry. The charts, the table and the PNGs follow.
-  // Cards sort in the order they first appear here.
   var RESULTS = [
     { card: 'RX 9070 XT', system: 'm4mini', geekbench: 225756, gb: 548261,
       llama3b_pp: 2584.13, llama3b_tg: 199.39, llama1b_pp: 7535.85, llama1b_tg: 300.51,
@@ -163,22 +175,28 @@ built-in CPU or GPU, without a card.</p>
       source: '4 GB card, 2026-12-21, an early Windfall.' },
     { card: 'RX 460', system: 'pi5', llama3b_pp: 191.13, llama3b_tg: 29.95, llama1b_pp: 504.34, llama1b_tg: 56.73,
       source: '4 GB card, 2026-12-22, PCIe Gen 3 x1, Windfall bf3a2c6.' },
-    { card: 'Built-in GPU', system: 'm4mini', builtin: true, geekbench: 55821, gb: 548253,
+    { card: 'Built-in GPU', system: 'm4mini', geekbench: 55821, gb: 548253,
       llama3b_pp: 555.12, llama3b_tg: 45.92, llama1b_pp: 1670.58, llama1b_tg: 71.94,
       qwen4iq2_pp: 369.05, qwen4iq2_tg: 31.92, godot: 100, vkquake: 211,
       source: 'The M4\'s 10-core GPU, 2026-12-27 and 28, stock macOS 27.2.1, 32 GB.' },
-    { card: 'Built-in GPU', system: 'pi5', builtin: true, geekbench: 219,
+    { card: 'Built-in GPU', system: 'pi5', geekbench: 219,
       source: 'The Pi\'s V3D, from the "macOS on Pi 5" project.' },
-    { card: 'Built-in CPU', system: 'altra', builtin: true,
+    { card: 'Built-in CPU', system: 'altra',
       llama3b_pp: 377.1, llama3b_tg: 29.1, llama1b_pp: 1439.6, llama1b_tg: 42.6, qwen4q4_pp: 5.0, qwen4q4_tg: 8.3,
       source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts.' },
-    { card: 'Built-in CPU', system: 'pi5', builtin: true, llama3b_tg: [4.88, 'Linux'],
-      source: 'Pi 5 with 16 GB on Raspberry Pi OS, Ollama, January 2025 (geerlingguy/ai-benchmarks issue 7).' }
+    { card: 'Built-in CPU', system: 'pi5', llama3b_tg: [4.88, 'Linux'],
+      source: 'Pi 5 with 16 GB on Raspberry Pi OS, Ollama, January 2025 (geerlingguy/ai-benchmarks issue 7).' },
+    // For reference: averages of the results people uploaded to Geekbench, not runs with Windfall.
+    { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'],
+      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
+    { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'],
+      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474.' },
+    { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
+      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' }
   ];
 
   var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
-  var CARD_ORDER = [], SYSTEM_ORDER = Object.keys(SYSTEMS);
-  RESULTS.forEach(function (r) { if (CARD_ORDER.indexOf(r.card) < 0) CARD_ORDER.push(r.card); });
+  var CARD_ORDER = Object.keys(CARDS), SYSTEM_ORDER = Object.keys(SYSTEMS), VENDOR_ORDER = Object.keys(VENDORS);
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -206,7 +224,7 @@ built-in CPU or GPU, without a card.</p>
   function build(m, sort) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
-      return { card: r.card, system: r.system, builtin: !!r.builtin, value: v, text: fmt(v), remark: remark(r, m.key) };
+      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key) };
     });
     if (!rows.length) return null;
     var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
@@ -228,11 +246,11 @@ built-in CPU or GPU, without a card.</p>
     grid.appendChild(lines);
     c.rows.forEach(function (r, i) {
       var lab = el('div', 'label'); lab.style.gridRow = i + 1;
-      lab.appendChild(el('b', null, r.card)); lab.appendChild(el('span', null, SYSTEMS[r.system].name));
+      lab.appendChild(el('b', null, r.card)); lab.appendChild(el('span', null, SYSTEMS[r.system]));
       grid.appendChild(lab);
       var cell = el('div', 'cell'); cell.style.gridRow = i + 1; cell.style.gridColumn = 2;
       var p = r.value / c.max * 100;
-      var bar = el('span', 'bar ' + r.system + (r.builtin ? ' builtin' : '')); bar.style.width = p + '%'; cell.appendChild(bar);
+      var bar = el('span', 'bar ' + r.vendor); bar.style.width = p + '%'; cell.appendChild(bar);
       var val = el('span', 'value', r.text); val.style.left = p + '%';
       if (r.remark) val.appendChild(el('small', null, r.remark));
       cell.appendChild(val);
@@ -247,17 +265,6 @@ built-in CPU or GPU, without a card.</p>
     b.addEventListener('click', function () { png(c).then(save).catch(function (e) { status.textContent = 'Not saved: ' + e.message; }); });
     fig.appendChild(b);
     return fig;
-  }
-
-  // Diagonal stripes for the built-in bars of the PNGs.
-  function stripes(ctx, color) {
-    var p = document.createElement('canvas'), n = 24; p.width = p.height = n;
-    var g = p.getContext('2d');
-    g.fillStyle = '#262626'; g.fillRect(0, 0, n, n);
-    g.globalAlpha = 0.45; g.fillStyle = color; g.fillRect(0, 0, n, n); g.globalAlpha = 1;
-    g.beginPath(); g.moveTo(0, n / 2); g.lineTo(n / 2, 0); g.lineTo(n, 0); g.lineTo(0, n); g.closePath(); g.fill();
-    g.beginPath(); g.moveTo(n, n / 2); g.lineTo(n, n); g.lineTo(n / 2, n); g.closePath(); g.fill();
-    return ctx.createPattern(p, 'repeat');
   }
 
   // A 3840x2160 canvas styled like the video graphics; laid out in 1920x1080 units at 2x.
@@ -275,10 +282,9 @@ built-in CPU or GPU, without a card.</p>
     ctx.font = '500 56px ' + font; ctx.fillText(c.m.title, W / 2, 90, W - 160);
     ctx.fillStyle = soft; ctx.font = '24px ' + font; ctx.fillText(c.sub, W / 2, 142);
 
-    // Legend: the systems in this chart, and the stripes if a built-in result is there.
-    var items = SYSTEM_ORDER.filter(function (s) { return c.rows.some(function (r) { return r.system === s; }); })
-      .map(function (s) { return { name: SYSTEMS[s].name, fill: SYSTEMS[s].color }; });
-    if (c.rows.some(function (r) { return r.builtin; })) items.push({ name: 'Built-in (no card)', fill: stripes(ctx, '#aaaaaa') });
+    // Legend: the vendors in this chart.
+    var items = VENDOR_ORDER.filter(function (v) { return c.rows.some(function (r) { return r.vendor === v; }); })
+      .map(function (v) { return { name: VENDORS[v].name, fill: VENDORS[v].color }; });
     ctx.font = '26px ' + font; ctx.textAlign = 'left';
     var widths = items.map(function (i) { return 36 + ctx.measureText(i.name).width; });
     var x = (W - widths.reduce(function (a, b) { return a + b; }, 44 * (items.length - 1))) / 2;
@@ -295,7 +301,7 @@ built-in CPU or GPU, without a card.</p>
       ctx.font = weight + ' ' + size + 'px ' + font;
       return Math.max.apply(null, c.rows.map(function (r) { return ctx.measureText(key(r)).width; }));
     };
-    var labelW = Math.max(width(cardSize, 600, function (r) { return r.card; }), width(systemSize, 400, function (r) { return SYSTEMS[r.system].name; }));
+    var labelW = Math.max(width(cardSize, 600, function (r) { return r.card; }), width(systemSize, 400, function (r) { return SYSTEMS[r.system]; }));
     var x0 = 100 + labelW + 26, x1 = W - 120 - width(valueSize, 400, function (r) { return r.text; });
     var X = function (v) { return x0 + (x1 - x0) * v / c.max; };
     ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1.5; ctx.fillStyle = soft;
@@ -306,13 +312,13 @@ built-in CPU or GPU, without a card.</p>
       ctx.fillText(tick(t), x, bottom + 36);
     });
     c.rows.forEach(function (r, i) {
-      var cy = top + rowH * (i + 0.5), color = SYSTEMS[r.system].color;
+      var cy = top + rowH * (i + 0.5);
       ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.font = '600 ' + cardSize + 'px ' + font;
       ctx.fillText(r.card, x0 - 26, cy - systemSize * 0.62);
       ctx.fillStyle = soft; ctx.font = systemSize + 'px ' + font;
-      ctx.fillText(SYSTEMS[r.system].name, x0 - 26, cy + cardSize * 0.56);
+      ctx.fillText(SYSTEMS[r.system], x0 - 26, cy + cardSize * 0.56);
       var w = Math.max(X(r.value) - x0, 2);
-      ctx.fillStyle = r.builtin ? stripes(ctx, color) : color;
+      ctx.fillStyle = VENDORS[r.vendor].color;
       ctx.beginPath(); ctx.roundRect(x0, cy - barH / 2, w, barH, [0, Math.min(6, w), Math.min(6, w), 0]); ctx.fill();
       // A dark outline keeps gridlines from showing through the number.
       var text = function (t, x) { ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(24,24,24,0.95)'; ctx.strokeText(t, x, cy); ctx.fillText(t, x, cy); };
@@ -392,9 +398,7 @@ built-in CPU or GPU, without a card.</p>
   function legend() {
     var list = document.getElementById('legend');
     var add = function (cls, name) { var li = el('li'); li.appendChild(el('i', cls)); li.appendChild(document.createTextNode(name)); list.appendChild(li); };
-    SYSTEM_ORDER.forEach(function (s) { add(s, SYSTEMS[s].name); });
-    add('builtin', 'Built-in CPU or GPU, no card');
-    list.lastChild.style.setProperty('--c', 'var(--muted)');
+    VENDOR_ORDER.forEach(function (v) { if (RESULTS.some(function (r) { return CARDS[r.card] === v; })) add(v, VENDORS[v].name); });
   }
 
   function table() {
@@ -405,7 +409,7 @@ built-in CPU or GPU, without a card.</p>
     }; };
     var plain = function (name) { return function (r, td) { if (value(r, name)) td.textContent = fmt(value(r, name)); }; };
     var columns = [
-      ['Card, system', function (r, td) { td.appendChild(el('b', null, r.card)); td.appendChild(el('span', null, ' ' + SYSTEMS[r.system].name)); }],
+      ['Card, system', function (r, td) { td.appendChild(el('b', null, r.card)); td.appendChild(el('span', null, ' ' + SYSTEMS[r.system])); }],
       ['Geekbench 7 Metal', function (r, td) {
         if (!value(r, 'geekbench')) return;
         var a = el(r.gb ? 'a' : 'span', null, fmt(value(r, 'geekbench')));
@@ -423,7 +427,7 @@ built-in CPU or GPU, without a card.</p>
   function sources() {
     var list = document.getElementById('sources');
     RESULTS.forEach(function (r) {
-      var li = el('li'); li.appendChild(el('b', null, r.card + ', ' + SYSTEMS[r.system].name + ': ')); li.appendChild(document.createTextNode(r.source)); list.appendChild(li);
+      var li = el('li'); li.appendChild(el('b', null, r.card + ', ' + SYSTEMS[r.system] + ': ')); li.appendChild(document.createTextNode(r.source)); list.appendChild(li);
     });
     var li = el('li', null, 'Settings, logs and more tests: '), a = el('a', null, 'macos-on-ampere\'s BENCHMARKS.md');
     a.href = 'https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md';
