@@ -503,7 +503,20 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    b[i * 4 + 1] = as_type<ushort>(bfloat(as_type<float>(0x3f000000u + i * 997u)));\n"
         "    b[i * 4 + 2] = as_type<ushort>(bfloat(y + z)) | uint(as_type<ushort>(bfloat(y * z))) << 16;\n"
         "    b[i * 4 + 3] = uint(y < z) | uint(as_type<ushort>(-y)) << 16;\n"
-        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n";
+        "    four[i] = bfloat4(float4(y, z, 1.5f, 0.0f) * 3.0f); }\n"
+        "kernel void bfm(device const bfloat *in [[buffer(0)]], device float *f [[buffer(1)]], device bfloat *b [[buffer(2)]],\n"
+        "                threadgroup bfloat *t [[threadgroup(0)]], ushort i [[thread_index_in_threadgroup]]) {\n"
+        "    t[i * 2] = in[64 + i * 2];\n"
+        "    t[i * 2 + 1] = in[65 + i * 2];\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    simdgroup_bfloat8x8 x, y, z, w = make_filled_simdgroup_matrix<bfloat, 8>(bfloat(3.0f));\n"
+        "    simdgroup_float8x8 s = make_filled_simdgroup_matrix<float, 8>(0.5f);\n"
+        "    simdgroup_load(x, in, 8);\n"
+        "    simdgroup_load(y, t, 8);\n"
+        "    simdgroup_multiply_accumulate(s, x, y, s);\n"
+        "    simdgroup_multiply(z, y, w);\n"
+        "    simdgroup_store(s, f, 8);\n"
+        "    simdgroup_store(z, b, 8); }\n";
     NSError *err = nil;
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.languageVersion = MTLLanguageVersion3_1;
@@ -536,6 +549,29 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
     check(ran && !(widened | rounded | math | vectors), [NSString stringWithFormat:@"bfloat (of %u: %u widened, %u rounded, %u sums and products, %u vectors wrong)%s",
                                                          n, widened, rounded, math, vectors, p ? "" : err.description.UTF8String]);
+
+    /* simdgroup_matrix of bfloat, as ggml multiplies BF16 and FP4 weights. Small whole numbers: every result is exact */
+    p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bfm"] error:&err] : nil;
+    int m[128];
+    for (uint32_t i = 0; i < 128; ++i) ((uint16_t *)in.contents)[i] = (uint16_t)to_bfloat((float)(m[i] = (int)(arc4random() % 7) - 3));
+    const BOOL multiplied = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:in offset:0 atIndex:0];
+        [e setBuffer:b offset:0 atIndex:1];
+        [e setBuffer:four offset:0 atIndex:2];
+        [e setThreadgroupMemoryLength:128 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    });
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        int xy = 0, rows = 0;
+        for (uint32_t k = 0; k < 8; ++k) {
+            xy += m[i / 8 * 8 + k] * m[64 + k * 8 + i % 8];
+            rows += m[64 + i / 8 * 8 + k];
+        }
+        wrong += ((const float *)b.contents)[i] != (float)xy + 0.5f || ((const uint16_t *)four.contents)[i] != to_bfloat(3.0f * (float)rows);
+    }
+    check(multiplied && !wrong, [NSString stringWithFormat:@"simdgroup_matrix 8x8 of bfloat (%u of 64 wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
 
 /* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
