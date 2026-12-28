@@ -3584,6 +3584,7 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         target.home = dmadesk::navi_home;
         target.direct = dmadesk::navi_direct;
         target.name = "Radeon RX 9070 XT", target.product = dev.deviceId;
+        if (const uint32_t id = windfall::amdgpu::gfx12_monitor_id(bus, vbios)) target.serial = id;
         target.seconds = video.seconds;
         return windfall_desktop::run(target, video.fps, left);
     }
