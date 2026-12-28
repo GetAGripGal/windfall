@@ -45,6 +45,9 @@ if [ "$(cat mesa/.sum 2>/dev/null)" != "$sum" ]; then
     for p in "${patches[@]:1}"; do patch -s -d mesa/src/compiler/air -p1 < "$p"; done
     echo "$sum" > mesa/.sum
 fi
+# From air-draws.patch, which needs those for the cards: a field that is only a hint, and that this front end leaves alone
+grep -q fragment_same mesa/src/compiler/air/air_metal.h ||
+    perl -0pi -e 's/^\tunsigned primitive;/\tint fragment_same;\n$&/m or die "air_metal.h: no primitive\n"' mesa/src/compiler/air/air_metal.h
 printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_CONFIG" > native.ini
 [ -f build/build.ninja ] || meson setup build mesa --native-file native.ini -Dbuildtype=release \
     -Dgallium-drivers=llvmpipe,softpipe -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
