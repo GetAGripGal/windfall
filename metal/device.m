@@ -457,25 +457,11 @@ static void host_read(void *dst, uint64_t offset, uint64_t n) {
 /* --- VRAM: the kernel allocates (WindfallAccelerator ALLOC/FREE), so
  * processes using the GPU at once get separate ranges; a process's blocks
  * are freed when it exits. --- */
-static double now_s(void);
-/* What calls into the kernel cost, for WINDFALL_PROFILE=submits */
-enum { CallAlloc, CallFree, CallSubmit, CallWait, CallKinds };
-static struct {
-    _Atomic uint32_t n;
-    _Atomic uint64_t ns;
-} gCalls[CallKinds];
-static void call_done(int kind, double t0) {
-    gCalls[kind].n++;
-    gCalls[kind].ns += (uint64_t)((now_s() - t0) * 1e9);
-}
 static int heap_alloc_in(uint64_t size, uint64_t flags, uint64_t *offset) {
     const uint64_t in[2] = {size, flags};
     uint64_t out = 0;
     uint32_t n = 1;
-    const double t0 = now_s();
-    const kern_return_t kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_ALLOC, in, 2, &out, &n);
-    call_done(CallAlloc, t0);
-    if (kr != KERN_SUCCESS) return 0;
+    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_ALLOC, in, 2, &out, &n) != KERN_SUCCESS) return 0;
     *offset = out;
     os_unfair_lock_lock(&gPol.heapLock);
     gPol.allocated += size;
@@ -503,48 +489,10 @@ static int heap_alloc_any(uint64_t size, int preferHigh, uint64_t *offset, int *
     return 0;
 }
 static void heap_free(uint64_t offset, uint64_t size) {
-    const double t0 = now_s();
     IOConnectCallScalarMethod(gPol.conn, WF_SEL_FREE, &offset, 1, NULL, NULL);
-    call_done(CallFree, t0);
     os_unfair_lock_lock(&gPol.heapLock);
     gPol.allocated -= size;
     os_unfair_lock_unlock(&gPol.heapLock);
-}
-
-/* Blocks of freed small buffers with host copies, for the next ones: llama.cpp makes and frees half a dozen per token, and
- * each took two kernel calls. WINDFALL_KEEP=1: on. The caller has made sure that the card is done with the block. */
-enum { kKept = 16, kKeepBytes = 1u << 20 };
-static struct {
-    uint64_t offset, size;
-    int high;
-} gKept[kKept];
-static int heap_keep(uint64_t offset, uint64_t size, int high) {
-    static int on = -1;
-    int kept = 0;
-    if (on < 0) on = getenv("WINDFALL_KEEP") && atoi(getenv("WINDFALL_KEEP"));
-    if (!on || size > kKeepBytes) return 0;
-    os_unfair_lock_lock(&gPol.heapLock);
-    for (int i = 0; i < kKept && !kept; ++i)
-        if (!gKept[i].size) {
-            gKept[i].offset = offset, gKept[i].size = size, gKept[i].high = high;
-            gPol.allocated -= size;
-            kept = 1;
-        }
-    os_unfair_lock_unlock(&gPol.heapLock);
-    return kept;
-}
-static int heap_reuse(uint64_t size, uint64_t *offset, int *high) {
-    int found = 0;
-    os_unfair_lock_lock(&gPol.heapLock);
-    for (int i = 0; i < kKept && !found; ++i)
-        if (gKept[i].size == size) {
-            *offset = gKept[i].offset, *high = gKept[i].high;
-            gKept[i].size = 0;
-            gPol.allocated += size;
-            found = 1;
-        }
-    os_unfair_lock_unlock(&gPol.heapLock);
-    return found;
 }
 
 /* --- submission ---
@@ -552,6 +500,7 @@ static int heap_reuse(uint64_t size, uint64_t *offset, int *high) {
  * buffer's submission (not waited for, see commit), the next one is recorded
  * into the other slot. A slot is reused only after its last submission's
  * fence. */
+static double now_s(void);
 static uint64_t gSlotIb[2], gSlotArena[2];
 static uint32_t gSlotFence[2];
 static int gSlot, gAsyncSlots; /* gAsyncSlots: the second slot exists */
@@ -648,7 +597,6 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
     static int push = -1;
     if (push < 0) push = gPol.nvidia && gPol.caps & WF_CAP_CHANNELS;
     kern_return_t kr = kIOReturnNoResources;
-    const double t0 = now_s();
     if (push) {
         const uint64_t entry = wf_nv_entry(ibMc, dwords), zero = 0;
         for (int tries = 0; tries < 10000; ++tries) { /* busy: no room yet, or what a process left on a free channel still runs */
@@ -659,7 +607,6 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
         if (kr == kIOReturnNoResources && !gSubmitted) push = 0; /* others have them all */
     }
     if (!push) kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_SUBMIT, in, 3, &fence, &n);
-    call_done(CallSubmit, t0);
     if (kr != KERN_SUCCESS || !fence) {
         wf_log("%s failed: 0x%x", push ? "PUSH" : "SUBMIT", kr);
         return 0;
@@ -682,7 +629,6 @@ static int gpu_wait(uint32_t fence) {
     const double t0 = now_s();
     const int ok = gpu_wait_inner(fence);
     gWaitAll += now_s() - t0;
-    call_done(CallWait, t0);
     return ok;
 }
 /* 1: the submission is done. 0: not known here (no host fence, or `seconds` passed), ask the kernel. */
@@ -1087,10 +1033,6 @@ static void print_log(void) {
                     (l->submit - z->submit) * 1e3, ((double)l->start / kTsHzGfx10 - lag - z->submit) * 1e3,
                     ((double)l->end / kTsHzGfx10 - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
     }
-    static const char *const kCalls[CallKinds] = {"alloc", "free", "submit", "wait"};
-    for (int i = 0; i < CallKinds; ++i)
-        fprintf(stderr, "[WindfallMetal] SUBMITS calls: %s %u, avg %.1f us\n", kCalls[i], gCalls[i].n,
-                gCalls[i].n ? (double)gCalls[i].ns / gCalls[i].n / 1e3 : 0);
     fprintf(stderr, "[WindfallMetal] SUBMITS last %u: card busy %.1f ms, idle between them %.1f ms\n", n, busy * 1e3, idle * 1e3);
 }
 static void ts_batch_start(void) {
@@ -2404,7 +2346,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     }
     if (!_placed) { /* else the heap's block goes with the heap */
         if (!_idle) gpu_wait_idle(); /* the GPU may still use the block */
-        if (!_host || !heap_keep(_offset, _allocLength, _high)) heap_free(_offset, _allocLength);
+        heap_free(_offset, _allocLength);
     }
     pieces_unwatch(self, 0, _hostBytes);
     if (_deallocator) {
@@ -2662,8 +2604,7 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     const uint64_t alloc = ((uint64_t)length + kAlign - 1) & ~(uint64_t)(kAlign - 1);
     uint64_t offset = 0;
     int high = 0;
-    const NSUInteger mode = (options >> MTLResourceStorageModeShift) & 0xf;
-    if (!(mode != MTLStorageModePrivate && heap_reuse(alloc, &offset, &high)) && !heap_alloc_any(alloc, preferHigh, &offset, &high)) return nil;
+    if (!heap_alloc_any(alloc, preferHigh, &offset, &high)) return nil;
     WindfallBuffer *b = [[WindfallBuffer alloc] init];
     b->_device = [device retain];
     b->_length = length;
@@ -2671,6 +2612,7 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     b->_offset = offset;
     b->_high = (BOOL)high;
     b->_options = options;
+    const NSUInteger mode = (options >> MTLResourceStorageModeShift) & 0xf;
     if (mode != MTLStorageModePrivate) {
         b->_host = calloc(1, alloc);
         b->_hostBytes = alloc;
@@ -4574,7 +4516,7 @@ static void queue_done_turn(WindfallCommandBuffer *cb) {
 }
 
 /* Command buffers that only copy a little into private memory count as completed once they are submitted: whatever can see
- * the copy waits for the card or runs on it later. They stay here until the card is done. Under gpuLock. */
+ * the copy waits for the card or runs on it later. llama.cpp waits for six of them per token. They stay here until the card is done. Under gpuLock. */
 enum { kLate = 8, kQuickBytes = 64u << 10 };
 static struct {
     WindfallCommandBuffer *cb;
@@ -4783,9 +4725,10 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
         profile = getenv("WINDFALL_PROFILE") != NULL && !ts_mode() &&
                   strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
-        /* WINDFALL_EARLY=N: while the card has nothing to do, submit what is recorded so far, N dispatches or more */
+        /* While the card has nothing to do, submit what is recorded so far, if it is 16 dispatches or more.
+         * WINDFALL_EARLY=N: that many; 0: off (A/B) */
         const char *e = getenv("WINDFALL_EARLY");
-        early = e && gAsyncSlots && !profile && !ts_mode() && !gWatchCount && !gPol.nvidia ? atoi(e) : 0;
+        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount && !gPol.nvidia ? (e ? atoi(e) : 16) : 0;
     }
     uint32_t checkAt = (uint32_t)early;
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
@@ -4816,8 +4759,8 @@ static BOOL late_add(WindfallCommandBuffer *cb, uint32_t fence) {
         asyncOk = gAsyncSlots && !getenv("WINDFALL_VERIFY") && !getenv("WINDFALL_NANCHECK") &&
                   !gWatchCount;
     BOOL deferred = NO;
-    static int quickOk = -1; /* WINDFALL_QUICK=1: see gLate */
-    if (quickOk < 0) quickOk = getenv("WINDFALL_QUICK") && atoi(getenv("WINDFALL_QUICK"));
+    static int quickOk = -1; /* see gLate. WINDFALL_QUICK=0: off (A/B) */
+    if (quickOk < 0) quickOk = !gPol.nvidia && (!getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK")));
     const BOOL quick = quickOk && quick_ops(_ops, _opCount);
     if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (quick || !_completedHandlers.count)) {
         int needFinish = 0;
