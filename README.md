@@ -64,6 +64,8 @@ Other cards may work but are not yet verified.
 
 ## Benchmark results
 
+The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and computers, with each computer's built-in CPU or GPU as the baseline. To add a result, see [their README](docs/charts/README.md#add-or-update-a-result).
+
 | Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [90340](https://browser.geekbench.com/v7/gpu/538681) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [74222](https://browser.geekbench.com/v7/gpu/553600) |

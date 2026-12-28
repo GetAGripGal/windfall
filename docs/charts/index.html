@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Benchmark charts for every card and computer tested with Windfall. The bar charts and their 4K PNG export are adapted from
+     geerlingguy/macos-on-ampere (docs/charts) and geerlingguy/sbc-reviews (web/layouts/partials/comparison.html), both MIT.
+     To add a result, edit RESULTS below. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windfall benchmark charts</title>
+<meta name="claude:search" content="Bar charts comparing AMD and Nvidia graphics cards under macOS on Arm, in a Raspberry Pi 5, an Ampere Altra and an M4 Mac mini, with each computer's built-in CPU or GPU as the baseline. Benchmarks are Geekbench 7 Metal, llama.cpp with Llama 3.2 3B, 1B and Qwen4 35B A3B, Godot and vkQuake. Bars can be sorted by speed, card or system, and each chart saves as a 4K PNG.">
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd;
+          --pi5: #00b894; --altra: #257de0; --m4mini: #f47230; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+          --pi5: #00a888; --altra: #338ced; --m4mini: #e76624; } }
+  :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+          --pi5: #00a888; --altra: #338ced; --m4mini: #e76624; }
+  :root[data-theme="light"] { color-scheme: light; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 26px; font-weight: 600; margin: 0 0 6px; }
+  h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
+  a { color: inherit; }
+  .intro { font-size: 17px; margin: 0 0 6px; }
+  .intro a { color: var(--altra); font-weight: 600; }
+  .lede { color: var(--muted); margin: 0 0 18px; max-width: 75ch; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
+  button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
+                   color: var(--fg); cursor: pointer; }
+  button:hover, select:hover { border-color: var(--altra); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 30px; padding: 0; list-style: none; }
+  .legend i { display: inline-block; width: 14px; height: 14px; margin-right: 7px; border-radius: 3px; vertical-align: -2px; background: var(--c); }
+  figure { margin: 0 0 44px; }
+  figcaption { font-size: 19px; font-weight: 600; margin-bottom: 10px; }
+  figcaption span { font-weight: 400; color: var(--muted); font-size: 14px; margin-left: 8px; }
+  .rows { display: grid; grid-template-columns: minmax(130px, 22%) 1fr; row-gap: 6px; position: relative; padding-right: 110px; }
+  .label { text-align: right; padding-right: 14px; align-self: center; line-height: 1.25; }
+  .label b { display: block; font-weight: 600; }
+  .label span { color: var(--muted); font-size: 13px; }
+  .cell { position: relative; height: 38px; }
+  .bar { position: absolute; left: 0; top: 7px; bottom: 7px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--c); }
+  .pi5 { --c: var(--pi5); } .altra { --c: var(--altra); } .m4mini { --c: var(--m4mini); }
+  /* Built-in CPU or GPU: the system's color, striped. */
+  .builtin, .legend .builtin { background: repeating-linear-gradient(135deg, var(--c) 0 5px, color-mix(in srgb, var(--c) 45%, var(--bg)) 5px 10px); }
+  .value { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 8px; white-space: nowrap; }
+  .value small { color: var(--muted); font-size: 13px; margin-left: 6px; }
+  .axis { grid-column: 2; position: relative; height: 20px; color: var(--muted); font-size: 13px; }
+  .axis span { position: absolute; transform: translateX(-50%); }
+  .gridlines { grid-column: 2; position: relative; pointer-events: none; }
+  .gridlines span { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
+  .note { color: var(--muted); font-size: 13px; margin: 8px 0; max-width: 100ch; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; vertical-align: bottom; }
+  th:first-child, td:first-child { text-align: left; white-space: nowrap; padding-left: 0; }
+  td span { color: var(--muted); }
+  .sources { color: var(--muted); font-size: 13px; padding-left: 18px; max-width: 100ch; }
+  .sources b { color: var(--fg); }
+  @media (max-width: 640px) { body { padding: 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Windfall benchmark charts</h1>
+<p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
+<p class="lede">These charts compare graphics cards running on it in different computers. Striped bars are each computer's
+built-in CPU or GPU, without a card.</p>
+<div class="toolbar">
+  <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
+  <button type="button" id="all">Download all PNGs (3840×2160, zip)</button> <span id="status" class="note" role="status"></span>
+</div>
+<ul class="legend" id="legend"></ul>
+<div id="charts"></div>
+<h2>All results</h2>
+<div class="scroll"><table id="table"></table></div>
+<p class="note">Llama and Qwen4: prompt processing / text generation, in tokens per second. Empty: not measured.</p>
+<h2 style="margin-top:36px">Where the numbers come from</h2>
+<ul class="sources" id="sources"></ul>
+</main>
+<script>
+(function () {
+  // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
+  var CHARTS = [
+    { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
+      note: 'Geekbench 7.1.2, the best run of each card. The scores in the table below link to the results. The Ampere Altra has no built-in GPU.' },
+    { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
+      note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
+    { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
+      note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 128 tokens (64 on the Altra\'s CPU). The Pi 5\'s CPU ran Ollama\'s llama3.2:3b on Linux instead, so that bar is only a rough baseline.' },
+    { key: 'llama1b_pp', title: 'Llama 3.2 1B, Prompt Processing', unit: 'tokens/s',
+      note: 'llama-bench, Llama 3.2 1B Q8_0, 512-token prompt.' },
+    { key: 'llama1b_tg', title: 'Llama 3.2 1B, Text Generation', unit: 'tokens/s',
+      note: 'llama-bench, Llama 3.2 1B Q8_0, 128 tokens (64 on the Altra\'s CPU and its RX 460).' },
+    { key: 'qwen4iq2_pp', title: 'Qwen4 35B A3B (IQ2_XXS), Prompt Processing', unit: 'tokens/s',
+      note: 'llama-bench, UD-IQ2_XXS, 512-token prompt, the whole model on the card.' },
+    { key: 'qwen4iq2_tg', title: 'Qwen4 35B A3B (IQ2_XXS), Text Generation', unit: 'tokens/s',
+      note: 'llama-bench, UD-IQ2_XXS, 128 tokens (32 on the Pi 5\'s PRO W7700), the whole model on the card.' },
+    { key: 'qwen4q4_pp', title: 'Qwen4 35B A3B (Q4_K_M), Prompt Processing', unit: 'tokens/s',
+      note: 'llama-bench, UD-Q4_K_M, 512-token prompt. This larger version doesn\'t fit on these cards: the CPU runs the experts of 33 of the 40 layers, so the cards are close together. Don\'t compare it with the IQ2_XXS charts.' },
+    { key: 'qwen4q4_tg', title: 'Qwen4 35B A3B (Q4_K_M), Text Generation', unit: 'tokens/s',
+      note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
+    { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
+      note: '1280x720 window, no vsync. On these cards one CPU core is the limit, not the card.' },
+    { key: 'vkquake', title: 'vkQuake', unit: 'fps',
+      note: '1920x1080, full screen, no vsync.' }
+  ];
+
+  var SYSTEMS = {
+    pi5: { name: 'Raspberry Pi 5', color: '#00a888' },
+    altra: { name: 'Ampere Altra', color: '#338ced' },
+    m4mini: { name: 'M4 Mac mini', color: '#e76624' }
+  };
+
+  // One entry per card and system. Only measured results: leave out what wasn't run.
+  // A result is a number, or [number, 'remark'] to show a remark beside it. gb: the result's number on browser.geekbench.com/v7/gpu/.
+  // To add a card, copy an entry. The charts, the table and the PNGs follow.
+  // Cards sort in the order they first appear here.
+  var RESULTS = [
+    { card: 'RX 9070 XT', system: 'm4mini', geekbench: 225756, gb: 548261,
+      llama3b_pp: 2584.13, llama3b_tg: 199.39, llama1b_pp: 7535.85, llama1b_tg: 300.51,
+      qwen4iq2_pp: 1352.87, qwen4iq2_tg: 97.20, godot: 79, vkquake: 95,
+      source: '2026-12-27 and 28, in a USB4 dock, Windfall 63c0f52 for llama.cpp.' },
+    { card: 'RX 9070 XT', system: 'altra', geekbench: 158304, gb: 540763,
+      llama3b_pp: 2534.24, llama3b_tg: 182.80, llama1b_pp: 7426.87, llama1b_tg: 273.86,
+      qwen4q4_pp: 126.59, qwen4q4_tg: 18.47,
+      source: '2026-12-24, Windfall 2c9fe30.' },
+    { card: 'PRO W7700', system: 'm4mini', geekbench: 157198, gb: 554371,
+      llama3b_pp: 2268.07, llama3b_tg: 147.64, llama1b_pp: 7724.05, llama1b_tg: 238.72, godot: 66,
+      source: '2026-12-28, in a USB4 dock, Windfall 53e87c4 with its prompt kernel for RDNA3\'s matrix instructions.' },
+    { card: 'PRO W7700', system: 'altra', geekbench: 117190, gb: 537853,
+      llama3b_pp: [1382.88, 'older driver'], llama3b_tg: [128.86, 'older driver'], llama1b_pp: [3999.64, 'older driver'], llama1b_tg: [206.33, 'older driver'],
+      qwen4q4_pp: 122.63, qwen4q4_tg: 15.92,
+      source: '2026-12-23, Windfall 30a485f, from before the prompt kernel that the same card used in the other two systems.' },
+    { card: 'PRO W7700', system: 'pi5', geekbench: 93373, gb: 540574,
+      llama3b_pp: 2152.1, llama3b_tg: 124.03, llama1b_pp: 6517.3, llama1b_tg: 184.50,
+      qwen4iq2_pp: 534.01, qwen4iq2_tg: 50.83,
+      source: 'PCIe Gen 3 x1. Llama on 2026-12-28 (Windfall PR 262), Qwen4 on 2026-12-27 (PR 237), Geekbench on 2026-12-24 (37db9f0).' },
+    { card: 'RX 6700 XT', system: 'm4mini', geekbench: 137433, gb: 554414,
+      llama3b_pp: 1180.13, llama3b_tg: 127.66, llama1b_pp: 3060.16, llama1b_tg: 202.12, godot: 69,
+      source: '2026-12-28, in a USB4 dock, Windfall a98ef73.' },
+    { card: 'RX 6700 XT', system: 'altra', geekbench: 119074, gb: 536071,
+      llama3b_pp: 1179.51, llama3b_tg: 123.82, llama1b_pp: 3056.45, llama1b_tg: 195.07,
+      qwen4q4_pp: 123.49, qwen4q4_tg: 18.60,
+      source: '2026-12-23, Windfall PR 67; Geekbench with PR 56 as well.' },
+    { card: 'RX 6700 XT', system: 'pi5', geekbench: 90340, gb: 538681,
+      llama3b_pp: 1141.7, llama3b_tg: 107.4, llama1b_pp: 2894.5, llama1b_tg: 155.2,
+      qwen4iq2_pp: [49.64, 'older driver'], qwen4iq2_tg: [9.05, 'older driver'],
+      source: '2026-12-24, PCIe Gen 3 x1, Windfall d675560. Qwen4 is from before Windfall\'s faster lookup tables and bfloat support, which helped the PRO W7700 a lot.' },
+    { card: 'RTX 3060', system: 'altra', geekbench: 74222, gb: 553600,
+      llama3b_pp: 1706.31, llama3b_tg: 113.27, llama1b_pp: 4460.29, llama1b_tg: 170.74,
+      qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
+      source: '12 GB card. llama.cpp on 2026-12-27 (Windfall PR 248), Geekbench on 2026-12-28.' },
+    { card: 'RX 580', system: 'altra', geekbench: [4682, 'older driver'], gb: 533753,
+      llama3b_pp: 423.86, llama3b_tg: 62.65, llama1b_pp: 1232.97, llama1b_tg: 121.48,
+      qwen4q4_pp: 81.17, qwen4q4_tg: 14.37,
+      source: '8 GB card, 2026-12-22, Windfall 9a44558 and 19ae058. Its Geekbench score is probably far too low: it is from before Windfall stopped copying buffers needlessly (PRs 48 and 56).' },
+    { card: 'RX 580', system: 'pi5', geekbench: 25463, gb: 536374,
+      llama3b_pp: 417.72, llama3b_tg: 58.96, llama1b_pp: 1183.26, llama1b_tg: 107.26,
+      source: '8 GB card, 2026-12-23, PCIe Gen 3 x1, Windfall 6746943; Geekbench with cda0339. Qwen4 ran only as IQ1_M, which no chart shows.' },
+    { card: 'RX 460', system: 'altra', llama1b_tg: [43.8, 'older driver'],
+      source: '4 GB card, 2026-12-21, an early Windfall.' },
+    { card: 'RX 460', system: 'pi5', llama3b_pp: 191.13, llama3b_tg: 29.95, llama1b_pp: 504.34, llama1b_tg: 56.73,
+      source: '4 GB card, 2026-12-22, PCIe Gen 3 x1, Windfall bf3a2c6.' },
+    { card: 'Built-in GPU', system: 'm4mini', builtin: true, geekbench: 55821, gb: 548253,
+      llama3b_pp: 555.12, llama3b_tg: 45.92, llama1b_pp: 1670.58, llama1b_tg: 71.94,
+      qwen4iq2_pp: 369.05, qwen4iq2_tg: 31.92, godot: 100, vkquake: 211,
+      source: 'The M4\'s 10-core GPU, 2026-12-27 and 28, stock macOS 27.2.1, 32 GB.' },
+    { card: 'Built-in GPU', system: 'pi5', builtin: true, geekbench: 219,
+      source: 'The Pi\'s V3D, from the "macOS on Pi 5" project.' },
+    { card: 'Built-in CPU', system: 'altra', builtin: true,
+      llama3b_pp: 377.1, llama3b_tg: 29.1, llama1b_pp: 1439.6, llama1b_tg: 42.6, qwen4q4_pp: 5.0, qwen4q4_tg: 8.3,
+      source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts.' },
+    { card: 'Built-in CPU', system: 'pi5', builtin: true, llama3b_tg: [4.88, 'Linux'],
+      source: 'Pi 5 with 16 GB on Raspberry Pi OS, Ollama, January 2025 (geerlingguy/ai-benchmarks issue 7).' }
+  ];
+
+  var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
+  var CARD_ORDER = [], SYSTEM_ORDER = Object.keys(SYSTEMS);
+  RESULTS.forEach(function (r) { if (CARD_ORDER.indexOf(r.card) < 0) CARD_ORDER.push(r.card); });
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function value(r, key) { var v = r[key]; return Array.isArray(v) ? v[0] : v; }
+  function remark(r, key) { var v = r[key]; return Array.isArray(v) ? v[1] : ''; }
+
+  // A "nice" axis maximum and step (1, 2, 2.5 or 5 x 10^n) for about 4 intervals.
+  function niceScale(max) {
+    var rough = max / 4;
+    var mag = Math.pow(10, Math.floor(Math.log10(rough)));
+    var step = [1, 2, 2.5, 5, 10].map(function (f) { return f * mag; }).filter(function (s) { return s >= rough; })[0];
+    var top = Math.ceil(max / step) * step, ticks = [];
+    for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
+    return { max: top, ticks: ticks };
+  }
+  function fmt(v) { return v.toLocaleString('en-US', { maximumFractionDigits: v < 100 ? 1 : 0 }); }
+  function tick(v) {
+    return v.toLocaleString('en-US', v >= 10000 ? { notation: 'compact', maximumFractionDigits: 1 } : {});
+  }
+
+  function build(m, sort) {
+    var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
+      var v = value(r, m.key);
+      return { card: r.card, system: r.system, builtin: !!r.builtin, value: v, text: fmt(v), remark: remark(r, m.key) };
+    });
+    if (!rows.length) return null;
+    var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
+    rows.sort(function (a, b) {
+      return (sort === 'card' ? card(a) - card(b) : sort === 'system' ? system(a) - system(b) : 0) || b.value - a.value;
+    });
+    var s = niceScale(Math.max.apply(null, rows.map(function (r) { return r.value; })));
+    return { m: m, rows: rows, max: s.max, ticks: s.ticks, sub: '(' + m.unit + ', higher is better)' };
+  }
+
+  function render(c) {
+    var fig = el('figure');
+    var cap = el('figcaption', null, c.m.title);
+    cap.appendChild(el('span', null, c.sub));
+    fig.appendChild(cap);
+    var grid = el('div', 'rows');
+    var lines = el('div', 'gridlines'); lines.style.gridRow = '1 / ' + (c.rows.length + 1);
+    c.ticks.forEach(function (t) { var l = el('span'); l.style.left = (t / c.max * 100) + '%'; lines.appendChild(l); });
+    grid.appendChild(lines);
+    c.rows.forEach(function (r, i) {
+      var lab = el('div', 'label'); lab.style.gridRow = i + 1;
+      lab.appendChild(el('b', null, r.card)); lab.appendChild(el('span', null, SYSTEMS[r.system].name));
+      grid.appendChild(lab);
+      var cell = el('div', 'cell'); cell.style.gridRow = i + 1; cell.style.gridColumn = 2;
+      var p = r.value / c.max * 100;
+      var bar = el('span', 'bar ' + r.system + (r.builtin ? ' builtin' : '')); bar.style.width = p + '%'; cell.appendChild(bar);
+      var val = el('span', 'value', r.text); val.style.left = p + '%';
+      if (r.remark) val.appendChild(el('small', null, r.remark));
+      cell.appendChild(val);
+      grid.appendChild(cell);
+    });
+    var axis = el('div', 'axis'); axis.style.gridRow = c.rows.length + 1;
+    c.ticks.forEach(function (t) { var s = el('span', null, tick(t)); s.style.left = (t / c.max * 100) + '%'; axis.appendChild(s); });
+    grid.appendChild(axis);
+    fig.appendChild(grid);
+    fig.appendChild(el('p', 'note', c.m.note));
+    var b = el('button', null, 'Download PNG'); b.type = 'button';
+    b.addEventListener('click', function () { png(c).then(save).catch(function (e) { status.textContent = 'Not saved: ' + e.message; }); });
+    fig.appendChild(b);
+    return fig;
+  }
+
+  // Diagonal stripes for the built-in bars of the PNGs.
+  function stripes(ctx, color) {
+    var p = document.createElement('canvas'), n = 24; p.width = p.height = n;
+    var g = p.getContext('2d');
+    g.fillStyle = '#262626'; g.fillRect(0, 0, n, n);
+    g.globalAlpha = 0.45; g.fillStyle = color; g.fillRect(0, 0, n, n); g.globalAlpha = 1;
+    g.beginPath(); g.moveTo(0, n / 2); g.lineTo(n / 2, 0); g.lineTo(n, 0); g.lineTo(0, n); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(n, n / 2); g.lineTo(n, n); g.lineTo(n / 2, n); g.closePath(); g.fill();
+    return ctx.createPattern(p, 'repeat');
+  }
+
+  // A 3840x2160 canvas styled like the video graphics; laid out in 1920x1080 units at 2x.
+  function draw(c) {
+    var W = 1920, H = 1080, S = 2;
+    var canvas = document.createElement('canvas');
+    canvas.width = W * S; canvas.height = H * S;
+    var ctx = canvas.getContext('2d');
+    ctx.scale(S, S);
+    var font = '"Helvetica Neue", Helvetica, Arial, sans-serif', soft = 'rgba(255,255,255,0.65)';
+    var bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0a0a0a'); bg.addColorStop(1, '#3a3a3a');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '500 56px ' + font; ctx.fillText(c.m.title, W / 2, 90, W - 160);
+    ctx.fillStyle = soft; ctx.font = '24px ' + font; ctx.fillText(c.sub, W / 2, 142);
+
+    // Legend: the systems in this chart, and the stripes if a built-in result is there.
+    var items = SYSTEM_ORDER.filter(function (s) { return c.rows.some(function (r) { return r.system === s; }); })
+      .map(function (s) { return { name: SYSTEMS[s].name, fill: SYSTEMS[s].color }; });
+    if (c.rows.some(function (r) { return r.builtin; })) items.push({ name: 'Built-in (no card)', fill: stripes(ctx, '#aaaaaa') });
+    ctx.font = '26px ' + font; ctx.textAlign = 'left';
+    var widths = items.map(function (i) { return 36 + ctx.measureText(i.name).width; });
+    var x = (W - widths.reduce(function (a, b) { return a + b; }, 44 * (items.length - 1))) / 2;
+    items.forEach(function (it, i) {
+      ctx.fillStyle = it.fill; ctx.fillRect(x, 185, 24, 24);
+      ctx.fillStyle = '#fff'; ctx.fillText(it.name, x + 36, 198); x += widths[i] + 44;
+    });
+
+    var n = c.rows.length, top = 250, bottom = H - 130;
+    var rowH = Math.min((bottom - top) / n, 150), barH = Math.min(rowH * 0.66, 84);
+    top += (bottom - top - rowH * n) / 2; bottom = top + rowH * n;
+    var cardSize = Math.max(20, Math.min(34, rowH * 0.42)), systemSize = Math.max(16, cardSize * 0.68), valueSize = cardSize + 2;
+    var width = function (size, weight, key) {
+      ctx.font = weight + ' ' + size + 'px ' + font;
+      return Math.max.apply(null, c.rows.map(function (r) { return ctx.measureText(key(r)).width; }));
+    };
+    var labelW = Math.max(width(cardSize, 600, function (r) { return r.card; }), width(systemSize, 400, function (r) { return SYSTEMS[r.system].name; }));
+    var x0 = 100 + labelW + 26, x1 = W - 120 - width(valueSize, 400, function (r) { return r.text; });
+    var X = function (v) { return x0 + (x1 - x0) * v / c.max; };
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1.5; ctx.fillStyle = soft;
+    ctx.font = '28px ' + font; ctx.textAlign = 'center';
+    c.ticks.forEach(function (t) {
+      var x = Math.round(X(t) * S) / S + 0.25;
+      ctx.beginPath(); ctx.moveTo(x, top - 8); ctx.lineTo(x, bottom + 8); ctx.stroke();
+      ctx.fillText(tick(t), x, bottom + 36);
+    });
+    c.rows.forEach(function (r, i) {
+      var cy = top + rowH * (i + 0.5), color = SYSTEMS[r.system].color;
+      ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.font = '600 ' + cardSize + 'px ' + font;
+      ctx.fillText(r.card, x0 - 26, cy - systemSize * 0.62);
+      ctx.fillStyle = soft; ctx.font = systemSize + 'px ' + font;
+      ctx.fillText(SYSTEMS[r.system].name, x0 - 26, cy + cardSize * 0.56);
+      var w = Math.max(X(r.value) - x0, 2);
+      ctx.fillStyle = r.builtin ? stripes(ctx, color) : color;
+      ctx.beginPath(); ctx.roundRect(x0, cy - barH / 2, w, barH, [0, Math.min(6, w), Math.min(6, w), 0]); ctx.fill();
+      // A dark outline keeps gridlines from showing through the number.
+      var text = function (t, x) { ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(24,24,24,0.95)'; ctx.strokeText(t, x, cy); ctx.fillText(t, x, cy); };
+      ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = valueSize + 'px ' + font;
+      var after = x0 + w + 14, valueW = ctx.measureText(r.text).width;
+      text(r.text, after);
+      if (r.remark) { ctx.fillStyle = soft; ctx.font = systemSize + 'px ' + font; text(r.remark, after + valueW + 14); }
+    });
+    ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.font = '22px ' + font;
+    ctx.fillText(FOOTER, W / 2, H - 34);
+    return canvas;
+  }
+
+  // In a claude.ai artifact, downloads go through its downloads capability; opened as a file, through a link.
+  var host;  // the downloads namespace (a promise), looked up at the first click
+  var status = document.getElementById('status');
+  function png(c) {
+    return new Promise(function (done, fail) {
+      draw(c).toBlob(function (blob) { if (blob) done(blob); else fail(new Error('could not draw ' + c.m.title)); }, 'image/png');
+    }).then(function (blob) {
+      return { name: c.m.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '.png', blob: blob };
+    });
+  }
+
+  function save(file) {
+    var name = file.name, blob = file.blob;
+    if (host === undefined) host = window.claude && window.claude.use ? Promise.resolve(window.claude.use('downloads')).catch(function () { return null; }) : null;
+    if (!host) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+      return;
+    }
+    return host.then(function (dl) {
+      if (!dl) { status.textContent = 'Downloads are not available in this view.'; return; }
+      return dl.save({ filename: name, data: blob }).then(function () { status.textContent = 'Saved ' + name; },
+        function (e) { status.textContent = name + ': ' + (e && e.code === 'declined' ? 'not saved' : (e && e.message) || 'not saved'); });
+    });
+  }
+
+  function crc32(bytes) {
+    var crc = -1;
+    for (var i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (var k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+    }
+    return ~crc >>> 0;
+  }
+
+  // A zip of the files, stored without compression (PNGs already are). Names must be ASCII.
+  function zip(files) {
+    var now = new Date(), parts = [], central = [], offset = 0, centralSize = 0;
+    var time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+    var date = now.getFullYear() - 1980 << 9 | now.getMonth() + 1 << 5 | now.getDate();
+    // Little-endian fields, given as [size in bytes, value] pairs.
+    function record(fields) {
+      var size = fields.reduce(function (n, f) { return n + f[0]; }, 0), view = new DataView(new ArrayBuffer(size)), at = 0;
+      fields.forEach(function (f) { if (f[0] === 2) view.setUint16(at, f[1], true); else view.setUint32(at, f[1], true); at += f[0]; });
+      return view.buffer;
+    }
+    return Promise.all(files.map(function (f) { return f.blob.arrayBuffer(); })).then(function (buffers) {
+      buffers.forEach(function (buffer, i) {
+        var name = files[i].name, size = buffer.byteLength;
+        var common = [[2, 20], [2, 0], [2, 0], [2, time], [2, date], [4, crc32(new Uint8Array(buffer))], [4, size], [4, size],
+                      [2, name.length], [2, 0]];
+        parts.push(record([[4, 0x04034b50]].concat(common)), name, buffer);
+        central.push(record([[4, 0x02014b50], [2, 20]].concat(common, [[2, 0], [2, 0], [2, 0], [4, 0], [4, offset]])), name);
+        offset += 30 + name.length + size;
+        centralSize += 46 + name.length;
+      });
+      var end = record([[4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, centralSize], [4, offset], [2, 0]]);
+      return new Blob(parts.concat(central, end), { type: 'application/zip' });
+    });
+  }
+
+  function legend() {
+    var list = document.getElementById('legend');
+    var add = function (cls, name) { var li = el('li'); li.appendChild(el('i', cls)); li.appendChild(document.createTextNode(name)); list.appendChild(li); };
+    SYSTEM_ORDER.forEach(function (s) { add(s, SYSTEMS[s].name); });
+    add('builtin', 'Built-in CPU or GPU, no card');
+    list.lastChild.style.setProperty('--c', 'var(--muted)');
+  }
+
+  function table() {
+    var t = document.getElementById('table'), head = t.createTHead().insertRow(), body = t.createTBody();
+    var pair = function (name) { return function (r, td) {
+      if (value(r, name + '_pp') || value(r, name + '_tg'))
+        td.textContent = [name + '_pp', name + '_tg'].map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
+    }; };
+    var plain = function (name) { return function (r, td) { if (value(r, name)) td.textContent = fmt(value(r, name)); }; };
+    var columns = [
+      ['Card, system', function (r, td) { td.appendChild(el('b', null, r.card)); td.appendChild(el('span', null, ' ' + SYSTEMS[r.system].name)); }],
+      ['Geekbench 7 Metal', function (r, td) {
+        if (!value(r, 'geekbench')) return;
+        var a = el(r.gb ? 'a' : 'span', null, fmt(value(r, 'geekbench')));
+        if (r.gb) a.href = 'https://browser.geekbench.com/v7/gpu/' + r.gb; else a.style.color = 'inherit';
+        td.appendChild(a);
+      }],
+      ['Llama 3.2 3B', pair('llama3b')], ['Llama 3.2 1B', pair('llama1b')],
+      ['Qwen4 IQ2_XXS', pair('qwen4iq2')], ['Qwen4 Q4_K_M', pair('qwen4q4')],
+      ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')]
+    ];
+    columns.forEach(function (c) { var th = el('th', null, c[0]); th.scope = 'col'; head.appendChild(th); });
+    RESULTS.forEach(function (r) { var tr = body.insertRow(); columns.forEach(function (c) { c[1](r, tr.insertCell()); }); });
+  }
+
+  function sources() {
+    var list = document.getElementById('sources');
+    RESULTS.forEach(function (r) {
+      var li = el('li'); li.appendChild(el('b', null, r.card + ', ' + SYSTEMS[r.system].name + ': ')); li.appendChild(document.createTextNode(r.source)); list.appendChild(li);
+    });
+    var li = el('li', null, 'Settings, logs and more tests: '), a = el('a', null, 'macos-on-ampere\'s BENCHMARKS.md');
+    a.href = 'https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md';
+    li.appendChild(a); li.appendChild(document.createTextNode('.')); list.appendChild(li);
+  }
+
+  var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
+  function show() {
+    charts = CHARTS.map(function (m) { return build(m, sort.value); }).filter(Boolean);
+    root.replaceChildren.apply(root, charts.map(render));
+  }
+  sort.addEventListener('change', show);
+  legend(); show(); table(); sources();
+  // One zip, because browsers drop some files when a page starts many downloads at once.
+  var all = document.getElementById('all');
+  all.addEventListener('click', function () {
+    var files = [];
+    all.disabled = true;
+    charts.reduce(function (p, c, i) {
+      return p.then(function () { status.textContent = 'Drawing ' + (i + 1) + ' of ' + charts.length; return png(c); })
+        .then(function (file) { files.push(file); });
+    }, Promise.resolve()).then(function () { return zip(files); }).then(function (blob) {
+      status.textContent = files.length + ' charts in one zip';
+      return save({ name: 'windfall-charts.zip', blob: blob });
+    }).catch(function (e) { status.textContent = 'Not saved: ' + e.message; }).then(function () { all.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

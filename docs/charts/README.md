@@ -1,0 +1,26 @@
+# Benchmark charts
+
+[index.html](index.html) compares every card and computer tested with Windfall, one chart per benchmark. It is online at https://windfall.jeffgeerling.com/, updated by each push to master that changes this folder. To check a change first, open the file in a browser: there is no build step. "Download PNG" saves a chart as a 3840×2160 image, in the order chosen under "Sort".
+
+## Add or update a result
+
+Do this in the same pull request as any Windfall work that brings a new benchmark result.
+
+1. In `index.html`, find the card and computer in `RESULTS`, or copy an entry for a new one. The charts, the table and the PNGs all follow from it.
+2. Enter only what was measured, and leave out the rest. Replace a number when a newer run is faster or uses a newer Windfall.
+3. `[4682, 'older driver']` shows a remark beside the number. Use it when a result isn't a fair comparison, and remove it after a rerun.
+4. Set `gb` to the number in the Geekbench result's address (`browser.geekbench.com/v7/gpu/NUMBER`). Don't put claim links here.
+5. Put the date, the Windfall version and anything unusual in `source`.
+6. Open the page and check the charts. Then update the tables under "Benchmark results" in the [main README](../../README.md#benchmark-results).
+
+A new computer needs a line in `SYSTEMS` and a color in the `<style>` block. A new benchmark needs a line in `CHARTS` and a column in `table()`.
+
+## Settings
+
+| Benchmark | How to run it |
+|---|---|
+| Geekbench 7 Metal | Memory clock held high (`windfall-amdgpu clocks --mclk-level max`, or `--clocks max` on Nvidia); the best run counts |
+| Llama 3.2 3B and 1B | `llama-bench -ngl 99 -p 512 -n 128` with 3B Instruct Q4_K_M and 1B Q8_0, and the fastest of [Windfall's prompt kernels](../../metal/llama.cpp) for the card |
+| Qwen4 35B A3B | UD-IQ2_XXS if the whole model fits on the card, or UD-Q4_K_M with `-ncmoe 33 -nopo 1 -t 24`. They are separate charts, because the models differ |
+| Godot | The third-person shooter demo in a 1280x720 window, without vsync |
+| vkQuake | 1920x1080, full screen, without vsync |
