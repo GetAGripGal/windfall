@@ -43,7 +43,7 @@ public:
     void show(const Output &output, const Mode &mode, const Picture &picture); // on head 0. A smaller picture fills the screen too
     // Shows another picture of the same size from the next frame on. False: the last one still waits for its frame
     bool flip(const Picture &picture);
-    bool settled(); // the last flip has had its frame
+    bool settled(); // the last flip's picture is on the monitor, and the one before isn't any more
     // The pointer: 128x128 premultiplied pixels, for every show() from now on, which begins with it hidden
     void pointer_image(uint64_t vram) { pointerImage_ = vram; }
     bool pointer(bool on, int32_t x, int32_t y); // its top left corner, in the picture's pixels. False: not now
@@ -87,6 +87,9 @@ private:
     uint64_t pointerImage_ = 0;
     bool pointerOpen_ = false;
     uint32_t width_ = 0, height_ = 0; // the picture's
+    uint32_t flips_ = 0;              // which of the window's two notifiers the last one has
+    uint64_t flipUntil_ = 0;          // 0: none is under way
+    bool silent_ = false;
 };
 
 } // namespace windfall::nvidia

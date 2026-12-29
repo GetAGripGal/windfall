@@ -476,23 +476,39 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     set(c, 0x400, {0x10000, 0, 0, 0, 0, 0x10000, 0, 0, 0, 0, 0x10000, 0}); // colors as they are
     set(c, 0x440, {2 << 2 | 1029 << 8, kAllMemory, uint32_t(inputLut_ >> 8)});
     set(c, 0x2ec, {255 << 4, 0xff, 0x4422, 0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000}); // opaque, whatever its alpha says
-    set(c, 0x21c, {kNotifierMemory, kWindowNotifier});
+    set(c, 0x21c, {kNotifierMemory, kWindowNotifier}); // SET_CONTEXT_DMA_NOTIFIER, SET_NOTIFIER_CONTROL
     set(c, 0x370, {1, 1}); // together with the core
     set(c, 0x200, {1});
     push(window_, c);
     update(true);
     width_ = p.width, height_ = p.height;
+    flips_ = 0, flipUntil_ = 0;
     pointer(false, 0, 0);
 }
-bool Display::settled() { return c_.bus_.rd32(window_.user + 4) == window_.put * 4; }
+bool Display::settled() {
+    if (!flipUntil_) return true;
+    // The card fetches the commands long before the next frame begins. Only the notifier says that it has begun with this picture
+    if (!(c_.vram_rd32(notifier_ + kWindowNotifier + flips_ % 2 * 16) >> 30)) {
+        if (c_.bus_.now_us() < flipUntil_) return false;
+        if (!silent_) printf("the display engine doesn't say when a frame begins\n"), fflush(stdout);
+        silent_ = true;
+    }
+    flipUntil_ = 0;
+    return true;
+}
 bool Display::flip(const Picture &p) {
     if (sor_ < 0 || p.width != width_ || p.height != height_) fail("a flip to a picture of %ux%u while %ux%u are shown", p.width, p.height, width_, height_);
     if (!settled()) return false;
+    const uint32_t notifier = kWindowNotifier + ++flips_ % 2 * 16; // the other one gets a word when this picture replaces its own
+    for (uint32_t i = 0; i < 16; i += 4) c_.vram_wr32(notifier_ + notifier + i, 0);
+    c_.vram_rd32(notifier_ + notifier); // it has arrived
     Commands c;
+    set(c, 0x220, {notifier});
     set(c, 0x260, {uint32_t(p.vram >> 8)});
     set(c, 0x370, {0, 0}); // the core has nothing new
     set(c, 0x200, {1});
     push(window_, c);
+    flipUntil_ = c_.bus_.now_us() + 200000; // over four frames at 24 Hz
     return true;
 }
 bool Display::pointer(bool on, int32_t x, int32_t y) {

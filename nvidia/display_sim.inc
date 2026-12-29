@@ -19,6 +19,8 @@ uint8_t repeaterMode = 0;
 uint32_t dpBusy = 0; // so many trainings are put off
 bool hdmiOn = false, picture = false, flushed = true;
 uint32_t pictures = 0, flips = 0;
+uint32_t flipNotifier = 0;               // of the flip under way
+bool framesPass = true;                  // false: a flip waits for next_frame()
 uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
 bool testPicture = true, pointerBuffer = false, pointerOpen = false;
 uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
@@ -278,16 +280,27 @@ std::pair<uint64_t, uint64_t> named(uint32_t id, uint32_t handle, bool hugePages
     bad("channel %u knows no memory 0x%x", id, handle);
     return {0, 0};
 }
+void next_frame() { // the monitor's: a flip under way takes place
+    if (!flipNotifier) return;
+    const auto notifier = named(1, screenWindow.used[0x21c], false);
+    CHECK(!(vram<uint32_t>(notifier.first + flipNotifier) >> 30)); // cleared before
+    set_vram(notifier.first + (flipNotifier ^ 16), 2u << 30);
+    set_vram(notifier.first + flipNotifier, 1u << 30);
+    pictureAt = uint64_t(screenWindow.used[0x260]) << 8;
+    flips++;
+    flipNotifier = 0;
+}
 void display_update(DisplayChannel &c, uint32_t id, uint32_t v) {
     CHECK(v == 1);
     c.waits = true;
     const bool together = id ? c.next[0x370] & 1 : c.next[0x21c] & 1;
     if (id && !c.next[0x370]) { // the window alone: another picture like the last
         const uint32_t before = std::exchange(c.used[0x260], c.next[0x260]);
+        const uint32_t last = std::exchange(c.used[0x220], c.next[0x220]);
         c.used[0x370] = c.used[0x374] = 0;
-        CHECK(picture && before && c.used == c.next && !c.next[0x374]);
-        pictureAt = uint64_t(c.next[0x260]) << 8;
-        flips++;
+        CHECK(picture && before && c.used == c.next && !c.next[0x374] && c.next[0x220] != last && !flipNotifier);
+        flipNotifier = c.next[0x220];
+        if (framesPass) next_frame();
         c.waits = false;
         return;
     }
