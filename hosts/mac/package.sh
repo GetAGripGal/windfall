@@ -36,6 +36,8 @@ if [ "${1:-}" = --3d ]; then
         -framework Metal "$HERE/test_3d.m" -o "$OUT/windfall-3d-test"
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
         -framework Metal -framework QuartzCore "$HERE/test_window.m" -o "$OUT/windfall-3d-window"
+    xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
+        -framework Metal -framework QuartzCore "$HERE/test_layers.m" -o "$OUT/windfall-3d-layers"
 fi
 sort -u -k2 "$HERE/firmware.sha256" <(grep -vE 'polaris12' "$PROJECT/package/firmware.sha256") >"$OUT/firmware.sha256"
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-mac.tar.gz" windfall-mac

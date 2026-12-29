@@ -2992,7 +2992,7 @@ static struct {
     double every, next, began;
     int on, draws;
     uint32_t n, buffers;
-    struct clocked { char what[88]; uint32_t draws; uint64_t ns; } *at;
+    struct clocked { char what[88]; uint32_t draws, times; uint64_t ns, sent; } *at; /* sent: to the card, over PCIe */
 } times;
 static int by_time(const void *a, const void *b) {
     const uint64_t x = ((const struct clocked *)a)->ns, y = ((const struct clocked *)b)->ns;
@@ -3005,22 +3005,24 @@ static void times_report(void) {
         const uint64_t now = rwa_clock_read(dev, i + 1);
         struct clocked t = times.at[i];
         t.ns = now > was ? now - was : 0, was = now, all += t.ns;
+        t.sent = times.at[i + 1].sent - t.sent, t.times = 1;
         uint32_t k = 0;
         while (k < kinds && strcmp(times.at[k].what, t.what)) k++;
         if (k == kinds) times.at[kinds++] = t;
-        else times.at[k].ns += t.ns, times.at[k].draws += t.draws;
+        else times.at[k].ns += t.ns, times.at[k].draws += t.draws, times.at[k].times++, times.at[k].sent += t.sent;
     }
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
     for (uint32_t k = 0; k < kinds && k < 40; k++)
-        printf("  %8.2f ms %6u draws  %s\n", (double)times.at[k].ns / 1e6, times.at[k].draws, times.at[k].what);
+        printf("  %8.2f ms %5u times %6u draws %8llu KB sent  %s\n", (double)times.at[k].ns / 1e6, times.at[k].times, times.at[k].draws,
+               (unsigned long long)(times.at[k].sent >> 10), times.at[k].what);
 }
 static void times_step(const char *what) {
     if (times.n >= TIMES - 1) return;
     struct clocked *t = &times.at[times.n];
     snprintf(t->what, sizeof t->what, "%s", what);
-    t->draws = 0, t->ns = 0;
+    t->draws = 0, t->ns = 0, t->sent = rwa_sent_bytes();
     rwa_clock_mark(dev, times.n++);
 }
 static void times_see(const struct ma_cmd *c) {
@@ -3035,6 +3037,7 @@ static void times_see(const struct ma_cmd *c) {
     if (times.every < 0) return;
     const double now = now_ms();
     if (c->type == MA_BEGIN && times.on && (now > times.began + 500 || times.n >= TIMES - 1)) {
+        times.at[times.n].sent = rwa_sent_bytes();
         rwa_clock_mark(dev, times.n++);
         times_report();
         times.on = 0, times.next = now_ms() + times.every;
