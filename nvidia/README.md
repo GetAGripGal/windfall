@@ -56,11 +56,27 @@ went through Windfall's own Metal compiler.
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `rm_abi.hpp` | The firmware's calls for all of that |
+| `nvdec.hpp`, `nvenc.hpp`, `nvenc_controls.hpp`, `video_abi.hpp` | What the video decoder and encoder are told |
+| `video.cpp`, `video.hpp` | Those engines at work: channels and sessions |
+| `video_service.cpp`, `video_service.hpp` | Shares them between programs, see [Video](#video) |
+| `video_test.cpp`, `video_test.hpp` | `video-test` |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
 | `kext_bus.hpp` | Its macOS backend, through the kernel's `WindfallAccelerator` |
 | `gsp_sim.cpp`, `display_sim.inc` | The simulated card, `ci/nvidia_sim.sh` runs it |
 | `test-linux.sh` | The test on a real card |
+
+### Video
+
+Blackwell only, and not working on a card yet: on 2026-12-29 an RTX PRO 6000 Blackwell Max-Q offered four decoders (NVDEC) and three
+encoders (NVENC) that this code can address, and the first channel failed before any picture.
+
+`serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
+[the package](../package/README.md#video-encoding-and-decoding)): H.264 with 8 bits, and HEVC with 8 bits or, to decode only, 10. Pictures go
+through shared memory; the service turns them into the engines' tiles and back. A channel that fails takes only its engine away.
+
+`video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
+(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`), then encodes pictures of its own, decodes them again and compares.
 
 ## Test on a card
 
