@@ -1195,7 +1195,7 @@ int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint
     return navi_flip(d, !d.second);
 }
 
-bool navi_direct(void *cookie, uint64_t *shown) {
+bool navi_direct(void *cookie, bool alone, uint64_t *shown) {
     static windfall_desktop::DirectFrames direct;
     static windfall_desktop::DirectScreen screen;
     NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
@@ -1203,7 +1203,7 @@ bool navi_direct(void *cookie, uint64_t *shown) {
         screen = {d.screen.width, d.screen.height, d.screen.pitch * 4, 0, [&d] { return !d.calls->flip_pending(d.bus, d.screen); },
                   [&d](uint32_t, uint64_t mc) { d.calls->flip(d.bus, d.screen, mc); }, [&d] { navi_home(&d), d.frames = 0; }};
     }
-    const bool on = direct.step(screen, mach_absolute_time());
+    const bool on = direct.step(screen, mach_absolute_time(), alone);
     *shown = direct.shown;
     return on;
 }

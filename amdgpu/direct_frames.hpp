@@ -29,7 +29,8 @@ class DirectFrames {
 public:
     uint64_t shown = 0; // so far
     // `ticks`: mach_absolute_time(), or what a test has. True while a program's frames are on the monitor
-    bool step(const DirectScreen &s, uint64_t ticks, const char *path = RV_RXD_PATH, const char *ackPath = RV_RXD_ACK_PATH) {
+    // alone: no other display has this one's size
+    bool step(const DirectScreen &s, uint64_t ticks, bool alone = true, const char *path = RV_RXD_PATH, const char *ackPath = RV_RXD_ACK_PATH) {
         timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         const double now = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9;
@@ -40,6 +41,7 @@ public:
             ack_->reserved[1] = s.lent;
             ack_->version = RV_RXS_VERSION, ack_->magic = RV_RXS_ACK_MAGIC;
         }
+        say(ack_->promises, !alone);
         __atomic_store_n(&ack_->beat, ticks, __ATOMIC_RELEASE);
         if (!on_ && now - opened_ >= 0.5) reopen(path, now); // another program may have made a new file
         if (!f_) return false;
@@ -109,6 +111,7 @@ private:
         const uint64_t h = __atomic_load_n(&f_->head, __ATOMIC_ACQUIRE);
         if (h != head_) head_ = h, newest_ = now;
         const bool stays = f_->reserved[0] == 1 && h;
+        if (stays && ack_->promises) return false;
         // The desktop's renderer is another user's: EPERM says that it is there
         return (stays || (newest_ >= 0 && now - newest_ < 1)) && f_->pid > 0 && (!kill(f_->pid, 0) || errno == EPERM);
     }

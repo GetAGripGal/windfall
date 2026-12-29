@@ -151,6 +151,25 @@ struct Pointer {
     }
 } g_pointer;
 
+// No other display draws frames of this size
+bool alone(CGDirectDisplayID display) {
+    static uint64_t looked = 0;
+    static bool is = false;
+    if (looked && now_ms() - looked < 1000) return is;
+    looked = now_ms();
+    CGDirectDisplayID active[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, active, &count) != kCGErrorSuccess) return is;
+    bool now = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        CGDisplayModeRef mode = active[i] == display ? nullptr : CGDisplayCopyDisplayMode(active[i]);
+        if (mode && CGDisplayModeGetPixelWidth(mode) == g_target->width && CGDisplayModeGetPixelHeight(mode) == g_target->height) now = false;
+        if (mode) CGDisplayModeRelease(mode);
+    }
+    if (is && !now) printf("  Another display has this one's size: a desktop that the card draws comes here by way of the Mac\n"), fflush(stdout);
+    return is = now;
+}
+
 void show_pointer(CGDirectDisplayID display, bool on) {
     static uint64_t looked = 0;
     static int32_t last[3] = {-1, 0, 0};
@@ -434,10 +453,14 @@ int run(const Target &target, double fps, bool left) {
             dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
             dispatch_source_set_timer(look, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             dispatch_source_set_event_handler(look, ^{
-              const bool on = target.direct(target.cookie, &g_shown);
+              const bool on = target.direct(target.cookie, alone(displayID), &g_shown);
               if (target.pointer && (on || g_direct)) show_pointer(displayID, on);
               if (on == g_direct) return;
               g_direct = on;
+              config.minimumFrameInterval = on ? CMTimeMake(1, 1) : CMTimeMake(1000, int32_t(fps * 1000)); // few to come back to, meanwhile
+              [stream updateConfiguration:config completionHandler:^(NSError *e) {
+                if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
+              }];
               if (!on && g_missed) {
                   [(WindfallFrameSink *)g_keep[1] stream:(SCStream *)g_keep[2] didOutputSampleBuffer:g_missed ofType:SCStreamOutputTypeScreen];
                   CFRelease(g_missed);

@@ -1972,16 +1972,17 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     rep->slot = shown;
     int to_cpu = m->dw || !scanout_only; /* else WindowServer keeps its old pixels: the screen is the card's */
 #ifdef DESK_DIRECT
-    static unsigned behind;   /* WindowServer's framebuffers (by slot) that lack pixels which the monitor got */
+    static uint32_t behind[8]; /* WindowServer's framebuffers (surfaces) that lack pixels which the monitor got */
     static double back_at;
     if (!m->dw && m->slot && to_cpu) {
-        const unsigned bit = 1u << (m->slot & 31);
-        if (direct_texture(e->t, e->w, e->h, 1) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
+        unsigned at = 0, room = 8;
+        for (; at < 8 && behind[at] != m->surface; at++)
+            if (!behind[at]) room = at;
+        if (direct_texture(e->t, e->w, e->h, 1) && m->surface && (at < 8 || room < 8) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
             to_cpu = 0;
-            behind |= bit;
+            behind[at < 8 ? at : room] = m->surface;
         } else {
-            if (behind & bit) x = y = 0, w = e->w, h = e->h;
-            behind &= ~bit;
+            if (at < 8) x = y = 0, w = e->w, h = e->h, behind[at] = 0;
             if ((uint64_t)w * h * 8 > (uint64_t)e->w * e->h) back_at = now_ms();
         }
     }

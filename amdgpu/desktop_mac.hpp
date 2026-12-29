@@ -19,8 +19,8 @@ struct Target {
     void (*gpu_stats)(void *cookie, double *gpuMs, uint64_t *submits) = nullptr;
     void (*home)(void *cookie) = nullptr; // shows fb again, if copy_rects shows frames elsewhere
     // Optional: one program's own frames, shown from VRAM in the desktop's place. Called often, on the frames' queue;
-    // true while they are on the monitor, and *shown counts them.
-    bool (*direct)(void *cookie, uint64_t *shown) = nullptr;
+    // true while they are on the monitor, and *shown counts them. alone: no other display of the Mac's has this size.
+    bool (*direct)(void *cookie, bool alone, uint64_t *shown) = nullptr;
     // Optional: the pointer over such frames, which don't have macOS's in them. x, y: of the picture's corner. image: null if it
     // is the same as before, or kPointerSide x kPointerSide premultiplied BGRA pixels
     void (*pointer)(void *cookie, bool on, int32_t x, int32_t y, const uint32_t *image) = nullptr;

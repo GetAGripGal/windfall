@@ -143,7 +143,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
         printf("The CPU copies the frames\n");
     }
     t.home = [](void *) { MacScreen::put(g.screen->wanted, MacScreen::kBlack); };
-    t.direct = [](void *, uint64_t *shown) { // twenty times a second, or every millisecond while a program's own frames are shown
+    t.direct = [](void *, bool alone, uint64_t *shown) { // twenty times a second, or every millisecond while a program's own frames are shown
         if (!MacScreen::runs(g.screen->server)) {
             fprintf(stderr, "\nThe card was stopped\n");
             _exit(1); // its memory is gone, so nothing is left to clean up there
@@ -155,7 +155,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
             screen = {s.width, s.height, s.pitch, RV_RXD_LENT((s.vram + s.step) >> 20, s.step >> 20, s.buffers - 1),
                       [&s] { return MacScreen::get(s.taken) == MacScreen::get(s.wanted); },
                       [&s](uint32_t index, uint64_t) { MacScreen::put(s.wanted, 2 + index); }, [&s] { MacScreen::put(s.wanted, MacScreen::kBlack), g.frames = 0; }};
-        const bool on = direct.step(screen, mach_absolute_time());
+        const bool on = direct.step(screen, mach_absolute_time(), alone);
         *shown = direct.shown;
         return on;
     };

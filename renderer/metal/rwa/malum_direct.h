@@ -123,6 +123,7 @@ static unsigned direct_slot(uint64_t seq, int newest) {
 /* 1: the monitor gets this texture, which is w x h texels large and has been drawn by now or will be before the copy. */
 static int direct_texture(struct rwa_texture *tex, unsigned w, unsigned h, int stays) {
     if (direct.off || !direct_alive() || direct.ack->reserved[0] != (w | (uint64_t)h << 32)) return 0;
+    if (stays && __atomic_load_n(&direct.ack->promises, __ATOMIC_ACQUIRE)) return 0;
     if ((w != direct.w || h != direct.h || direct.ack->reserved[1] != direct.lent) && !direct_setup(w, h, stays)) return 0;
     RvRxsFile *f = direct.file;
     const uint64_t seq = direct.seq + 1;
