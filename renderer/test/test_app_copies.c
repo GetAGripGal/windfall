@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2 };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4 };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1822,6 +1822,50 @@ static int results_later(struct side *s, int copied) {
     }
     return last[0] && last[1] <= last[0] ? printf("its numbers don't rise\n"), 1 : 0;
 }
+/* Draws whose counts and starts only the card has: from a private buffer that it copied them into. The triangle is the one that
+ * the starts lead to; what is before it has no pixels */
+static int private_draws(struct side *s) {
+    enum { VERTS = 1024, COLOR = 2048, INDICES = 3072, WORDS = 4096 };
+    static const float corner[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+    static const struct { uint32_t indexed, offset, word[5], drawn; } what[] = {
+        {0, 0, {3, 1, 5, 0}, 1}, {1, 64, {3, 1, 3, 3, 0}, 1}, {1, 0, {3, 1, 19, 3, 0}, 1}, {1, 64, {3, 1, 3, 3, 0}, 1}, {0, 0, {3, 0, 5, 0}, 0}, {1, 64, {0, 1, 3, 3, 0}, 0},
+    };
+    float *v = (void *)(s->mem + at[SMALL] + VERTS), *color = (void *)(s->mem + at[SMALL] + COLOR);
+    uint32_t *index = (void *)(s->mem + at[SMALL] + INDICES);
+    memset(v, 0, 16 * 16), memset(index, 0, 256);
+    memcpy(v + 4 * 5, corner, sizeof corner);
+    for (int i = 0; i < 4; i++) color[i] = 1;
+    for (uint32_t i = 0; i < 3; i++) index[16 + 3 + i] = 2 + i;
+    len = 0;
+    struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+    b->id = PRIVATE_ARGS, b->arena = ARENA, b->offset = (3u << 20) + 589824, b->size = 4096, b->hidden = 1;
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < sizeof what / sizeof *what; i++) {
+        memcpy(s->mem + at[SMALL] + WORDS, what[i].word, 20);
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *c = add(MA_COPY_BB, sizeof *c);
+        c->src = BUF0 + SMALL, c->dst = PRIVATE_ARGS, c->src_offset = WORDS, c->dst_offset = 256 + 32 * i, c->bytes = 20;
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d); /* the card writes the buffer: a word nobody uses */
+        d->pipe = KERNEL, d->s.buf[0].id = PRIVATE_ARGS, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, INDICES};
+        for (int k = 0; k < 3; k++) d->size[k] = d->groups[k] = 1;
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_draw *w = add(MA_DRAW, sizeof *w);
+        w->pipe = DRAWS, w->prim = 3, w->index_type = what[i].indexed ? 1 : ~0u, w->indirect = PRIVATE_ARGS, w->indirect_offset = 256 + 32 * i;
+        if (what[i].indexed) w->index = BUF0 + SMALL, w->index_offset = INDICES + what[i].offset;
+        w->v.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, VERTS}, w->f.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, COLOR};
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        for (uint32_t x = 0; x < W; x += W - 1) {
+            const uint8_t is = s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x];
+            if (is != (what[i].drawn ? 255 : 0)) return printf("draw %u with private arguments: %u in column %u\n", i, is, x), 1;
+        }
+    }
+    len = 0;
+    ((struct ma_free *)add(MA_FREE, sizeof(struct ma_free)))->id = PRIVATE_ARGS;
+    return post(s);
+}
 /* a thread's own memory, stored to as a long and as half of it, at places that only the thread knows */
 static int punned(struct side *s, const uint8_t *air, uint32_t n) {
     uint32_t *b = (void *)(s->mem + at[SMALL]);
@@ -2324,6 +2368,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(deep, air[50], n[50])
     CHECK(late)
     CHECK(results_later, i)
+    CHECK(private_draws)
     CHECK(punned, air[51], n[51])
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])
