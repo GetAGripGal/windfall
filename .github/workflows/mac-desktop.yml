@@ -59,7 +59,7 @@ jobs:
           [ ! -e /Library/Preferences/com.apple.security.libraryvalidation.plist ]
       - name: The renderer's device in an arm64e program that goes by WindowServer's name, without a card
         run: |
-          brew install lld
+          brew install lld shellcheck
           PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH" MALUM_ARM64E=apple MALUM_OUT_DIR=$PWD/build/addon-desktop \
             python3 renderer/metal/build_altra_metal.py --addon
           export WINDFALL_DESKTOP_TEST=$PWD/build/addon-desktop/AddonDesktop.bundle/Contents/MacOS/AddonDesktop
@@ -82,6 +82,18 @@ jobs:
           done
           grep -q 'the card draws the desktop' card.log; grep -q 'command buffer finished' card.log
           rm -f /private/tmp/malum-gpu.*
+          cp -R build/addon-desktop/AddonDesktop.bundle build/mac-desktop/
+      - name: What desktop.sh relies on
+        if: always()
+        run: |
+          ls -l /System/Library/Frameworks/QuartzCore.framework/Versions/A/Resources/default.metallib \
+            /System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/*.metallib \
+            /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSImage.framework/Versions/A/Resources/default.metallib || true
+          sudo launchctl submit -l org.windfall.submittest -o /tmp/submit.log -e /tmp/submit.log -- /usr/bin/sudo -n -u _windowserver /usr/bin/env A=b /bin/sh -c 'id -un; echo $A; sleep 30'
+          sleep 2; cat /tmp/submit.log; grep -q _windowserver /tmp/submit.log
+          sudo launchctl bootout system/org.windfall.submittest || true; sleep 1
+          ! sudo launchctl print system/org.windfall.submittest >/dev/null 2>&1
+          shellcheck -x -P SCRIPTDIR -S warning hosts/mac-desktop/*.sh
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-desktop-probe
