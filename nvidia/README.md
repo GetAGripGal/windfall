@@ -75,7 +75,7 @@ On the Raspberry Pi 5 the [package](../package/README.md#nvidia-cards) has the t
 see the CPU's caches, so there the tool writes them back before the card reads its memory and drops them before it reads the
 card's answers (`Bus::sync`). Its host window is made of pieces of 4 to 128 MiB,
 because RAM in one large piece isn't always there. `ioreg -rk WindfallState` shows what became of the card, without root. The
-simulator runs both cases. It hasn't run on a Pi with a real card yet.
+simulator runs both cases. An RTX A2000 12GB starts in 2 to 4 s there (2026-12-28).
 
 On a stock Mac with the card in a dock, [hosts/mac](../hosts/mac/README.md)'s driver extension stands in for the kernel part
 (`nvidia/build.sh mac`). `compute` and `serve` passed on the RTX 3060 in an M4 Mac mini's USB4 dock on 2026-12-28, and the card started

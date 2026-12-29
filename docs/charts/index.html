@@ -118,7 +118,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX 3060': 'nvidia',
+    'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -175,6 +175,9 @@
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
       llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 30, vkquake: [86, 'in a window'],
       source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; Godot and vkQuake with PR 309.' },
+    { card: 'RTX A2000', system: 'pi5', geekbench: 61830, gb: 555409,
+      llama3b_pp: 1185.3, llama3b_tg: 89.1, llama1b_pp: 3070, llama1b_tg: 132.3,
+      source: '2026-12-28, Windfall PR 302 (2c16a37), 12 GB, clocks held high, GGML_METAL_NVIDIA=1.' },
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },

@@ -23,10 +23,11 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 ## Nvidia cards
 
-Not run on a Pi with a real card yet. An RTX 30 series card (or an RTX A2000 or A4000: they have the same chips) should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop and
-apps, on the Pi's own HDMI port. The card's ports, sound and video encoder stay off, so leave `mirror` and `desktop` off.
+An RTX A2000 12GB gives the Pi Metal compute (2026-12-28). Other cards with a GA102 to GA107 chip, such as the RTX 30 series and the
+RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop and apps, on the Pi's own HDMI port. The card's ports, sound and video encoder stay off, so leave `mirror` and `desktop` off.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
+  If the card has no Metal device, `ioreg -rk WindfallState` shows what the module made of it.
 - launchd's `org.windfall.nvidia` starts the card at boot. The first time it downloads the card's firmware (61 MiB) and tries
   again until there is internet. It logs to `/var/log/windfall.log`.
 - `sudo windfall nvidia stop` and `start` stop and start the card. `start --clocks max` keeps its clocks high, also after
