@@ -10,11 +10,11 @@
 <title>Windfall</title>
 <meta name="claude:search" content="Bar charts comparing AMD and Nvidia graphics cards under macOS on Arm, in a Raspberry Pi 5, an Ampere Altra and an M4 Mac mini, with each computer's built-in CPU or GPU as the baseline. Benchmarks are Geekbench 7 Metal, llama.cpp with Llama 3.2 3B, 1B and Qwen4 35B A3B, Godot and vkQuake. Bars can be sorted by speed, card or system, and each chart saves as a 4K PNG.">
 <style>
-  :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd;
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd; --panel: #f4f4f4;
           --link: #257de0; --amd: #d9262e; --nvidia: #76b900; --intel: #257de0; --builtin: #8a8a8a; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333; --panel: #212121;
           --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; } }
-  :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+  :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333; --panel: #212121;
           --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; }
   :root[data-theme="light"] { color-scheme: light; }
   body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
@@ -22,11 +22,26 @@
   main { max-width: 1100px; margin: 0 auto; }
   h1 { font-size: 32px; font-weight: 600; margin: 0 0 6px; }
   h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
-  .section { font-size: 22px; margin: 28px 0 6px; }
+  h3 { font-size: 23px; font-weight: 600; margin: 0 0 18px; padding-bottom: 6px; border-bottom: 1px solid var(--grid); }
+  .section { font-size: 26px; margin: 28px 0 6px; }
   a { color: inherit; }
   .intro { font-size: 17px; margin: 0 0 6px; }
   .intro a { color: var(--link); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; }
+  .contents { margin: 20px 0 32px; padding: 0 24px; background: var(--panel); border-radius: 12px; }
+  .contents summary { padding: 16px 0; font-size: 19px; font-weight: 600; cursor: pointer; }
+  .contents ul { margin: 0; padding: 0; list-style: none; }
+  #toc { columns: 2 330px; column-gap: 40px; padding-bottom: 8px; }
+  #toc > li { break-inside: avoid; padding-bottom: 14px; }
+  #toc > li > a { display: inline-block; padding: 2px 0; color: inherit; font-weight: 600; }
+  .contents li li { padding: 2px 0; }
+  .contents a { color: var(--link); text-decoration: none; }
+  .contents a:hover { text-decoration: underline; }
+  h2, h3, figcaption { position: relative; }
+  [id] { scroll-margin-top: 16px; }
+  .anchor { position: absolute; right: 100%; padding-right: 4px; color: var(--link); font-weight: 400; text-decoration: none; opacity: 0; }
+  :is(h2, h3, figcaption):hover .anchor, .anchor:focus-visible { opacity: 1; }
+  @media (hover: none) { .anchor { opacity: 0.6; } }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
                    color: var(--fg); cursor: pointer; }
@@ -58,14 +73,15 @@
   td span { color: var(--muted); }
   .sources { color: var(--muted); font-size: 13px; padding-left: 18px; }
   .sources b { color: var(--fg); }
-  @media (max-width: 640px) { body { padding: 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+  @media (max-width: 640px) { body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
 </style>
 </head>
 <body>
 <main>
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
-<h2 class="section">Benchmarks</h2>
+<nav aria-label="Contents"><details class="contents" open><summary>Contents</summary><ul id="toc"></ul></details></nav>
+<h2 class="section" id="benchmarks">Benchmarks</h2>
 <p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
@@ -73,18 +89,20 @@
 </div>
 <ul class="legend" id="legend"></ul>
 <div id="charts"></div>
-<h2>All results</h2>
+<h2 id="results">All results</h2>
 <div class="scroll"><table id="table"></table></div>
 <p class="note">Llama and Qwen4: prompt processing / text generation, in tokens per second. Empty: not measured.</p>
-<h2 style="margin-top:36px">Where the numbers come from</h2>
+<h2 id="where-from" style="margin-top:36px">Where the numbers come from</h2>
 <ul class="sources" id="sources"></ul>
 </main>
 <script>
 (function () {
-  // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
+  // Every chart, in page order, under the section before it. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
+    { section: 'Compute', id: 'compute' },
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
       note: 'Geekbench 7.1.2, best run of each card. "Average" is Geekbench\'s average for the chip\'s largest GPU; the faded end starts at the average for its smaller GPU.' },
+    { section: 'AI / LLM', id: 'ai-llm' },
     { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
     { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
@@ -101,10 +119,12 @@
       note: 'llama-bench, UD-Q4_K_M, 512-token prompt. Too big for these cards: the CPU runs the experts of 33 of 40 layers. Don\'t compare with IQ2_XXS.' },
     { key: 'qwen4q4_tg', title: 'Qwen4 35B A3B (Q4_K_M), Text Generation', unit: 'tokens/s',
       note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
+    { section: '3D / Gaming', id: '3d-gaming' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
       note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower. The RTX PRO 6000 stops at the monitor\'s 60 Hz.' },
+    { section: 'Video Acceleration', id: 'video-acceleration' },
     { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
     { key: 'hevc_enc', title: '4K HEVC (H.265) Encoding', unit: 'fps',
@@ -187,8 +207,8 @@
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
       source: '12 GB card, 2026-12-28, Windfall PR 301. Qwen4 on 2026-12-27 (Windfall PR 248).' },
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
-      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 91, vkquake: [86, 'in a window'],
-      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 309, Godot on 2026-12-29 with PR 326.' },
+      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 91, vkquake: [137, 'in a window'],
+      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 328 and Godot with PR 326 on 2026-12-29.' },
     { card: 'RTX A2000', system: 'pi5', geekbench: 61830, gb: 555409,
       llama3b_pp: 1185.3, llama3b_tg: 89.1, llama1b_pp: 3070, llama1b_tg: 132.3,
       source: '2026-12-28, Windfall PR 302 (2c16a37), 12 GB, clocks held high, GGML_METAL_NVIDIA=1.' },
@@ -221,7 +241,8 @@
       h264_enc: 69.1, hevc_enc: 19.5, h264_dec: 390.1, hevc_dec: 178.9,
       source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts. Video on 2026-12-29 in Ubuntu 26.04 with all 128 cores, ffmpeg 8.0.1; faster presets reach 104.3 fps (x264 veryfast) and 40.7 fps (x265 superfast).' },
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
-      source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card.' },
+      h264_enc: 7.3, hevc_enc: 3.5, h264_dec: 66.0, hevc_dec: 48.8,
+      source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card. Video on 2026-12-29 in macOS 27.2.1 with ffmpeg 9.1, 2.4 GHz throughout and no overclock; faster presets reach 14.6 fps (x264 veryfast) and 6.7 fps (x265 superfast).' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
     { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'], smaller: 333629,
       source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
@@ -288,9 +309,18 @@
     return { m: m, rows: rows, max: s.max, ticks: s.ticks, sub: '(' + m.unit + ', higher is better)' };
   }
 
+  // The "#" that shows beside a heading on hover: a link to that heading.
+  function anchor(heading, id) {
+    var a = el('a', 'anchor', '#');
+    a.href = '#' + id; a.setAttribute('aria-label', 'Link to ' + heading.textContent);
+    heading.prepend(a);
+  }
+  function chartId(m) { return m.key.replace(/_/g, '-'); }
+
   function render(c) {
-    var fig = el('figure');
+    var fig = el('figure'); fig.id = chartId(c.m);
     var cap = el('figcaption', null, c.m.title);
+    anchor(cap, fig.id);
     cap.appendChild(el('span', null, c.sub));
     fig.appendChild(cap);
     var grid = el('div', 'rows');
@@ -500,13 +530,40 @@
     li.appendChild(a); li.appendChild(document.createTextNode('.')); list.appendChild(li);
   }
 
+  // The contents list: the sections with their charts, then the h2 headings after them.
+  function contents() {
+    var list = document.getElementById('toc'), inner;
+    var add = function (to, id, name) {
+      var li = el('li'), a = el('a', null, name);
+      a.href = '#' + id; li.appendChild(a); to.appendChild(li);
+      return li;
+    };
+    CHARTS.forEach(function (m) {
+      if (m.section) inner = add(list, m.id, m.section).appendChild(el('ul'));
+      else if (charts.some(function (c) { return c.m === m; })) add(inner, chartId(m), m.title);
+    });
+    document.querySelectorAll('h2').forEach(function (h) {
+      if (h.id !== 'benchmarks') add(list, h.id, h.textContent);
+      anchor(h, h.id);
+    });
+  }
+
   var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
   function show() {
-    charts = CHARTS.map(function (m) { return build(m, sort.value); }).filter(Boolean);
-    root.replaceChildren.apply(root, charts.map(render));
+    charts = [];
+    root.replaceChildren();
+    CHARTS.forEach(function (m) {
+      if (m.section) {
+        var h = el('h3', null, m.section); h.id = m.id;
+        anchor(h, m.id); root.appendChild(h);
+        return;
+      }
+      var c = build(m, sort.value);
+      if (c) { charts.push(c); root.appendChild(render(c)); }
+    });
   }
   sort.addEventListener('change', show);
-  legend(); show(); table(); sources();
+  legend(); show(); table(); sources(); contents();
   // One zip, because browsers drop some files when a page starts many downloads at once.
   var all = document.getElementById('all');
   all.addEventListener('click', function () {
