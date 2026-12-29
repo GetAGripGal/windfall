@@ -281,7 +281,7 @@ Bytes make_rom(Program &fwsec) {
 }
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
-             FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, kFaults,
+             FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
              /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
@@ -308,6 +308,7 @@ const Case kCases[kFaults] = {
     {"garbage in the queue", "makes no sense", false},
     {"firmware that doesn't stop", nullptr, false},
     {"VRAM that stays protected", nullptr, false},
+    {"firmware that already waits for us", nullptr, true},
 };
 
 struct Falcon {
@@ -481,7 +482,7 @@ public:
         case 0x0f4: return (f.scrub > 0 && f.scrub-- ? 0x1000 : 0) | 0x80000400;
         case 0x100: return f.reg[r] & ~2u;
         case 0x118: return fault == NO_DMA ? 0 : 2;
-        case 0x1388: return f.riscv && rmState && fault != CORE_DEAD ? 0x80 : 0;
+        case 0x1388: return f.riscv && rmState && fault != CORE_DEAD && (fault != CORE_WAITS || rmState > kWaiting) ? 0x80 : 0;
         case 0x1668: return f.riscv ? 0x111 : 1;
         default: return f.reg[r];
         }

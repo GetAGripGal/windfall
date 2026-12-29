@@ -118,6 +118,7 @@ private:
     };
     uint32_t mask(uint32_t reg, uint32_t clear, uint32_t set);
     template <class F> bool wait(uint32_t us, F done);
+    bool firmware_runs();
     void prepare();
     void reset_engine(uint32_t base);
     void select_falcon(uint32_t base);

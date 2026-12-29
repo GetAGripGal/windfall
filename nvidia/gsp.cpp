@@ -317,7 +317,6 @@ uint32_t Gsp::mask(uint32_t reg, uint32_t clear, uint32_t set) {
     bus_.wr32(reg, (old & ~clear) | set);
     return old;
 }
-constexpr uint32_t kRiscvTimeout = 5000000;
 template <class F> bool Gsp::wait(uint32_t us, F done) {
     const uint64_t end = bus_.now_us() + us;
     for (;;) {
@@ -326,6 +325,13 @@ template <class F> bool Gsp::wait(uint32_t us, F done) {
         if (late) return false;
         bus_.delay_us(5);
     }
+}
+
+// The firmware stops its core soon after its start, until we have run its sequencer. If this program is late (a Raspberry Pi
+// that is still starting up), only the firmware's messages show that it ran.
+bool Gsp::firmware_runs() {
+    constexpr size_t kWrite = offsetof(abi::QueueHeader, writePointer), kRead = sizeof(abi::QueueHeader);
+    return wait(1000000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80 || load(status_ + kWrite) != load(commands_ + kRead); });
 }
 
 // Everything in host memory; the card isn't touched.
@@ -578,11 +584,7 @@ void Gsp::start() {
     say("booter_load done");
     running_ = true;
     bus_.wr32(kGsp + kOs, appVersion_);
-    // An RTX A2000 on a Raspberry Pi 5 once took longer than 100 ms.
-    const auto runs = [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; };
-    const uint64_t began = bus_.now_us();
-    if (!wait(kRiscvTimeout, runs)) fail("the GSP's RISC-V core doesn't run");
-    say("the GSP's RISC-V core runs after %llu ms", (unsigned long long)(bus_.now_us() - began) / 1000);
+    if (!firmware_runs()) fail("the GSP's RISC-V core doesn't run");
     wait_for(abi::kInitDone, 20000000);
     say("GSP firmware is ready");
 }
@@ -790,7 +792,7 @@ void Gsp::sequencer(const std::vector<uint8_t> &data) {
             if (!wait(2000000, [&] { return bus_.rd32(0x1180f8) & 0x04000000; })) fail("sequencer: SEC2 doesn't hand the GSP back");
             if (const uint32_t error = bus_.rd32(kSec2 + kMailbox0)) fail("sequencer: SEC2 failed with 0x%x", error);
             bus_.wr32(kGsp + kOs, appVersion_);
-            if (!wait(kRiscvTimeout, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; })) fail("sequencer: the GSP's RISC-V core doesn't run");
+            if (!firmware_runs()) fail("sequencer: the GSP's RISC-V core doesn't run");
             break;
         }
         default: fail("sequencer: unknown command %u", op);
