@@ -3916,7 +3916,7 @@ static int malum_gpu_own(RavynV3DMTLTexture *t) {
 #endif
 
 #if TARGET_ALTRA
-extern int usleep(unsigned us);
+extern int os_sync_wait_on_address_with_timeout(void *a, uint64_t value, size_t size, uint32_t flags, uint32_t clock, uint64_t ns);
 /* Until an OpenGL window's surface has its picture (malum_pending.h); 1 if it was still on its way */
 static int malum_gpu_wait_pending(void *io) {
     static struct malum_patience patience;
@@ -3934,7 +3934,8 @@ static int malum_gpu_wait_pending(void *io) {
     double took = 0;
     int came = 0;
     while (!came && took < MALUM_PENDING_MS) {
-        usleep(200);
+        uint32_t nothing = 0;
+        os_sync_wait_on_address_with_timeout(&nothing, 0, 4, 0, 32, 200000); /* nobody wakes it: 0.2 ms */
         v = (id)IOSurfaceCopyValue(io, key);
         came = !v;
         if (v) CFRelease(v);
@@ -4000,7 +4001,9 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     const uint32_t writes = __atomic_load_n(&root->_writes, __ATOMIC_ACQUIRE);
     if (t->_iosurface) {
         tok = surface_seed(t->_iosurface);
+#if TARGET_ALTRA
         if ((t->_gpuTX != gGpuEpoch || t->_gpuTok != tok) && malum_gpu_wait_pending(t->_iosurface)) tok = surface_seed(t->_iosurface);
+#endif
     } else if (t->_bytesLen <= (1u << 20) || root->_parentBuf) { /* a buffer changes without a call to the texture */
         if (t->_gpuTX == gGpuEpoch && t->_gpuCheck == check && t->_gpuWrites == writes) return 2;
         tok = malum_texel_check(t);
