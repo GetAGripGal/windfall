@@ -100,4 +100,19 @@ static void malum_xr_from_half(void *out, size_t out_pitch, const uint16_t *in, 
         }
     }
 }
+
+/* w x h RGB10A2Unorm texels (R from bit 0 up) to 550 or 554, in place: for a picture whose values were cut to 0-1 on the way.
+ * 0 is 384 and 1023 is 894; v * 1025 >> 20 is v / 1023 for every v here */
+static void malum_xr_from_rgb10(void *px, size_t pitch, unsigned fmt, unsigned w, unsigned h) {
+    const uint32_t keep = malum_xr_opaque(fmt) ? 3u << 30 : 0; /* else what has no alpha was never drawn: 0 */
+    for (unsigned y = 0; y < h; y++) {
+        uint32_t *p = (uint32_t *)((uint8_t *)px + y * pitch);
+        for (unsigned x = 0; x < w; x++) {
+            const uint32_t v = p[x];
+            const uint32_t r = 384 + (((v & 1023) * 510 + 511) * 1025 >> 20), g = 384 + (((v >> 10 & 1023) * 510 + 511) * 1025 >> 20),
+                           b = 384 + (((v >> 20 & 1023) * 510 + 511) * 1025 >> 20);
+            p[x] = (v | keep) >> 30 ? r << 20 | g << 10 | b : 0;
+        }
+    }
+}
 #endif

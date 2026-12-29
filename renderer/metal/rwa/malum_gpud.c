@@ -1902,6 +1902,38 @@ static uint32_t desk_surface; /* the framebuffer whose pixels the monitor got la
 #endif
 
 /* shown_ahead: set when the mirror got the frame before the GPU finished it */
+#ifdef DESK_DIRECT
+/* A display's 10-bit picture, kept as half floats, for the CPU: the card makes 10-bit texels of it first, so half as many bytes
+ * cross the dock (4K: 33 MB, not 66). What lies outside of 0-1, a display's HDR highlights, is cut off. 0: read it the other way */
+static int desk_read10(struct tex *e, unsigned x, unsigned y, unsigned w, unsigned h) {
+    static struct { struct rwa_texture *t; unsigned w, h; } to[2]; /* two displays of different sizes take turns */
+    static int off;
+    static unsigned next;
+    char why[300] = "";
+    if (off || (e->fmt != 550 && e->fmt != 554)) return 0;
+    unsigned i = 0;
+    while (i < 2 && (!to[i].t || to[i].w != e->w || to[i].h != e->h)) i++;
+    if (i == 2) {
+        i = next++ & 1;
+        if (to[i].t) rwa_texture_destroy(to[i].t);
+        const struct rwa_texture_shape sh = {.pixel_format = 90 /* RGB10A2Unorm */, .type = 2, .width = e->w, .height = e->h, .depth = 1,
+                                             .array_length = 1, .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};
+        to[i].t = rwa_texture_create(dev, &sh, why, sizeof why);
+        to[i].w = e->w, to[i].h = e->h;
+    }
+    const unsigned at[3] = {x, y, 0}, size[3] = {w, h, 1};
+    uint8_t *out = fb_map + (size_t)y * MG_FB_STRIDE + (size_t)x * 4;
+    if (!to[i].t || rwa_texture_copy(e->t, 0, 0, at, size, to[i].t, 0, 0, at, why, sizeof why) ||
+        rwa_texture_read(to[i].t, 0, 0, at, size, out, MG_FB_STRIDE, why, sizeof why)) {
+        printf("10-bit pictures go to the CPU as half floats: %s\n", why);
+        off = 1;
+        return 0;
+    }
+    malum_xr_from_rgb10(out, MG_FB_STRIDE, e->fmt, w, h);
+    return 1;
+}
+#endif
+
 static void on_present(const struct mg_present *m, struct mg_reply *rep, int *shown_ahead) {
     (void)shown_ahead;
     char why[300] = "";
@@ -2048,6 +2080,10 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     tm_pscan = t3 - t2;
     /* straight into the shared frame: a 16 MB half-float screen is a copy saved per frame */
     unsigned f3[3] = {x, y, 0}, fs3[3] = {w, h, 1};
+#ifdef DESK_DIRECT
+    if (to_cpu && !m->dw && m->slot && desk_read10(e, x, y, w, h)) {
+    } else
+#endif
     if (to_cpu && malum_xr(e->fmt)) { /* the client expects its own format's texels */
         const unsigned cb = malum_xr_bpp(e->fmt);
         uint16_t *px = malloc((size_t)w * h * 8);

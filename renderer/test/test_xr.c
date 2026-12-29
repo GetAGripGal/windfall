@@ -63,6 +63,23 @@ int main(void) {
     CHECK(!(half[12] & 0x7fff) && half[13] == 0x3c00 && half[15] == 0x3c00);
     CHECK(!malum_xr_solid(alpha[0], 5, 3, 2) && malum_xr_solid(alpha[0] + 1, 5, 1, 1));
 
+    /* 10-bit texels that the card made: every code from 0 to 1 arrives as itself, others on the nearest one */
+    for (unsigned c = 0; c < 1024; c++) in[c] = 3u << 30 | (1023 - c) << 20 | c << 10 | c;
+    memcpy(back, in, sizeof in);
+    malum_xr_from_rgb10(back, sizeof back, 550, 512, 2 - 1), malum_xr_from_rgb10(back + 512, 256 * 4, 554, 256, 2);
+    for (unsigned c = 0; c < 1024; c++) {
+        const unsigned near = 384 + (unsigned)(c * 510 / 1023.0 + 0.5), far = 384 + (unsigned)((1023 - c) * 510 / 1023.0 + 0.5);
+        CHECK(back[c] == (near << 20 | near << 10 | far));
+    }
+    for (unsigned k = 0; k <= 510; k++) {
+        px = 3u << 30 | (unsigned)(k / 510.0 * 1023 + 0.5);
+        malum_xr_from_rgb10(&px, 4, 550, 1, 1);
+        CHECK(px >> 20 == 384 + k);
+    }
+    px = 5;
+    malum_xr_from_rgb10(&px, 4, 550, 1, 1);
+    CHECK(!px);
+
     puts(bad ? "FAIL" : "extended-range formats: ok");
     return bad;
 }
