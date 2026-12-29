@@ -1272,7 +1272,7 @@ public:
         case 0x298: CHECK(v == 0 && now->fresh); now->known.clear(); break;
         case 0x2b4: break;
         case 0x2c0:
-            CHECK(v == 3 && now->fresh && now->methods.count(0x298) && pair(0x2a0) == 0xfe000000 && pair(0x7b0) == 0xff000000);
+            CHECK(v == 3 && now->fresh && now->methods.count(0x298) && pair(0x2a0) == (gb ? 1ull << 32 : 0xfe000000) && pair(0x7b0) == 0xff000000);
             CHECK(now->known.insert(now->methods[0x2b4]).second); // or it could use an old one
             launch(uint64_t(now->methods[0x2b4]) << 8);
             break;

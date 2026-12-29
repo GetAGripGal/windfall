@@ -47,9 +47,9 @@
 #endif
 #ifdef WINDFALL_MAC
 #include "mac_screen.hpp"
-constexpr bool kStockMac = true;
+[[maybe_unused]] constexpr bool kStockMac = true;
 #else
-constexpr bool kStockMac = false;
+[[maybe_unused]] constexpr bool kStockMac = false;
 #endif
 
 using namespace windfall::nvidia;

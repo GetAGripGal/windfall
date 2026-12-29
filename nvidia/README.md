@@ -9,8 +9,8 @@ The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
 136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
 
-**Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** the code for compute is written, but it has never run on a card.
-It passes on the simulated card (`gsp_sim`), also with Nvidia's real firmware files. How it differs from the steps below is
+**Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** on 2026-12-29 the firmware of an RTX PRO 6000 Blackwell Max-Q
+started in 1.53 s and stopped again, 2 of 2 times, on the Altra's Linux. Compute has only passed on the simulated card (`gsp_sim`). How it differs from the steps below is
 in [Blackwell](#blackwell). It has no display output yet: `serve` gives Metal compute only.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.

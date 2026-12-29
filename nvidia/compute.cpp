@@ -11,7 +11,9 @@ namespace windfall::nvidia {
 namespace {
 
 constexpr uint64_t kPage = 4096, kHugePage = 2 << 20;
-constexpr uint64_t kSharedWindow = 0xfe000000, kScratchWindow = 0xff000000, kWindowsEnd = 1ull << 32;
+// Where shaders see shared and scratch memory, 16 MiB each. Blackwell wants the shared window at a multiple of 4 GiB (Mesa's
+// nvk_push_dispatch_state_init) and stops the channel with error 69 otherwise.
+constexpr uint64_t kSharedWindow = 0xfe000000, kSharedWindowBlackwell = 1ull << 32, kScratchWindow = 0xff000000;
 constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our handles, the same numbers as nouveau's
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
@@ -423,10 +425,11 @@ void Compute::open_channel(Channel &c) {
     const rm::CopyParams copy{1, copyEngine_};
     alloc(kClient, channel, kCopyHandle | c.id, classes().copy, &copy, sizeof copy);
 
-    // Where shaders see shared and scratch memory, 16 MiB each: below everything that reserve() gives out
+    // The windows are below everything that reserve() gives out
+    const uint64_t shared = blackwell() ? kSharedWindowBlackwell : kSharedWindow;
     std::vector<uint32_t> first;
     put(first, WF_NV_COMPUTE, 0x0000, {classes().compute});
-    put(first, WF_NV_COMPUTE, 0x02a0, {0, uint32_t(kSharedWindow)});
+    put(first, WF_NV_COMPUTE, 0x02a0, {high(shared), low(shared)});
     put(first, WF_NV_COMPUTE, 0x07b0, {0, uint32_t(kScratchWindow)});
     submit(c, first);
 }
@@ -440,7 +443,8 @@ uint64_t Compute::show_area(uint64_t size, uint64_t more) {
 
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
     taken = up(taken, 0x10000);
-    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < kWindowsEnd && window + windowSize > kSharedWindow))
+    const uint64_t windowsEnd = blackwell() ? 2 * kSharedWindowBlackwell : 1ull << 32;
+    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < windowsEnd && window + windowSize > kSharedWindow))
         fail("shaders can't see host memory at 0x%llx, 0x%llx bytes", (unsigned long long)window, (unsigned long long)windowSize);
     if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
     for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, host ? host->address(i) : window + i, false, AddressSpace::kHost);
