@@ -478,7 +478,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     if (port) {
         // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
-        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT);
         try_screen("start", [&] { return display.start(), true; });
         // A host that draws the desktop itself, into RAM (the Pi 5)
         if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode), true; });
@@ -538,7 +538,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         };
         if (!screen->begin(host, *port)) return false;
         uint64_t out[3];
-        bus.screen(uint64_t(screen->vram_mib() + Screen::kBuffers * Screen::kBufferMiB) << 20, out); // a kernel without it says so now
+        bus.screen(screen->glyph(), out); // a kernel without it says so now
         bus.follow_pointer();
         printf("the renderer's frames go to VRAM +%u MiB, %u MiB apart\n", screen->vram_mib(), Screen::kBufferMiB); // the startup job reads this
         return true;

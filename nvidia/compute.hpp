@@ -49,8 +49,10 @@ public:
     // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
-    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
-    uint64_t show_area(uint64_t size, uint64_t more);
+    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: other bytes, zero at first,
+    // which the CPU reaches. far: it doesn't need to reach the pictures, so they don't take any of what it reaches
+    struct ShowArea { uint64_t pictures = 0, rest = 0; };
+    ShowArea show_area(uint64_t size, uint64_t more, bool far = false);
     // Addresses that show the card other host memory than its own, which it can only read: range() before share(), point() at any
     // time. physical: on the bus. was: how many bytes the last point() there had
     uint64_t range(uint64_t size);
@@ -114,7 +116,7 @@ private:
     Bus &bus_;
     Gsp &gsp_;
     const StaticInfo info_;
-    uint64_t showArea_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t showArea_ = 0, far_ = 0, farSize_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;

@@ -1575,11 +1575,14 @@ void run_mirror(const Files &files) {
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
-        Screen screen(compute, display);
+        Screen screen(compute, display, Screen::kBufferMiB, true);
         display.start();
         Mirror mirror(compute, card, host);
-        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = base + 3 * step;
-        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = screen.glyph();
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        // The pictures are where the CPU doesn't look, and not the clients' either; the pointer's is in front of the clients' memory
+        CHECK(base >= handoff[6] + handoff[7] && base >= (handoff[13] - 16) * M && glyph < handoff[6] && handoff[6] - glyph <= 2 * M);
+        for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i);
         card.pieces[kBus] = {ram.data(), ram.size()};
         paint(0x10100, 1280, 720, 5376, 0x11000000);
         CHECK(screen.begin(mirror.screen_host(screen)));
