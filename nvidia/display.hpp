@@ -29,6 +29,7 @@ public:
         std::string name() const; // of the connector
     };
     std::vector<Output> outputs(); // asks the firmware again each time
+    bool connected(const Output &output); // now; doesn't read its EDID
     uint32_t heads() const { return heads_; }
     uint32_t windows() const { return windows_; }
 
@@ -92,6 +93,7 @@ private:
     uint32_t soundDisplay_ = 0; // that has sound on
     bool soundOnPort_ = false;  // over DisplayPort
     uint32_t portsInUse_ = 0; // DisplayPort connectors with a monitor, by id
+    uint64_t slowest_ = 0; // connected(), in us
     bool moreWatermark_ = false;
     uint64_t pointerImage_ = 0;
     bool pointerOpen_ = false;

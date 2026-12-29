@@ -44,11 +44,15 @@ public:
 private:
     Display::Picture picture(uint32_t slot) const;
     bool set(const Mode &mode);
+    void take(const Display::Output &output); // and its modes
+    const Display::Output *find(const std::vector<Display::Output> &outputs) const;
+    void look_for_monitor();
     bool fits(uint32_t width, uint32_t height) const;
 
     Compute &c_;
     Display &d_;
     ScreenHost host_;
+    Port port_ = Hdmi;
     Display::Output output_;
     std::vector<Mode> modes_;
     Mode now_{};
@@ -56,7 +60,8 @@ private:
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
     uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
-    bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train; tried again when the monitor answers
+    bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train, tried again when the monitor answers; or no mode fits
+    bool gone_ = false; // the monitor was pulled out: the next one may be another
     ScreenHost::State last_{};
 };
 

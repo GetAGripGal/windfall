@@ -114,6 +114,15 @@ std::vector<Display::Output> Display::outputs() {
     }
     return all;
 }
+bool Display::connected(const Output &o) {
+    const uint64_t since = c_.bus_.now_us();
+    const bool is = ask(rm::kConnected, rm::Connected{0, 0, o.id, 0}).mask & o.id;
+    if (const uint64_t took = c_.bus_.now_us() - since; took > slowest_ && took > 2000) { // no frame is shown meanwhile
+        slowest_ = took;
+        c_.bus_.log("asking for the monitor took " + std::to_string(took) + " us");
+    }
+    return is;
+}
 const Mode *Display::best_mode(const Output &o) {
     for (const Mode &m : o.monitor.modes)
         if (o.can_send(m)) return &m;

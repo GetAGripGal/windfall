@@ -1721,7 +1721,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     ScreenHost host;
     host.modes = [&](const wf_display &d) {
         offered++;
-        CHECK(d.count == 1 && d.modes[0].clock == 74250 && d.modes[0].htotal == 1650 && d.modes[0].vtotal == 750);
+        const wf_mode &m = d.modes[0];
+        CHECK(d.count == 1 && (card.otherMonitor ? m.clock == 25200 && m.htotal == 800 && m.vtotal == 525 : m.clock == 74250 && m.htotal == 1650 && m.vtotal == 750));
         CHECK(windfall::edid_block_ok(d.edid));
     };
     host.wanted = [&] { return pick; };
@@ -1777,6 +1778,28 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             state.slot = 1 + state.slot % 3;
             ticks(1);
             CHECK((card.pointerAt & 0xffff) >= 4096 && card.pictureAt == base + (state.slot - 1) * step);
+        }
+        if (on && port == Screen::Hdmi) { // the cable is pulled out, and put back or into another monitor
+            const uint32_t pictures = card.pictures;
+            const auto swap = [&](bool other) {
+                card.hdmiPlugged = false;
+                ticks(3000);
+                CHECK(card.picture);
+                card.otherMonitor = other, card.hdmiPlugged = true;
+                ticks(1100);
+            };
+            swap(false);
+            CHECK(card.pictures == pictures + 1 && offered == 1 && card.soundTold == 0x100);
+            swap(true); // 640x480: too small for the frames, until macOS draws smaller ones
+            CHECK(card.pictures == pictures + 1 && !card.picture && offered == 2 && !held);
+            state.slot = 1 + state.slot % 3;
+            ticks(2);
+            card.pictureWidth = 640, card.pictureHeight = 480;
+            pick = {5, 0, 640, 480};
+            ticks(16);
+            CHECK(card.pictures == pictures + 2 && card.picture && card.pictureAt == base + (state.slot - 1) * step && card.soundTold == 0x100);
+            swap(false); // the first again: the frames fit at once
+            CHECK(card.pictures == pictures + 3 && card.picture && offered == 3 && !held);
         }
         if (on && port == Screen::DisplayPort) { // the monitor is switched off and on
             const uint32_t pictures = card.pictures, flips = card.flips;
