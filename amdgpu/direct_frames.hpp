@@ -28,6 +28,9 @@ struct DirectScreen {
 class DirectFrames {
 public:
     uint64_t shown = 0; // so far
+    // After step(): the virtual display's frames are on, and one of a program's waits. Whoever flips to the former must let the next
+    // flip be the program's: else one of theirs is under way at every step, and the program never gets the monitor
+    bool waiting = false;
     // macOS draws many a picture of the desktop in two steps, up to 6 ms apart (measured), and both come here as frames: the first
     // lacks parts of windows. If the renderer says which frames are finished pictures, others are shown only when no such one has
     // come for `atMost`. If not, a frame is shown when none has followed for `settles`, or after `atMost`. Seconds
@@ -35,6 +38,7 @@ public:
     // `ticks`: mach_absolute_time(), or what a test has. True while a program's frames are on the monitor
     // alone: no other display has this one's size
     bool step(const DirectScreen &s, uint64_t ticks, bool alone = true, const char *path = RV_RXD_PATH, const char *ackPath = RV_RXD_ACK_PATH) {
+        waiting = false;
         timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         const double now = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9;
@@ -61,6 +65,7 @@ public:
             return false;
         }
         const uint64_t g0 = __atomic_load_n(&f_->generation, __ATOMIC_ACQUIRE);
+        waiting = !on_ && head_ > (g0 == gen_ ? taken_ : 0);
         if (g0 != gen_) {
             taken_ = pending_ = 0;
             say(ack_->pending, 0), say(ack_->taken, 0), say(ack_->generation, g0);
@@ -91,6 +96,7 @@ public:
         s.flip(index, f_->mc[index]);
         if (next != head_) waits_ = now; // for the picture that the newest frame is a part of
         pending_ = next;
+        waiting = false;
         return on_ = true;
     }
 

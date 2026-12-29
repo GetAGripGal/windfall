@@ -66,6 +66,7 @@ bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
 std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
 std::atomic<bool> g_direct{false}; // a program's own frames are on the monitor
+bool g_yields = false; // one of them waits for it: no flip to the virtual display's (g_queue only)
 std::atomic<bool> g_alone{false};  // no other display draws frames of this one's size
 uint64_t g_shown = 0;  // how many so far
 CGDirectDisplayID g_display = 0;
@@ -272,7 +273,7 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
 void draw_newest() {
     static uint64_t waits = 0; // since when the monitor hasn't taken the last picture
     const auto &t = *g_target;
-    if (g_direct) return g_newest.rest();
+    if (g_direct || g_yields) return waits = 0, g_newest.rest();
     if (g_gpu && t.ready && !t.ready(t.cookie)) {
         if (!waits) waits = now_ms();
         if (now_ms() - waits < 100) return dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC), g_queue, ^{ draw_newest(); });
@@ -556,9 +557,18 @@ int run(const Target &target, double fps, bool left) {
             dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
             dispatch_source_set_timer(look, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             dispatch_source_set_event_handler(look, ^{
-              const bool on = target.direct(target.cookie, g_alone, &g_shown);
-              if (on == g_direct) return;
+              bool waiting = false;
+              const bool on = target.direct(target.cookie, g_alone, &g_shown, &waiting);
+              const bool often = on || waiting, was = g_direct || g_yields;
+              g_yields = waiting;
+              if (often != was) {
+                  if (often) dispatch_source_set_timer((dispatch_source_t)g_keep[6], DISPATCH_TIME_NOW, NSEC_PER_MSEC, 0);
+                  else dispatch_source_set_timer((dispatch_source_t)g_keep[6], DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+              }
+              const bool changed = on != g_direct;
               g_direct = on;
+              if (!often && was && g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); });
+              if (!changed) return;
               if (target.pointer && !on) {
                   target.pointer(target.cookie, false, 0, 0, nullptr);
                   dispatch_async(g_looks, ^{ g_at[0] = -1; }); // told anew the next time
@@ -567,12 +577,8 @@ int run(const Target &target, double fps, bool left) {
               [(SCStream *)g_keep[2] updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
               }];
-              if (!on && g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); });
               printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
               fflush(stdout);
-              dispatch_source_t timer = g_keep[6];
-              if (on) dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_MSEC, 0);
-              else dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             });
             g_keep[6] = look;
             g_looks = dispatch_queue_create("windfall.amdgpu.desktop.looks", urgent);

@@ -55,18 +55,20 @@ int main() {
     std::atomic<unsigned> halves{0};
     unsigned lent = 3;
     double settles = 0, atMost = 0;
+    bool busy = false; // macOS has a new picture for every refresh, and flips to it as soon as the last flip is done
     const auto display = [&] {
         DirectFrames frames;
         frames.settles = settles, frames.atMost = atMost;
         int wanted = -1, shown = -1; // buffers; -1: the desktop's own
-        double blank = 0;
+        double blank = 0, stepped = 0;
         const auto now = [] { return double(mach_absolute_time()) / 24e3; };
         const DirectScreen screen{1920, 1080, 7680, RV_RXD_LENT(kAt, 16, lent), [&] { return wanted == shown; },
                                   [&](uint32_t index, uint64_t mc) { CHECK(index < lent && mc == uint64_t(kAt + 16 * index) << 20); wanted = int(index), ++flips; },
                                   [&] { wanted = -1, ++homes; }};
         while (!stop) {
-            on = frames.step(screen, mach_absolute_time());
+            if (!busy || on || frames.waiting || now() - stepped >= 50) on = frames.step(screen, mach_absolute_time()), stepped = now();
             if (now() - blank >= 2) blank = now(), shown = wanted;
+            if (busy && !on && !frames.waiting && wanted == shown) wanted = wanted == -1 ? -2 : -1;
             if (shown >= 0) {
                 const Texture &t = test_buffers[1 + shown];
                 const unsigned a = t.second, b = t.first;
@@ -142,6 +144,17 @@ int main() {
         stop = true;
         w.join();
     }
+    // A program gets the monitor although the desktop's own pictures never leave it a free moment
+    usleep(300000);
+    lent = 4, settles = atMost = 0, busy = true, stop = false, last = 0;
+    std::thread b(display);
+    until([&] { return test_frame(2, 1920, 1080, 0) == 1; });
+    bool got = false;
+    for (unsigned i = 3; i < 303 && !(got = on); i++) test_frame(i, 1920, 1080, 0), usleep(3000);
+    CHECK(got);
+    test_end();
+    stop = true;
+    b.join();
     CHECK(!torn && !backwards);
     unlink(RV_RXD_PATH), unlink(RV_RXD_ACK_PATH);
     if (failed) return printf("torn %u, backwards %u\n", torn.load(), backwards.load()), 1;
