@@ -1369,6 +1369,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     MalumAppObject **_refs;
     uint8_t *_wrote; /* for each of _refs: 1, and 2 if its old contents don't matter */
     int _whole;      /* what runs now is all of it */
+    int _early;      /* it went on before the results behind an event it waits for were back */
     unsigned _nrefs, _refroom;
     uint64_t _serial; /* for _usedBy */
     struct app_act *_acts;
@@ -2506,15 +2507,26 @@ static void app_hook_present(void) {
         _queue->_on[1] = 0;
     });
 }
-/* from _work: Metal calls a queue's scheduled handlers in order, and an earlier command buffer's may come only with its results */
-- (void)scheduleInTurn {
-    if (!__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) {
+/* the results behind the events that the first n of _acts wait for: whoever hears of this command buffer may count on them */
+- (void)settle:(unsigned)n {
+    for (const struct app_act *a = _acts; a < _acts + n; a++) {
+        int left = a->kind ? 0 : 500; /* 10 s. If the app sets the event back meanwhile, they had come */
+        while (left && ![a->event wait:a->value ms:20] && [a->event waitSent:a->value ms:0])
+            if (!--left) app_log("app: gave up waiting for the results behind an event");
+    }
+}
+/* from _work, after the first n of _acts: Metal calls a queue's scheduled handlers in order, and an earlier command buffer's may
+ * come only with its results. The queue's work doesn't wait for that */
+- (void)scheduleAfter:(unsigned)n {
+    const int early = _early;
+    if (!early && !__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) {
         [self schedule];
         return;
     }
     __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     dispatch_async(_queue->_back, ^{
         _queue->_on[2] = pthread_self();
+        if (early) [self settle:n];
         [self schedule];
         _queue->_on[2] = 0;
         __atomic_sub_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
@@ -2522,7 +2534,10 @@ static void app_hook_present(void) {
 }
 /* Other command buffers need not wait for an event's results to come back, except in a surface that both use */
 - (BOOL)reach:(const struct app_act *)a ms:(uint64_t)ms {
-    return [a->event waitSent:a->value ms:ms] && (!ma_order_shared(&_order) || [a->event wait:a->value ms:ms]);
+    if (![a->event waitSent:a->value ms:ms]) return NO;
+    if (ma_order_shared(&_order)) return [a->event wait:a->value ms:ms];
+    if (![a->event wait:a->value ms:0]) _early = 1;
+    return YES;
 }
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
@@ -2535,7 +2550,7 @@ static void app_hook_present(void) {
     int late = 0;
     for (unsigned i = 0; i < _order.n && !late; i++) late = _uses[i].wrote; /* its surfaces, listed at commit */
     int first = _nacts && !_acts[0].kind && !_acts[0].at; /* Metal schedules it once what it starts with waiting for has come */
-    if (!late && !first) [self scheduleInTurn];
+    if (!late && !first) [self scheduleAfter:0];
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
     if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && ma_order_behind(&_order)) dispatch_sync(_queue->_back, ^{ });
     size_t at = 0;
@@ -2547,8 +2562,9 @@ static void app_hook_present(void) {
         at = _acts[i].at;
         if (_acts[i].kind == 2) continue;
         if (_acts[i].kind) {
-            /* it also says that the queue's earlier command buffers are done */
+            /* it also says that the queue's earlier command buffers, and what this one waited for, are done */
             if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) dispatch_sync(_queue->_back, ^{ });
+            if (_early) [self settle:i];
             [_acts[i].event raise:_acts[i].value until:_until];
         } else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
@@ -2558,21 +2574,21 @@ static void app_hook_present(void) {
                 ma_order_stall(&_queue->_stalled, 1);
             }
             /* the app may signal it only once this is scheduled */
-            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self scheduleInTurn];
+            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self scheduleAfter:i];
             if (![self reach:&_acts[i] ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
             /* a signal from a command buffer committed before this one brings nothing new from the app */
             const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
             _waited |= !_commitNo || (int32_t)(until - _commitNo) > 0;
             app_until(&_until, until);
-            if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self scheduleInTurn];
+            if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self scheduleAfter:i + 1];
         }
     }
     if (_n > at && !_ran) _ran = app_now();
     uint32_t later = 0;
     [self runFrom:at to:_n later:&later];
     _queue->_until = _until, _queue->_waited = _waited;
-    if (!later && !__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) {
+    if (!later && !__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && !_early) {
         [self finish:0 from:last schedule:late];
         _queue->_on[0] = 0;
         return;
@@ -2598,6 +2614,7 @@ static void app_hook_present(void) {
         if (app_came(later, err, sizeof err) && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
         [self copyIn:0];
     }
+    if (_early) [self settle:_nacts];
     for (unsigned i = first; i < _nacts; i++)
         if (_acts[i].kind == 1) [_acts[i].event raise:_acts[i].value until:_until];
     if (_pends) [self pending:-1];
