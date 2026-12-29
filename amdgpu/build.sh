@@ -53,7 +53,7 @@ for src in gfx10 gfx11 gfx12; do
     $cxx -std=c++20 $flags -isystem "$amd/include" -isystem "$amd" -c "$here/$src.cpp" -o "$obj/$src.o"
 done
 case $mode in mac*) $cxx -std=c++20 -fobjc-arc $flags -c "$here/desktop_mac.mm" -o "$obj/desktop.o" ;; esac
-if [ "$mode" = macos ]; then
+if [ "$mode" != linux ]; then
     $cxx -std=c++20 $flags -c "$here/sound_mac.cpp" -o "$obj/sound.o"
 fi
 # Power management

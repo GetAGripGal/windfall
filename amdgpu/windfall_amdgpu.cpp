@@ -3484,7 +3484,7 @@ int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 // `audio`: the background program behind the Core Audio plug-in. It waits for the card to run, and leaves for good (launchd
 // starts it again only after a failure) on a card whose display code has no sound.
 int play_sound() {
-#if defined(__APPLE__) && !defined(WINDFALL_MALUM)
+#if defined(__APPLE__)
     const auto nvidia_runs = [] { return bool(kernel_caps() & WF_CAP_NVIDIA); };
     while (!gpu_running() && !nvidia_runs()) sleep(2); // before the first look at the card: gfx-init may be posting it
     const bool nvidia = nvidia_runs();
@@ -3493,6 +3493,23 @@ int play_sound() {
     const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId), navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
     if (!nvidia && !navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
     dev.soc15 = true;
+    const auto map = [](io_connect_t from, uint32_t type, const char *what) {
+        mach_vm_address_t at = 0;
+        mach_vm_size_t size = 0;
+        if (IOConnectMapMemory64(from, type, mach_task_self(), &at, &size, kIOMapAnywhere) != KERN_SUCCESS) die("could not map %s", what);
+        return reinterpret_cast<volatile uint8_t *>(at);
+    };
+    const io_connect_t accel = open_accelerator(); // stays open: the memory belongs to it
+    SoundCard card{};
+#ifdef WINDFALL_MALUM
+    uint64_t host[4] = {};
+    uint32_t n = 4;
+    if (IOConnectCallScalarMethod(accel, WF_SEL_HOST, nullptr, 0, host, &n) != KERN_SUCCESS || n < 4 || host[3] < windfall::Hda::kRamBytes)
+        return printf("Sound: the kernel has no HD Audio function of the card\n"), 0;
+    card.regs = map(accel, WF_MAP_SOUND, "the HD Audio registers");
+    card.ram = map(accel, WF_MAP_SOUND_MEMORY, "the sound's memory");
+    card.bus = host[2];
+#else
     io_iterator_t it = 0;
     io_connect_t conn = 0;
     IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("WindfallPCIDevice"), &it);
@@ -3507,28 +3524,25 @@ int play_sound() {
     }
     IOObjectRelease(it);
     if (!conn) die("the card has no HD Audio function");
-    const auto map = [](io_connect_t from, uint32_t type, const char *what) {
-        mach_vm_address_t at = 0;
-        mach_vm_size_t size = 0;
-        if (IOConnectMapMemory64(from, type, mach_task_self(), &at, &size, kIOMapAnywhere) != KERN_SUCCESS) die("could not map %s", what);
-        return reinterpret_cast<volatile uint8_t *>(at);
-    };
-    const io_connect_t accel = open_accelerator(); // stays open: the memory belongs to it
     const uint64_t bytes = windfall::Hda::kRamBytes;
     uint64_t ram[2] = {};
     uint32_t n = 2;
     if (IOConnectCallScalarMethod(accel, WF_SEL_HOSTALLOC, &bytes, 1, ram, &n) != KERN_SUCCESS) die("no memory for the sound (HOSTALLOC)");
-    if (nvidia) // windfall-nvidia tells the codec which monitor there is
-        run_sound({map(conn, 0, "the HD Audio registers"), map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory"), ram[0],
-                   [](void *, bool &) { return bool(kernel_caps() & WF_CAP_NVIDIA); }, nullptr});
+    card.regs = map(conn, 0, "the HD Audio registers");
+    card.ram = map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory");
+    card.bus = ram[0];
+#endif
+    if (nvidia) { // windfall-nvidia tells the codec which monitor there is
+        card.connected = [](void *, bool &) { return bool(kernel_caps() & WF_CAP_NVIDIA); };
+        run_sound(card);
+    }
     static windfall::amdgpu::Bus bus = navi_bus(dev);
-    run_sound({map(conn, 0, "the HD Audio registers"), map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory"), ram[0],
-               navi22   ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }
-               : navi48 ? +[](void *, bool &dp) { return windfall::amdgpu::gfx12_sound_connected(bus, dp); }
-                        : +[](void *, bool &dp) { return windfall::amdgpu::gfx11_sound_connected(bus, dp); },
-               nullptr});
+    card.connected = navi22   ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }
+                     : navi48 ? +[](void *, bool &dp) { return windfall::amdgpu::gfx12_sound_connected(bus, dp); }
+                              : +[](void *, bool &dp) { return windfall::amdgpu::gfx11_sound_connected(bus, dp); };
+    run_sound(card);
 #else
-    die("sound needs macOS on the Pi 5");
+    die("sound needs macOS");
 #endif
 }
 
