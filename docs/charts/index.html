@@ -146,7 +146,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
+    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3080 Ti': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -214,6 +214,11 @@
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
       llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 105, vkquake: 304,
       source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 334 (170 fps in a window) and Godot with PR 284 on 2026-12-29.' },
+    { card: 'RTX 3080 Ti', system: 'pi5', geekbench: 123054, gb: 558686,
+      llama3b_pp: 3934.5, llama3b_tg: 185.0, llama1b_pp: 9059, llama1b_tg: 252.1,
+      qwen4iq2_pp: [600, 'best of 3 rounds'], qwen4iq2_tg: [56.8, 'best of 3 rounds'], vkquake: 92,
+      h264_enc: 34.9, hevc_enc: 35.3, h264_dec: 39.3, hevc_dec: 43.2,
+      source: '12 GB, 2026-12-29, PCIe Gen 3 x1, Windfall PR 348 (a49212d, Godot with 4814262), clocks held high, GGML_METAL_NVIDIA=1. Qwen4\'s other two rounds gave 320 and 592 tokens/s for prompts and 44.2 and 49.7 for text, probably because its per-layer embeddings stay on the Pi and don\'t fit in its 8 GB of RAM. Games with the desktop drawn by the card: vkQuake is the middle of six runs, Godot reaches 12 fps with FSR 2 instead of MetalFX. Video with ffmpeg 9.1, best of two runs.' },
     { card: 'RTX A4000', system: 'pi5', geekbench: 89329, gb: 558220,
       llama3b_pp: 2353.5, llama3b_tg: 123.96, llama1b_pp: 5792, llama1b_tg: 188.6,
       qwen4iq2_pp: [429, 'best of 4 rounds'], qwen4iq2_tg: [47.8, 'best of 4 rounds'], godot: 9, vkquake: 87,
