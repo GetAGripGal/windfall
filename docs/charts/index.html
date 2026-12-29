@@ -10,11 +10,11 @@
 <title>Windfall</title>
 <meta name="claude:search" content="Bar charts comparing AMD and Nvidia graphics cards under macOS on Arm, in a Raspberry Pi 5, an Ampere Altra and an M4 Mac mini, with each computer's built-in CPU or GPU as the baseline. Benchmarks are Geekbench 7 Metal, llama.cpp with Llama 3.2 3B, 1B and Qwen4 35B A3B, Godot and vkQuake. Bars can be sorted by speed, card or system, and each chart saves as a 4K PNG.">
 <style>
-  :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd;
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --grid: #ddd; --panel: #f4f4f4;
           --link: #257de0; --amd: #d9262e; --nvidia: #76b900; --intel: #257de0; --builtin: #8a8a8a; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333; --panel: #212121;
           --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; } }
-  :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333;
+  :root[data-theme="dark"] { color-scheme: dark; --bg: #161616; --fg: #eee; --muted: #a0a0a0; --grid: #333; --panel: #212121;
           --link: #338ced; --amd: #e5383b; --nvidia: #76b900; --intel: #338ced; --builtin: #8a8a8a; }
   :root[data-theme="light"] { color-scheme: light; }
   body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
@@ -28,9 +28,10 @@
   .intro { font-size: 17px; margin: 0 0 6px; }
   .intro a { color: var(--link); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; }
-  .contents { margin: 20px 0 0; }
+  .contents { margin: 20px 0 32px; padding: 0 24px; background: var(--panel); border-radius: 12px; }
+  .contents summary { padding: 16px 0; font-size: 19px; font-weight: 600; cursor: pointer; }
   .contents ul { margin: 0; padding: 0; list-style: none; }
-  #toc { columns: 2 330px; column-gap: 40px; }
+  #toc { columns: 2 330px; column-gap: 40px; padding-bottom: 8px; }
   #toc > li { break-inside: avoid; padding-bottom: 14px; }
   #toc > li > a { display: inline-block; padding: 2px 0; color: inherit; font-weight: 600; }
   .contents li li { padding: 2px 0; }
@@ -72,14 +73,14 @@
   td span { color: var(--muted); }
   .sources { color: var(--muted); font-size: 13px; padding-left: 18px; }
   .sources b { color: var(--fg); }
-  @media (max-width: 640px) { body { padding: 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+  @media (max-width: 640px) { body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
 </style>
 </head>
 <body>
 <main>
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
-<nav class="contents" aria-labelledby="contents"><h2 id="contents">Contents</h2><ul id="toc"></ul></nav>
+<nav aria-label="Contents"><details class="contents" open><summary>Contents</summary><ul id="toc"></ul></details></nav>
 <h2 class="section" id="benchmarks">Benchmarks</h2>
 <p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
@@ -539,7 +540,7 @@
       else if (charts.some(function (c) { return c.m === m; })) add(inner, chartId(m), m.title);
     });
     document.querySelectorAll('h2').forEach(function (h) {
-      if (h.id !== 'contents' && h.id !== 'benchmarks') add(list, h.id, h.textContent);
+      if (h.id !== 'benchmarks') add(list, h.id, h.textContent);
       anchor(h, h.id);
     });
   }
