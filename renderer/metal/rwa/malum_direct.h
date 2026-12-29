@@ -120,11 +120,12 @@ static unsigned direct_slot(uint64_t seq, int newest) {
     return RV_RXS_BUFFERS;
 }
 
-/* 1: the monitor gets this texture, which is w x h texels large and has been drawn by now or will be before the copy. */
-static int direct_texture(struct rwa_texture *tex, unsigned w, unsigned h, int stays) {
-    if (direct.off || !direct_alive() || direct.ack->reserved[0] != (w | (uint64_t)h << 32)) return 0;
-    if (stays && __atomic_load_n(&direct.ack->promises, __ATOMIC_ACQUIRE)) return 0;
-    if ((w != direct.w || h != direct.h || direct.ack->reserved[1] != direct.lent) && !direct_setup(w, h, stays)) return 0;
+/* Copies this texture, w x h texels large, into a buffer for the monitor, once it has been drawn: which one, or -1. The caller
+ * waits for the card and then calls direct_publish() with what `seq` is now, before the next direct_copy(). */
+static int direct_copy(struct rwa_texture *tex, unsigned w, unsigned h, int stays, uint64_t *number) {
+    if (direct.off || !direct_alive() || direct.ack->reserved[0] != (w | (uint64_t)h << 32)) return -1;
+    if (stays && __atomic_load_n(&direct.ack->promises, __ATOMIC_ACQUIRE)) return -1;
+    if ((w != direct.w || h != direct.h || direct.ack->reserved[1] != direct.lent) && !direct_setup(w, h, stays)) return -1;
     RvRxsFile *f = direct.file;
     const uint64_t seq = direct.seq + 1;
     const unsigned zero[3] = {0, 0, 0}, size[3] = {w, h, 1};
@@ -135,19 +136,34 @@ static int direct_texture(struct rwa_texture *tex, unsigned w, unsigned h, int s
         if (direct.count > 2 && (slot = direct_slot(seq, 1)) != RV_RXS_BUFFERS) break;
         usleep(300);
     }
-    if (slot == RV_RXS_BUFFERS) return 0;
-    if (rwa_texture_copy(tex, 0, 0, zero, size, direct.buf[slot], 0, 0, zero, direct_why, sizeof direct_why) ||
-        rwa_finish(dev, direct_why, sizeof direct_why)) {
-        printf("direct: %s\n", direct_why);
+    if (slot == RV_RXS_BUFFERS) return -1;
+    direct.seq = *number = seq;
+    if (!rwa_texture_copy(tex, 0, 0, zero, size, direct.buf[slot], 0, 0, zero, direct_why, sizeof direct_why)) return (int)slot;
+    printf("direct: %s\n", direct_why);
+    __atomic_store_n(&f->owner[slot], 0ull, __ATOMIC_SEQ_CST);
+    return -1;
+}
+/* The card has finished that copy, or failed to (`done`). On any thread */
+static void direct_publish(uint64_t seq, unsigned slot, int done) {
+    RvRxsFile *f = direct.file;
+    if (!done) {
         __atomic_store_n(&f->owner[slot], 0ull, __ATOMIC_SEQ_CST);
-        return 0;
+        return;
     }
     RvRxsFrame *r = &f->ring[seq % RV_RXS_RING];
     __atomic_store_n(&r->seq, 0ull, __ATOMIC_SEQ_CST);
     r->index = slot;
-    r->fence = r->pi = r->handle = 0; /* finished above */
+    r->fence = r->pi = r->handle = 0; /* finished */
     __atomic_store_n(&r->seq, seq, __ATOMIC_SEQ_CST);
     __atomic_store_n(&f->head, seq, __ATOMIC_SEQ_CST);
-    direct.seq = seq;
-    return 1;
+}
+/* 1: the monitor gets this texture, now */
+static int direct_texture(struct rwa_texture *tex, unsigned w, unsigned h, int stays) {
+    uint64_t seq;
+    const int slot = direct_copy(tex, w, h, stays, &seq);
+    if (slot < 0) return 0;
+    const int done = !rwa_finish(dev, direct_why, sizeof direct_why);
+    if (!done) printf("direct: %s\n", direct_why);
+    direct_publish(seq, (unsigned)slot, done);
+    return done;
 }

@@ -12,6 +12,7 @@ extern "C" {
 struct Texture { std::atomic<unsigned> first, second; };
 extern Texture test_buffers[8];
 int test_frame(unsigned number, unsigned w, unsigned h, int stays);
+int test_frame_later(unsigned number, unsigned w, unsigned h); // the display hears of it from another thread, later
 void test_end(void);
 }
 static int failed;
@@ -53,7 +54,7 @@ int main() {
         CHECK(until([&] { return on.load(); }));
         const unsigned before = flips;
         unsigned lost = 0;
-        for (unsigned i = 2; i < 1500; i++) lost += !test_frame(i, 1920, 1080, 1);
+        for (unsigned i = 2; i < 1500; i++) lost += !(i < 750 ? test_frame(i, 1920, 1080, 1) : test_frame_later(i, 1920, 1080));
         CHECK(!lost && flips - before > 100);
         CHECK(until([&] { return last == 1499; })); // the newest frame always gets there
         CHECK(!test_frame(7, 1280, 720, 1));        // another display's

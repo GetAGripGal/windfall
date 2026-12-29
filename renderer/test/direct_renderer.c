@@ -3,6 +3,7 @@
  * between them, so a buffer that is shown meanwhile is seen half written. */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -37,5 +38,25 @@ static double now_ms(void) {
 int test_frame(unsigned number, unsigned w, unsigned h, int stays) {
     struct rwa_texture t = {number, number};
     return direct_texture(&t, w, h, stays);
+}
+/* The same as malum_appd.c does it: the frame is published on another thread, some time after the copy was sent */
+static struct { uint64_t seq; unsigned slot; } sent;
+static void *finish(void *arg) {
+    (void)arg;
+    usleep(400);
+    direct_publish(sent.seq, sent.slot, 1);
+    return NULL;
+}
+int test_frame_later(unsigned number, unsigned w, unsigned h) {
+    static pthread_t thread;
+    static int runs;
+    if (runs) pthread_join(thread, NULL), runs = 0;
+    struct rwa_texture t = {number, number};
+    const int slot = direct_copy(&t, w, h, 0, &sent.seq);
+    if (slot < 0) return 0;
+    sent.slot = (unsigned)slot;
+    runs = !pthread_create(&thread, NULL, finish, NULL);
+    if (!runs) finish(NULL);
+    return 1;
 }
 void test_end(void) { direct.file->active = 0; }
