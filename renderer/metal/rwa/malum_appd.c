@@ -1633,6 +1633,15 @@ static int begin_pass(const struct ma_pass *m) {
                                  pass.depth_level, pass.depth_slice, pass.clear_depth ? &pass.depth_value : NULL,
                                  pass.clear_stencil ? &pass.stencil : NULL, pass.layers, why, sizeof why);
 }
+/* What a command buffer has so far goes to the card while the CPU prepares the rest: vkQuake left it idle for 13 of 17 ms in the
+ * Pi 5. Only before draws whose counts the card wrote, where the renderer once waited for all of it */
+static double sent_at;
+static void send_early(void) {
+    const double now = now_ms();
+    if (!pending || now < sent_at + 1) return;
+    rwa_flush(dev);
+    sent_at = now;
+}
 /* a draw's description for the renderer, with everything it points at kept beside it */
 struct prep {
     struct rwa_draw d;
@@ -1693,6 +1702,7 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
             reading = "indirect arguments";
             if (buf_in_range(ind, m->indirect_offset, m->indirect_offset + n)) return -1;
             from = rwa_draw_from(p->rp, ind->buf, m->indirect_offset);
+            if (from) send_early();
         }
         if (from) memcpy(a, (const uint32_t[5]){1, 1}, sizeof a);
         else if (settle_in_place() || buf_out_part(ind, m->indirect_offset, n)) return -1;
