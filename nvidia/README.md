@@ -10,8 +10,8 @@ Metal compute works in macOS on the Altra (`serve`, below), textures included: o
 136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
 
 **Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** on 2026-12-29 the firmware of an RTX PRO 6000 Blackwell Max-Q
-started in 1.5 s on the Altra's Linux, and `compute` passed with all results right, the Metal kernels included. macOS is next. How it differs from the steps below is
-in [Blackwell](#blackwell). It has no display output yet: `serve` gives Metal compute only.
+started in 1.5 s on the Altra, in Linux and in macOS. In macOS `windfall-metal-test` passed all 164 checks in 2 of 2 runs, and llama.cpp runs on it
+([benchmarks](../README.md#benchmark-results)). How it differs from the steps below is in [Blackwell](#blackwell). It has no display output yet: `serve` gives Metal compute only.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -36,6 +36,11 @@ went through Windfall's own Metal compiler.
   8- and 16-bit texels in tiled textures are new.
 - Its files go in a subdirectory of FWDIR: `nvidia/fetch_firmware.sh ~/nvidia-fw gb202`. `windfall-nvidia check - ~/nvidia-fw`
   reads them without a card.
+- In macOS the kernel has 97,264 MiB of its 97,887 MiB of VRAM.
+- The window into host memory must start at a multiple of 4 GiB, or the channel stops with error 69.
+- The Altra's UEFI gives this card no addresses, because its VRAM window is 128 GiB. macos-on-ampere's kernel driver sets them.
+- After a minute without work the card's memory is slow at first: 43 GB/s in the first test of `windfall-metal-test --perf`, about
+  1,700 GB/s from the next one on. `--clocks max` avoids that. llama.cpp is as fast without it.
 - The built-in shaders for it (`shaders/*_blackwell.hpp`) were made with Mesa 26.3.3.
 - The protected VRAM is given back after a stop, and the card then starts again. After a run that didn't stop cleanly, a reset by
   Linux (FLR) was enough; the card's own firmware needs some seconds after it. One [owner of this card](https://forums.developer.nvidia.com/t/rtx-pro-6000-blackwell-max-q-10de-2bb4-flr-fails-on-vfio-pci-release-after-kvm-guest-shutdown-gpu-inaccessible-until-cold-power-cycle/386790) needed a power cycle after a VM.
