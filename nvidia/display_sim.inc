@@ -27,7 +27,16 @@ bool testPicture = true, pointerBuffer = false, pointerOpen = false;
 uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
 uint64_t pictureAt = 0, pointerPicture = 0;
 
-bool hdmiPlugged = true, otherMonitor = false;
+bool hdmiPlugged = true, otherMonitor = false, noEvents = false;
+uint32_t hotplugClient = 0, asked = 0; // asked: how often whether there is a monitor
+void tell(uint32_t came, uint32_t went, bool interrupt = false) { // or the display that asks for attention
+    if (!hotplugClient) return;
+    Bytes b(29 + (interrupt ? 4 : 8));
+    words(b, 0, {hotplugClient, 0x7e0000u + interrupt, interrupt ? 7u : 1u, 0, 0, 0, uint32_t(b.size() - 29)});
+    memcpy(&b[29], &came, 4);
+    if (!interrupt) memcpy(&b[33], &went, 4);
+    answer(0x1003, b);
+}
 static Bytes monitor_edid(bool other = false) {
     Bytes e(256);
     windfall::one_mode_edid(nullptr, other ? windfall::Mode{25200, 640, 656, 752, 800, 480, 490, 492, 525, true, true} : *windfall::cta_mode(4), e.data());
@@ -67,6 +76,12 @@ void train_link(uint32_t command, uint32_t data) {
 // The firmware's calls. False: not one of the display's
 bool display_control(uint32_t client, uint32_t object, uint32_t command, const Bytes &p, Bytes &b) {
     const bool internal = command == 0x20800a01 || command == 0x20800a49 || command == 0x20800a58;
+    if (command == 0x20800301) {
+        const uint32_t index = at<uint32_t>(p, 0);
+        CHECK(class_of(client, object) == 0x2080 && p.size() == 20 && at<uint32_t>(p, 4) == 2 && !at<uint32_t>(p, 8) && !at<uint64_t>(p, 12) && (index == 1 || index == 7));
+        if (index == 7) hotplugClient = client;
+        return true;
+    }
     if (!internal && command >> 16 != 0x73) return false;
     if (internal) CHECK(client == 0xc1e00004 && object == 0xcaf00001);
     else CHECK(class_of(client, object) == 0x73 && at<uint32_t>(p, 0) == 0);
@@ -174,6 +189,7 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     case 0x730108:
         CHECK(p.size() == 16 && at<uint32_t>(p, 4) == 0);
+        asked++;
         set(b, 24 + 8, at<uint32_t>(p, 8) & ((fault == NO_MONITOR || !hdmiPlugged ? 0u : 0x100u) | (dp.plugged ? 0x200u : 0u)));
         break;
     case 0x730245: {

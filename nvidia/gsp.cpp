@@ -891,6 +891,14 @@ void Gsp::handle(const Message &m) {
         say("firmware error %u: %s", get<uint32_t>(m.data, 0, "error message"), s.c_str());
         break;
     }
+    case abi::kPostEvent: {
+        const auto client = get<uint32_t>(m.data, 0, "event"), object = get<uint32_t>(m.data, 4, "event");
+        const auto size = get<uint32_t>(m.data, offsetof(rm::PostEvent, size), "event");
+        if (m.data.size() < rm::kPostEventData || size > m.data.size() - rm::kPostEventData) fail("event: 0x%x bytes in a message of 0x%zx", size, m.data.size());
+        const auto data = m.data.begin() + rm::kPostEventData;
+        events_.push_back({client, object, {data, data + size}});
+        break;
+    }
     case abi::kMmuFault: say("firmware: a page fault on the card"); break;
     case abi::kRcTriggered: {
         const auto f = get<rm::ChannelFault>(m.data, 0, "channel error");

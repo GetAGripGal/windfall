@@ -1079,6 +1079,10 @@ public:
         case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
         case 0xcfb0: case 0xcfb7: case 0xc7b0: case 0xc7b7: CHECK(cls >> 8 == (gb ? 0xcf : 0xc7) && above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && channel_of(parent).unit == ((cls & 0xff) == 0xb0 ? 0x13 : 0x1b) + at<uint32_t>(a, 8)); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
+        case 0x7e:
+            if (noEvents) return 0x56;
+            CHECK(above == 0x2080 && a.size() == 24 && at<uint32_t>(a, 0) == client && !at<uint32_t>(a, 4) && at<uint32_t>(a, 8) == cls && at<uint32_t>(a, 12) == (0x04000001u | (object & 1) * 6) && object >> 1 == 0x3f0000 && !at<uint64_t>(a, 16));
+            break;
         case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: case 0xca70: case 0xca7a: case 0xca7d: case 0xca7e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
         }
@@ -1704,9 +1708,10 @@ void run_port(const PortCase &k, const Files &files) {
 }
 
 // macOS's desktop on the monitor: the kernel's side is made up here
-void run_screen(const char *name, Fault fault, const Files &files, Screen::Port port = Screen::Hdmi) {
+void run_screen(const char *name, Fault fault, const Files &files, Screen::Port port = Screen::Hdmi, bool events = true) {
     current = name;
     Card card(fault, files);
+    card.noEvents = !events;
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
@@ -1747,6 +1752,7 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
         const bool on = screen.begin(host, port);
         CHECK(on == (fault == NONE));
         const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screen.tick(); };
+        const auto poll = [&] { gsp.poll(1000); };
         if (on) {
             CHECK(card.pictures == 1 && card.pictureAt == base && card.pointerPicture == base + 3 * step && rate == 60000 && !held);
             CHECK((card.pointerAt & 0xffff) >= 4096); // hidden
@@ -1785,11 +1791,11 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
         if (on && port == Screen::Hdmi) { // the cable is pulled out, and put back or into another monitor
             const uint32_t pictures = card.pictures;
             const auto swap = [&](bool other) {
-                card.hdmiPlugged = false;
-                ticks(3000);
+                card.hdmiPlugged = false, card.tell(0, 0x100);
+                poll(), ticks(3000);
                 CHECK(card.picture);
-                card.otherMonitor = other, card.hdmiPlugged = true;
-                ticks(1100);
+                card.otherMonitor = other, card.hdmiPlugged = true, card.tell(0x100, 0);
+                poll(), ticks(1100);
             };
             swap(false);
             CHECK(card.pictures == pictures + 1 && offered == 1 && card.soundTold == 0x100);
@@ -1803,14 +1809,23 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             CHECK(card.pictures == pictures + 2 && card.picture && card.pictureAt == base + (state.slot - 1) * step && card.soundTold == 0x100);
             swap(false); // the first again: the frames fit at once
             CHECK(card.pictures == pictures + 3 && card.picture && offered == 3 && !held);
+            const uint32_t asked = card.asked;
+            ticks(20000);
+            CHECK(card.noEvents ? card.asked > asked + 15 : card.asked <= asked + 1); // it costs a frame
+            if (!card.noEvents) {
+                card.tell(0x100, 0x100), poll(), ticks(1100); // the same one, back at once
+                CHECK(card.pictures == pictures + 3 && card.picture);
+                card.otherMonitor = true, card.tell(0x100, 0x100), poll(), ticks(2100); // another, as quickly
+                CHECK(card.picture && offered == 4 && screen.monitor().modes[0].hdisplay == 640);
+            }
         }
         if (on && port == Screen::DisplayPort) { // the monitor is switched off and on
             const uint32_t pictures = card.pictures, flips = card.flips;
-            card.dp.plugged = false, card.dp.forget();
-            ticks(5000);
+            card.dp.plugged = false, card.dp.forget(), card.tell(0, 0x200);
+            poll(), ticks(5000);
             CHECK(card.pictures == pictures);
-            card.dp.plugged = true, card.dp.goodLanes = 0; // and at first it takes no link
-            ticks(5000);
+            card.dp.plugged = true, card.dp.goodLanes = 0, card.tell(0x200, 0); // and at first it takes no link
+            poll(), ticks(5000);
             CHECK(card.pictures == pictures && !card.picture && !held);
             state.slot = 1 + state.slot % 3;
             ticks(2);
@@ -1821,6 +1836,12 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             state.slot = 1 + state.slot % 3;
             ticks(2);
             CHECK(card.flips == flips + 1 && card.pictures == pictures + 1);
+        }
+        if (on && port == Screen::DisplayPort && !card.noEvents) { // it forgets its link, and says so
+            const uint32_t pictures = card.pictures;
+            card.dp.forget(), card.tell(0x200, 0, true);
+            poll(), ticks(1100);
+            CHECK(card.pictures == pictures + 1 && card.dp.receives());
         }
         display.stop();
         compute.stop();
@@ -2453,6 +2474,8 @@ int main(int argc, char **argv) {
             run_display("picture on HDMI", NONE, nullptr, files);
             run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
             run_screen("desktop on HDMI", NONE, files);
+            run_screen("desktop on HDMI, no events", NONE, files, Screen::Hdmi, false);
+            run_screen("desktop on DisplayPort, no events", NONE, files, Screen::DisplayPort, false);
             run_screen("desktop without a monitor", NO_MONITOR, files);
             for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
                                       {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},

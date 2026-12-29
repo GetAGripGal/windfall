@@ -54,11 +54,11 @@ void Screen::take(const Display::Output &o) {
         if (output_.can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
 }
 
-// About once a second: a monitor that is pulled out, and the next one, which may be another or on another port. The card goes on
-// sending its picture meanwhile. Shorter gaps than that go unseen
-void Screen::look_for_monitor() {
+// A monitor that is pulled out, and the next one, which may be another or on another port. The card goes on sending its picture
+// meanwhile
+void Screen::look_for_monitor(bool told) {
     if (!gone_) {
-        if (d_.connected(output_)) return;
+        if (d_.connected(output_) && (!told || d_.same_monitor(output_))) return;
         gone_ = true;
         printf("the monitor %s is gone from %s\n", output_.monitor.name, output_.name().c_str()), fflush(stdout);
         return;
@@ -121,8 +121,14 @@ void Screen::tick() {
     const ScreenHost::State s = host_.state(glyph_);
     if (s.slot && s.slot <= kBuffers && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
-    if (++ticks_ % 1024 == 0) look_for_monitor();
-    if (!gone_ && ticks_ % 2048 == 0 && d_.lost(output_)) { // about every 2 s: a monitor that was off has forgotten its link
+    changed_ |= d_.changed();
+    // Asking the monitor can take longer than a frame, so while it shows a picture, that's done when the firmware tells of a
+    // change, and every 32 s in case it doesn't
+    const bool ask = ++ticks_ % 1024 == 0, seldom = d_.tells() && ticks_ % 32768;
+    const bool told = ask && changed_ & output_.id;
+    if (ask) changed_ = 0;
+    if (ask && (gone_ || told || !seldom)) look_for_monitor(told);
+    if (!gone_ && (told || (ticks_ % 2048 == 0 && (dark_ || !seldom))) && d_.lost(output_)) { // a monitor that was off has forgotten its link
         if (!dark_) printf("the monitor has lost its link\n");
         set(now_);
         return;
