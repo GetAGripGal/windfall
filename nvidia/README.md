@@ -56,12 +56,46 @@ went through Windfall's own Metal compiler.
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
+| `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
+| `nvdec.hpp`, `nvenc.hpp`, `nvenc_controls.hpp`, `video_abi.hpp` | What the video decoder and encoder are told |
+| `video.cpp`, `video.hpp` | Those engines at work: channels and sessions |
+| `video_service.cpp`, `video_service.hpp` | Shares them between programs, see [Video](#video) |
+| `video_test.cpp`, `video_test.hpp` | `video-test` |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
 | `kext_bus.hpp` | Its macOS backend, through the kernel's `WindfallAccelerator` |
 | `gsp_sim.cpp`, `display_sim.inc` | The simulated card, `ci/nvidia_sim.sh` runs it |
 | `test-linux.sh` | The test on a real card |
+
+### Video
+
+Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
+H.264 and HEVC decode exactly like ffmpeg, HEVC also with 10 bits, and encoding works in both up to 4K. For 10 bits the engine needs a bit that no
+header names (`reserved7` in `nvdec.hpp`), found by trying on the card. ffmpeg through VideoToolbox, one 4K stream of the charts' clips
+(`docs/charts/video-bench.sh`, 0afa55f), in macOS on the Ampere Altra with the card drawing the desktop:
+
+| 4K | Frames per second | On the card, for each frame |
+|---|---|---|
+| Decode H.264 | 125.3 | 4.85 ms |
+| Decode HEVC | 170.4 | 2.45 ms |
+| Encode H.264 | 86.4 (47.7 dB) | 10.04 ms |
+| Encode HEVC | 93.2 (48.2 dB) | 9.14 ms |
+
+Another 4K clip, HEVC with 10 bits, decodes at 115 fps, or 94 with ffmpeg's copy back to the CPU. ffmpeg waits for each decoded picture, so several
+CPU cores unpack and copy it; for encoding, the service prepares the next picture while the card has the current one.
+
+HandBrakeCLI encodes with both codecs too, and OBS records with `org.windfall.video.h264`.
+
+While video keeps the engines busy for more than a third of the time, `serve` asks for the card's fastest state, whatever `--clocks` says:
+the firmware left it slow when nothing else ran, and decoding was about half as fast. Playing a film or recording in real time mostly needs less than that.
+
+`serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
+[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC, which it also decodes with 10 bits. Pictures go
+through shared memory; the service turns them into the engines' tiles and back. A channel that fails takes only its engine away.
+
+`video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
+(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`, or `p010le` for 10 bits), then encodes pictures of its own, decodes them again and compares.
 
 ## Test on a card
 
@@ -136,6 +170,24 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
   has its own area for as many threads as the largest GA10x or GB20x card runs. Smaller arrays are branches over registers. With 32 words,
   a stack for walking a tree, those took 1.5 times as long as scratch memory.
 - Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
+
+### Power, temperature and clocks
+
+```sh
+./windfall-nvidia.mac monitor --seconds 60    # while serve runs; no root needed. Without --seconds: until Ctrl-C
+```
+
+`monitor` prints a line per second: the card's power now, its average and its limit, the temperatures, the clocks, the performance state,
+how busy the shaders are in percent, and what keeps the clocks down (`power`: the limit; `idle`; `heat`). At the end come the average and the highest
+power. This is the card's own measurement, so it is less than what a meter at the wall shows for the whole computer.
+
+The firmware measures twice a second and writes the readings into a page of host memory by itself (`NV00DE_SHARED_DATA` in Nvidia's open
+kernel modules). `serve` copies them into `/tmp/windfall-nvidia.sensors`. `compute` prints one line of them, too. A `-` stands for what a card
+or its firmware doesn't tell. The clocks are those the firmware has set, not measured ones. The fan's speed is not among the readings.
+
+Run on an RTX PRO 6000 Blackwell Max-Q in macOS on 2026-12-29: 20 W idle, 241 to 248 W while Llama 3.2 3B writes and up to 293 W while it reads
+prompts, with a limit of 300 W. That card doesn't tell its memory's temperature. llama.cpp was 0.5 to 0.7% slower than in an earlier run without
+the readings; whether they are the cause isn't known. Not yet tried on an RTX 30 card.
 
 ### Monitors on the card's own outputs
 

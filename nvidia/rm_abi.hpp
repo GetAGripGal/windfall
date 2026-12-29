@@ -15,15 +15,16 @@ struct Free { uint32_t client, parent, object, status; };
 enum Class : uint32_t {
     kRoot = 0, kDevice = 0x80, kSubdevice = 0x2080, kAddressSpace = 0x90f1,
     kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kFermi2d = 0x902d, kKeplerInline = 0xa140,
-    kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellInline = 0xcd40,
+    kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellDecoder = 0xcfb0, kBlackwellEncoder = 0xcfb7, kBlackwellInline = 0xcd40,
 };
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
-    kPerformanceState = 0x20802068, kBoost = 0x20800a9a,
-    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104,
+    kPerformanceState = 0x20802068, kBoost = 0x20800a9a, kShareReadings = 0x20800afe, kPollReadings = 0x20800aff,
+    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104, kDoorbell = 0xc36f0108,
 };
 constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
+constexpr uint32_t kFirstDecoder = 0x13, kFirstEncoder = 0x1b, kVideoInTable = 10; // the device table counts them from 10 more
 
 struct RootParams { uint32_t client, process; char name[100]; uint32_t padding; uint64_t pid; };
 static_assert(sizeof(RootParams) == 0x78 && offsetof(RootParams, pid) == 0x70);
@@ -36,6 +37,31 @@ static_assert(sizeof(DeviceParams) == 0x38);
 struct SubdeviceParams { uint32_t subdevice; };
 struct BoostParams { uint8_t level, padding[3]; uint32_t seconds; }; // level 0: none, 2: the highest state; seconds ~0: until the next command
 static_assert(sizeof(BoostParams) == 8);
+
+// The page of readings that the firmware keeps up to date in host memory: NV00DE_SHARED_DATA in Nvidia's cl00de.h (MIT), as 570.144
+// has it (other versions order it differently). Each part starts with the time of its last change: 0 if there is none, ~0 while it is
+// written, and from kReadingCount on a count that is odd while it is written.
+struct Readings {
+    uint64_t other0[9];
+    struct { uint64_t time; uint32_t graphics, memory, video, shaders; } clocks; // MHz, what the firmware has set
+    struct { uint64_t time; uint32_t reasons, padding; } throttle;
+    struct { uint64_t time; uint32_t graphics, memory, engine[4][2]; } busy;
+    uint64_t other1[13];
+    struct { uint64_t time; uint32_t mask, padding; } state;
+    struct { uint64_t time; uint32_t requested, enforced; } powerLimit; // all power in mW
+    struct { uint64_t time; int32_t value, padding; } temperature[2];   // the GPU's and the memory's, in 1/256 degrees Celsius
+    uint64_t other2[5];
+    struct { uint64_t time; uint32_t card, module, memory, padding; } averagePower, power;
+    uint64_t other3[6];
+};
+static_assert(offsetof(Readings, clocks) == 72 && offsetof(Readings, throttle) == 96 && offsetof(Readings, busy) == 112 && offsetof(Readings, state) == 264 &&
+              offsetof(Readings, powerLimit) == 280 && offsetof(Readings, temperature) == 296 && offsetof(Readings, averagePower) == 368 &&
+              offsetof(Readings, power) == 392 && sizeof(Readings) == 464);
+constexpr uint64_t kReadingCount = 0xffull << 56;
+struct ShareReadings { uint64_t address; }; // not 0
+struct PollReadings { uint64_t what; uint32_t milliseconds, padding; };
+static_assert(sizeof(PollReadings) == 16);
+enum ReadingGroup : uint64_t { kReadClocks = 1, kReadPerformance = 2, kReadPower = 8, kReadTemperature = 16 };
 
 struct AddressSpaceParams {
     uint32_t index, flags;
@@ -78,6 +104,7 @@ struct Schedule { uint8_t enable, skipSubmit; };
 
 struct DeviceEntry { uint32_t data[16], pbdma[2], pbdmaFault[2], pbdmas; char name[16]; };
 struct CopyParams { uint32_t version, engine; }; // version 1: engine as in the device table
+struct VideoParams { uint32_t size, alone, instance; }; // NV_BSP_ALLOCATION_PARAMETERS and NV_MSENC_ALLOCATION_PARAMETERS
 enum DeviceData { kEngineType = 2, kRunlist = 3 };
 struct DeviceTable { uint32_t first, count; uint8_t more, padding[3]; DeviceEntry entry[32]; };
 static_assert(sizeof(DeviceTable) == 12 + 32 * 0x64);

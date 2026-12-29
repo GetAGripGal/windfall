@@ -660,7 +660,7 @@ int encode_file(const char *path, uint32_t width, uint32_t height, double fps) {
         if (!in || !out) die("cannot open %s: %s", in ? name.c_str() : path, strerror(errno));
         video::Client client(vram, bytes);
         if (!client.open(f)) die("the video service did not take the stream (is 'windfall-amdgpu video' running?)");
-        const std::vector<uint8_t> head = vcn::headers(f);
+        const std::vector<uint8_t> &head = client.parameters();
         fwrite(head.data(), 1, head.size(), out);
         uint32_t frames = 0;
         uint64_t total = head.size();
