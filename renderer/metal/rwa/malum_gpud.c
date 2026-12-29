@@ -1872,6 +1872,8 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
         mirror_pace();
     else
         finish();
+#elif TARGET_ALTRA
+    rwa_flush(dev); /* the draws start; reading the picture back waits for them, too: one wait instead of two */
 #else
     finish();
 #endif
@@ -1906,6 +1908,8 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
 #ifdef WINDFALL_MIRROR
             if (!early) { /* the mirror waits for a promised frame */
                 if (ahead) finish();
+#else
+                finish();
 #endif
                 pool_reset();
                 evict();
@@ -2068,7 +2072,10 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
         pool_retire(fence);
     } else
 #endif
+    {
+        finish(); /* nothing left to wait for after a read */
         pool_reset();
+    }
     evict();
 }
 
