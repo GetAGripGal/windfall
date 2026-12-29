@@ -53,12 +53,14 @@ static void check(const char *what, const float *got, const float *want, int n)
     failed += bad != 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     @autoreleasepool {
         id<MTLDevice> dev = nil;
+        const char *name = argc > 1 ? argv[1] : "NVIDIA";
         for (id<MTLDevice> d in MTLCopyAllDevices())
-            if (!dev || [d.name containsString:@"NVIDIA"]) dev = d;
+            if (strstr(d.name.UTF8String, name)) dev = d;
+        if (!dev) return printf("no device with %s in its name\n", name), 1;
         NSError *e = nil;
         id<MTLLibrary> lib = [dev newLibraryWithSource:@(kSource) options:nil error:&e];
         if (!lib) return printf("%s\n", e.description.UTF8String), 1;
@@ -136,15 +138,16 @@ int main(void)
         for (int k = 0; k < 7; ++k) {
             const struct A s = strides[k];
             char t[64];
-            run("strided", s, MTLSizeMake(N, 1, 1), MTLSizeMake(64, 1, 1));
-            for (int i = 0; i < N; ++i)
+            const int n = s.w == 32 ? N - 4 : N; /* the last ones would read past the buffer */
+            run("strided", s, MTLSizeMake(n, 1, 1), MTLSizeMake(64, 1, 1));
+            for (int i = 0; i < n; ++i)
                 for (int c = 0; c < 4; ++c) {
                     float v = 0;
                     for (int j = 0; j < 6; j++) v = v * 0.5f + f[(i * s.w + j * s.h + s.r) / 4 + c];
                     w[i * 4 + c] = v;
                 }
             snprintf(t, sizeof t, "vectors %d and %d bytes apart from %d", s.w, s.h, s.r);
-            check(t, o, w, N * 4);
+            check(t, o, w, n * 4);
         }
 
         const struct A steps[] = {{0, 5, 4, 0}, {0, 5, 4, 4}, {0, 5, 16, 0}, {0, 5, 16, 4}, {16, 5, 2, 2}, {4, 5, 4, 4}, {16, 5, 16, 16}};

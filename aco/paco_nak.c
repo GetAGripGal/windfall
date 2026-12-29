@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: MIT
- * paco_nak: compiles for Nvidia's GA10x cards with NAK, Mesa's compiler for them. The passes before it are those that
+ * paco_nak: compiles for Nvidia's GA10x and GB20x cards with NAK, Mesa's compiler for them. The passes before it are those that
  * NVK, Mesa's Vulkan driver, runs (nvk_shader.c).
  */
 #include <stddef.h>
@@ -22,7 +22,7 @@ const struct nak_constant_offset_info nak_const_offsets_base, nak_const_offsets_
 static struct nak_compiler *g_nak;
 
 /* An RTX 3060. The counts matter only for limits, not for the code. */
-static const struct nv_device_info k_card = {
+static const struct nv_device_info k_ampere = {
    .type = NV_DEVICE_TYPE_DIS,
    .device_id = 0x2503,
    .chipset = 0x176,
@@ -37,17 +37,33 @@ static const struct nv_device_info k_card = {
    .sm_smem_size_count = 6,
    .max_smem_per_wg_kB = 100,
 };
+/* An RTX Pro 6000 Blackwell */
+static const struct nv_device_info k_blackwell = {
+   .type = NV_DEVICE_TYPE_DIS,
+   .device_id = 0x2bb4,
+   .chipset = 0x1b2,
+   .sm = PACO_SM120,
+   .gpc_count = 12,
+   .tpc_count = 94,
+   .mp_per_tpc = 2,
+   .max_warps_per_mp = 16,
+   .cls_eng3d = 0xce97,
+   .cls_compute = 0xcec0,
+   .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100},
+   .sm_smem_size_count = 6,
+   .max_smem_per_wg_kB = 100,
+};
 const struct nv_device_info *
 paco_nak_device(void)
 {
-   return &k_card;
+   return paco_gfx() == PACO_SM120 ? &k_blackwell : &k_ampere;
 }
 
 const struct nir_shader_compiler_options *
 paco_nak_options(void)
 {
    if (!g_nak) {
-      g_nak = nak_compiler_create(&k_card);
+      g_nak = nak_compiler_create(paco_nak_device());
    }
    return g_nak ? nak_nir_options(g_nak) : NULL;
 }

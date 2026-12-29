@@ -77,6 +77,7 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 static struct card {
    io_connect_t conn;
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
 
@@ -128,6 +129,8 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
+   card.vram_first = info[4];
+   card.vram_end = info[2] << 20;
    card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
    if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW | (card.coherent ? 0 : WF_MAP_CACHED), mach_task_self_, &address, &size, 1))
@@ -534,6 +537,49 @@ int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, 
    return r;
 }
 
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h), as
+ * ac_windfall_drm.c has them for AMD's cards: each at a whole MiB, whose number is its name. 0: none. The kernel takes them back
+ * with the process. All programs see all of VRAM at the same addresses. */
+#define MIB (1ull << 20)
+#define FRAMES 64
+static struct { uint64_t offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!card.vram || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t size = align64(bytes, MIB);
+   uint64_t offset = card_alloc(VRAM_HIGH, size, MIB); /* no CPU reads them */
+   if (!offset)
+      offset = card_alloc(VRAM, size, MIB);
+   if (!offset)
+      return 0;
+   frames[i].offset = offset;
+   frames[i].size = size;
+   *mc = card.vram_address + offset;
+   return (unsigned)(offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      card_free(frames[i].offset, frames[i].size);
+      frames[i].size = 0;
+   }
+}
+/* The name of another process's frame at the address that it told; 0 where no process has VRAM */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   const uint64_t offset = mc - card.vram_address;
+   if (!card.vram || mc < card.vram_address || offset < card.vram_first || offset & (MIB - 1) || offset >= card.vram_end ||
+       bytes > card.vram_end - offset)
+      return 0;
+   return (unsigned)(offset >> 20);
+}
+
 /* The renderer makes its images on one thread. */
 static struct { uint64_t offset, size; bool used; } place;
 bool nvkmd_windfall_place_next_image(uint64_t offset, uint64_t size)
@@ -788,14 +834,20 @@ const struct nvkmd_pdev_ops nvkmd_windfall_pdev_ops = {
 
 VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk_debug debug_flags, struct nvkmd_pdev **out)
 {
+   static const struct generation {
+      uint8_t sm, blocks; /* blocks: that an SM runs at a time */
+      uint16_t copy, eng3d, m2mf, compute, gpfifo;
+   } ampere = {86, 16, 0xc7b5, 0xc797, 0xa140, 0xc7c0, 0xc56f}, blackwell = {120, 24, 0xcab5, 0xce97, 0xcd40, 0xcec0, 0xca6f};
    static const struct {
       uint16_t device, chipset;
-      uint8_t gpcs, tpcs;
+      uint8_t gpcs, tpcs; /* tpcs: with those that are off, as the card counts them in numbers for scratch memory */
+      const struct generation *is;
       const char *name, *chip;
    } cards[] = {
-      {0x2503, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
-      {0x2504, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
-      {0x2571, 0x176, 3, 13, "NVIDIA RTX A2000 12GB", "GA106"},
+      {0x2503, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2504, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2571, 0x176, 3, 13, &ampere, "NVIDIA RTX A2000 12GB", "GA106"},
+      {0x2bb4, 0x1b2, 12, 96, &blackwell, "NVIDIA RTX PRO 6000 Blackwell Max-Q", "GB202"},
    };
    static uint64_t info[9];
    static uint32_t device;
@@ -814,24 +866,24 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
       return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
    pdev->ops = &nvkmd_windfall_pdev_ops;
    pdev->debug_flags = debug_flags;
-   /* What Mesa's nouveau_device.c finds out from Linux, for a GA10x card */
+   /* What Mesa's nouveau_device.c finds out from Linux, */
    pdev->dev_info = (struct nv_device_info){
       .type = NV_DEVICE_TYPE_DIS,
       .device_id = device,
       .chipset = cards[i].chipset,
-      .sm = 86,
+      .sm = cards[i].is->sm,
       .gpc_count = cards[i].gpcs,
       .tpc_count = cards[i].tpcs,
       .mp_per_tpc = 2,
       .max_warps_per_mp = 48,
-      .max_blocks_per_mp = 16,
+      .max_blocks_per_mp = cards[i].is->blocks,
       .nc_atom_size_B = 64,
-      .cls_copy = 0xc7b5,
+      .cls_copy = cards[i].is->copy,
       .cls_eng2d = 0x902d,
-      .cls_eng3d = 0xc797,
-      .cls_m2mf = 0xa140,
-      .cls_compute = 0xc7c0,
-      .cls_gpfifo = 0xc56f,
+      .cls_eng3d = cards[i].is->eng3d,
+      .cls_m2mf = cards[i].is->m2mf,
+      .cls_compute = cards[i].is->compute,
+      .cls_gpfifo = cards[i].is->gpfifo,
       .vram_size_B = info[2] << 20,
       /* The CPU reaches all of it, but slowly, so that NVK should have the card copy large things. */
       .bar_size_B = MIN2(card.vram_visible, 256ull << 20),

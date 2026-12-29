@@ -8,6 +8,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <utility>
 
 namespace windfall::nvidia {
 
@@ -16,11 +17,11 @@ struct Shader {
     size_t words = 0;
     uint32_t registers = 0, barriers = 0, localSize = 0; // no scratch memory yet
 };
-// The description of a launch that the card reads (QMD version 3)
-std::array<uint32_t, 64> make_qmd(const Shader &shader, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups);
+// The description of a launch: 64 words, or 96 for Blackwell
+std::vector<uint32_t> make_qmd(Generation generation, const Shader &shader, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups);
 
 class Compute;
-// Page tables in VRAM (MMU version 2), for 48-bit addresses
+// Page tables in VRAM (MMU version 2, and 3 on Blackwell), for 48-bit addresses
 class AddressSpace {
 public:
     // Host memory that clients see has its own address here, so all of it must lie below this: on the Altra that is within
@@ -30,11 +31,14 @@ public:
     enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
-    uint64_t table(int level, uint64_t address); // VRAM address of a table, made if it is missing. 0: the root
+    // VRAM address of the table whose entries each stand for 2^shift bytes (47, 38, 29, 21 or 12), made if it is missing
+    uint64_t table(int shift, uint64_t address);
+    int top() const { return version3_ ? 56 : 47; } // the root's shift
     uint64_t root() const { return root_; }
 
 private:
     Compute &c_;
+    const bool version3_;
     uint64_t root_ = 0, next_ = kPrivate;
     std::map<std::pair<int, uint64_t>, uint64_t> tables_;
 };
@@ -59,10 +63,23 @@ public:
                              // one's client hears of it from the kernel (WF_NV_LOST), and the rest goes on
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
+    Generation generation() const { return gsp_.generation(); }
     void start(uint32_t channels = 1); // 1 to 32, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
     int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
     bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
+
+    // Engines beside the graphics engine, each with a channel of its own: open them after start() and before share(). Commands
+    // then go in through BAR1 (video.cpp), from any thread, but one at a time.
+    enum class Unit { Copy, Decoder, Encoder };
+    static constexpr uint32_t kUnitRing = 0x4000, kUnitSlots = 16, kUnitSlot = 0x400; // the ring, then room for that many pieces of commands
+    struct UnitChannel {
+        uint32_t id = 0, handle = 0, cls = 0, engine = 0, doorbell = 0;
+        uint32_t put = 0; // where the ring goes on
+        uint64_t ring = 0, userd = 0; // in VRAM
+    };
+    std::vector<UnitChannel> open_units(Unit unit, uint32_t most); // none: the card has no such engine
+    std::vector<uint32_t> take_lost_units() { return std::exchange(lostUnits_, {}); } // the handles of those that watch() heard of
 
     struct Buffer {
         uint64_t address = 0, size = 0; // address: for shaders
@@ -85,6 +102,11 @@ private:
         bool global, initialize, readOnly;
         uint64_t vram = 0;
     };
+    struct Classes { uint32_t channel, graphics, compute, copy, inlined; };
+    const Classes &classes() const;
+    bool blackwell() const { return gsp_.generation() == Generation::Blackwell; }
+    uint32_t doorbell(uint32_t channel) const;
+    void move_window(uint64_t address);
     uint32_t vram_rd32(uint64_t address);
     void vram_wr32(uint64_t address, uint32_t value);
     void vram_wr64(uint64_t address, uint64_t value);
@@ -95,7 +117,9 @@ private:
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
     void make_client(uint32_t client);
-    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries);
+    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1);
+    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist);
+    UnitChannel open_copier();
     void promote(uint32_t client, uint32_t channel, AddressSpace &space, bool golden);
     void query();
     void golden_context();
@@ -122,6 +146,9 @@ private:
     std::vector<Memory> methodBuffers_;
     std::unique_ptr<AddressSpace> space_;
     std::vector<Channel> channels_;
+    std::vector<UnitChannel> units_;
+    std::vector<uint32_t> lostUnits_;
+    std::vector<std::pair<uint32_t, uint32_t>> engines_; // the device table: engine and runlist
     Handoff sharedArea_{};
     Buffer commands_, fence_, launch_;
     uint32_t fenceValue_ = 0;

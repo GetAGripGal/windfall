@@ -4,7 +4,7 @@
 #include <sys/mman.h>
 #include "../malum_frame.h"
 
-unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc); /* these two: ac_windfall_drm.c */
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc); /* these two: ac_windfall_drm.c, nvkmd_windfall.c */
 void ac_windfall_frame_free(unsigned name);
 
 /* Buffers of textures that are gone: the desktop may be about to read the last frame in them */

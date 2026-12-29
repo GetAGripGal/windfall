@@ -2,6 +2,7 @@
 #include "shared_test.hpp"
 #include "../amdgpu/paco_nvidia.h"
 #include "shaders/metal_kernels.hpp"
+#include "shaders/metal_kernels_blackwell.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,29 @@ namespace windfall::nvidia {
 namespace {
 
 constexpr uint32_t kCanary = 0xdeadbeef;
+// The card's own version of the kernels and of what describes a texture. The texture's layout is the same for both.
+struct File { const uint32_t *words; size_t bytes; };
+struct Made {
+    File positions, fill, copy, plane, readWrite, sample;
+    const uint32_t (*headers)[8];
+    uint32_t addressWord; // of a header, where a texture's address starts
+};
+template <size_t N> constexpr File file(const uint32_t (&words)[N]) { return {words, sizeof words}; }
+#define MADE(from, addressWord) {file(from::kPositions), file(from::kFill), file(from::kCopy), file(from::kPlane), file(from::kReadWrite), file(from::kSample), from::kTextureHeaders, addressWord}
+constexpr Made kAmpere = MADE(metal, 1), kBlackwell = MADE(metal_blackwell, 0);
+constexpr bool same_texture() {
+    bool same = std::size(metal::kTexturePlanes) == std::size(metal_blackwell::kTexturePlanes) && std::size(metal::kTextureHeaders) == std::size(metal_blackwell::kTextureHeaders) &&
+                metal::kTextureBytes == metal_blackwell::kTextureBytes && metal::kTextureWidth == metal_blackwell::kTextureWidth && metal::kTextureHeight == metal_blackwell::kTextureHeight;
+    for (size_t i = 0; same && i < std::size(metal::kTexturePlanes); i++) {
+        const auto &a = metal::kTexturePlanes[i];
+        const auto &b = metal_blackwell::kTexturePlanes[i];
+        same = a.offset == b.offset && a.rowBytes == b.rowBytes && a.yLog2 == b.yLog2 && a.blockLog2 == b.blockLog2;
+    }
+    for (int i = 0; i < 8; i++) same = same && metal::kSamplerHeaders[0][i] == metal_blackwell::kSamplerHeaders[0][i] && metal::kSamplerHeaders[1][i] == metal_blackwell::kSamplerHeaders[1][i];
+    return same;
+}
+static_assert(same_texture());
+
 struct Kernel {
     paco_header h;
     uint64_t address;
@@ -19,8 +43,9 @@ struct Binding { uint64_t address, size; };
 
 class Client {
 public:
-    Client(Bus &bus, Compute &compute, const Compute::Handoff &in) : bus_(bus), compute_(compute), in_(in), put_(in[2]), next_(in[6]) {}
+    Client(Bus &bus, Compute &compute, const Compute::Handoff &in) : made(compute.generation() == Generation::Blackwell ? kBlackwell : kAmpere), bus_(bus), compute_(compute), in_(in), put_(in[2]), next_(in[6]) {}
 
+    const Made &made;
     uint64_t alloc(uint64_t size) { // an offset in VRAM
         const uint64_t at = next_;
         next_ += (size + 0xffff) & ~0xffffull;
@@ -42,12 +67,12 @@ public:
         for (size_t i = 0; i < words; i++) v[i] = bus_.bar1_rd32(vram + i * 4);
         return v;
     }
-    template <size_t N> Kernel load(const uint32_t (&file)[N]) {
+    Kernel load(const File &file) {
         Kernel k;
-        memcpy(&k.h, file, sizeof k.h);
-        if (k.h.magic != PACO_MAGIC || k.h.version != PACO_VERSION || sizeof k.h + k.h.code_dw * 4 > sizeof file || k.h.scratch_bytes_per_wave) fail("a damaged kernel");
+        memcpy(&k.h, file.words, sizeof k.h);
+        if (k.h.magic != PACO_MAGIC || k.h.version != PACO_VERSION || sizeof k.h + k.h.code_dw * 4 > file.bytes || k.h.scratch_bytes_per_wave) fail("a damaged kernel");
         const uint64_t at = alloc(k.h.code_dw * 4 + 4096);
-        write(at, reinterpret_cast<const uint8_t *>(file) + sizeof k.h, k.h.code_dw * 4);
+        write(at, reinterpret_cast<const uint8_t *>(file.words) + sizeof k.h, k.h.code_dw * 4);
         k.address = address(at);
         return k;
     }
@@ -60,7 +85,7 @@ public:
     }
     void dispatch_table(const Kernel &k, const std::vector<uint32_t> &table, paco_nv_grid g) {
         std::copy(k.h.local, k.h.local + 3, g.local);
-        const uint32_t tableBytes = uint32_t(table.size() * 4), size = paco_nv_block_bytes(tableBytes);
+        const uint32_t tableBytes = uint32_t(table.size() * 4), size = paco_nv_block_bytes(k.h.gfx, tableBytes);
         const bool first = commands_.empty();
         uint32_t barrier[WF_NV_BARRIER_DWORDS], tables[WF_NV_TABLES_DWORDS];
         commands_.insert(commands_.end(), barrier, barrier + wf_nv_barrier(barrier, first));
@@ -227,11 +252,11 @@ Textures make_textures(Client &c) { // and the tables for them, from the client'
     for (int n = 0; n < 2; n++)
         for (uint32_t i = 0; i < kHeaders; i++) {
             uint32_t *to = h[t.first[n] + i];
-            memcpy(to, metal::kTextureHeaders[i], 32);
+            memcpy(to, c.made.headers[i], 32);
             uint64_t at;
-            memcpy(&at, to + 1, 8);
+            memcpy(&at, to + c.made.addressWord, 8);
             at += t.texture[n];
-            memcpy(to + 1, &at, 8);
+            memcpy(to + c.made.addressWord, &at, 8);
         }
     c.write(headers, h, sizeof h);
     c.write(samplers, metal::kSamplerHeaders, sizeof metal::kSamplerHeaders);
@@ -313,7 +338,7 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
 
 void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &handoff, const Compute::Buffer &host) {
     Client c(bus, compute, handoff);
-    const Kernel positionsKernel = c.load(metal::kPositions), fillKernel = c.load(metal::kFill), copyKernel = c.load(metal::kCopy);
+    const Kernel positionsKernel = c.load(c.made.positions), fillKernel = c.load(c.made.fill), copyKernel = c.load(c.made.copy);
     positions(c, positionsKernel, 8, 5, 3);    // one threadgroup
     positions(c, positionsKernel, 1, 1, 1);    // a part of one
     positions(c, positionsKernel, 32, 25, 9);  // whole ones
@@ -364,7 +389,7 @@ void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &hand
     std::fill_n(trail.begin(), 701, uint8_t(0x5a));
     compare("700 submissions", c.read(vram, 1024).data(), trail);
 
-    textures(c, c.load(metal::kPlane), c.load(metal::kReadWrite), c.load(metal::kSample), host);
+    textures(c, c.load(c.made.plane), c.load(c.made.readWrite), c.load(c.made.sample), host);
 }
 
 void test_two_channels(Bus &bus, Compute &compute, const std::array<Compute::Handoff, 2> &handoffs, const Compute::Buffer &host) {
@@ -382,7 +407,7 @@ void test_two_channels(Bus &bus, Compute &compute, const std::array<Compute::Han
         Compute::Handoff h = handoffs[i];
         h[7] /= 2, h[6] += i * h[7];
         Client c(bus, compute, h);
-        const Kernel fillKernel = c.load(metal::kFill), copyKernel = c.load(metal::kCopy), plane = c.load(metal::kPlane), readWrite = c.load(metal::kReadWrite);
+        const Kernel fillKernel = c.load(c.made.fill), copyKernel = c.load(c.made.copy), plane = c.load(c.made.plane), readWrite = c.load(c.made.readWrite);
         const uint64_t memory = c.alloc(kSize);
         sides.push_back({std::move(c), fillKernel, copyKernel, plane, readWrite, memory, std::vector<uint8_t>(kPitch * kHeight), {}});
     }

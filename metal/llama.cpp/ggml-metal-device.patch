@@ -12,11 +12,84 @@ index 587ff56..9f58b37 100644
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index b350677..0442bf0 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -567,7 +567,12 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
+-            const int n_nodes_chunk = 256;
++            // GGML_METAL_CHUNK: smaller chunks reach a fast card sooner, but each costs a submission
++            const char * chunk = getenv("GGML_METAL_CHUNK");
++            // GGML_METAL_CHUNK_GROW: each chunk has this many percent of the nodes of the one before, up to 256
++            const char * grow = getenv("GGML_METAL_CHUNK_GROW");
++            const int n_grow = grow && atoi(grow) > 100 ? atoi(grow) : 100;
++            int n_nodes_chunk = chunk && atoi(chunk) > 0 ? atoi(chunk) : 256;
+ 
+             for (int i0 = 0; i0 < gf->n_nodes; ) {
+                 // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
+@@ -603,6 +608,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                 ctx->cmd_buf_last = cmd_buf;
+ 
+                 i0 = i1;
++                n_nodes_chunk = MAX(n_nodes_chunk, MIN(256, n_nodes_chunk * n_grow / 100));
+             }
+ 
+             return GGML_STATUS_SUCCESS;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..3efa1bd 100644
+index e5d2a85..7c0af55 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -987,6 +987,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -6,6 +6,7 @@
+ 
+ #include "ggml-impl.h"
+ 
++#include <array>
+ #include <cassert>
+ #include <memory>
+ #include <string>
+@@ -174,7 +175,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_get_rows(ggml_me
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_metal_library_t lib, const ggml_tensor * op) {
++// The kernels that a model needs for every token. Making a kernel's name and looking it up by it took 8% of the time per token with
++// a fast card, so the last 16 of each function are kept with all that the function looks at (key)
++template <int function, typename F>
++static ggml_metal_pipeline_with_params ggml_metal_known(ggml_metal_library_t lib, const std::array<int64_t, 13> & key, F make) {
++    struct entry { ggml_metal_library_t lib; std::array<int64_t, 13> key; ggml_metal_pipeline_with_params res; };
++    static thread_local std::array<entry, 16> known = {};
++    static thread_local size_t next = 0;
++
++    for (const auto & e : known) {
++        if (e.res.pipeline && e.lib == lib && e.key == key) {
++            return e.res;
++        }
++    }
++
++    const ggml_metal_pipeline_with_params res = make();
++    known[next++ % known.size()] = { lib, key, res };
++    return res;
++}
++
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows_by_name(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+ 
+@@ -193,6 +213,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_me
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_metal_library_t lib, const ggml_tensor * op) {
++    return ggml_metal_known<__COUNTER__>(lib, {  op->src[0]->type, op->src[1]->type, op->type  }, [&]() { return ggml_metal_library_get_pipeline_set_rows_by_name(lib, op); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+@@ -987,6 +1011,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -70,7 +143,16 @@ index e5d2a85..3efa1bd 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1293,6 +1340,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1067,7 +1138,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_by_name(ggml_metal_library_t lib, const ggml_tensor * op) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+@@ -1293,6 +1364,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      const int16_t r2 = (int16_t) (ne12 / ne02);
      const int16_t r3 = (int16_t) (ne13 / ne03);
  
@@ -80,13 +162,32 @@ index e5d2a85..3efa1bd 100644
 +        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0 && op->src[0]->nb[1] % 8 == 0) {
 +        nsg = 2;
 +        nr0 = tsrc0 == GGML_TYPE_Q8_0 ? 8*nsg : 4; // rows in nvidia.metal; ggml_metal_op_mul_mat takes q8_0's per threadgroup
-+        suffix = "_windfall";
++        // GGML_METAL_NVIDIA_AHEAD=<n>: q8_0's kernel can ask for the weights of 2 or 4 steps before it waits for the first
++        static const int ahead = getenv("GGML_METAL_NVIDIA_AHEAD") != NULL ? atoi(getenv("GGML_METAL_NVIDIA_AHEAD")) : 1;
++        suffix = tsrc0 != GGML_TYPE_Q8_0 || ahead < 2 ? "_windfall" : ahead < 4 ? "_windfall_x2" : "_windfall_x4";
 +    }
 +
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -2048,6 +2104,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -1319,6 +1401,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->src[0]->type, op->src[1]->type,
++        op->src[0]->ne[0], op->src[0]->ne[1], op->src[0]->ne[2], op->src[0]->ne[3],
++        op->src[1]->ne[0], op->src[1]->ne[1], op->src[1]->ne[2], op->src[1]->ne[3],
++        (int64_t) (((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16),
++        (int64_t) (op->src[0]->nb[1] % 8),
++    }, [&]() { return ggml_metal_library_get_pipeline_mul_mv_by_name(lib, op); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
+     char base[256];
+     char name[256];
+@@ -2048,6 +2140,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
@@ -99,7 +200,16 @@ index e5d2a85..3efa1bd 100644
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
-@@ -2165,6 +2227,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2126,7 +2224,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec(
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_by_name(
+         ggml_metal_library_t lib,
+         const ggml_tensor * op,
+         bool    has_mask,
+@@ -2165,6 +2263,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
              dv,
              qne_suffix);
  
@@ -111,6 +221,91 @@ index e5d2a85..3efa1bd 100644
      snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
              base,
              has_mask,
+@@ -2203,6 +2306,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec(
++        ggml_metal_library_t lib,
++        const ggml_tensor * op,
++        bool    has_mask,
++        bool    has_sinks,
++        bool    has_bias,
++        bool    has_scap,
++        bool    has_kvpad,
++        bool    has_sparse,
++        bool    has_rows,
++        int32_t nqpsg,
++        int32_t ne,
++        int32_t nsg,
++        int32_t nwg,
++        enum ggml_type kv_type,
++        int32_t ns10,
++        int32_t ns20) {
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->src[1]->ne[0], op->src[2]->ne[0], has_mask | has_sinks << 1 | has_bias << 2 | has_scap << 3 | has_kvpad << 4 | has_sparse << 5 | has_rows << 6,
++        nqpsg, ne, nsg, nwg, kv_type, ns10, ns20,
++    }, [&]() { return ggml_metal_library_get_pipeline_flash_attn_ext_vec_by_name(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, has_sparse, has_rows, nqpsg, ne, nsg, nwg, kv_type, ns10, ns20); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(
+         ggml_metal_library_t lib,
+         const ggml_tensor * op,
+@@ -2233,7 +2359,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     GGML_UNUSED(op);
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_by_name(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
+     char base[256];
+     char name[256];
+ 
+@@ -2280,6 +2406,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->op, n_fuse, op->src[0]->type, op->src[1]->type, op->type,
++        op->src[0]->ne[0], op->src[1]->ne[0], ggml_is_contiguous(op->src[0]), ggml_is_contiguous(op->src[1]), ggml_nrows(op->src[1]) == 1, ggml_nelements(op) < 65536,
++    }, [&]() { return ggml_metal_library_get_pipeline_bin_by_name(lib, op, n_fuse); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_metal_library_t lib, ggml_op op) {
+     char base[256];
+     char name[256];
+@@ -2434,6 +2567,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_add_norm_mul(ggml_metal_library_t lib) {
++    const char * name = "kernel_add_rms_norm_mul_f32_4";
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++
++    res.smem = 32*sizeof(float);
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm_scale(ggml_metal_library_t lib, const ggml_tensor * op) {
+     assert(op->op == GGML_OP_NORM || op->op == GGML_OP_RMS_NORM);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index f7a6afa..dc148b3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -162,6 +162,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2_norm           (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_group_norm        (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm              (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t n_fuse, enum ggml_type add_type);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_add_norm_mul      (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm_scale        (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope              (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col            (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 33cc74e..1687a36 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
@@ -193,8 +388,125 @@ index 33cc74e..1687a36 100644
                  if (getenv("GGML_METAL_BF16_DISABLE") != NULL) {
                      dev->props.has_bfloat = false;
                  }
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index d66b8b6..c58ea4f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -843,6 +843,64 @@ static bool ggml_metal_fusion_check_mul_mat_add(
+         (add->data == res->data || !ggml_metal_fusion_overlap(add, res));
+ }
+ 
++// GGML_METAL_ADD_NORM=1: a transformer's residual sum and the norm that follows it in one dispatch
++static bool ggml_metal_fusion_use_add_norm() {
++    static const bool use = getenv("GGML_METAL_ADD_NORM") != NULL && atoi(getenv("GGML_METAL_ADD_NORM"));
++    return use;
++}
++
++// ADD + RMS_NORM + MUL: the kernel stores the sum as well, which the next residual reads. so this is no elision chain, and
++// the checks are all here (unsafe = true)
++static bool ggml_metal_fusion_check_add_norm_mul(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    GGML_UNUSED(fusion);
++
++    const ggml_tensor * add  = nodes[0];
++    const ggml_tensor * norm = nodes[1];
++    const ggml_tensor * mul  = nodes[2];
++
++    if (!ggml_metal_fusion_use_add_norm() || norm->src[0] != add || (mul->src[0] != norm && mul->src[1] != norm)) {
++        return false;
++    }
++
++    // only the norm isn't stored
++    if (ggml_node_get_use_count(gf, node_idxs[idx + 1]) != 1 || (norm->flags & GGML_TENSOR_FLAG_OUTPUT)) {
++        return false;
++    }
++
++    const ggml_tensor * w = mul->src[0] == norm ? mul->src[1] : mul->src[0];
++
++    for (const ggml_tensor * t : { (const ggml_tensor *) add->src[0], (const ggml_tensor *) add->src[1], add, norm, mul }) {
++        if (t->type != GGML_TYPE_F32 || !ggml_are_same_shape(t, add) || !ggml_is_contiguous(t)) {
++            return false;
++        }
++    }
++
++    if (add->ne[0] % 4 != 0 || w->type != GGML_TYPE_F32 || w->ne[0] != add->ne[0] || ggml_nrows(w) != 1) {
++        return false;
++    }
++
++    if (mode == GGML_METAL_FUSION_STRUCTURAL) {
++        return true;
++    }
++
++    // a thread group writes its row while others still read theirs: outputs may be in an input's place, but not beside it
++    auto apart = [](const ggml_tensor * a, const ggml_tensor * b) { return a->data == b->data || !ggml_metal_fusion_overlap(a, b); };
++
++    for (const ggml_tensor * out : { add, mul }) {
++        if (!apart(out, add->src[0]) || !apart(out, add->src[1]) || ggml_metal_fusion_overlap(out, w)) {
++            return false;
++        }
++    }
++
++    return apart(mul, add);
++}
++
+ // ---- patterns ------------------------------------------------------------
+ 
+ static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
+@@ -892,6 +950,8 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+     GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD
+ };
+ 
++static const std::vector<ggml_op> ops_add_norm_mul = { GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL };
++
+ static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
+ 
+ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+@@ -942,6 +1002,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+ 
+     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
+ 
++    { GGML_METAL_FUSION_ADD_NORM_MUL, ops_add_norm_mul, {0}, true, ggml_metal_fusion_check_add_norm_mul },
++
+     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
+ };
+ 
+@@ -988,6 +1050,17 @@ void ggml_metal_fusion_add_alloc_deps(
+         void * user_data,
+         void (*add_alloc_dep)(void *, ggml_tensor *, ggml_tensor *),
+         ggml_cgraph * gf) {
++    for (int i = 0; i < gf->n_nodes; ++i) {
++        // the ADD may end another pattern, which the loop would step over
++        if (ggml_metal_fusion_use_add_norm() && ggml_metal_fusion_match_raw_pattern(gf, i, ops_add_norm_mul)) {
++            for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
++                if (fusion.id == GGML_METAL_FUSION_ADD_NORM_MUL) {
++                    ggml_metal_fusion_add_pattern_alloc_deps(user_data, add_alloc_dep, gf, &fusion, i);
++                }
++            }
++        }
++    }
++
+     for (int i = 0; i < gf->n_nodes; ++i) {
+         const ggml_metal_fusion * best = nullptr;
+         int best_raw = 0;
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index 5d994c2..ca6b799 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -42,6 +42,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_TOPK_MOE,     // SOFT_MAX + ARGSORT + GET_ROWS + norm/scale (MoE routing)
+     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
+     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
++    GGML_METAL_FUSION_ADD_NORM_MUL, // ADD + RMS_NORM + MUL (the sum is stored too, GGML_METAL_ADD_NORM=1)
+     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
+ } ggml_metal_fusion_id;
+ 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 6d50985..cbe54d1 100644
+index 6d50985..2bd4b14 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -4099,7 +4099,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
@@ -261,6 +573,181 @@ index 6d50985..cbe54d1 100644
  
          GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
  
+@@ -4523,6 +4541,42 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     return 1;
+ }
+ 
++// c = add(a, b), d = mul(rms_norm(c), w)
++static int ggml_metal_op_add_norm_mul(ggml_metal_op_t ctx, int idx) {
++    const ggml_tensor * add  = ctx->node(idx);
++    const ggml_tensor * norm = ctx->node(idx + 1);
++    const ggml_tensor * mul  = ctx->node(idx + 2);
++    const ggml_tensor * w    = mul->src[0] == norm ? mul->src[1] : mul->src[0];
++
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    ggml_metal_kargs_norm args = {};
++    args.ne00   = add->ne[0];
++    args.ne00_t = add->ne[0]/4;
++    args.nb1    = add->nb[1];
++    args.nb2    = add->nb[2];
++    args.nb3    = add->nb[3];
++    memcpy(&args.eps, norm->op_params, sizeof(float));
++
++    auto pipeline = ggml_metal_library_get_pipeline_add_norm_mul(ctx->lib);
++
++    const int nth = std::min((args.ne00_t + 31)/32*32, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)/32*32);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add->src[0]), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add->src[1]), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(w),   3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add), 4);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul), 5);
++
++    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, add->ne[1], add->ne[2], add->ne[3], nth, 1, 1);
++
++    return 3;
++}
++
+ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+     int n_fuse = 1;
+     const ggml_metal_fusion * fusion = nullptr;
+@@ -4545,6 +4599,11 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+             ctx->count_fusions(fusion);
+             return ggml_metal_op_moe_reduce(ctx, idx);
+         }
++
++        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_ADD_NORM_MUL) {
++            ctx->count_fusions(fusion);
++            return ggml_metal_op_add_norm_mul(ctx, idx);
++        }
+     }
+ 
+     ggml_tensor * op = ctx->node(idx);
+diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.cpp b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
+index 0fe5027..8ef34ab 100644
+--- a/ggml/src/ggml-metal/ggml-metal-tuning.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
+@@ -1,5 +1,6 @@
+ #include "ggml-metal-tuning.h"
+ 
++#include <array>
+ #include <cstddef>
+ #include <cstring>
+ #include <iterator>
+@@ -1137,11 +1138,7 @@ static const fa_vec_cfg_t * find_cfg(const fa_vec_entry_t * tbl, size_t n, const
+     return nullptr;
+ }
+ 
+-fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
+-    if (g_override_set) {
+-        return g_override_cfg;
+-    }
+-
++static fa_vec_cfg_t fa_vec_search(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
+     const fa_vec_cfg_t baseline = fa_vec_baseline_cfg(dk, dv);
+ 
+     const int ne11_b = fa_vec_ne11_bucket(ne11);
+@@ -1172,4 +1169,22 @@ fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11
+     return baseline;
+ }
+ 
++fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
++    if (g_override_set) {
++        return g_override_cfg;
++    }
++
++    // every layer asks the same, and the table is long
++    static thread_local std::array<int64_t, 6> last = { -1 };
++    static thread_local fa_vec_cfg_t cfg;
++
++    const std::array<int64_t, 6> key = { gpu_family, dtype, dk, dv, ne11, ne01 };
++    if (last != key) {
++        cfg  = fa_vec_search(gpu_family, dtype, dk, dv, ne11, ne01);
++        last = key;
++    }
++
++    return cfg;
++}
++
+ }  // namespace ggml_metal_tuning
+diff --git a/ggml/src/ggml-metal/kernels/norm.metal b/ggml/src/ggml-metal/kernels/norm.metal
+index 8f525b8..8ec0010 100644
+--- a/ggml/src/ggml-metal/kernels/norm.metal
++++ b/ggml/src/ggml-metal/kernels/norm.metal
+@@ -173,6 +173,68 @@ kernel void kernel_rms_norm_fuse_impl(
+     }
+ }
+ 
++// c = a + b, d = rms_norm(c) * w. All rows are contiguous, w has one. A thread with one sum keeps it
++kernel void kernel_add_rms_norm_mul_f32_4(
++        constant ggml_metal_kargs_norm & args,
++        device const char * a,
++        device const char * b,
++        device const float4 * w,
++        device       char * c,
++        device       char * d,
++        threadgroup float * shmem_f32 [[threadgroup(0)]],
++        uint3   tgpig[[threadgroup_position_in_grid]],
++        ushort3 tpitg[[thread_position_in_threadgroup]],
++        ushort  sgitg[[simdgroup_index_in_threadgroup]],
++        ushort  tiisg[[thread_index_in_simdgroup]],
++        ushort3   ntg[[threads_per_threadgroup]]) {
++    if (sgitg == 0) {
++        shmem_f32[tiisg] = 0.0f;
++    }
++
++    const ulong at = tgpig.z*args.nb3 + tgpig.y*args.nb2 + tgpig.x*args.nb1;
++
++    device const float4 * xa = (device const float4 *) (a + at);
++    device const float4 * xb = (device const float4 *) (b + at);
++    device       float4 * xc = (device       float4 *) (c + at);
++    device       float4 * xd = (device       float4 *) (d + at);
++
++    float  sumf = 0.0f;
++    float4 last = 0.0f;
++
++    for (int i = tpitg.x; i < args.ne00_t; i += ntg.x) {
++        last = xa[i] + xb[i];
++        xc[i] = last;
++        sumf += dot(last, last);
++    }
++    sumf = simd_sum(sumf);
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (tiisg == 0) {
++        shmem_f32[sgitg] = sumf;
++    }
++
++    // d may be where a or b was
++    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++
++    sumf = shmem_f32[tiisg];
++    sumf = simd_sum(sumf);
++
++    const float mean  = sumf/args.ne00;
++    const float scale = 1.0f/sqrt(mean + args.eps);
++
++    if (args.ne00_t <= ntg.x) {
++        const int i = tpitg.x;
++        if (i < args.ne00_t) {
++            xd[i] = (last*scale)*w[i];
++        }
++    } else {
++        for (int i = tpitg.x; i < args.ne00_t; i += ntg.x) {
++            xd[i] = (xc[i]*scale)*w[i];
++        }
++    }
++}
++
+ typedef decltype(kernel_rms_norm_fuse_impl<float4, 1>) kernel_rms_norm_fuse_t;
+ 
+ template [[host_name("kernel_rms_norm_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 1>;
 diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
 --- a/ggml/src/ggml-metal/kernels/dequantize.h
 +++ b/ggml/src/ggml-metal/kernels/dequantize.h

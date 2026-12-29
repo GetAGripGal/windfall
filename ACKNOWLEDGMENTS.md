@@ -13,10 +13,14 @@
 - **NAK**, Mesa's shader compiler for Nvidia cards (MIT): it compiled `nvidia/shaders/collatz.hpp`, and the launch description in
   `nvidia/compute.cpp` has the same contents as Mesa's.
 - **tinygrad** (MIT): its user-space driver showed that this works without a kernel driver, and served as a second source.
+  `nvidia/compute.cpp` opens the video decoder's channel the way it does, and `nvidia/nvdec.hpp` has its extra buffer for Blackwell.
+- **open-gpu-doc** (github.com/NVIDIA/open-gpu-doc, MIT, copyright (c) NVIDIA CORPORATION): the video engines' structures and methods,
+  in `nvidia/video_abi.hpp`.
 - **Mesa** (MIT): NIR, ACO, addrlib and radeonsi, from the pinned 26.3.3 release with the patches in `mesa/`.
   `amdgpu/vcn_encode.hpp` follows radeonsi's video encoder code, and `amdgpu/vcn_decode.hpp` its `ac_vcn_dec.c`.
 - **nvenc** (github.com/mickys/nvenc, MIT) and WebKit's `CMBaseObjectSPI.h` and `VTVideoDecoderSPI.h`: what a VideoToolbox
-  encoder and decoder look like, for `video/encoder_mac.cpp` and `video/decoder_mac.cpp`.
+  encoder and decoder look like, for `video/encoder_mac.cpp` and `video/decoder_mac.cpp`. `nvidia/nvdec.hpp` and `nvidia/nvenc.hpp`
+  follow the first one's setup of Nvidia's video engines, and `nvidia/nvenc_controls.hpp` has values that it recorded.
 - **AMDRadeonRDNA4** (github.com/RX4Darwin/AMDRadeonRDNA4, BSD 3-Clause, copyright (c) 2026 Sunneva N. Mariu): its
   measurements of queues on an RX 9070 XT (`docs/mes-plan.md`, `docs/gpu-parallel-plan.md`) decided the design in
   [docs/gpu-queues.md](docs/gpu-queues.md), and its record of what Linux does on DCN 4.0.1 is what the RX 9070 XT's

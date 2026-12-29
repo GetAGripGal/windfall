@@ -205,7 +205,7 @@ private:
         }
         s.shared = static_cast<uint8_t *>(at), s.sharedBytes = bytes;
         for (uint32_t i = 0; i < video::kSlots; ++i) s.offsets.pictures[i] = i * picture;
-        s.offsets.shared = 1;
+        s.offsets.shared = video::PICTURES;
         return true;
     }
     video::Reply open(Stream &s, const vcn::CodedFormat &f) {

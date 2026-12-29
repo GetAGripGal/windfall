@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
-// windfall-nvidia: brings up an Nvidia GA10x card (RTX 3060 first) without a driver, on Linux, or on macOS (Malum) with Windfall's
-// kernel part.
+// windfall-nvidia: brings up an Nvidia GA10x card (RTX 3060 first) or GB20x card (Blackwell, not yet tried on a real one) without a
+// driver, on Linux, or on macOS (Malum) with Windfall's kernel part.
 // Usage: WINDFALL_PCI=DDDD:BB:DD.F windfall-nvidia COMMAND
 //   identify              the chip, its VRAM and whether firmware is loaded; only reads
 //   save-rom FILE         the VBIOS from the card's flash; only reads
-//   check ROM FWDIR       offline, no card: takes the VBIOS and the firmware files apart
+//   check ROM FWDIR       offline, no card: takes the VBIOS and the firmware files apart. ROM - is for Blackwell, which needs no VBIOS
 //   start FWDIR [--hold SECONDS] [--logs DIR]
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
+//   video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]
+//                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own (Blackwell);
+//                         --logs also keeps what it encoded
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
@@ -24,6 +27,9 @@
 #include "mirror.hpp"
 #include "screen.hpp"
 #include "shared_test.hpp"
+#include "video_service.hpp"
+#include "video_test.hpp"
+#include "../video/protocol.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -48,9 +54,9 @@
 #endif
 #ifdef WINDFALL_MAC
 #include "mac_screen.hpp"
-constexpr bool kStockMac = true;
+[[maybe_unused]] constexpr bool kStockMac = true;
 #else
-constexpr bool kStockMac = false;
+[[maybe_unused]] constexpr bool kStockMac = false;
 #endif
 
 using namespace windfall::nvidia;
@@ -72,22 +78,33 @@ void write_file(const std::string &path, const void *data, size_t size) {
     const bool written = fwrite(data, 1, size, f) == size;
     if (fclose(f) || !written) fail("%s: could not write it", path.c_str());
 }
-Firmware read_firmware(const std::string &dir) {
+Firmware read_firmware(const std::string &dir, Generation g) {
     const auto file = [&](const char *name) { return read_file(dir + "/" + name + "-570.144.bin"); };
-    return {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload")};
+    if (g == Generation::Blackwell) return {file("gsp"), file("gb202/bootloader"), {}, {}, file("gb202/fmc")};
+    return {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload"), {}};
 }
 void print_ucode(const Ucode &u) {
     printf("%-14s code 0x%x, data 0x%x, engine 0x%x, id %u, fuse versions 0x%x, %zu signatures\n", u.name.c_str(), u.imemSize, u.dmemSize,
            u.engine, u.id, u.fuseVersion, u.signatures.size() / u.signatureSize);
 }
 int check_files(const char *rom, const char *dir) {
+    const auto gsp = [](const Firmware &fw, Generation g) {
+        printf("gsp.bin: image 0x%zx bytes, signature 0x%zx\n", elf_section(fw.gsp, ".fwimage").second, elf_section(fw.gsp, firmware_signature(g)).second);
+    };
+    if (!strcmp(rom, "-")) {
+        const Firmware fw = read_firmware(dir, Generation::Blackwell);
+        const Fmc f = fmc_from_file(fw.fmc);
+        printf("fmc.bin: image 0x%zx bytes, hash %zu, public key %zu, signature %zu\n", f.image.size(), f.hash.size(), f.publicKey.size(), f.signature.size());
+        gsp(fw, Generation::Blackwell);
+        return 0;
+    }
     const auto b = read_file(rom);
-    const Firmware fw = read_firmware(dir);
+    const Firmware fw = read_firmware(dir, Generation::Ampere);
     print_ucode(fwsec_from_rom(b, Fwsec::Frts, {0, 1 << 20}));
     print_ucode(fwsec_from_rom(b, Fwsec::Sb, {}));
     print_ucode(booter_from_file(fw.booterLoad, "booter_load"));
     print_ucode(booter_from_file(fw.booterUnload, "booter_unload"));
-    printf("gsp.bin: image 0x%zx bytes, signature 0x%zx\n", elf_section(fw.gsp, ".fwimage").second, elf_section(fw.gsp, ".fwsignature_ga10x").second);
+    gsp(fw, Generation::Ampere);
     return 0;
 }
 
@@ -116,11 +133,13 @@ public:
         const ssize_t n = readlink((dir_ + "driver").c_str(), link, sizeof link - 1);
         if (n > 0) fail("%s has a driver (%s). Unbind it first", pci, std::string(link, size_t(n)).c_str());
         FILE *f = fopen((dir_ + "resource").c_str(), "r");
-        uint64_t bars[4][3] = {};
+        uint64_t bars[5][3] = {};
         for (auto &b : bars)
             if (!f || fscanf(f, "%" SCNx64 " %" SCNx64 " %" SCNx64, &b[0], &b[1], &b[2]) != 3) fail("could not read %sresource", dir_.c_str());
         fclose(f);
-        info.bar0 = bars[0][0], info.bar1 = bars[1][0], info.bar3 = bars[3][0];
+        const uint32_t wide = bars[0][2] & 0x100000 ? 1 : 0; // IORESOURCE_MEM_64: the registers take two, as on some Blackwell cards
+        vramBar_ = 1 + wide;
+        info.bar0 = bars[0][0], info.bar1 = bars[vramBar_][0], info.bar3 = bars[3 + wide][0];
         regsSize_ = bars[0][1] - bars[0][0] + 1;
         if (!info.bar0 || regsSize_ < 0x1000000) fail("BAR0 has 0x%" PRIx64 " bytes, want 16 MiB of registers", regsSize_);
         if (!(config32(4) & 2)) fail("memory access is off (echo 1 > %senable)", dir_.c_str());
@@ -129,7 +148,7 @@ public:
         if (p == MAP_FAILED) fail("%sresource0: %s", dir_.c_str(), strerror(errno));
         close(fd);
         regs_ = static_cast<volatile uint32_t *>(p);
-        vramSize_ = bars[1][1] - bars[1][0] + 1;
+        vramSize_ = bars[vramBar_][1] - bars[vramBar_][0] + 1;
     }
     // Lets the card reach host memory. The pages live in files, so if this program is killed they stay allocated,
     // and the card's firmware can't write into memory that belongs to something else by then.
@@ -200,11 +219,12 @@ public:
     }
     uint64_t bar1_size() override {
         if (vram_) return vramSize_;
-        const int fd = open((dir_ + "resource1").c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
+        const std::string path = dir_ + "resource" + std::to_string(vramBar_);
+        const int fd = open(path.c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
         void *p = fd < 0 ? MAP_FAILED : mmap(nullptr, vramSize_, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         const int error = errno;
         if (fd >= 0) close(fd);
-        if (p == MAP_FAILED) fail("%sresource1: %s", dir_.c_str(), strerror(error));
+        if (p == MAP_FAILED) fail("%s: %s", path.c_str(), strerror(error));
         vram_ = static_cast<volatile uint32_t *>(p);
         return vramSize_;
     }
@@ -270,6 +290,7 @@ private:
     bool dma_ = false;
     volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
     uint64_t regsSize_ = 0, vramSize_ = 0;
+    uint32_t vramBar_ = 1;
     std::vector<std::string> files_;
     Memory block_;
     size_t used_ = 0;
@@ -285,13 +306,14 @@ int print_identity(CardBus &bus) {
     const Identity id = identify(bus);
     printf("PCI ID %04x:%04x rev %02x, subsystem %04x:%04x, BAR0 0x%" PRIx64 ", BAR1 0x%" PRIx64 "\n", bus.info.id & 0xffff, bus.info.id >> 16,
            bus.info.revision, bus.info.subsystem & 0xffff, bus.info.subsystem >> 16, bus.info.bar0, bus.info.bar1);
-    printf("chip 0x%x (%s), boot register 0x%08x\n", id.chipset, id.name ? id.name : "not a GA10x", id.boot0);
+    printf("chip 0x%x (%s), boot register 0x%08x\n", id.chipset, id.name ? id.name : "neither a GA10x nor a GB20x", id.boot0);
     if (!id.name) return 1;
 #ifdef __linux__ // kext_bus.hpp gets all of this from the registers
-    const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
+    const auto config = [&](uint32_t at) { return bus.rd32(id.config() + at); };
     const auto bar = [&](uint32_t at) { return uint64_t(config(at + 4)) << 32 | (config(at) & ~15u); };
+    const uint32_t wide = (config(0x10) & 6) == 4 ? 4 : 0;
     const bool same = config(0) == bus.info.id && (config(8) & 0xff) == bus.info.revision && config(0x2c) == bus.info.subsystem &&
-                      (config(0x10) & ~15u) == bus.info.bar0 && bar(0x14) == bus.info.bar1 && bar(0x1c) == bus.info.bar3;
+                      (wide ? bar(0x10) : config(0x10) & ~15u) == bus.info.bar0 && bar(0x14 + wide) == bus.info.bar1 && bar(0x1c + wide) == bus.info.bar3;
     printf("the PCI configuration in the registers %s\n", same ? "is the same" : "DIFFERS");
 #endif
     printf("the card's boot firmware %s, %" PRIu64 " MiB of VRAM\n", id.booted ? "has finished" : "has NOT finished", id.vram >> 20);
@@ -324,6 +346,29 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
     timed("two channels at once", [&] { test_two_channels(bus, c, {c.handoff(1), c.handoff(2)}, host); });
     timed("channels freed", [&] { c.stop(); });
+}
+
+// The video engines, on their own: what comes out of the encoder goes through the decoder again. Then streams from files
+void video(CardBus &bus, Gsp &gsp, const StaticInfo &info, const std::string &out, const std::vector<std::string> &files) {
+    Compute c(bus, gsp, info);
+    c.start(1);
+    c.fence();
+    VideoEngines engines(c, bus);
+    printf("%zu decoders, %zu encoders and %zu copy engines\n", engines.decoders(), engines.encoders(), engines.copiers());
+    fflush(stdout);
+#ifdef __linux__
+    constexpr uint64_t kWindow = 0xb0000000, kWindowSize = 96 << 20;
+    const Memory host = bus.alloc(kWindowSize);
+    const auto handoff = c.share(kWindow, kWindowSize, 0, &host);
+    VideoArena arena(kWindow, host.cpu, kWindowSize, Compute::kVramBase + handoff[6], handoff[7]);
+#else
+    const uint64_t used = (bus.window_used() + 0xffff) & ~0xffffull;
+    const auto handoff = c.share(bus.window(), bus.window_size(), used);
+    VideoArena arena(bus.window() + used, bus.window_cpu() + used, bus.window_size() - used, Compute::kVramBase + handoff[6], handoff[7]);
+#endif
+    const uint32_t bad = test_video(bus, c, engines, arena, out, files, [] { return interrupted != 0; });
+    c.stop();
+    if (bad) fail("%u video tests failed", bad);
 }
 
 void list(const std::vector<Display::Output> &outputs) {
@@ -378,7 +423,8 @@ void display(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool picture, Scree
 
 // The PCIe link as the card sees it: an idle card may sit at 2.5 GT/s
 std::string link_state(CardBus &bus) {
-    const auto config = [&](uint32_t at) { return bus.rd32(0x88000 + at); };
+    const uint32_t base = identify(bus).config();
+    const auto config = [&](uint32_t at) { return bus.rd32(base + at); };
     for (uint32_t at = config(0x34) & 0xfc, i = 0; at && i < 48; i++, at = config(at) >> 8 & 0xfc)
         if ((config(at) & 0xff) == 0x10) {
             const uint32_t best = config(at + 0xc), now = config(at + 0x10) >> 16;
@@ -483,6 +529,22 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         // A host that draws the desktop itself, into RAM (the Pi 5)
         if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode), true; });
     }
+    // Nor does anything that goes wrong with video
+    std::unique_ptr<VideoEngines> engines;
+    std::unique_ptr<VideoService> service;
+    VideoMemory memory;
+    const auto try_video = [&](auto f) {
+        try {
+            f();
+        } catch (const Error &e) {
+            printf("no video encoder and decoder: %s\n", e.what()), fflush(stdout);
+            service.reset(), engines.reset();
+        }
+    };
+    try_video([&] {
+        engines = std::make_unique<VideoEngines>(c, bus);
+        if (!engines->works()) engines.reset();
+    });
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
     try {
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
@@ -545,13 +607,38 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     });
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", channels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
+    try_video([&] {
+        if (!engines) return;
+        memory.allocate = [&bus](uint64_t bytes, bool host, VideoMemory::Piece &p) {
+            uint64_t at = 0;
+            if (!bus.allocate(bytes, host ? WF_ALLOC_HOST : WF_ALLOC_HIGH, at) && (host || !bus.allocate(bytes, WF_ALLOC_TOP, at))) return false;
+            const uint64_t offset = host ? at - WF_HOST_OFFSET : at;
+            p = {host ? bus.window() + offset : Compute::kVramBase + offset, host ? bus.window_cpu() + offset : nullptr, at};
+            return true;
+        };
+        memory.release = [&bus](const VideoMemory::Piece &p) { bus.release(p.handle); };
+        service = std::make_unique<VideoService>(*engines, memory, windfall::video::kSocket);
+        printf("%zu video decoders and %zu encoders at %s\n", engines->decoders(), engines->encoders(), windfall::video::kSocket), fflush(stdout);
+    });
     std::string error;
+    size_t lost = 0;
     try {
         const uint64_t since = bus.now_us();
         uint64_t asked = since;
         int state = c.performance_state();
+        VideoClocks clocks;
+        bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
+            if (const size_t n = service ? engines->check(c) : lost; n != lost) {
+                printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
+                if (!engines->works()) service.reset(); // programs use macOS's own from here on
+            }
+            if (service && !fast)
+                if (const bool want = clocks.fast(bus.now_us(), engines->busy_us()); want != boosted) {
+                    const bool taken = c.boost(boosted = want);
+                    printf("video: %s%s\n", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
@@ -559,12 +646,14 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
+        if (boosted) c.boost(false);
         if (screen) printf("%u frames on the card's monitor\n", screen->frames());
         if (screen && mirror) printf("%" PRIu64 " pictures copied\n", mirror->copies());
         display.stop();
     } catch (const Error &e) {
         error = e.what();
     }
+    service.reset(); // ends its streams
     handoff = {};
     handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
@@ -574,11 +663,13 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
-    const Firmware fw = read_firmware(dir);
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
     CardBus bus;
     if (print_identity(bus)) return 1;
-    auto rom = read_rom(bus);
+    const Generation generation = identify(bus).generation;
+    const Firmware fw = read_firmware(dir, generation);
+    std::vector<uint8_t> rom;
+    if (generation == Generation::Ampere) rom = read_rom(bus); // Blackwell starts without it
     struct sigaction action {};
     action.sa_handler = [](int) { interrupted = 1; };
     for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &action, nullptr);
@@ -596,6 +687,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
+        if (what == "video-test") video(bus, gsp, i, logs ? logs : "", files);
 #ifdef WINDFALL_MALUM
         if (what == "serve") serve(bus, gsp, i, fast, port, wantMode);
 #else
@@ -625,7 +717,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -664,12 +756,15 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
+    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture" || command == "video-test") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         bool fast = false;
         std::optional<Screen::Port> port;
         windfall::Mode mode{}; // of --mode: its size, and in the place of the clock its rate in Hz
+        std::vector<std::string> files;
+        if (command == "video-test")
+            while (argc > 3 && argv[argc - 1][0] != '-' && (argc == 4 || strncmp(argv[argc - 2], "--", 2))) files.insert(files.begin(), argv[--argc]);
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
@@ -683,7 +778,7 @@ int main(int argc, char **argv) try {
                 mode.hdisplay = uint16_t(w), mode.vdisplay = uint16_t(h), mode.clock = hz;
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast, port, mode);
+        return start(argv[2], hold, logs, command, files, fast, port, mode);
     }
 #endif
     return usage();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Part of gsp_sim.cpp's Card: the display engine, and the firmware's side of it. An HDMI monitor on display 0x100, and
-// DisplayPort connectors on 0x200 to 0x800, as on the RTX 3060: empty, or with a monitor on 0x200. What the monitor would show is compared with the picture in VRAM.
+// DisplayPort connectors on 0x200 to 0x800, as on the RTX 3060: empty, or with a monitor on 0x200. Blackwell's
+// takes addresses where the RTX 3060's takes names. What the monitor would show is compared with the picture in VRAM.
 
 struct DisplayChannel {
     uint64_t commands = 0;
@@ -9,6 +10,7 @@ struct DisplayChannel {
     bool open = false, waits = false;        // waits: for the other channel's update
 };
 DisplayChannel screenCore, screenWindow;
+static uint32_t display_class(uint32_t kind) { return (gb ? 0xca00 : 0xc600) | kind; }
 uint64_t screenMemory = 0;
 std::map<uint32_t, uint32_t> infoframe;
 uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
@@ -85,15 +87,15 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     case 0x20800a58: {
         const uint32_t cls = at<uint32_t>(p, 0x1c);
-        if (cls == 0xc67a) { // the pointer's has no memory
+        if (cls == display_class(0x7a)) { // the pointer's has no memory
             for (uint32_t i = 0; i < 0x38; i += 4) CHECK(at<uint32_t>(p, i) == (i == 0x1c ? cls : i == 0x30 ? 1u : 0u));
             pointerBuffer = true;
             break;
         }
         CHECK(p.size() == 0x38 && at<uint32_t>(p, 0) == 2 && at<uint64_t>(p, 16) == 4095 && at<uint32_t>(p, 0x18) == 0 && at<uint32_t>(p, 0x20) == 0);
         CHECK(at<uint32_t>(p, 0x24) == 1 && at<uint32_t>(p, 0x28) == 1 && at<uint32_t>(p, 0x2c) == 0 && at<uint32_t>(p, 0x30) == 1);
-        CHECK(cls == 0xc67d || cls == 0xc67e);
-        DisplayChannel &c = cls == 0xc67d ? screenCore : screenWindow;
+        CHECK(cls == display_class(0x7d) || cls == display_class(0x7e));
+        DisplayChannel &c = cls == display_class(0x7d) ? screenCore : screenWindow;
         CHECK(!c.open);
         c.commands = at<uint64_t>(p, 8);
         CHECK(c.commands && !(c.commands & 4095));
@@ -218,32 +220,32 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
     return true;
 }
 void display_object(uint32_t cls, uint32_t above, uint32_t object, const Bytes &a) {
-    if (cls == 0x73 || cls == 0xc670) {
-        CHECK(above == 0x80 && a.empty() && screenMemory && (cls == 0x73 || object == 0xc6700000));
+    if (cls == 0x73 || cls == display_class(0x70)) {
+        CHECK(above == 0x80 && a.empty() && screenMemory && (cls == 0x73 || object == display_class(0x70) << 16));
         return;
     }
-    CHECK(above == 0xc670 && object == cls << 16);
-    if (cls == 0xc67a) {
+    CHECK(above == display_class(0x70) && object == cls << 16);
+    if (cls == display_class(0x7a)) {
         CHECK(a == Bytes(16) && pointerBuffer && !pointerOpen);
         pointerOpen = true;
         return;
     }
     CHECK(a.size() == 0x28);
     for (uint32_t i = 0; i < 0x28; i += 4) CHECK(at<uint32_t>(a, i) == (i == 0x20 ? 1u : 0u));
-    DisplayChannel &c = cls == 0xc67d ? screenCore : screenWindow;
+    DisplayChannel &c = cls == display_class(0x7d) ? screenCore : screenWindow;
     CHECK(c.commands && !c.open);
     c.open = true;
     c.get = 0;
 }
 void display_free(uint32_t cls) {
-    if (cls == 0xc67a) pointerOpen = pointerBuffer = false;
-    if (cls != 0xc67d && cls != 0xc67e) return;
+    if (cls == display_class(0x7a)) pointerOpen = pointerBuffer = false;
+    if (cls != display_class(0x7d) && cls != display_class(0x7e)) return;
     CHECK(!picture); // it is taken off first
-    (cls == 0xc67d ? screenCore : screenWindow) = {};
+    (cls == display_class(0x7d) ? screenCore : screenWindow) = {};
 }
 
 bool display_read(uint32_t r, uint32_t &v) {
-    if (r == 0x70000) v = 0, flushed = true;
+    if (r == 0x70000 && !gb) v = 0, flushed = true;
     else if (r == 0x680004) v = screenCore.get;
     else if (r == 0x690004) v = screenWindow.get;
     else if (r == 0x6d8008) v = pointerOpen ? pointerRoom : 0;
@@ -254,7 +256,7 @@ bool display_read(uint32_t r, uint32_t &v) {
     return true;
 }
 bool display_write(uint32_t r, uint32_t v) {
-    if (r == 0x70000) CHECK(v == 1);
+    if (r == 0x70000 && !gb) CHECK(v == 1);
     else if (r == 0x680000) display_commands(screenCore, 0, v);
     else if (r == 0x690000) display_commands(screenWindow, 1, v);
     else if (r == 0x6d8208 || r == 0x6d8200) {
@@ -280,8 +282,8 @@ void display_commands(DisplayChannel &c, uint32_t id, uint32_t put) {
             continue;
         }
         const uint32_t count = header >> 18 & 0x3ff;
-        uint32_t method = header & 0x3ffc;
-        CHECK(!(header >> 28) && count && !(header & 0x3c003) && c.get + 4 + count * 4 <= put);
+        uint32_t method = header & (gb ? 0xfffc : 0x3ffc);
+        CHECK(!(header >> 28) && count && !(header & (gb ? 0x30003 : 0x3c003)) && c.get + 4 + count * 4 <= put);
         for (uint32_t i = 0; i < count; i++, method += 4) {
             const uint32_t v = vram<uint32_t>(c.commands + c.get + 4 + i * 4);
             c.next[method] = v;
@@ -308,15 +310,31 @@ std::pair<uint64_t, uint64_t> named(uint32_t id, uint32_t handle, bool hugePages
     bad("channel %u knows no memory 0x%x", id, handle);
     return {0, 0};
 }
+// Blackwell's: an address, whose lower half says that it is on, in VRAM, and rows; 0 if it's off
+uint64_t direct(DisplayChannel &c, uint32_t highAt, uint32_t lowAt) {
+    const uint32_t lower = c.used[lowAt];
+    if (!lower) return 0;
+    CHECK((lower & 15) == 5);
+    return uint64_t(c.used[highAt]) << 32 | (lower & ~15u);
+}
+uint64_t place(uint32_t id, uint32_t highAt, uint32_t lowAt, uint32_t name, uint32_t offset, bool hugePages = false) {
+    DisplayChannel &c = id ? screenWindow : screenCore;
+    if (gb) {
+        CHECK(!c.used.count(name)); // it has no such register
+        return direct(c, highAt, lowAt);
+    }
+    return named(id, c.used[name], hugePages).first + (uint64_t(c.used[offset]) << 8);
+}
 void display_update(DisplayChannel &c, uint32_t id, uint32_t v) {
     CHECK(v == 1);
     c.waits = true;
     const bool together = id ? c.next[0x370] & 1 : c.next[0x21c] & 1;
     if (id && !c.next[0x370]) { // the window alone: another picture like the last
-        const uint32_t before = std::exchange(c.used[0x260], c.next[0x260]);
+        const uint32_t before = std::exchange(c.used[gb ? 0x670 : 0x260], c.next[gb ? 0x670 : 0x260]);
+        if (gb) c.used[0x658] = c.next[0x658];
         c.used[0x370] = c.used[0x374] = 0;
         CHECK(picture && before && c.used == c.next && !c.next[0x374]);
-        pictureAt = uint64_t(c.next[0x260]) << 8;
+        pictureAt = gb ? direct(c, 0x658, 0x670) : uint64_t(c.next[0x260]) << 8;
         flips++;
         c.waits = false;
         return;
@@ -328,9 +346,9 @@ void display_update(DisplayChannel &c, uint32_t id, uint32_t v) {
     CHECK(screenCore.used[0x20c] == 0x1000 && screenCore.used[0x218] == 0);
     display_check(together);
     if (fault == DISPLAY_HANGS) return;
-    const auto notifier = named(0, screenCore.used[0x208], false);
-    CHECK(notifier.second == notifier.first + 4095);
-    set_vram(notifier.first, 2u << 30);
+    if (gb) CHECK(!screenCore.used[0x208]);
+    else CHECK(named(0, screenCore.used[0x208], false).second == named(0, screenCore.used[0x208], false).first + 4095);
+    set_vram(gb ? direct(screenCore, 0x260, 0x264) : named(0, screenCore.used[0x208], false).first, 2u << 30);
 }
 void display_check(bool together) {
     auto &s = screenCore.used;
@@ -345,6 +363,7 @@ void display_check(bool together) {
     if (!sor) { // taken off
         CHECK(!soundTold && !(soundOn & sorOf) && soundMuted & sorOf); // its sound first
         CHECK(together && !w[0x240] && !w[0x444] && !s[0x2288] && !(s[0x209c] >> 31) && !s[0x2088]);
+        if (gb) CHECK(!w[0x670] && !w[0x68c] && !w[0x654] && !s[0x215c] && !s[0x2178]);
         picture = false;
         return;
     }
@@ -356,6 +375,11 @@ void display_check(bool together) {
     const uint32_t size = pictureHeight << 16 | pictureWidth, pitch = w[0x230] * 64;
     CHECK(s[0x204c] == size && s[0x2058] == (720u << 16 | 1280) && s[0x2004] == (0x3fu << 26 | 4 << 4) && s[0x2030] == 0x1114);
     for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1000 + i * 0x80] == i / 2 && s[0x1004 + i * 0x80] == 0xf && s[0x1010 + i * 0x80] == 0x117fff);
+    if (gb) {
+        CHECK(s.count(0x20c0) && !s[0x20c0] && !s[0x20c4]);
+        for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1014 + i * 0x80] == 1u << i);
+        for (uint32_t i = 0; i < 4; i++) CHECK(s[0x2060 + i * 0x800] == 1u << i && s.count(0x6000 + i * 0x200) && !s[0x6000 + i * 0x200]);
+    }
     CHECK((infoframe[0x6f0000] & 1) == (sorOf == 0x100));
     if (sorOf == 0x100) {
         CHECK(infoframe[0x6f0008] == 0x0d0282);
@@ -366,13 +390,13 @@ void display_check(bool together) {
     }
     if (!together) return; // the windows' heads may only change without a window
     CHECK(s[0x2280] == (1 | 2 << 2 | 1029 << 8) && s[0x2284] == ~0u && w[0x440] == (2 << 2 | 1029 << 8));
-    const uint64_t output = named(0, s[0x2288], false).first + (uint64_t(s[0x228c]) << 8), input = named(1, w[0x444], false).first + (uint64_t(w[0x448]) << 8);
-    const auto memory = named(1, w[0x240], true);
-    const uint64_t pixels = memory.first + (uint64_t(w[0x260]) << 8);
-    CHECK(memory.second == model.vram - 1 && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
+    const uint64_t output = place(0, 0x2158, 0x215c, 0x2288, 0x228c), input = place(1, 0x688, 0x68c, 0x444, 0x448);
+    const uint64_t pixels = place(1, 0x658, 0x670, 0x240, 0x260, true);
+    CHECK(output && input && (gb || named(1, w[0x240], true).second == model.vram - 1) && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
     CHECK(w[0x22c] == 0xcf && pitch >= pictureWidth * 4 && pitch < pictureWidth * 4 + 256 && w[0x308] == 1 && w[0x2ec] == 0xff0 && w[0x2f0] == 0xff && w[0x2f4] == 0x4422);
     for (uint32_t i = 0; i < 12; i++) CHECK(w[0x400 + i * 4] == (i % 5 ? 0u : 0x10000u));
-    named(1, w[0x21c], false);
+    if (gb) CHECK(direct(screenWindow, 0x650, 0x654) == direct(screenCore, 0x260, 0x264) + 0x100 && !w[0x220]);
+    else named(1, w[0x21c], false);
     // Pixel by pixel: 8 bits to 10, through both tables, and back
     uint8_t through[256];
     for (uint32_t i = 0; i < 256; i++) {
@@ -385,7 +409,7 @@ void display_check(bool together) {
     pictureAt = pixels;
     if (pointerOpen) {
         CHECK(s[0x209c] == 0x800002cf && s[0x20a0] == 0x72ff);
-        pointerPicture = named(0, s[0x2088], false).first + (uint64_t(s[0x2090]) << 8);
+        pointerPicture = place(0, 0x2170, 0x2178, 0x2088, 0x2090);
     }
     picture = true;
     pictures++;

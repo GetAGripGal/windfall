@@ -118,7 +118,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
+    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -168,6 +168,9 @@
       llama3b_pp: 1132.44, llama3b_tg: 110.62, llama1b_pp: 2829.45, llama1b_tg: 164.73,
       qwen4iq2_pp: 471.94, qwen4iq2_tg: 48.85,
       source: '2026-12-28, PCIe Gen 3 x1, Windfall 88db9ed. Qwen4 is the second run, because the first reads the model from disk, with the Pi\'s own GPU drawing the desktop: the model needs almost all of the card\'s memory.' },
+    { card: 'RTX PRO 6000 Max-Q', system: 'altra',
+      llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
+      source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, llama-bench with -t 8. Clocks on automatic.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
