@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "util/cnd_monotonic.h"
@@ -114,8 +115,9 @@ static bool card_open(uint64_t info[9], uint32_t *device)
    if (call(WF_SEL_INFO, NULL, 0, info, 9) || !(info[8] & WF_CAP_NVIDIA) || !(info[8] & WF_CAP_CHANNELS) ||
        !(info[8] & WF_CAP_COHERENT) || call(WF_SEL_IDS, NULL, 0, ids, 7) || call(WF_SEL_HOST, NULL, 0, host, 2))
       goto fail;
-   /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c */
-   if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1))
+   /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c. WINDFALL_VRAM_MAP=0x400 is, for tests. */
+   const char *map = getenv("WINDFALL_VRAM_MAP");
+   if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1 | (map ? strtoul(map, NULL, 0) : 0)))
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);

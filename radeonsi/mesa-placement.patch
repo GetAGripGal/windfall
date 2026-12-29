@@ -1,26 +1,28 @@
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index a410fa0..8a01ece 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -6119,7 +6119,9 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+    slab_create_child(&ctx->transfer_pool_unsync, &screen->transfer_pool);
+ 
+    ctx->base.stream_uploader = u_upload_create_default(&ctx->base);
+-   ctx->base.const_uploader = u_upload_create_default(&ctx->base);
++   /* Windfall: constants in VRAM, as the card reads them at every draw. What the stream uploader has is mostly copied
++    * once, and the CPU writes it to its own memory much faster. */
++   ctx->base.const_uploader = u_upload_create(&ctx->base, 1024 * 1024, PIPE_BIND_CONSTANT_BUFFER, PIPE_USAGE_DEFAULT, 0);
+    for (int i = 0; i < ARRAY_SIZE(ctx->fb_clears); i++)
+       util_dynarray_init(&ctx->fb_clears[i].clears, ctx);
+ 
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 99d38fc..f82d358 100644
+index 99d38fc..eaa143c 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -1207,7 +1207,7 @@ allocate_bo(struct zink_screen *screen, const struct pipe_resource *templ,
- 
-       /* demote BAR allocations to a different heap on failure to avoid oom */
-       if (templ->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT || templ->usage == PIPE_USAGE_DYNAMIC ||
--          templ->bind & ZINK_BIND_DESCRIPTOR)
-+          templ->usage == PIPE_USAGE_STREAM || templ->bind & ZINK_BIND_DESCRIPTOR)
-           heap = ZINK_HEAP_HOST_VISIBLE_COHERENT;
-       else
-           heap = ZINK_HEAP_DEVICE_LOCAL;
-@@ -1339,9 +1339,11 @@ create_buffer(struct zink_screen *screen, struct zink_resource_object *obj,
- 
-    if (templ->usage == PIPE_USAGE_STAGING)
+@@ -1341,7 +1341,8 @@ create_buffer(struct zink_screen *screen, struct zink_resource_object *obj,
        alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
--   else if (templ->usage == PIPE_USAGE_STREAM)
-+   else if (templ->usage == PIPE_USAGE_STREAM && templ->width0 > 4 * 1024 * 1024)
+    else if (templ->usage == PIPE_USAGE_STREAM)
        alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
 -   else if (templ->usage == PIPE_USAGE_IMMUTABLE)
-+   /* Windfall: the card reads constants at every draw, too slow from the host's memory. What only copies reach stays out
-+    * of the part of VRAM the CPU sees, which is 204 MiB in a USB4 dock. */
++   /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
 +   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE)
        alloc_info->flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     else
