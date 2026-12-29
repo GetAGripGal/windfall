@@ -71,7 +71,7 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) | Untested |
 | Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2598.0 | 1784 | 8081.6 |
 | Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 190.4 | 114.8 | 345.8 |
-| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 | ➖ |
+| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-59 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
 <sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.
