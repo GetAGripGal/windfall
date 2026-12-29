@@ -30,7 +30,8 @@ environment variables:
   Q4_K_M reads a prompt of 512 tokens at 2154 tokens per second (1384 with `GGML_METAL_MUL_MM_GCN=1`) and one of 4096
   tokens at 1989 (927).
 - `GGML_METAL_CHUNK=<nodes>`: how many nodes of the graph go to the card at a time, 256 without it. Fewer keep a fast card
-  busier while the CPU describes the rest.
+  busier while the CPU describes the rest: Llama 3.2 3B Q4_K_M on an RTX PRO 6000 writes 326 to 328 tokens per second with 48,
+  297 without. `GGML_METAL_CHUNK_GROW=<percent>` makes each chunk larger than the one before, up to 256 nodes, which was slower there.
 - `GGML_METAL_NVIDIA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, use `nvidia.metal`: matrix products of every quantized type with
   the matrix instruction of Nvidia's cards (weights and activations are rounded to 16-bit floats), and matrix-vector
   kernels for Q4_K, Q6_K and Q8_0. Flash attention with 16-bit keys and values uses the matrix instruction too, for heads of 64
@@ -39,6 +40,9 @@ environment variables:
   On an RTX 3060 with its clocks held high, Llama 3.2 3B Q4_K_M reads a prompt of 512 tokens at 1706 tokens per second and
   writes 113, and Llama 3.2 1B Q8_0 4460 and 171. Before these kernels, and the compiler changes that came with them, it was
   656 and 59, and 1649 and 128.
+- `GGML_METAL_NVIDIA_AHEAD=<n>`: with `GGML_METAL_NVIDIA=1`, how many steps' weights a matrix-vector kernel asks for before it
+  waits for the first: 1 to 3 for Q4_K, 1 or 2 for Q6_K, 1, 2 or 4 for Q8_0. For cards that have more processors than a matrix
+  keeps busy.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
