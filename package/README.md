@@ -25,8 +25,9 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 An RTX A2000 12GB gives the Pi Metal compute (2026-12-28). Other cards with a GA102 to GA107 chip, such as the RTX 30 series and the
 RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
-The card can also draw [apps that you name](#apps-drawn-by-the-card), show the desktop on its own ports, and draw it
-(`sudo windfall desktop on`). None of that has run on a Pi yet. The video encoder stays off. `mirror` is for AMD cards.
+`sudo windfall nvidia start --monitor any` shows the desktop on the card's own ports too (2026-12-28, an HDMI monitor on the A2000's
+Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you name](#apps-drawn-by-the-card) and the desktop
+(`sudo windfall desktop on`), but neither has run on a Pi yet. The video encoder stays off. `mirror` is for AMD cards.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
   If the card has no Metal device, `ioreg -rk WindfallState` shows what the module made of it.
@@ -100,7 +101,7 @@ Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, or an Nvidia card that shows the desktop on its own port (not tried on a real one yet), a monitor that
+On a Navi card, or an Nvidia card that shows the desktop on its own port (the RTX A2000's codec plays, but nobody has listened yet), a monitor that
 lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
 passive adapter. Two parts do that, and both start by themselves:
 

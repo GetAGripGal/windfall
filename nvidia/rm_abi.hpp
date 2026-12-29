@@ -141,7 +141,7 @@ struct ConnectorData {
     uint32_t platform;
 };
 static_assert(sizeof(ConnectorData) == 72);
-enum ConnectorType : uint32_t { kDisplayPort = 0x46, kHdmi = 0x61 }; // as in the VBIOS
+enum ConnectorType : uint32_t { kDisplayPort = 0x46, kMiniDisplayPort = 0x48, kHdmi = 0x61 }; // as in the VBIOS
 struct OutputInfo {
     uint32_t subdevice, display, index, type, protocol, ditherType, ditherAlgorithm, location, rootPort, dcbIndex;
     uint64_t vbiosAddress;
