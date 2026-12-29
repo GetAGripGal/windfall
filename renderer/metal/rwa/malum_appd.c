@@ -466,6 +466,14 @@ static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offs
     pending = 1;
     return 0;
 }
+/* ... and a fill. A small one of a buffer that the card doesn't write stays the CPU's: it may hold arguments that we read */
+static int buf_fill(struct obj *o, uint64_t offset, uint8_t value, uint64_t n) {
+    writing = "a fill";
+    if (buf_in(o, 0) || rwa_buffer_fill(o->buf, offset, n, value, why, sizeof why)) return -1;
+    buf_written(o);
+    pending = 1;
+    return 0;
+}
 
 /* ---- textures whose texels live in the app's memory ---- */
 #include "malum_app_codes.h"
@@ -2765,6 +2773,8 @@ static int copy(const struct ma_copy *of) {
     case MA_FILL:
         if (!m->bytes) return 0;
         if (!db || m->bytes > db->size || m->dst_offset > db->size - m->bytes) return bad("a fill past its buffer's end");
+        if (copies && !(m->dst_offset & 3) && !(m->bytes & 3) && (db->dirty || (db->hidden && m->bytes >= 65536)))
+            return buf_fill(db, m->dst_offset, (uint8_t)m->value, m->bytes);
         memset(db->p + m->dst_offset, (int)m->value, m->bytes);
         return buf_changed_at(db, m->dst_offset, m->bytes);
     case MA_COPY_BT:
@@ -3078,7 +3088,15 @@ static void times_see(const struct ma_cmd *c) {
         times_step(what);
         break;
     }
-    case MA_COPY_BB: case MA_FILL: times_step("copies between buffers"); break;
+    case MA_COPY_BB: {
+        const struct ma_copy *m = (const void *)c;
+        const struct obj *to = get(m->dst, K_BUFFER);
+        snprintf(what, sizeof what, "copies into buffer %u of %zu KB%s%s", m->dst, to ? to->size >> 10 : 0, to && to->hidden ? ", private" : "",
+                 to && to->carded ? ", the card writes it too" : "");
+        times_step(to && to->size >= 1u << 20 ? what : "copies into small buffers");
+        break;
+    }
+    case MA_FILL: times_step("fills of buffers"); break;
     case MA_COPY_BT: case MA_COPY_TB: times_step("copies between buffers and textures"); break;
     case MA_COPY_TT: case MA_MIPS: case MA_RESOLVE: times_step("copies between textures"); break;
     case MA_TEX_WRITE: case MA_TEX_READ: times_step("texels from and to the app"); break;
