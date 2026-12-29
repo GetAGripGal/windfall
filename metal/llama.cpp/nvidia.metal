@@ -708,10 +708,7 @@ typedef decltype(kernel_mul_mv_windfall<nv_row_q4_K, 1>) mul_mv_windfall_t;
 #define NV_KERNEL(type, suffix, steps) \
 template [[host_name("kernel_mul_mv_" #type "_f32_windfall" suffix)]] kernel mul_mv_windfall_t kernel_mul_mv_windfall<nv_row_##type, steps>;
 NV_KERNEL(q4_K, "", 1)
-NV_KERNEL(q4_K, "_x2", 2)
-NV_KERNEL(q4_K, "_x3", 3)
 NV_KERNEL(q6_K, "", 1)
-NV_KERNEL(q6_K, "_x2", 2)
 NV_KERNEL(q8_0, "", 1)
 NV_KERNEL(q8_0, "_x2", 2)
 NV_KERNEL(q8_0, "_x4", 4)
