@@ -56,6 +56,7 @@ went through Windfall's own Metal compiler.
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
+| `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `nvdec.hpp`, `nvenc.hpp`, `nvenc_controls.hpp`, `video_abi.hpp` | What the video decoder and encoder are told |
 | `video.cpp`, `video.hpp` | Those engines at work: channels and sessions |
@@ -169,6 +170,24 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
   has its own area for as many threads as the largest GA10x or GB20x card runs. Smaller arrays are branches over registers. With 32 words,
   a stack for walking a tree, those took 1.5 times as long as scratch memory.
 - Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
+
+### Power, temperature and clocks
+
+```sh
+./windfall-nvidia.mac monitor --seconds 60    # while serve runs; no root needed. Without --seconds: until Ctrl-C
+```
+
+`monitor` prints a line per second: the card's power now, its average and its limit, the temperatures, the clocks, the performance state,
+how busy the shaders are in percent, and what keeps the clocks down (`power`: the limit; `idle`; `heat`). At the end come the average and the highest
+power. This is the card's own measurement, so it is less than what a meter at the wall shows for the whole computer.
+
+The firmware measures twice a second and writes the readings into a page of host memory by itself (`NV00DE_SHARED_DATA` in Nvidia's open
+kernel modules). `serve` copies them into `/tmp/windfall-nvidia.sensors`. `compute` prints one line of them, too. A `-` stands for what a card
+or its firmware doesn't tell. The clocks are those the firmware has set, not measured ones. The fan's speed is not among the readings.
+
+Run on an RTX PRO 6000 Blackwell Max-Q in macOS on 2026-12-29: 20 W idle, 241 to 248 W while Llama 3.2 3B writes and up to 293 W while it reads
+prompts, with a limit of 300 W. That card doesn't tell its memory's temperature. llama.cpp was 0.5 to 0.7% slower than in an earlier run without
+the readings; whether they are the cause isn't known. Not yet tried on an RTX 30 card.
 
 ### Monitors on the card's own outputs
 

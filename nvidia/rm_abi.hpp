@@ -20,7 +20,7 @@ enum Class : uint32_t {
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
-    kPerformanceState = 0x20802068, kBoost = 0x20800a9a,
+    kPerformanceState = 0x20802068, kBoost = 0x20800a9a, kShareReadings = 0x20800afe, kPollReadings = 0x20800aff,
     kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104, kDoorbell = 0xc36f0108,
 };
 constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
@@ -37,6 +37,31 @@ static_assert(sizeof(DeviceParams) == 0x38);
 struct SubdeviceParams { uint32_t subdevice; };
 struct BoostParams { uint8_t level, padding[3]; uint32_t seconds; }; // level 0: none, 2: the highest state; seconds ~0: until the next command
 static_assert(sizeof(BoostParams) == 8);
+
+// The page of readings that the firmware keeps up to date in host memory: NV00DE_SHARED_DATA in Nvidia's cl00de.h (MIT), as 570.144
+// has it (other versions order it differently). Each part starts with the time of its last change: 0 if there is none, ~0 while it is
+// written, and from kReadingCount on a count that is odd while it is written.
+struct Readings {
+    uint64_t other0[9];
+    struct { uint64_t time; uint32_t graphics, memory, video, shaders; } clocks; // MHz, what the firmware has set
+    struct { uint64_t time; uint32_t reasons, padding; } throttle;
+    struct { uint64_t time; uint32_t graphics, memory, engine[4][2]; } busy;
+    uint64_t other1[13];
+    struct { uint64_t time; uint32_t mask, padding; } state;
+    struct { uint64_t time; uint32_t requested, enforced; } powerLimit; // all power in mW
+    struct { uint64_t time; int32_t value, padding; } temperature[2];   // the GPU's and the memory's, in 1/256 degrees Celsius
+    uint64_t other2[5];
+    struct { uint64_t time; uint32_t card, module, memory, padding; } averagePower, power;
+    uint64_t other3[6];
+};
+static_assert(offsetof(Readings, clocks) == 72 && offsetof(Readings, throttle) == 96 && offsetof(Readings, busy) == 112 && offsetof(Readings, state) == 264 &&
+              offsetof(Readings, powerLimit) == 280 && offsetof(Readings, temperature) == 296 && offsetof(Readings, averagePower) == 368 &&
+              offsetof(Readings, power) == 392 && sizeof(Readings) == 464);
+constexpr uint64_t kReadingCount = 0xffull << 56;
+struct ShareReadings { uint64_t address; }; // not 0
+struct PollReadings { uint64_t what; uint32_t milliseconds, padding; };
+static_assert(sizeof(PollReadings) == 16);
+enum ReadingGroup : uint64_t { kReadClocks = 1, kReadPerformance = 2, kReadPower = 8, kReadTemperature = 16 };
 
 struct AddressSpaceParams {
     uint32_t index, flags;

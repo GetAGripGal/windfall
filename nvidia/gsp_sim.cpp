@@ -12,6 +12,7 @@
 #include "mac_screen.hpp"
 #include "mirror.hpp"
 #include "screen.hpp"
+#include "sensors.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
@@ -1082,7 +1083,24 @@ public:
         objects[{client, object}] = {cls, parent};
         return 0;
     }
-    bool boosted = false;
+    bool boosted = false, noReadings = false, polled = false;
+    uint64_t readings = 0; // where the host wants them
+    // The offsets are those of NV00DE_SHARED_DATA in Nvidia's cl00de.h, 570.144
+    void measure(uint64_t when, uint32_t milliwatts) {
+        CHECK(polled);
+        const auto part = [&](uint32_t offset, uint64_t t, std::initializer_list<uint32_t> values) {
+            copy(readings + offset, &t, 8, true);
+            for (uint32_t v : values) copy(readings + (offset += 4) + 4, &v, 4, true);
+        };
+        part(72, when, {2100, 7000, 1800, 0});
+        part(96, when, {4});
+        part(112, when, {97, 41});
+        part(264, when, {1});
+        part(280, when, {170000, 165000});
+        part(296, when, {uint32_t(61 * 256 + 128)});
+        part(368, when, {milliwatts - 5000, 0, 0});
+        part(392, when, {milliwatts, 0, 0});
+    }
     void control(Bytes &b) {
         const uint32_t client = at<uint32_t>(b, 0), object = at<uint32_t>(b, 4), command = at<uint32_t>(b, 8), size = at<uint32_t>(b, 16);
         CHECK(at<uint32_t>(b, 12) == 0 && size == b.size() - 24 && at<uint32_t>(b, 20) == 0);
@@ -1090,7 +1108,7 @@ public:
         if (display_control(client, object, command, p, b)) return;
         const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08 || command == 0x20802068;
         if (query) CHECK(client == 0xc1e00004 && object == 0xcaf00001 && p == Bytes(size)); // the firmware's own subdevice
-        const uint32_t cls = query || command == 0x20800a9a ? 0 : class_of(client, object);
+        const uint32_t cls = query || command == 0x20800a9a || command == 0x20800afe || command == 0x20800aff ? 0 : class_of(client, object);
         switch (command) {
         case 0x20800a32: { // sizes of context buffers, per engine 26 of them, the graphics engine first
             CHECK(size == 8 * 0x1a * 8);
@@ -1115,6 +1133,15 @@ public:
         case 0x20800a9a:
             CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 8 && (p[0] == 2 ? at<uint32_t>(p, 4) == ~0u : !p[0] && at<uint32_t>(p, 4) == 0));
             boosted = p[0] != 0;
+            break;
+        case 0x20800afe:
+            CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 8 && at<uint64_t>(p, 0) && !polled && !(at<uint64_t>(p, 0) & 0xfff));
+            if (noReadings) { set(b, 12, 0x56u); break; }
+            readings = at<uint64_t>(p, 0);
+            break;
+        case 0x20800aff:
+            CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 16 && readings && (at<uint64_t>(p, 0) ? at<uint64_t>(p, 0) == 27 && at<uint32_t>(p, 8) == 500 : polled));
+            polled = at<uint64_t>(p, 0) != 0;
             break;
         case 0x90f10106: {
             CHECK(!golden && cls == 0x90f1 && size == 0xb8 && at<uint32_t>(p, 0) == 0 && at<uint32_t>(p, 4) == 0);
@@ -2090,6 +2117,49 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
     }
 }
 
+void check_sensors(Card &card, Compute &compute) {
+    {
+        card.noReadings = true;
+        Sensors refused(compute);
+        CHECK(!refused.start() && !refused.read().any() && !card.readings);
+        card.noReadings = false;
+    }
+    Sensors s(compute);
+    CHECK(s.start() && card.polled && !s.read().any() && s.read().state == -1);
+    card.measure(1000, 151250);
+    const Readings r = s.read();
+    CHECK(r.power == 151250 && r.averagePower == 146250 && r.powerLimit == 165000 && r.temperature == 61 * 256 + 128 && r.memoryTemperature == Readings::kNone);
+    CHECK(r.graphicsClock == 2100 && r.memoryClock == 7000 && r.state == 0 && r.busy == 97 && r.slowed == 4);
+    CHECK(readings_line(r) == " 151.2W   146.2W  165.0W    62C      -       2100     7000     P0     97  power");
+    CHECK(readings_line(r).find("power") == readings_header().find("slowed"));
+    CHECK(readings_line({}).size() == readings_header().find("slowed") + 1);
+    // While the firmware writes, and in the other way of counting
+    for (const uint64_t busy : {~0ull, 0xff00000000000001ull, 0ull}) {
+        card.copy(card.readings + 392, const_cast<uint64_t *>(&busy), 8, true);
+        CHECK(s.read().power == -1 && s.read().averagePower == 146250);
+    }
+    card.measure(0xff00000000000002ull, 90000);
+    CHECK(s.read().power == 90000);
+    card.tick(Sensors::kOld + 1);
+    CHECK(!s.read().any()); // nothing new since
+    card.measure(2000, 80000);
+    CHECK(s.read().power == 80000);
+
+    const std::string path = "/tmp/windfall-sim-sensors." + std::to_string(getpid());
+    CHECK(!SensorFile::read(path.c_str()));
+    {
+        SensorFile file("A made-up\x1b card", path.c_str());
+        file.write(s.read());
+        const auto got = SensorFile::read(path.c_str());
+        CHECK(got && got->count == 2 && got->readings.power == 80000 && std::string(got->card) == "A made-up? card");
+        CHECK(!truncate(path.c_str(), 20) && !SensorFile::read(path.c_str()));
+    }
+    CHECK(access(path.c_str(), F_OK)); // it is gone
+    s.stop();
+    CHECK(!card.polled && !s.read().any());
+    for (const std::string &line : card.lines) CHECK(line.find("the readings don't stop") == std::string::npos);
+}
+
 #include "video_sim.inc"
 
 void run_compute(const ComputeCase &c, const Files &files) {
@@ -2105,6 +2175,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
+        check_sensors(card, compute);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
         for (int i = 0; i < 600; i++) compute.fence(1 + i % 2);
         test_collatz(compute, 1, false);
