@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "util/cnd_monotonic.h"
+#include "util/log.h"
 #include "util/os_time.h"
 #include "util/u_dynarray.h"
 #include "util/u_memory.h"
@@ -464,8 +465,13 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
       mem->offset = card_alloc(VRAM_HIGH, size, align);
    if (!mem->offset)
       mem->offset = card_alloc(host ? HOST : VRAM, size, align);
-   if (!mem->offset && (flags & NVKMD_MEM_LOCAL))
+   if (!mem->offset && (flags & NVKMD_MEM_LOCAL)) {
+      static bool said;
+      if (!said)
+         mesa_logw("the VRAM is full (0x%" PRIx64 " bytes, flags 0x%x); draws that use the host's memory are slow", size, flags);
+      said = true;
       mem->offset = card_alloc(HOST, size, align);
+   }
    if (!mem->offset)
       goto fail;
    nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags | NVKMD_MEM_COHERENT, size, PAGE);
