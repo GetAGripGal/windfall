@@ -73,15 +73,19 @@ GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and 
 simulated card, also with the Pi 5's caches that PCIe doesn't snoop, but **no GA10x card has run it yet**.
 
 On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
-H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
-bits comes out wrong, so `serve` leaves it to the CPU. ffmpeg through VideoToolbox, one stream, in macOS on
-the Ampere Altra:
+H.264 and HEVC decode exactly like ffmpeg, HEVC also with 10 bits, and encoding works in both up to 4K. For 10 bits the engine needs a bit that no
+header names (`reserved7` in `nvdec.hpp`), found by trying on the card. ffmpeg through VideoToolbox, one 4K stream of the charts' clips
+(`docs/charts/video-bench.sh`, 0afa55f), in macOS on the Ampere Altra with the card drawing the desktop:
 
-| | Frames per second |
-|---|---|
-| Decode 1080p H.264 / 4K HEVC | 210 / 91 |
-| Encode 1080p H.264 / 4K HEVC | 169 / 66 |
-| 4K HEVC to 4K H.264 | 64 |
+| 4K | Frames per second | On the card, for each frame |
+|---|---|---|
+| Decode H.264 | 125.3 | 4.85 ms |
+| Decode HEVC | 170.4 | 2.45 ms |
+| Encode H.264 | 86.4 (47.7 dB) | 10.04 ms |
+| Encode HEVC | 93.2 (48.2 dB) | 9.14 ms |
+
+Another 4K clip, HEVC with 10 bits, decodes at 115 fps, or 94 with ffmpeg's copy back to the CPU. ffmpeg waits for each decoded picture, so several
+CPU cores unpack and copy it; for encoding, the service prepares the next picture while the card has the current one.
 
 HandBrakeCLI encodes with both codecs too, and OBS records with `org.windfall.video.h264`.
 
@@ -89,12 +93,11 @@ While video keeps the engines busy for more than a third of the time, `serve` as
 the firmware left it slow when nothing else ran, and decoding was about half as fast. Playing a film or recording in real time mostly needs less than that.
 
 `serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
-[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC with 8 bits. Pictures go
+[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC, which it also decodes with 10 bits. Pictures go
 through shared memory; the service turns them into the engines' tiles and back. A channel that fails takes only its engine away.
 
 `video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
-(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`; with ffmpeg's P010 pictures in `STREAM.want` it also looks for the
-missing 10-bit setting), then encodes pictures of its own, decodes them again and compares.
+(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`, or `p010le` for 10 bits), then encodes pictures of its own, decodes them again and compares.
 
 ## Test on a card
 

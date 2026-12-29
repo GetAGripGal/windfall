@@ -11,6 +11,7 @@ public:
     VideoArena(uint64_t hostAddress, uint8_t *hostCpu, uint64_t hostBytes, uint64_t vramAddress, uint64_t vramBytes);
 
 private:
+    std::mutex mutex_; // streams come and go on threads of their own
     uint64_t hostTaken_ = 0, vramTaken_ = 0, pieces_ = 0;
 };
 

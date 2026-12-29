@@ -116,7 +116,7 @@ protected:
 
 class DecodeSession final : public VideoSession {
 public:
-    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format, const video::Nvdec::Patches &patches = {});
+    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format);
     bool open();
     // The slices as video/stream.hpp makes them; the picture comes as vcn::CodedLayout has it
     bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);
@@ -136,7 +136,11 @@ public:
     EncodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::Format &format);
     bool open();
     // `picture`: NV12 as vcn::Layout has it. The slices land in `out`, which has room for vcn::Layout::bitstream bytes; 0: no picture
-    uint32_t encode(const uint8_t *picture, bool key, uint8_t *out, bool &isKey);
+    uint32_t encode(const uint8_t *picture, bool key, uint8_t *out, bool &isKey) { return prepare(0, picture), encode_input(0, key, out, isKey); }
+    // The same in two steps: one thread may prepare the next picture while another one has an earlier one encoded, from another input
+    static constexpr uint32_t kInputs = 2;
+    void prepare(uint32_t input, const uint8_t *picture);
+    uint32_t encode_input(uint32_t input, bool key, uint8_t *out, bool &isKey);
     const std::string &problem() const { return problem_; }
     const vcn::Layout &layout() const { return in_; }
 
@@ -144,6 +148,7 @@ private:
     const vcn::Format f_;
     video::Nvenc encoder_;
     const vcn::Layout in_;
+    uint64_t input_at(uint32_t input) const { return inputAt_ + input * encoder_.layout().input; }
     uint64_t statusAt_, rateAt_, inputAt_, bitstreamAt_, hostBytes_;
     std::string problem_;
 };

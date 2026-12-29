@@ -123,10 +123,7 @@ struct DecodeStatus { // nvdec_status_s; the engine counts in blocks of 16 by 16
 class Nvdec {
 public:
     struct Buffers { uint64_t setup, bitstream, status, session; }; // the card's addresses. session: DecodeLayout::total
-    // Changes to HEVC's setup, for video-test's search: some bits of the word at this byte
-    struct Patch { uint32_t at, mask, value; };
-    using Patches = std::vector<Patch>;
-    Nvdec(const vcn::CodedFormat &f, bool blackwell, const Patches &patches = {}) : f_(f), blackwell_(blackwell), l_(f, blackwell), patches_(patches) { places_.fill(-1); }
+    Nvdec(const vcn::CodedFormat &f, bool blackwell) : f_(f), blackwell_(blackwell), l_(f, blackwell) { places_.fill(-1); }
     const DecodeLayout &layout() const { return l_; }
 
     // Fills `setup` (kSetupBytes) and returns the commands, without a fence. Empty: the picture doesn't fit the session.
@@ -304,6 +301,7 @@ private:
             for (size_t i = 0; i < 16; ++i) (list ? s.initreflistidxl1 : s.initreflistidxl0)[i] = all[i % used];
         }
         s.IDR_picture_flag = (p.flags & vcn::Picture::IDR) != 0, s.RAP_picture_flag = (p.flags & vcn::Picture::KEY) != 0;
+        if (f_.bits > 8 && blackwell_) s.reserved7 = 4; // or Blackwell reads the references as 8-bit samples: found by trying on a card, in no header
         s.curr_pic_idx = uint8_t(p.slot), s.sw_hdr_skip_length = uint16_t(p.headerBits);
         s.log2_max_pic_order_cnt_lsb_minus4 = h.pocBits, s.num_short_term_ref_pic_sets = h.shortSets, s.num_long_term_ref_pics_sps = h.longPictures;
         s.num_delta_pocs_of_rps_idx = h.deltaPocs, s.long_term_ref_pics_present_flag = sps(5), s.num_bits_short_term_ref_pics_in_slice = h.setBits;
@@ -315,12 +313,6 @@ private:
         // memory at kExtraBuffer, in units of 256 bytes, as page faults showed; without it, pictures with references fail.
         const uint32_t more[] = {0, 0, 0x1000 >> 8};
         if (blackwell_) memcpy(setup + sizeof s, more, sizeof more);
-        for (const Patch &p : patches_) {
-            uint32_t word;
-            memcpy(&word, setup + p.at, 4);
-            word = (word & ~p.mask) | p.value;
-            memcpy(setup + p.at, &word, 4);
-        }
 
         // The size of every tile in coding tree blocks, row after row
         auto *tiles = reinterpret_cast<uint16_t *>(setup + DecodeLayout::kTilesAt);
@@ -357,7 +349,6 @@ private:
     const vcn::CodedFormat f_;
     const bool blackwell_;
     const DecodeLayout l_;
-    const Patches patches_;
     std::array<int, 16> places_; // which surface has this place in H.264's list of references
 };
 static_assert(sizeof(nvdec_h264_pic_s) <= DecodeLayout::kSlicesAt && sizeof(nvdec_hevc_pic_s) <= DecodeLayout::kSlicesAt);

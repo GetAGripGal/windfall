@@ -217,11 +217,17 @@ public:
         else arrive(at);
     }
 
-    // Encodes the slot's picture and waits for it; one thread at a time, in the stream's order. With start codes.
-    bool encode(uint32_t slot, bool key, std::vector<uint8_t> &out, bool &isKey) {
+    // Encodes the slot's picture and waits for it, with start codes.
+    bool encode(uint32_t slot, bool key, std::vector<uint8_t> &out, bool &isKey) { return request(slot, key) && finish(slot, out, isKey); }
+    // Or in two steps, each in the stream's order and by one thread at a time: the next pictures may be asked for before an earlier one is
+    // finished, so that the service can begin with them.
+    bool request(uint32_t slot, bool key) {
         Request q;
         q.what = ENCODE, q.slot = slot, q.key = key;
-        if (!ask(q) || !reply_.bytes || reply_.bytes > layout_.bitstream) return false;
+        return send_all(fd_, &q, sizeof q);
+    }
+    bool finish(uint32_t slot, std::vector<uint8_t> &out, bool &isKey) {
+        if (!receive_all(fd_, &reply_, sizeof reply_) || !reply_.ok || !reply_.bytes || reply_.bytes > layout_.bitstream) return false;
         isKey = reply_.key;
         out.resize(reply_.bytes);
         if (bitstreams()) memcpy(out.data(), bitstreams() + opened_.bitstream[slot], out.size());
@@ -279,17 +285,19 @@ public:
         q.what = DECODE, q.slot = slot;
         return ask(q, &p, sizeof p);
     }
-    // The decoded picture: luma, then pairs of chroma; P010 if the stream has 10 bits. Any thread.
-    void get(uint32_t slot, const Crop &c, uint8_t *luma, size_t lumaPitch, uint8_t *chroma, size_t chromaPitch) const {
+    bool in_memory() const { return pictures(); } // not in VRAM, so several threads fetch a picture faster than one
+    // The decoded picture: luma, then pairs of chroma; P010 if the stream has 10 bits. Any thread; several may each fetch a part of it.
+    void get(uint32_t slot, const Crop &c, uint8_t *luma, size_t lumaPitch, uint8_t *chroma, size_t chromaPitch, uint32_t part = 0, uint32_t parts = 1) const {
+        const auto start = [&](uint32_t rows, uint32_t i) { return uint32_t(uint64_t(rows) * i / parts); };
         const uint64_t at = opened_.pictures[slot] + c.x * layout_.sample;
         const auto copy = [&](uint8_t *to, uint64_t from, size_t bytes) {
             if (pictures()) memcpy(to, pictures() + from, bytes);
             else Link::copy(to, from, bytes);
         };
         barrier();
-        for (uint32_t y = 0; y < c.height; ++y)
+        for (uint32_t y = start(c.height, part); y < start(c.height, part + 1); ++y)
             copy(luma + y * lumaPitch, at + uint64_t(c.y + y) * layout_.pitch, c.width * layout_.sample);
-        for (uint32_t y = 0; y < c.height / 2; ++y)
+        for (uint32_t y = start(c.height / 2, part); y < start(c.height / 2, part + 1); ++y)
             copy(chroma + y * chromaPitch, at + uint64_t(height_ + c.y / 2 + y) * layout_.pitch, c.width * layout_.sample);
     }
 

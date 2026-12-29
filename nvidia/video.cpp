@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "video.hpp"
+#include "parallel.hpp"
 
 #include <cstring>
 
@@ -136,8 +137,8 @@ bool VideoSession::take(uint64_t host, uint64_t vram) {
     return engines_.clear(which_, vram_.address, (vram + 3) & ~3ull);
 }
 
-DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f, const video::Nvdec::Patches &patches)
-    : VideoSession(engines, memory, which), f_(f), decoder_(f, engines.blackwell(), patches), out_(f) {
+DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f)
+    : VideoSession(engines, memory, which), f_(f), decoder_(f, engines.blackwell()), out_(f) {
     statusAt_ = video::DecodeLayout::kSetupBytes, bitstreamAt_ = statusAt_ + 0x1000;
     pictureAt_ = bitstreamAt_ + vcn::align(out_.bitstream, 0x1000) + 0x1000; // the engine reads a little further
     const video::DecodeLayout &l = decoder_.layout();
@@ -174,8 +175,12 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     for (const uint32_t plane : {0u, 1u}) {
         const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles;
         uint8_t *rows = out + uint64_t(plane * height) * out_.pitch;
-        if (f_.hevc || !engines_.blackwell()) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, f_.height >> plane);
-        else video::rows_of_avc(tiles, l.pitch, rows, out_.pitch, width, f_.height >> plane, plane);
+        in_bands(f_.height >> plane, [&](uint32_t first, uint32_t end) {
+            const uint8_t *from = tiles + uint64_t(first) * l.pitch;
+            uint8_t *to = rows + uint64_t(first) * out_.pitch;
+            if (f_.hevc || !engines_.blackwell()) video::convert_plane<true>(const_cast<uint8_t *>(from), l.pitch, to, out_.pitch, width, end - first);
+            else video::rows_of_avc(from, l.pitch, to, out_.pitch, width, end - first, plane);
+        });
     }
     return true;
 }
@@ -184,7 +189,7 @@ EncodeSession::EncodeSession(VideoEngines &engines, const VideoMemory &memory, u
     : VideoSession(engines, memory, which), f_(f), encoder_(f, engines.encoder_class()), in_(f) {
     using L = video::EncodeLayout;
     statusAt_ = L::kSetupBytes, rateAt_ = statusAt_ + L::kStatusBytes, inputAt_ = rateAt_ + 2 * L::kRateBytes;
-    bitstreamAt_ = inputAt_ + encoder_.layout().input, hostBytes_ = bitstreamAt_ + encoder_.layout().bitstream;
+    bitstreamAt_ = input_at(kInputs), hostBytes_ = bitstreamAt_ + encoder_.layout().bitstream;
 }
 bool EncodeSession::open() {
     if (!engines_.encoders() || !take(hostBytes_, encoder_.layout().total)) return false;
@@ -194,29 +199,35 @@ bool EncodeSession::open() {
     return true;
 }
 
-uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, bool &isKey) {
-    problem_.clear();
+void EncodeSession::prepare(uint32_t input, const uint8_t *picture) {
     const video::EncodeLayout &l = encoder_.layout();
-    uint8_t *const h = host_.cpu;
+    uint8_t *const to = host_.cpu + input_at(input);
     // Whole blocks of 16 pixels and lines: the edge goes on to their end
     const uint32_t width = f_.width, height = f_.height, wide = vcn::align(width, 16);
     const auto plane = [&](uint8_t *tiles, const uint8_t *rows, uint32_t lines, uint32_t want, uint32_t step) {
-        video::convert_plane<false>(tiles, l.pitch, const_cast<uint8_t *>(rows), in_.pitch, width, lines);
+        in_bands(lines, [&](uint32_t first, uint32_t end) {
+            video::convert_plane<false>(tiles + uint64_t(first) * l.pitch, l.pitch, const_cast<uint8_t *>(rows) + uint64_t(first) * in_.pitch, in_.pitch, width, end - first);
+        });
         for (uint32_t y = 0; y < want; ++y)
             for (uint32_t x = y < lines ? width : 0; x < wide; ++x) {
                 const uint32_t fromX = x < width ? x : width - step + x % step, fromY = std::min(y, lines - 1);
                 tiles[video::tiled_offset(x, y, l.pitch)] = rows[uint64_t(fromY) * in_.pitch + fromX];
             }
     };
-    plane(h + inputAt_, picture, height, vcn::align(height, 16), 1);
-    plane(h + inputAt_ + l.luma, picture + uint64_t(in_.pitch) * in_.height, height / 2, vcn::align(height, 16) / 2, 2);
+    plane(to, picture, height, vcn::align(height, 16), 1);
+    plane(to + l.luma, picture + uint64_t(in_.pitch) * in_.height, height / 2, vcn::align(height, 16) / 2, 2);
+}
+
+uint32_t EncodeSession::encode_input(uint32_t input, bool key, uint8_t *out, bool &isKey) {
+    problem_.clear();
+    uint8_t *const h = host_.cpu;
     if (key) encoder_.force_key();
     isKey = encoder_.next_is_key();
     memset(h + statusAt_, 0, 256);
     const uint64_t a = host_.address;
-    auto commands = encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h);
+    auto commands = encoder_.frame({a, a + input_at(input), a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h);
     engines_.sync(h, video::EncodeLayout::kSetupBytes + 256); // not `rate`, which is the engine's
-    engines_.sync(h + inputAt_, l.input);
+    engines_.sync(h + input_at(input), encoder_.layout().input);
     if (!timed([&] { return engines_.encode(which_, std::move(commands)); }))
         return problem_ = "the encoder doesn't answer", 0;
     video::nvenc_pic_stat_s s;

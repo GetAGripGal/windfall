@@ -3,6 +3,7 @@
 // registers itself for H.264 and HEVC if `windfall-amdgpu video` runs. What it refuses is left to macOS's own.
 #include <condition_variable>
 #include <deque>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,8 @@ namespace {
 using namespace windfall;
 using video::Aligned, video::logging, video::vram, video::Stream;
 static_assert(offsetof(Aligned<DecoderClass>, table.startSession) % 8 == 0);
+
+constexpr uint32_t kGetThreads = 6;
 
 // One VTDecompressionSession. The program's thread reads the headers and copies the slices to the card, a second one has
 // them decoded, and a third one fetches the pictures and hands them on, all in the stream's order.
@@ -218,7 +221,15 @@ private:
         if (CVPixelBufferGetPlaneCount(image) != 2) return kVTAllocationFailedErr;
         CVPixelBufferLockBaseAddress(image, 0);
         const auto plane = [&](size_t i) { return static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, i)); };
-        client_->get(item.slot, item.crop, plane(0), CVPixelBufferGetBytesPerRowOfPlane(image, 0), plane(1), CVPixelBufferGetBytesPerRowOfPlane(image, 1));
+        // ffmpeg waits for each picture before it sends the next one, so a big one is worth several threads
+        const uint32_t parts = client_->in_memory() && item.crop.height >= 720 ? kGetThreads : 1;
+        uint8_t *const luma = plane(0), *const chroma = plane(1);
+        const size_t lumaPitch = CVPixelBufferGetBytesPerRowOfPlane(image, 0), chromaPitch = CVPixelBufferGetBytesPerRowOfPlane(image, 1);
+        const video::DecoderClient *const client = client_.get();
+        const Item *const it = &item;
+        dispatch_apply(parts, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+          client->get(it->slot, it->crop, luma, lumaPitch, chroma, chromaPitch, uint32_t(i), parts);
+        });
         CVPixelBufferUnlockBaseAddress(image, 0);
         const struct { CFStringRef from, to; } about[] = {
             {kCMFormatDescriptionExtension_ColorPrimaries, kCVImageBufferColorPrimariesKey},

@@ -78,6 +78,7 @@
         if (hevc) {
             const auto s = at<v::nvdec_hevc_pic_s>(setup, 0);
             width = s.pic_width_in_luma_samples, height = s.pic_height_in_luma_samples, sample = s.bit_depth_luma > 8 ? 2 : 1;
+            CHECK(s.reserved7 == (gb && sample == 2 ? 4 : 0) && at<uint32_t>(setup, sizeof s + 8) == (gb ? 16 : 0));
             pitch = s.framestride[0] * sample, bytes = s.stream_len, slot = s.curr_pic_idx;
             touch(address(0x588), uint64_t(s.v3.HevcSliceEdgeOffset) << 8), touch(address(0x590), 0x10000), touch(address(0x4c8), pitch * 8);
         } else {
@@ -152,6 +153,11 @@ void run_video(const Files &files) {
     }
     using namespace windfall;
     current = "video";
+    for (uint32_t lines = 1; lines < 4400; lines++) {
+        uint32_t next = 0; // one after another here
+        in_bands(lines, [&](uint32_t first, uint32_t end) { CHECK(first == next && first % 16 == 0 && end > first); next = end; });
+        CHECK(next == lines);
+    }
     Card card(NONE, files);
     card.load = files.load, card.unload = files.unload;
     const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
@@ -210,8 +216,21 @@ void run_video(const Files &files) {
             card.failNext = true;
             CHECK(!e.encode(picture.data(), false, out.data(), key) && e.problem().find("0x7") != std::string::npos);
         }
+        const std::string path = "/tmp/windfall-video-sim." + std::to_string(getpid());
+        { // a program that goes away without waiting; the service ends with its pictures
+            VideoService service(engines, arena, path.c_str());
+            vcn::Format f;
+            f.width = 202, f.height = 134;
+            const Bytes picture(f.width * f.height * 3 / 2);
+            windfall::video::Client gone(nullptr, 0);
+            card.coded = 0;
+            CHECK(gone.open(f, path.c_str()));
+            for (uint32_t n = 0; n < 3; n++) {
+                gone.put(n, picture.data(), f.width, &picture[f.width * f.height], f.width);
+                CHECK(gone.request(n, false));
+            }
+        }
         { // the same through the service, as programs do it
-            const std::string path = "/tmp/windfall-video-sim." + std::to_string(getpid());
             VideoService service(engines, arena, path.c_str());
             vcn::Format f;
             f.width = 202, f.height = 134, f.keyInterval = 4, f.hevc = 1;
@@ -225,6 +244,23 @@ void run_video(const Files &files) {
                 bool key = false;
                 c.put(n % 3, picture.data(), f.width, &picture[f.width * f.height], f.width);
                 CHECK(c.encode(n % 3, false, coded, key) && key == (n % 4 == 0) && coded.size() == 8 && card.seenInput == picture);
+            }
+            { // asked for before the earlier ones are finished; each has to come from its own picture
+                windfall::video::Client early(nullptr, 0);
+                card.coded = 0;
+                CHECK(early.open(f, path.c_str()));
+                for (uint32_t n = 0; n < 12; n++) {
+                    if (n >= 3) {
+                        bool key = false;
+                        CHECK(early.finish(n % 3, coded, key) && key == ((n - 3) % 4 == 0) && coded.size() == 8 && coded[3] == 1);
+                    }
+                    Bytes own(picture.size(), uint8_t(n + 1));
+                    early.put(n % 3, own.data(), f.width, &own[f.width * f.height], f.width);
+                    CHECK(early.request(n % 3, false));
+                }
+                bool key = false;
+                for (uint32_t n = 0; n < 3; n++) CHECK(early.finish(n, coded, key));
+                CHECK(card.seenInput == Bytes(picture.size(), 12) && !key);
             }
             vcn::CodedFormat g;
             g.width = 208, g.height = 144;
@@ -240,6 +276,18 @@ void run_video(const Files &files) {
             CHECK(luma[200 * 139 + 199] == Card::shade(203, 141, 0x77) && chroma[200 * 69 + 199] == Card::shade(203, 70, 0x78) && luma[0] == Card::shade(4, 2, 0x77));
             p.slot = 9;
             CHECK(!d.decode(2, p));
+            for (const uint32_t bits : {8u, 10u}) {
+                g.hevc = 1, g.bits = bits;
+                const uint32_t sample = bits / 8 + (bits > 8);
+                windfall::video::DecoderClient h(nullptr, 0);
+                CHECK(h.open(g, path.c_str()) && h.put(0, slices));
+                vcn::Picture q;
+                q.bytes = 128, memset(q.hevc.slots, 0x7f, 16), q.hevc.lumaBits = q.hevc.chromaBits = uint8_t(bits - 8);
+                CHECK(h.decode(0, q));
+                Bytes y(200 * sample * 140), uv(200 * sample * 70);
+                for (uint32_t part = 0; part < 3; part++) h.get(0, {4, 2, 200, 140}, y.data(), 200 * sample, uv.data(), 200 * sample, part, 3);
+                CHECK(y[0] == Card::shade(4 * sample, 2, 0x77) && y.back() == Card::shade(204 * sample - 1, 141, 0x77) && uv.back() == Card::shade(204 * sample - 1, 70, 0x78));
+            }
             f.width = f.height = 4096; // more than there is memory
             CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
         }

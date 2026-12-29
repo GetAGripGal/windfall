@@ -3,9 +3,12 @@
 #include "../video/client.hpp"
 
 #include <cerrno>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <fcntl.h>
 #include <poll.h>
+#include <mutex>
 #include <sys/mman.h>
 
 namespace windfall::nvidia {
@@ -113,29 +116,69 @@ void VideoService::encode(int fd, const vcn::Format &f) {
     if (!wire::send_all(fd, &r, sizeof r) || !ok || !wire::send_file(fd, shared.file) || !wire::send_all(fd, head.data(), head.size())) return;
     printf("Video: %s, %ux%u at %.2f fps, %u kbit/s\n", f.hevc ? "HEVC" : "H.264", f.width, f.height, double(f.fpsNum) / f.fpsDen, f.bitrate / 1000);
     fflush(stdout);
-    uint32_t frames = 0;
-    uint64_t busy = 0, bytes = 0;
+    // This thread prepares pictures, a second one has them encoded and answers: a program that asks for the next one early keeps the
+    // engine busy
+    struct Job { uint32_t slot, key, input; };
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Job> jobs;
+    uint32_t inFlight = 0, pictures = 0, frames = 0;
+    bool over = false, gone = false;
+    uint64_t preparing = 0, busy = 0, bytes = 0;
+    std::thread encoder([&] {
+        for (;;) {
+            Job j;
+            {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&] { return over || !jobs.empty(); });
+                if (jobs.empty()) return;
+                j = jobs.front(), jobs.pop_front();
+            }
+            const uint64_t begin = now_us();
+            bool key = false;
+            wire::Reply a;
+            a.bytes = session.encode_input(j.input, j.key, shared.at + shared.reply.bitstream[j.slot], key);
+            a.ok = a.bytes != 0, a.key = key;
+            if (!a.ok) printf("Video: %s\n", session.problem().c_str()), fflush(stdout);
+            busy += now_us() - begin, frames += a.ok, bytes += a.bytes;
+            const bool sent = wire::send_all(fd, &a, sizeof a);
+            const std::lock_guard lock(mutex);
+            --inFlight, gone |= !sent;
+            changed.notify_all();
+        }
+    });
     for (wire::Request q; wire::receive_all(fd, &q, sizeof q) && q.version == wire::kVersion && q.what == wire::ENCODE && q.slot < wire::kSlots;) {
+        {
+            std::unique_lock lock(mutex);
+            changed.wait(lock, [&] { return gone || inFlight < EncodeSession::kInputs; });
+            if (gone) break;
+            ++inFlight;
+        }
+        const uint32_t input = pictures++ % EncodeSession::kInputs;
         const uint64_t begin = now_us();
-        bool key = false;
-        r = {};
-        r.bytes = session.encode(shared.at + shared.reply.pictures[q.slot], q.key, shared.at + shared.reply.bitstream[q.slot], key);
-        r.ok = r.bytes != 0, r.key = key;
-        if (!r.ok) printf("Video: %s\n", session.problem().c_str()), fflush(stdout);
-        busy += now_us() - begin, frames += r.ok, bytes += r.bytes;
-        if (!wire::send_all(fd, &r, sizeof r)) break;
+        session.prepare(input, shared.at + shared.reply.pictures[q.slot]);
+        preparing += now_us() - begin;
+        const std::lock_guard lock(mutex);
+        jobs.push_back({q.slot, q.key, input});
+        changed.notify_all();
     }
-    if (frames) printf("Video: %u frames, %.2f ms each to encode, %.2f of them on the card, %llu KiB\n", frames, double(busy) / 1e3 / frames, double(session.card_us()) / 1e3 / frames, static_cast<unsigned long long>(bytes >> 10));
+    {
+        const std::lock_guard lock(mutex);
+        over = true;
+        if (gone) jobs.clear();
+    }
+    changed.notify_all();
+    encoder.join();
+    if (frames) printf("Video: %u frames, %.2f ms each to prepare, %.2f to encode, %.2f of them on the card, %llu KiB\n", frames, double(preparing) / 1e3 / frames, double(busy) / 1e3 / frames, double(session.card_us()) / 1e3 / frames, static_cast<unsigned long long>(bytes >> 10));
 }
 
 void VideoService::decode(int fd, const vcn::CodedFormat &f) {
     DecodeSession session(engines_, memory_, streams_++, f);
     SharedMemory shared(session.layout().output, session.layout().bitstream);
-    const bool ok = f.bits == 8 && shared.at && session.open(); // 10 bits: the references are read as 8-bit samples
+    const bool ok = shared.at && session.open();
     wire::Reply r = shared.reply;
     r.ok = ok;
-    if (f.bits != 8) printf("Video: 10 bits aren't decoded right on this card yet\n"), r = {};
-    else if (!ok) printf("Video: no room to decode %ux%u\n", f.width, f.height), r = {};
+    if (!ok) printf("Video: no room to decode %ux%u\n", f.width, f.height), r = {};
     if (!wire::send_all(fd, &r, sizeof r) || !ok || !wire::send_file(fd, shared.file)) return;
     printf("Video: decoding %s, %ux%u, %u bits, %u surfaces\n", f.hevc ? "HEVC" : "H.264", f.width, f.height, f.bits, f.slots);
     fflush(stdout);
