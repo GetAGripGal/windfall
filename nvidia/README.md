@@ -24,7 +24,7 @@
 | RTX 5090 | GB202 | 2b85 | Untested | Untested | ➖ |
 | RTX PRO 5000 Blackwell | GB202 | 2bb3 | Untested | Untested | ➖ |
 | RTX PRO 6000 Blackwell | GB202 | 2bb1 | Untested | Untested | ➖ |
-| RTX PRO 6000 Blackwell Max-Q | GB202 | 2bb4 | Untested | ✅ | Untested |
+| RTX PRO 6000 Blackwell Max-Q | GB202 | 2bb4 | Untested | ✅ | ✅ |
 
 Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series, are not supported. What works on each tested card is in the
 [main README](../README.md#supported-features), and what is left is in macos-on-ampere's
@@ -41,6 +41,7 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   DisplayPort monitor (MSI G241) by itself when the first was unplugged, and sound was heard there.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
+- **RTX PRO 6000 Blackwell Max-Q, M4 Mac mini:** Metal compute, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
 
 ### Games on the Raspberry Pi 5
 
@@ -93,6 +94,7 @@ in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchm
 - In macOS the kernel has 97,264 MiB of its 97,887 MiB of VRAM.
 - The window into host memory must start at a multiple of 4 GiB, or the channel stops with error 69.
 - The Altra's UEFI gives this card no addresses, because its VRAM window is 128 GiB. macos-on-ampere's kernel driver sets them.
+  In an M4 Mac mini's dock the window is 256 MiB after power-on, and macOS gives it an address.
 - After a minute without work the card's memory is slow at first: 43 GB/s in the first test of `windfall-metal-test --perf`, about
   1,700 GB/s from the next one on. `--clocks max` avoids that. llama.cpp is as fast without it.
 - The built-in shaders for it (`shaders/*_blackwell.hpp`) were made with Mesa 26.3.3.
@@ -262,6 +264,7 @@ the readings; whether they are the cause isn't known.
 
 Run on an RTX 3060 in an M4 Mac mini's dock on the same day, with `--clocks max`: 31 W idle, 148 W while Llama 3.2 3B writes and 160 W at the
 highest, with a limit of 170 W. It doesn't tell its memory's temperature either. llama.cpp was as fast as without the readings.
+The RTX PRO 6000 in the same dock, also with `--clocks max`: 66 W idle, and at most 271 W and 63 °C in llama.cpp.
 
 ### Monitors on the card's own outputs
 
