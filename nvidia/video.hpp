@@ -122,8 +122,10 @@ public:
     bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);
     const std::string &problem() const { return problem_; } // of the last picture; it can be there although one came out
     const vcn::CodedLayout &layout() const { return out_; }
+    uint64_t copy_us() const { return copy_; } // the part of card_us() that brought pictures to the host
 
 private:
+    uint64_t copy_ = 0;
     const vcn::CodedFormat f_;
     video::Nvdec decoder_;
     const vcn::CodedLayout out_;

@@ -153,7 +153,8 @@ std::string decode_file(const std::string &name, Bus &bus, VideoEngines &engines
         if (!d.add(units)) break;
     d.flush(0);
     written &= !fclose(out);
-    printf("%s: %u pictures, %u skipped, %u damaged, %.2f ms each%s\n", name.c_str(), d.frames, d.skipped, d.damaged, double(d.us) / std::max(d.frames, 1u) / 1e3,
+    printf("%s: %u pictures, %u skipped, %u damaged, %.2f ms each (%.2f to decode, %.2f to copy)%s\n", name.c_str(), d.frames, d.skipped, d.damaged, double(d.us) / std::max(d.frames, 1u) / 1e3,
+           d.session ? double(d.session->card_us() - d.session->copy_us()) / std::max(d.frames, 1u) / 1e3 : 0, d.session ? double(d.session->copy_us()) / std::max(d.frames, 1u) / 1e3 : 0,
            d.note.c_str());
     fflush(stdout);
     return !d.error.empty() ? d.error : !written ? "can't write" : d.damaged ? "damaged pictures" : "";
@@ -191,7 +192,15 @@ uint32_t test_video(Bus &bus, Compute &c, VideoEngines &engines, const VideoMemo
         c.watch(error.empty() ? 0 : 200000); // what the firmware has to say about it
         if (const size_t n = engines.check(c); n != before) printf("%zu channels are off the card now\n", n), fflush(stdout), bad += error.empty();
     };
-    for (const std::string &name : files) run(name, [&] { return decode_file(name, bus, engines, memory); });
+    bool own = false;
+    for (const std::string &name : files) { // encode:HEVC,WIDTH,HEIGHT,PRESET,BITRATE,PICTURES[,EXPERIMENT] is one test of the encoder instead of the usual ones
+        Case k{name.c_str(), 0, 0, 0, 0, 0, 0};
+        video::experiment = 0;
+        if (sscanf(name.c_str(), "encode:%u,%u,%u,%u,%u,%u,%u", &k.hevc, &k.width, &k.height, &k.preset, &k.bitrate, &k.frames, &video::experiment) >= 6 && k.frames)
+            own = true, run(name, [&] { return round_trip(k, bus, engines, memory, ""); });
+        else run(name, [&] { return decode_file(name, bus, engines, memory); });
+    }
+    if (own) return bad;
     for (const Case &k : kCases) run(k.name, [&] { return round_trip(k, bus, engines, memory, out); });
     return bad;
 }

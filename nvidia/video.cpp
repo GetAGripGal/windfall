@@ -168,8 +168,10 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     }
     const video::DecodeLayout &l = decoder_.layout();
     const uint64_t from = decoder_.surface(vram_.address, p.slot), to = host_.address + pictureAt_;
+    const uint64_t before = card_us();
     if (!timed([&] { return engines_.copy(which_, to, from, l.lumaTiles) && engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles); }))
         return problem_ = "the copy engine doesn't answer", false;
+    copy_ += card_us() - before;
     engines_.sync(h + pictureAt_, l.lumaTiles + l.chromaTiles);
     const uint32_t width = f_.width * out_.sample, height = vcn::align(f_.height, 16);
     for (const uint32_t plane : {0u, 1u}) {
