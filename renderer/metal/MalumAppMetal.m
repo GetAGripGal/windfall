@@ -553,6 +553,7 @@ static NSUInteger app_purge(int *state, NSUInteger s, int keeps) {
     uint32_t _busy;    /* committed command buffers that use it or its views, and have not finished */
     uint32_t _sent;    /* MA_SHOW has gone out for the frame that is about to be presented */
     uint32_t _kept;    /* the card keeps its texels until the next MA_SHOW (MA_SHOWN_KEEPS) */
+    uint32_t _filled;  /* the renderer had texels for it before: the surface's, or a pass over all of it */
     MalumAppTexture *_parent;
     MalumAppBuffer *_linear; /* the texels: of a buffer, or a copy of the surface */
     MalumAppBuffer *_buffer;
@@ -1369,6 +1370,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     MalumAppObject **_refs;
     uint8_t *_wrote; /* for each of _refs: 1, and 2 if its old contents don't matter */
     int _whole;      /* what runs now is all of it */
+    int _undrawn;    /* and it failed: 1, a pass was refused; 2, no texels came back: a surface that it replaces has no new ones in our copy */
     int _early;      /* it went on before the results behind an event it waits for were back */
     unsigned _nrefs, _refroom;
     uint64_t _serial; /* for _usedBy */
@@ -2152,6 +2154,10 @@ APP_EXECUTE
 /* a pass that leaves nothing of what was in a texture: its surface's old texels need not come in, if nothing used it before */
 - (void)replaces:(MalumAppTexture *)t {
     if (!t || !t->_surface || t->_stride2 || [t root] != t) return;
+    /* a narrower one: copySurface: writes whole rows back, with what is beside it */
+    if (t->_w * app_bpp(t->_pf) < (IOSurfaceGetPlaneCount(t->_surface)
+            ? IOSurfaceGetWidthOfPlane(t->_surface, t->_plane) * IOSurfaceGetBytesPerElementOfPlane(t->_surface, t->_plane)
+            : IOSurfaceGetWidth(t->_surface) * IOSurfaceGetBytesPerElement(t->_surface))) return;
     for (unsigned i = 0; i < _nrefs; i++)
         if ([_refs[i] respondsToSelector:@selector(iosurfacePlane)] && [(MalumAppTexture *)_refs[i] root] == t) return;
     [self keep:t wrote:3];
@@ -2376,7 +2382,13 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
             MalumAppTexture *t = (MalumAppTexture *)o;
             if ((!in && _shown && [t root] == _shown) || [t root]->_kept) continue;
             if (t->_surface) {
-                if (!in || !_whole || !(_wrote[i] & 2)) [t copySurface:in];
+                if (_whole && (_wrote[i] & 2)) {
+                    if (in || _undrawn == 2) continue;
+                    /* only the first time: a pass that is refused in every frame must not hide the others' pictures */
+                    if (!__atomic_exchange_n(&t->_filled, 1, __ATOMIC_ACQ_REL) && _undrawn) continue;
+                }
+                [t copySurface:in];
+                __atomic_store_n(&[t root]->_filled, 1, __ATOMIC_RELEASE);
                 continue;
             }
             b = t->_buffer;
@@ -2485,6 +2497,10 @@ static void app_hook_present(void) {
     int rc = app_run_later(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0, later);
     _shown = shown.how & MA_SHOWN ? show : nil;
     if (show) app_shown(show, &shown), __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
+    /* the renderer is gone, or it refused a pass or could not write the texels back */
+    char end_failed[24];
+    snprintf(end_failed, sizeof end_failed, "command %d:", MA_END);
+    _undrawn = rc < 0 || (rc && ravyn_has_prefix(err, end_failed)) ? 2 : rc && ravyn_has_prefix(err, "pass:");
     if (!later || !*later) [self copyIn:0];
     free(b);
     if (rc && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
@@ -2611,7 +2627,10 @@ static void app_hook_present(void) {
     char err[400];
     _thread = pthread_self();
     if (later) {
-        if (app_came(later, err, sizeof err) && !_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
+        if (app_came(later, err, sizeof err)) {
+            _undrawn = 2;
+            if (!_error) _error = [app_error("MTLCommandBufferErrorDomain", 1, err) retain];
+        }
         [self copyIn:0];
     }
     if (_early) [self settle:_nacts];

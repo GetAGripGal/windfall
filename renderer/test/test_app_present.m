@@ -143,7 +143,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     struct ma_order _order;
     struct ma_order_use *_uses;
     MalumAppQueue *_queue;
-    int _early;
+    int _early, _undrawn;
 }
 @end
 /* what the renderer answers when it may: the number of results that are still on their way, and whether they come at all */
@@ -252,7 +252,7 @@ static void check_later(const char *name, size_t at, int gone, const char *want)
     ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, 1);
     seen[0] = 0;
     [c execute];
-    const int ok = !strcmp(seen, want) && c->_status == (gone ? 5 : 4) && !c->_queue->_coming && completed->_released == 1;
+    const int ok = !strcmp(seen, want) && c->_status == (gone ? 5 : 4) && c->_undrawn == 2 * gone && !c->_queue->_coming && completed->_released == 1;
     printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
     failed |= !ok;
     on_its_way = 0, lost = 0;
