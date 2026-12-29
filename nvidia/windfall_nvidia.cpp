@@ -352,7 +352,7 @@ void video(CardBus &bus, Gsp &gsp, const StaticInfo &info, const std::string &ou
     Compute c(bus, gsp, info);
     c.start(1);
     c.fence();
-    VideoEngines engines(c, bus, true);
+    VideoEngines engines(c, bus);
     printf("%zu decoders, %zu encoders and %zu copy engines\n", engines.decoders(), engines.encoders(), engines.copiers());
     fflush(stdout);
 #ifdef __linux__

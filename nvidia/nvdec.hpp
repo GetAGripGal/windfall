@@ -47,6 +47,17 @@ template <bool Out> inline void convert_plane(uint8_t *tiles, uint64_t pitch, ui
         }
 }
 
+// Blackwell's H.264 decoder has another order inside a block, by the size of a texel (seen on a card, 2026-12-29). Luma: pieces of
+// 8 bytes by 8 lines. Chroma: 16 bytes by 8 lines. Four of them side by side or two, that twice, and all of it over the same again.
+constexpr uint64_t avc_offset(uint64_t x, uint64_t y, uint64_t pitch, uint32_t plane) {
+    const uint64_t piece = plane ? x % 16 + y % 8 * 16 : x % 8 + y % 8 * 8 + x / 8 % 2 * 64;
+    return y / 16 * pitch * 16 + x / 64 * 1024 + piece + x / 16 % 4 * 128 + y / 8 % 2 * 512;
+}
+inline void rows_of_avc(const uint8_t *tiles, uint64_t pitch, uint8_t *rows, uint64_t rowBytes, uint32_t width, uint32_t height, uint32_t plane) {
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; x += 8) memcpy(rows + y * rowBytes + x, tiles + avc_offset(x, y, pitch, plane), std::min(8u, width - x));
+}
+
 struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
     static constexpr uint32_t kSlack = 0x10000;
     static constexpr uint32_t kSetupBytes = 0x4000, kSlicesAt = 0x1000, kTilesAt = 0x3000, kScalingAt = 0x3800; // in the setup buffer
@@ -62,7 +73,7 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
     uint32_t surfaces;                      // where they start, behind the work memory
     uint64_t total;
 
-    explicit DecodeLayout(const vcn::CodedFormat &f) {
+    DecodeLayout(const vcn::CodedFormat &f, bool large) {
         using vcn::align;
         const uint32_t w = align(f.width, 64), h = align(f.height, 64);
         pitch = w * (f.bits > 8 ? 2 : 1);
@@ -76,10 +87,11 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
         colocated = unit(w / 16 * (h / 16) * (f.hevc ? 128 : 256));
         vectors = take(colocated * f.slots);
         if (f.hevc) { // the filters' areas, from nvdec_drv.h, per line for as many tiles as there can be
-            sao = unit(unit(w16 * 640) + unit(h16 * 512));
-            control = sao + unit(h16 * 768) * 8;
-            filterAbove = control + unit(h * 4 * 24);
-            saoAbove = filterAbove + unit(side * 16 * 24);
+            const auto room = [&](uint32_t bytes, uint32_t each) { return unit(large ? std::max(bytes, h * each) : bytes); }; // each: tinygrad's, on Blackwell
+            sao = room(unit(w16 * 640) + unit(h16 * 512), 608);
+            control = sao + room(unit(h16 * 768) * 8, 4864);
+            filterAbove = control + room(h * 4 * 24, 152);
+            saoAbove = filterAbove + room(side * 16 * 24, 2000);
             edge = saoAbove + unit(side * 16 * 24);
             filter = take(edge + unit(w * 64));
             intra = take(pitch * 8), slices = take(0x10000);
@@ -103,7 +115,9 @@ struct DecodeStatus { // nvdec_status_s; the engine counts in blocks of 16 by 16
 class Nvdec {
 public:
     struct Buffers { uint64_t setup, bitstream, status, session; }; // the card's addresses. session: DecodeLayout::total
-    explicit Nvdec(const vcn::CodedFormat &f) : f_(f), l_(f) { places_.fill(-1); }
+    // What tinygrad tells Blackwell's engine about HEVC and mickys' client doesn't tell an older one. video-test tries them one by one.
+    enum Setting : uint32_t { TIMEOUT = 1, EXTENSION = 2, LARGE_AREAS = 4, SMALL_VECTORS = 8, kUsual = TIMEOUT | EXTENSION | LARGE_AREAS };
+    explicit Nvdec(const vcn::CodedFormat &f, uint32_t settings = kUsual) : f_(f), l_(f, settings & LARGE_AREAS), settings_(settings) { places_.fill(-1); }
     const DecodeLayout &layout() const { return l_; }
 
     // Fills `setup` (kSetupBytes) and returns the commands, without a fence. Empty: the picture doesn't fit the session.
@@ -142,6 +156,7 @@ public:
     uint64_t surface(uint64_t session, uint32_t slot) const { return session + l_.surfaces + uint64_t(slot) * l_.surface; }
 
 private:
+    static constexpr uint32_t kTicks = 92720000; // the time limit for a picture, as tinygrad has it. Nvidia: three times what one takes
     // Not in any header: Blackwell's engine wants 2 MiB more here (tinygrad)
     static constexpr uint32_t kExtraBuffer = 0x4dc;
 
@@ -183,6 +198,7 @@ private:
         const auto pps = [&](unsigned bit) { return a.ppsFlags >> bit & 1; };
         const uint8_t end[8] = {0, 0, 1, 0xb, 0, 0, 1, 0xb};
         memcpy(s.eos, end, sizeof end), s.explicitEOSPresentFlag = 1;
+        if (settings_ & TIMEOUT) s.gptimer_timeout_value = kTicks;
         s.stream_len = bytes, s.mbhist_buffer_size = DecodeLayout::kHistory;
         s.log2_max_pic_order_cnt_lsb_minus4 = a.pocBits, s.delta_pic_order_always_zero_flag = int32_t(sps(3)), s.frame_mbs_only_flag = 1;
         s.PicWidthInMbs = int32_t(f_.width / 16), s.FrameHeightInMbs = int32_t(f_.height / 16);
@@ -222,9 +238,10 @@ private:
         const auto sps = [&](unsigned bit) { return h.spsFlags >> bit & 1; };
         const auto pps = [&](unsigned bit) { return h.ppsFlags >> bit & 1; };
         nvdec_hevc_pic_s s{};
+        if (settings_ & TIMEOUT) s.gptimer_timeout_value = kTicks;
         s.stream_len = bytes, s.tileformat = 1, s.sw_start_code_e = 1;
         s.framestride[0] = s.framestride[1] = l_.pitch / (f_.bits > 8 ? 2 : 1); // in samples
-        s.colMvBuffersize = l_.colocated >> 8, s.HevcSaoBufferOffset = l_.sao >> 8, s.HevcBsdCtrlOffset = l_.control >> 8;
+        s.colMvBuffersize = (settings_ & SMALL_VECTORS ? l_.colocated / 8 : l_.colocated) >> 8, s.HevcSaoBufferOffset = l_.sao >> 8, s.HevcBsdCtrlOffset = l_.control >> 8;
         s.pic_width_in_luma_samples = uint16_t(f_.width), s.pic_height_in_luma_samples = uint16_t(f_.height);
         const uint32_t minBlock = h.minBlock + 3u, maxBlock = minBlock + h.blockRange;
         s.chroma_format_idc = 1, s.bit_depth_luma = h.lumaBits + 8u, s.bit_depth_chroma = h.chromaBits + 8u;
@@ -287,6 +304,8 @@ private:
         s.v1.hevc_main10_444_ext.HevcFltAboveOffset = l_.filterAbove >> 8, s.v1.hevc_main10_444_ext.HevcSaoAboveOffset = l_.saoAbove >> 8;
         s.v3.HevcSliceEdgeOffset = l_.edge >> 8;
         memcpy(setup, &s, sizeof s);
+        const uint32_t extension[] = {0, 0, 16}; // behind the documented structure (tinygrad); nobody says what it is
+        if (settings_ & EXTENSION) memcpy(setup + sizeof s, extension, sizeof extension);
 
         // The size of every tile in coding tree blocks, row after row
         auto *tiles = reinterpret_cast<uint16_t *>(setup + DecodeLayout::kTilesAt);
@@ -322,6 +341,7 @@ private:
 
     const vcn::CodedFormat f_;
     const DecodeLayout l_;
+    const uint32_t settings_;
     std::array<int, 16> places_; // which surface has this place in H.264's list of references
 };
 static_assert(sizeof(nvdec_h264_pic_s) <= DecodeLayout::kSlicesAt && sizeof(nvdec_hevc_pic_s) <= DecodeLayout::kSlicesAt);

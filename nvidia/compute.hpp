@@ -71,8 +71,7 @@ public:
         uint32_t put = 0; // where the ring goes on
         uint64_t ring = 0, userd = 0; // in VRAM
     };
-    // `trial`: the video engines' channels come up in several ways, to find out which ones a card takes
-    std::vector<UnitChannel> open_units(Unit unit, uint32_t most, bool trial = false); // none: the card has no such engine
+    std::vector<UnitChannel> open_units(Unit unit, uint32_t most); // none: the card has no such engine
     std::vector<uint32_t> take_lost_units() { return std::exchange(lostUnits_, {}); } // the handles of those that watch() heard of
 
     struct Buffer {
@@ -111,8 +110,8 @@ private:
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
     void make_client(uint32_t client);
-    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1, bool choose = false);
-    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist, uint32_t way);
+    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1);
+    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist);
     UnitChannel open_copier();
     void promote(uint32_t client, uint32_t channel, AddressSpace &space, bool golden);
     void query();

@@ -15,7 +15,7 @@ namespace windfall::nvidia {
 // The engines, and how many of each the card gave us. Make one between Compute::start() and share(); use it from any thread after share().
 class VideoEngines {
 public:
-    VideoEngines(Compute &compute, Bus &bus, bool trial = false); // trial: see Compute::open_units
+    VideoEngines(Compute &compute, Bus &bus);
     size_t decoders() const { return copiers_.empty() ? 0 : decoders_.size(); } // without a copy engine nothing gets out, or cleared
     size_t encoders() const { return copiers_.empty() ? 0 : encoders_.size(); }
     size_t copiers() const { return copiers_.size(); }
@@ -79,7 +79,7 @@ protected:
 
 class DecodeSession final : VideoSession {
 public:
-    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format);
+    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format, uint32_t settings = video::Nvdec::kUsual);
     bool open();
     // The slices as video/stream.hpp makes them; the picture comes as vcn::CodedLayout has it
     bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);

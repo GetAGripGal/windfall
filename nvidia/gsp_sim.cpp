@@ -2141,7 +2141,7 @@ int main(int argc, char **argv) {
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
-        run_video(files, false), run_video(files, true);
+        run_video(files);
         displays();
     }
     printf(problems ? "%d problems\n" : "all good\n", problems);

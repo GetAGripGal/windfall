@@ -8,6 +8,16 @@
         const uint64_t half = gx / 32, tall = gy / 4, wide = gx % 32 / 16;
         return block * 1024 + gob * 512 + half * 256 + tall * 128 + wide * 64 + gy % 4 * 16 + gx % 16;
     }
+    // The H.264 decoder's order, as it was found on a card: which 8 bytes stand in the 8 places of a block's first lines, in the order above
+    static uint64_t avc_at(uint64_t x, uint64_t y, uint64_t pitch, bool chroma) {
+        static const uint8_t luma[8][2] = {{0, 0}, {0, 1}, {8, 0}, {8, 1}, {32, 0}, {32, 1}, {40, 0}, {40, 1}}, both[8][2] = {{0, 0}, {8, 0}, {0, 4}, {8, 4}, {32, 0}, {40, 0}, {32, 4}, {40, 4}};
+        for (uint32_t row = 0; row < 8; row++)
+            for (uint32_t i = 0; i < 8; i++) {
+                const auto &t = chroma ? both[i] : luma[i];
+                if (x % 64 / 8 * 8 == t[0] + row / 4 * 16u && y % 8 == t[1] + row % 4 * (chroma ? 1u : 2u)) return pixel_at(x / 64 * 64 + i * 8 + x % 8, y / 8 * 8 + row, pitch);
+            }
+        return ~0ull;
+    }
     static uint8_t shade(uint64_t x, uint64_t y, uint32_t seed) { return uint8_t(x * 7 + y * 13 + (x * y >> 4) + seed); }
     Bytes read(uint64_t address, size_t bytes) {
         Bytes b(bytes);
@@ -83,7 +93,7 @@
         const auto plane = [&](uint64_t to, uint32_t rows, uint32_t seed) {
             Bytes tiles(size_t(pitch) * ((rows + 15) & ~15u));
             for (uint32_t y = 0; y < rows; y++)
-                for (uint32_t x = 0; x < width * sample; x++) tiles[pixel_at(x, y, pitch)] = shade(x, y, seed);
+                for (uint32_t x = 0; x < width * sample; x++) tiles[hevc ? pixel_at(x, y, pitch) : avc_at(x, y, pitch, seed != stream.back())] = shade(x, y, seed);
             write(to, tiles);
         };
         plane(address(0x430 + 4 * slot), height, stream.back()), plane(address(0x474 + 4 * slot), height / 2, stream.back() + 1u);
@@ -130,7 +140,7 @@
     uint64_t lastPicture = 0;
     bool failNext = false;
 #else
-void run_video(const Files &files, bool trial) {
+void run_video(const Files &files) {
     using namespace windfall;
     current = "video";
     Card card(NONE, files);
@@ -141,7 +151,7 @@ void run_video(const Files &files, bool trial) {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(2);
-        VideoEngines engines(compute, card, trial);
+        VideoEngines engines(compute, card);
         CHECK(engines.decoders() == 4 && engines.encoders() == 3 && engines.copiers() == 2);
         card.set_vram(card.bar1Root, uint64_t(0x7770012));
         card.windowMemory.resize(8 * M);
@@ -235,6 +245,6 @@ void run_video(const Files &files, bool trial) {
         bad("%s", e.what());
     }
     CHECK(gsp.stop());
-    printf("%-36s %u decoded, %u copies\n", trial ? "video channels in other ways" : "video engines", card.decoded, card.copies);
+    printf("%-36s %u decoded, %u copies\n", "video engines", card.decoded, card.copies);
 }
 #endif

@@ -68,8 +68,9 @@ went through Windfall's own Metal compiler.
 
 ### Video
 
-Blackwell only, and not working on a card yet: on 2026-12-29 an RTX PRO 6000 Blackwell Max-Q offered four decoders (NVDEC) and three
-encoders (NVENC) that this code can address, and the first channel failed before any picture.
+Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) answer.
+H.264 and HEVC encoding work up to 4K. H.264 decoding had every pixel right but in another order, which is fixed here but not run yet. HEVC
+decoding gets pictures right that stand alone, but not all that build on earlier ones. VideoToolbox hasn't been tried with this card.
 
 `serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
 [the package](../package/README.md#video-encoding-and-decoding)): H.264 with 8 bits, and HEVC with 8 bits or, to decode only, 10. Pictures go

@@ -11,9 +11,9 @@ constexpr uint64_t kTimeout = 2000000; // us
 
 } // namespace
 
-VideoEngines::VideoEngines(Compute &c, Bus &bus, bool trial) : bus_(bus) {
+VideoEngines::VideoEngines(Compute &c, Bus &bus) : bus_(bus) {
     const auto open = [&](Compute::Unit unit, Engines &to, const char *name, uint32_t most) {
-        for (const auto &channel : c.open_units(unit, most, trial)) {
+        for (const auto &channel : c.open_units(unit, most)) {
             to.push_back(std::make_unique<Engine>());
             to.back()->channel = channel, to.back()->name = name;
         }
@@ -129,8 +129,8 @@ bool VideoSession::take(uint64_t host, uint64_t vram) {
            engines_.clear(which_, vram_.address, (vram + 3) & ~3ull);
 }
 
-DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f)
-    : VideoSession(engines, memory, which), f_(f), decoder_(f), out_(f) {
+DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f, uint32_t settings)
+    : VideoSession(engines, memory, which), f_(f), decoder_(f, settings), out_(f) {
     statusAt_ = video::DecodeLayout::kSetupBytes, bitstreamAt_ = statusAt_ + 0x1000;
     pictureAt_ = bitstreamAt_ + vcn::align(out_.bitstream, 0x1000) + 0x1000; // the engine reads a little further
     const video::DecodeLayout &l = decoder_.layout();
@@ -150,8 +150,10 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     video::DecodeStatus s;
     memcpy(&s, h + statusAt_, sizeof s);
     if (s.error || s.bad) {
-        char text[120];
-        snprintf(text, sizeof text, "the decoder found errors: 0x%x, %u blocks good, %u bad", s.error, s.good, s.bad);
+        char text[200];
+        if (f_.hevc) snprintf(text, sizeof text, "the decoder found errors: 0x%x, %u intra and %u inter blocks, block 0x%x, slice 0x%x, header 0x%x, %u cycles", s.error,
+                              s.hevc.frame_status_intra_cnt, s.hevc.frame_status_inter_cnt, s.hevc.error_ctb_pos, s.hevc.error_slice_pos, s.sliceError, s.cycles);
+        else snprintf(text, sizeof text, "the decoder found errors: 0x%x, %u blocks good, %u bad", s.error, s.good, s.bad);
         problem_ = text; // the engine hides them as well as it can
     }
     const video::DecodeLayout &l = decoder_.layout();
@@ -159,8 +161,12 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     if (!engines_.copy(which_, to, from, l.lumaTiles) || !engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles))
         return problem_ = "the copy engine doesn't answer", false;
     const uint32_t width = f_.width * out_.sample, height = vcn::align(f_.height, 16);
-    video::convert_plane<true>(h + pictureAt_, l.pitch, out, out_.pitch, width, f_.height);
-    video::convert_plane<true>(h + pictureAt_ + l.lumaTiles, l.pitch, out + uint64_t(out_.pitch) * height, out_.pitch, width, f_.height / 2);
+    for (const uint32_t plane : {0u, 1u}) {
+        const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles;
+        uint8_t *rows = out + uint64_t(plane * height) * out_.pitch;
+        if (f_.hevc) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, f_.height >> plane);
+        else video::rows_of_avc(tiles, l.pitch, rows, out_.pitch, width, f_.height >> plane, plane);
+    }
     return true;
 }
 

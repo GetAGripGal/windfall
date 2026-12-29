@@ -22,6 +22,7 @@ struct Decoding {
     const VideoMemory &memory;
     bool hevc;
     std::function<void(const std::vector<uint8_t> &)> show;
+    uint32_t settings = video::Nvdec::kUsual;
     uint32_t frames = 0, skipped = 0, damaged = 0;
     uint64_t us = 0;
     std::string error{}, note{};
@@ -44,7 +45,7 @@ struct Decoding {
         stream->format(f, crop);
         if (!session || f != format) {
             session.reset(); // gives its memory back first
-            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f);
+            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f, settings);
             if (!session->open()) return error = "no session to decode with", false;
         }
         const vcn::CodedLayout &l = session->layout();
@@ -52,7 +53,7 @@ struct Decoding {
         const uint64_t begin = bus.now_us();
         if (!session->decode(slices.data(), p, out.data())) return error = "picture " + std::to_string(frames) + ": " + session->problem(), false;
         us += bus.now_us() - begin;
-        if (!session->problem().empty() && !damaged++) note = "picture " + std::to_string(frames) + ": " + session->problem();
+        if (!session->problem().empty() && damaged++ < 4) note += "\n    picture " + std::to_string(frames) + ", " + std::to_string(p.bytes) + " bytes, " + std::to_string(p.references) + " references: " + session->problem();
         if (stream->cut()) flush(0);
         const size_t row = crop.width * l.sample;
         std::vector<uint8_t> &picture = waiting[stream->order()];
@@ -131,9 +132,9 @@ std::string round_trip(const Case &k, Bus &bus, VideoEngines &engines, const Vid
     for (const auto &units : windfall::video::pictures(stream, d.hevc))
         if (!d.add(units)) return "decoding, " + d.error;
     d.flush(0);
-    char text[240];
-    snprintf(text, sizeof text, "%u pictures, %zu KiB, %.2f ms each to encode, %.2f ms to decode, at worst %.1f dB%s%s", shown, stream.size() >> 10,
-             double(us) / k.frames / 1e3, double(d.us) / std::max(d.frames, 1u) / 1e3, worst, d.note.empty() ? "" : "; ", d.note.c_str());
+    char text[1400];
+    snprintf(text, sizeof text, "%u pictures, %zu KiB, %.2f ms each to encode, %.2f ms to decode, at worst %.1f dB%s", shown, stream.size() >> 10,
+             double(us) / k.frames / 1e3, double(d.us) / std::max(d.frames, 1u) / 1e3, worst, d.note.c_str());
     printf("%s: %s\n", k.name, text), fflush(stdout);
     if (shown != k.frames) return "pictures are missing";
     return worst < 30 ? "the pictures are wrong" : "";
@@ -153,9 +154,19 @@ std::string decode_file(const std::string &name, Bus &bus, VideoEngines &engines
         if (!d.add(units)) break;
     d.flush(0);
     written &= !fclose(out);
-    printf("%s: %u pictures, %u skipped, %u damaged, %.2f ms each%s%s\n", name.c_str(), d.frames, d.skipped, d.damaged, double(d.us) / std::max(d.frames, 1u) / 1e3,
-           d.note.empty() ? "" : "; ", d.note.c_str());
+    printf("%s: %u pictures, %u skipped, %u damaged, %.2f ms each%s\n", name.c_str(), d.frames, d.skipped, d.damaged, double(d.us) / std::max(d.frames, 1u) / 1e3,
+           d.note.c_str());
     fflush(stdout);
+    if (d.hevc) { // which of the settings matter
+        std::string line;
+        for (const uint32_t settings : {7u, 6u, 5u, 3u, 0u, 1u, 2u, 4u, 15u}) {
+            Decoding t{.bus = bus, .engines = engines, .memory = memory, .hevc = true, .show = [](const std::vector<uint8_t> &) {}, .settings = settings};
+            for (const auto &units : windfall::video::pictures(data, true))
+                if (!t.add(units)) break;
+            line += "  " + std::to_string(settings) + ": " + (t.error.empty() ? std::to_string(t.damaged) : t.error);
+        }
+        printf("    damaged pictures by settings (1 time limit, 2 extension, 4 large areas, 8 small vectors):%s\n", line.c_str()), fflush(stdout);
+    }
     return !d.error.empty() ? d.error : !written ? "can't write" : d.damaged ? "damaged pictures" : "";
 }
 

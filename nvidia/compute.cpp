@@ -306,13 +306,13 @@ void Compute::query() {
     }
 }
 
-void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine, bool choose) {
+void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine) {
     methodBuffers_.push_back(bus_.alloc(methodBufferSize_));
     rm::ChannelParams p{};
     p.ring = ring;
     p.ringEntries = ringEntries;
     // The number of the channel follows from its place among the USERDs, 8 in a page.
-    p.flags = choose ? 0 : (privileged ? 1 << 5 : 0) | id % 8 << 8 | id / 8 << 12 | 1 << 21; // choose: the firmware does
+    p.flags = (privileged ? 1 << 5 : 0) | id % 8 << 8 | id / 8 << 12 | 1 << 21;
     p.addressSpace = kSpaceHandle;
     p.engine = engine;
     p.instance = {instance, 0x1000, rm::kVideoMemory, 1};
@@ -440,7 +440,7 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
-std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most, bool trial) {
+std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) {
     if (shared_ || !blackwell()) return {};
     std::vector<UnitChannel> opened;
     if (unit == Unit::Copy) {
@@ -452,7 +452,7 @@ std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most, 
     for (uint32_t i = 0; i < count && opened.size() < most; i++)
         for (const auto &[engine, runlist] : engines_)
             if (engine == first + i + rm::kVideoInTable) {
-                opened.push_back(open_unit(unit, first + i, i, runlist, trial ? uint32_t(opened.size()) : 0));
+                opened.push_back(open_unit(unit, first + i, i, runlist));
                 break;
             }
     return opened;
@@ -471,9 +471,7 @@ Compute::UnitChannel Compute::open_copier() {
     return u;
 }
 
-Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist, uint32_t way) {
-    // way 0: as tinygrad does it, but with a channel number of our own. 1: the firmware picks that number. 2: in the order of a
-    // graphics channel. 3: the memory for the engine's state in nouveau's form
+Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist) { // in tinygrad's order
     UnitChannel u;
     u.id = u.handle = kFirstUnit + uint32_t(units_.size()), u.engine = engine;
     u.cls = unit == Unit::Decoder ? rm::kBlackwellDecoder : rm::kBlackwellEncoder;
@@ -486,40 +484,30 @@ Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t ins
     space_->map(address, state, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
     flush_tlb();
     const uint32_t channel = kChannelHandle | u.handle, object = kUnitHandle | u.handle;
-    make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine, way == 1);
-    const auto promote_state = [&] { // first where it is, then where the channel sees it
-        for (const bool physical : {true, false}) {
-            rm::PromoteContext p{};
-            p.engine = engine, p.channelClient = kClient, p.object = channel, p.count = 1;
-            auto &e = p.entry[0];
-            if (physical) e.physical = state, e.size = kPage, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
-            else e.address = address;
-            if (way == 3) p = {}, p.engine = engine, p.channelClient = kClient, p.object = channel, p.address = address, p.size = kPage;
-            control(kClient, kSubdeviceHandle, rm::kPromoteContext, &p, sizeof p);
-            if (way == 3) break;
-        }
-    };
-    const auto make_object = [&] {
-        const rm::VideoParams video{sizeof video, 0, instance};
-        alloc(kClient, channel, object, u.cls, &video, sizeof video);
-    };
-    const auto schedule = [&] {
-        const rm::Bind bind{engine};
-        control(kClient, channel, rm::kBind, &bind, sizeof bind);
-        const rm::Schedule on{1, 0};
-        control(kClient, channel, rm::kSchedule, &on, sizeof on);
-    };
-    if (way == 2) schedule(), promote_state(), make_object();
-    else make_object(), promote_state(), schedule();
+    make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine);
+    const rm::VideoParams video{sizeof video, 0, instance};
+    alloc(kClient, channel, object, u.cls, &video, sizeof video);
+    for (const bool physical : {true, false}) { // the state: first where it is, then where the channel sees it
+        rm::PromoteContext p{};
+        p.engine = engine, p.channelClient = kClient, p.object = channel, p.count = 1;
+        auto &e = p.entry[0];
+        if (physical) e.physical = state, e.size = kPage, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
+        else e.address = address;
+        control(kClient, kSubdeviceHandle, rm::kPromoteContext, &p, sizeof p);
+    }
+    const rm::Bind bind{engine};
+    control(kClient, channel, rm::kBind, &bind, sizeof bind);
+    const rm::Schedule on{1, 0};
+    control(kClient, channel, rm::kSchedule, &on, sizeof on);
     // The firmware says the channel's number, without the runlist that the doorbell also wants
     uint32_t number = ~0u;
     const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number);
     if (!status) u.id = number & 0xffff;
     u.doorbell = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
-    if (way || status || number != u.handle) {
+    if (status || number != u.handle) {
         char text[160];
-        snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, way %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",
-                 unit == Unit::Decoder ? "decoder" : "encoder", instance, u.cls, engine, runlist, way, u.id, u.handle, number, status, u.doorbell);
+        snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",
+                 unit == Unit::Decoder ? "decoder" : "encoder", instance, u.cls, engine, runlist, u.id, u.handle, number, status, u.doorbell);
         bus_.log(text);
     }
     units_.push_back(u);
