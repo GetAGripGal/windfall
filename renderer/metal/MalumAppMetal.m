@@ -2658,7 +2658,7 @@ static void app_hook_present(void) {
 - (int)windowOfOpenGL {
     if (!_listed || _idle || !app_opengl()) return 0;
     for (unsigned i = 0; i < _nacts; i++) if (!_acts[i].kind) return 0;
-    for (int i = 0; i < 3; i++) if (_queue->_on[i] == (void *)pthread_self()) return 0;
+    for (int i = 0; i < 3; i++) if ((void *)_queue->_on[i] == (void *)pthread_self()) return 0;
     for (unsigned i = 0; i < _listed; i++) if (_uses[i].wrote) return 1;
     return 0;
 }
