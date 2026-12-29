@@ -84,7 +84,7 @@ The scanout buffer is linear XRGB8888 at VRAM offset 16 MiB.
 
 ## DisplayPort
 
-The PRO W7700 and the RX 9070 XT (on the Altra) and the RX 6700 XT (on the Pi) drive a real monitor at 3840x2160 and 60 Hz, and the PRO W7700 on the Pi one at 2560x1440. Active adapters have run only against a simulated monitor (`ci/gfx10_sim.sh`, `ci/gfx11_sim.sh`). On Polaris, an RX 580 (on the Altra) drives one at 1920x1080 and 60 Hz, next to an HDMI monitor with the same picture; its larger modes are untested. `info` can say that the link isn't trained for about half a minute after `modeset`, with the picture already on.
+The PRO W7700 and the RX 9070 XT (on the Altra) and the RX 6700 XT (on the Pi) drive a real monitor at 3840x2160 and 60 Hz, and the PRO W7700 on the Pi one at 2560x1440. Active adapters have run only against a simulated monitor (`ci/gfx10_sim.sh`, `ci/gfx11_sim.sh`). On Polaris, an RX 580 (on the Altra) drives one at 1920x1080 and 60 Hz, next to an HDMI monitor with the same picture; its larger modes are untested. There the link status read "not trained" right after `modeset` and "trained" about half a minute later.
 
 - `modeset` reads what the monitor can do and its EDID over the AUX channel, then trains the slowest link that carries the mode, on all lanes. If that fails it tries faster and narrower ones ([dp_link.hpp](dp_link.hpp)).
 - A passive DisplayPort to HDMI adapter gets HDMI, up to 165 MHz unless it says more. An active one is a DisplayPort monitor to the card, and limits the modes to what it carries.
