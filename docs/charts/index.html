@@ -85,6 +85,7 @@
 <p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
+  <label>Show <select id="show"><option value="fastest">Fastest result per card</option><option value="all">All results</option></select></label>
   <button type="button" id="all">Download all PNGs (3840×2160, zip)</button> <span id="status" class="note" role="status"></span>
 </div>
 <ul class="legend" id="legend"></ul>
@@ -320,12 +321,16 @@
     return v.toLocaleString('en-US', v >= 10000 ? { notation: 'compact', maximumFractionDigits: 1 } : {});
   }
 
-  function build(m, sort) {
+  // which: 'all', or 'fastest' for each card's best result in this chart. Built-in CPUs and GPUs always stay: each is a different chip.
+  function build(m, sort, which) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
       return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), smaller: m.key === 'geekbench' ? r.smaller : 0 };
     });
     if (!rows.length) return null;
+    if (which === 'fastest') rows = rows.filter(function (r) {
+      return r.vendor === 'builtin' || !rows.some(function (o) { return o.card === r.card && o.value > r.value; });
+    });
     var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
     rows.sort(function (a, b) {
       return (sort === 'card' ? card(a) - card(b) : sort === 'system' ? system(a) - system(b) : 0) || b.value - a.value;
@@ -573,7 +578,7 @@
     });
   }
 
-  var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
+  var charts, root = document.getElementById('charts'), sort = document.getElementById('sort'), which = document.getElementById('show');
   function show() {
     charts = [];
     root.replaceChildren();
@@ -583,11 +588,12 @@
         anchor(h, m.id); root.appendChild(h);
         return;
       }
-      var c = build(m, sort.value);
+      var c = build(m, sort.value, which.value);
       if (c) { charts.push(c); root.appendChild(render(c)); }
     });
   }
   sort.addEventListener('change', show);
+  which.addEventListener('change', show);
   legend(); show(); table(); sources(); contents();
   // One zip, because browsers drop some files when a page starts many downloads at once.
   var all = document.getElementById('all');
