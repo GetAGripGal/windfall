@@ -962,6 +962,13 @@ bool switch_link_off(const Gpu &g, const Gfx10Vbios &vbios, const Port &port) {
     return true;
 }
 
+// DisplayPort monitors on other ports than the picture's are told to sleep: one left awake may keep looking for a signal,
+// as an LG did on the RTX 3060. Training wakes it up.
+void sleep_others(const Gpu &g, const Gfx10Vbios &vbios, const Port &port) {
+    for (const Port &p : list_ports(vbios))
+        if (p.phy != port.phy && p.displayPort && monitor_there(g, p) && takes_dp(g, p)) windfall::dp_write(aux_channel(g, p), 0x600, uint8_t(2));
+}
+
 // Scrambling is on both ends or on neither (link_ddc.c write_scdc_data).
 constexpr uint8_t kScdc = 0x54;
 bool set_monitor_scrambling(const Gpu &g, const Port &port, bool on) {
@@ -1075,6 +1082,7 @@ bool set_mode(Gpu &g, const char *fwDir, const Gfx10Vbios &vbios, const Port &po
             printf("The monitor does NOT report a scrambled signal\n");
         else printf("The monitor reports a scrambled signal\n");
     }
+    sleep_others(g, vbios, port);
     return true;
 }
 
