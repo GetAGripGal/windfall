@@ -252,7 +252,10 @@ or its firmware doesn't tell. The clocks are those the firmware has set, not mea
 
 Run on an RTX PRO 6000 Blackwell Max-Q in macOS on 2026-12-29: 20 W idle, 241 to 248 W while Llama 3.2 3B writes and up to 293 W while it reads
 prompts, with a limit of 300 W. That card doesn't tell its memory's temperature. llama.cpp was 0.5 to 0.7% slower than in an earlier run without
-the readings; whether they are the cause isn't known. Not yet tried on an RTX 30 card.
+the readings; whether they are the cause isn't known.
+
+Run on an RTX 3060 in an M4 Mac mini's dock on the same day, with `--clocks max`: 31 W idle, 148 W while Llama 3.2 3B writes and 160 W at the
+highest, with a limit of 170 W. It doesn't tell its memory's temperature either. llama.cpp was as fast as without the readings.
 
 ### Monitors on the card's own outputs
 
