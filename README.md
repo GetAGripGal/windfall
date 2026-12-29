@@ -73,12 +73,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 1185.3 | 423.9 | 1179.5 | 1382.9 | 2598.0 | 1784 |
 | Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 89.1 | 62.7 | 123.8 | 128.9 | 190.4 | 114.8 |
 | vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 62.7 <sup>4</sup> | Untested | Untested | Untested | Untested | Untested |
-| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 10 <sup>3</sup> | Untested | Untested | Untested | Untested | Untested |
+| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 11 <sup>3</sup> | Untested | Untested | Untested | Untested | Untested |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
 <sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.<br>
-<sup>3</sup> With FSR 2 instead of MetalFX, the demo's default, which doesn't work on this card yet. Without upscaling it is as fast: the Pi's CPU is the limit.<br>
+<sup>3</sup> With FSR 2 instead of MetalFX, the demo's default, which doesn't work on this card yet, and with the desktop drawn by the card (10 with the Pi's GPU drawing it). Without upscaling it is as fast: the Pi's CPU is the limit.<br>
 <sup>4</sup> With the desktop drawn by the card; 24.8 with the desktop drawn by the Pi's GPU, which gets each picture through the CPU.
 
 - **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT in the Pi 5, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX A2000 and RTX 3060).
@@ -121,7 +121,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 137 <sup>2</sup> | 211 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 170 <sup>2</sup> | 211 |
 | Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 91 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
@@ -136,16 +136,16 @@ App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-2
 
 llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs).
 
-On the Raspberry Pi 5, an RTX A2000 12GB runs Metal compute, apps' 3D graphics, ray tracing and mesh shaders, and draws the desktop, on its own DisplayPort at 1920x1080 and 60 Hz (2026-12-29), started by [the package](package/README.md#nvidia-cards). Sound plays there without errors, but nobody has listened to it yet. Games there, with the CPU as the limit in most:
+On the Raspberry Pi 5, an RTX A2000 12GB runs Metal compute, apps' 3D graphics, ray tracing and mesh shaders, and draws the desktop, on its own DisplayPort at up to 1920x1080 and 60 Hz (2026-12-29), started by [the package](package/README.md#nvidia-cards). Sound plays there without errors, but nobody has listened to it yet. Games there, with the CPU as the limit in most:
 
 | Frames per second on the RTX A2000 in the Raspberry Pi 5 | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
 |---|---:|---:|
 | SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
 | vkQuake, 1920x1080 full screen | 24.8 | 62.7 |
 | UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 57 |
-| Godot, a small scene with Vulkan | 31-36 | Untested |
-| 0 A.D. | 27 | Untested |
-| Godot's third-person shooter demo, 1280x720 window | 10 | Untested |
+| Godot, a small scene with Vulkan | 31-36 | 58-66 |
+| 0 A.D. | 27 | 57 |
+| Godot's third-person shooter demo, 1280x720 window, with FSR 2 | 10 | 11 |
 
 The RTX 3060 hasn't been tried there yet, and other Nvidia cards haven't been tried at all.
 

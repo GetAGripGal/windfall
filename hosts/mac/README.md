@@ -101,7 +101,7 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
 
-An RTX 3060 runs vkQuake at 137 fps at 1920x1080 and 87 fps at 2560x1440, and Godot's demo at 91 fps at 1280x720, 79 to 84 in the first two runs
+An RTX 3060 runs vkQuake at 170 fps at 1920x1080 and 105 fps at 2560x1440, and Godot's demo at 91 fps at 1280x720, 79 to 84 in the first two runs
 while shaders compile. The CPU reaches only 204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes
 through the Mac's memory, and what each draw reads stays on the card. The driver's half of each draw runs in a CPU thread
 of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_THREADS=0` turns that thread off (Godot: 81 fps).
