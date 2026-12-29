@@ -131,8 +131,8 @@ bool VideoSession::take(uint64_t host, uint64_t vram) {
            engines_.clear(which_, vram_.address, (vram + 3) & ~3ull);
 }
 
-DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f, const video::Nvdec::Extension &extension)
-    : VideoSession(engines, memory, which), f_(f), decoder_(f, extension), out_(f) {
+DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f, const video::Nvdec::Patches &patches)
+    : VideoSession(engines, memory, which), f_(f), decoder_(f, patches), out_(f) {
     statusAt_ = video::DecodeLayout::kSetupBytes, bitstreamAt_ = statusAt_ + 0x1000;
     pictureAt_ = bitstreamAt_ + vcn::align(out_.bitstream, 0x1000) + 0x1000; // the engine reads a little further
     const video::DecodeLayout &l = decoder_.layout();

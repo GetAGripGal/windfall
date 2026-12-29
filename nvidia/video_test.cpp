@@ -22,7 +22,7 @@ struct Decoding {
     const VideoMemory &memory;
     bool hevc;
     std::function<void(const std::vector<uint8_t> &)> show;
-    video::Nvdec::Extension extension = video::Nvdec::kExtension;
+    video::Nvdec::Patches patches{};
     uint32_t frames = 0, skipped = 0, damaged = 0;
     uint64_t us = 0;
     std::string error{}, note{};
@@ -46,7 +46,7 @@ struct Decoding {
         stream->format(f, crop);
         if (!session || f != format) {
             session.reset(); // gives its memory back first
-            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f, extension);
+            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f, patches);
             if (!session->open()) return error = "no session to decode with", false;
         }
         const vcn::CodedLayout &l = session->layout();
@@ -143,14 +143,14 @@ std::string round_trip(const Case &k, Bus &bus, VideoEngines &engines, const Vid
 
 // What has to stand behind the setup structure for 10 bits? Tries values until the first pictures are those in STREAM.want, which
 // ffmpeg made. One that stops an engine costs that engine; the last one is left alone.
-void find_extension(const std::string &name, const std::vector<uint8_t> &data, Bus &bus, Compute &c, VideoEngines &engines, const VideoMemory &memory) {
+void find_setting(const std::string &name, const std::vector<uint8_t> &data, uint32_t width, Bus &bus, Compute &c, VideoEngines &engines, const VideoMemory &memory) {
     constexpr uint32_t kPictures = 10;
     std::vector<uint8_t> want;
     size_t have = 0;
     const auto units = windfall::video::pictures(data, true);
-    const auto attempt = [&](const video::Nvdec::Extension &e, std::string &error) { // the share of samples that are right in all but the first picture
+    const auto attempt = [&](const video::Nvdec::Patches &patches, std::string &error) { // the share of samples that are right in all but the first picture
         std::vector<uint8_t> got;
-        Decoding d{.bus = bus, .engines = engines, .memory = memory, .hevc = true, .show = [&](const std::vector<uint8_t> &p) { got.insert(got.end(), p.begin(), p.end()); }, .extension = e};
+        Decoding d{.bus = bus, .engines = engines, .memory = memory, .hevc = true, .show = [&](const std::vector<uint8_t> &p) { got.insert(got.end(), p.begin(), p.end()); }, .patches = patches};
         for (size_t i = 0; i < units.size() && i < kPictures; ++i)
             if (!d.add(units[i])) break;
         d.flush(0);
@@ -169,23 +169,40 @@ void find_extension(const std::string &name, const std::vector<uint8_t> &data, B
         for (size_t i = picture; i + 1 < end; i += 2) right += got[i] == want[i] && got[i + 1] == want[i + 1];
         return double(right) / double((end - picture) / 2);
     };
-    std::vector<video::Nvdec::Extension> tries = {video::Nvdec::kExtension};
-    const auto with = [&](size_t word, uint32_t value) { auto e = video::Nvdec::kExtension; e[word] = value, tries.push_back(e); };
-    for (uint32_t bit = 0; bit < 32; ++bit) with(2, 16 ^ 1u << bit);
-    for (uint32_t v = 0; v < 256; ++v) with(2, v);
-    for (const size_t word : {0, 1, 3, 4, 5, 6, 7})
-        for (uint32_t bit = 0; bit < 32; ++bit) with(word, 1u << bit);
+    using S = video::nvdec_hevc_pic_s;
+    struct Try { std::string name; video::Nvdec::Patches patches; };
+    std::vector<Try> tries = {{"as it is", {}}};
+    const auto with = [&](const std::string &what, uint32_t shown, uint32_t at, uint32_t mask, uint32_t value) {
+        char text[24];
+        snprintf(text, sizeof text, " 0x%x", shown);
+        tries.push_back({what + text, {{at, mask, value}}});
+    };
+    // The word with the tiles' format, the GOB's height, 3 reserved bits for a "surface format", the start codes, the output's mode and
+    // 8 reserved bits; then what is behind the structure, where high bits stop the engine: they lead out of the 2 MiB that are there
+    constexpr uint32_t stride = offsetof(S, framestride), format = stride - 4, more = sizeof(S), idr = offsetof(S, IDR_picture_flag);
+    for (uint32_t v = 1; v < 4; ++v) with("output mode", v, format, 0xff0000, v << 16);
+    for (uint32_t v = 1; v < 8; ++v) with("surface format", v, format, 0xe0, v << 5);
+    for (uint32_t v = 1; v < 8; ++v) with("output mode 1 and surface format", v, format, 0xff00e0, 1 << 16 | v << 5);
+    for (uint32_t v = 1; v < 256; v <<= 1) with("reserved1", v, format, 0xff000000, v << 24);
+    tries.push_back({"strides in bytes", {{stride, ~0u, width * 2}, {stride + 4, ~0u, width * 2}}});
+    for (uint32_t v = 0x20; v <= 0x1000; v <<= 1) with("word 2 behind it", v, more + 8, ~0u, v);
+    for (const uint32_t word : {0u, 1u, 3u, 4u, 5u})
+        for (uint32_t v = 1; v <= 0x1000; v <<= 1) with("word " + std::to_string(word) + " behind it", v, more + word * 4, ~0u, v);
+    for (uint32_t v = 1; v < 4; ++v) with("pattern", v, idr, 0xff000000, v << 24);
+    for (uint32_t v = 0x10000; v; v <<= 1) with("reserved7", v >> 16, offsetof(S, sw_hdr_skip_length), 0xffff0000, v);
+    for (uint32_t v = 1; v < 256; v <<= 1) with("reserved6", v, offsetof(S, num_ref_frames), 0xff00, v << 8);
+    static_assert(format % 4 == 0 && idr % 4 == 0 && offsetof(S, sw_hdr_skip_length) % 4 == 0 && offsetof(S, num_ref_frames) % 4 == 0 && more % 4 == 0);
     double best = 0;
     uint32_t n = 0;
     const size_t lostBefore = engines.check(c);
-    for (const auto &e : tries) {
+    for (const auto &[what, patches] : tries) {
         std::string error;
-        const double right = attempt(e, error);
+        const double right = attempt(patches, error);
         if (!have) return void(printf("    no %s.want, so no search for the 10-bit setting\n", name.c_str()));
         ++n;
         const bool dead = !error.empty() && error != "damaged";
         if (right > best + 0.01 || n == 1 || dead)
-            printf("    extension %x %x %x %x %x %x %x %x: %.1f%% right%s%s\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], right * 100, error.empty() ? "" : ", ", error.c_str()), fflush(stdout);
+            printf("    %s: %.1f%% right%s%s\n", what.c_str(), right * 100, error.empty() ? "" : ", ", error.c_str()), fflush(stdout);
         best = std::max(best, right);
         if (right == 1) break;
         if (dead) {
@@ -214,7 +231,7 @@ std::string decode_file(const std::string &name, Bus &bus, Compute &c, VideoEngi
            d.note.c_str());
     fflush(stdout);
     d.session.reset(); // its memory is free again only when nobody has any
-    if (d.error.empty() && d.format.bits > 8) find_extension(name, data, bus, c, engines, memory);
+    if (d.error.empty() && d.format.bits > 8) find_setting(name, data, vcn::align(d.format.width, 64), bus, c, engines, memory);
     return !d.error.empty() ? d.error : !written ? "can't write" : d.damaged ? "damaged pictures" : "";
 }
 

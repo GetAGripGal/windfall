@@ -131,7 +131,7 @@ void VideoService::encode(int fd, const vcn::Format &f) {
 void VideoService::decode(int fd, const vcn::CodedFormat &f) {
     DecodeSession session(engines_, memory_, streams_++, f);
     SharedMemory shared(session.layout().output, session.layout().bitstream);
-    const bool ok = f.bits == 8 && shared.at && session.open(); // 10 bits: see Nvdec::kExtension
+    const bool ok = f.bits == 8 && shared.at && session.open(); // 10 bits: the references are read as 8-bit samples
     wire::Reply r = shared.reply;
     r.ok = ok;
     if (f.bits != 8) printf("Video: 10 bits aren't decoded right on this card yet\n"), r = {};

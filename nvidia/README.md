@@ -70,16 +70,19 @@ went through Windfall's own Metal compiler.
 
 Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
 H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
-bits comes out wrong, so `serve` leaves it to the CPU. ffmpeg through VideoToolbox, before the clocks were raised as below:
+bits comes out wrong, so `serve` leaves it to the CPU. ffmpeg through VideoToolbox, one stream, in macOS on
+the Ampere Altra:
 
-| ffmpeg, one stream | Frames per second |
+| | Frames per second |
 |---|---|
-| Decode 1080p H.264 / 4K HEVC | 97 / 56 |
+| Decode 1080p H.264 / 4K HEVC | 210 / 91 |
 | Encode 1080p H.264 / 4K HEVC | 169 / 66 |
 | 4K HEVC to 4K H.264 | 64 |
 
+HandBrakeCLI encodes with both codecs too, and OBS records with `org.windfall.video.h264`.
+
 While video keeps the engines busy for more than a third of the time, `serve` asks for the card's fastest state, whatever `--clocks` says:
-the firmware left them slow when nothing else ran. Playing a film or recording in real time mostly needs less than that.
+the firmware left it slow when nothing else ran, and decoding was about half as fast. Playing a film or recording in real time mostly needs less than that.
 
 `serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
 [the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC with 8 bits. Pictures go
