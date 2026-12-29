@@ -101,15 +101,15 @@ static int direct_setup(unsigned w, unsigned h, int stays) {
     return 1;
 }
 
-/* a buffer that is neither shown nor about to be, nor, without `newest`, the newest's or the newest finished picture's;
- * RV_RXS_BUFFERS: none */
-static unsigned direct_slot(uint64_t seq, int newest) {
+/* a buffer that is neither shown nor about to be, nor the newest finished picture's, nor the newest frame's. `spare`: 1, even the
+ * newest frame's, 2, either's. RV_RXS_BUFFERS: none */
+static unsigned direct_slot(uint64_t seq, int spare) {
     RvRxsFile *f = direct.file;
     /* before the display follows this generation, its taken and pending belong to another */
     const int follows = __atomic_load_n(&direct.ack->generation, __ATOMIC_ACQUIRE) == f->generation;
     for (unsigned i = 0; i < direct.count; i++) {
         const uint64_t was = f->owner[i];
-        if (was && (((was == direct.seq || was == f->reserved[1]) && !newest) || (follows && (was == __atomic_load_n(&direct.ack->pending, __ATOMIC_SEQ_CST) ||
+        if (was && ((was == direct.seq && !spare) || (was == f->reserved[1] && spare < 2) || (follows && (was == __atomic_load_n(&direct.ack->pending, __ATOMIC_SEQ_CST) ||
                                                       was == __atomic_load_n(&direct.ack->taken, __ATOMIC_SEQ_CST)))))
             continue;
         __atomic_store_n(&f->owner[i], seq, __ATOMIC_SEQ_CST);
@@ -132,10 +132,10 @@ static int direct_copy(struct rwa_texture *tex, unsigned w, unsigned h, int stay
     const uint64_t seq = direct.seq + 1;
     const unsigned zero[3] = {0, 0, 0}, size[3] = {w, h, 1};
     unsigned slot = direct_slot(seq, 0);
-    /* With four buffers one is always free. With three it may be the newest frame's, which came too fast for the monitor: this
-     * one takes its place. With two it may take until the next vertical blank, 33 ms at 30 Hz */
+    /* With three or four buffers all may be taken, when frames come too fast for the monitor: this one takes the newest's place,
+     * or, last of all, the newest finished picture's. With two it may take until the next vertical blank, 33 ms at 30 Hz */
     for (const double since = now_ms(); slot == RV_RXS_BUFFERS && now_ms() - since < 40; slot = direct_slot(seq, 0)) {
-        if (direct.count > 2 && (slot = direct_slot(seq, 1)) != RV_RXS_BUFFERS) break;
+        if (direct.count > 2 && ((slot = direct_slot(seq, 1)) != RV_RXS_BUFFERS || (slot = direct_slot(seq, 2)) != RV_RXS_BUFFERS)) break;
         usleep(300);
     }
     if (slot == RV_RXS_BUFFERS) return -1;

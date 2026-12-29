@@ -4615,6 +4615,7 @@ static uint32_t malum_mac_screen(RavynV3DMTLTexture *tex) {
  * finishExternalUpdate:withFlags:debugInfo:] (its subclass for virtual displays inherits it). Only then is the picture whole, so
  * that is when the renderer hears of it (MG_WHOLE), and before the display shows it */
 static uint32_t gWholeDue; /* the surface of the last present of a screen that the card may show, until then */
+static uint64_t gWholeSize; /* its width << 32 | height */
 static uint32_t gPresented; /* of any large present */
 typedef BOOL (*MalumFinishFn)(id, SEL, void *, uint32_t, uint64_t);
 static MalumFinishFn gOrigFinish;
@@ -4630,35 +4631,40 @@ static int malum_one_color(void *io) {
     IOSurfaceUnlock(io, 1u, NULL);
     return one;
 }
+/* WindowServer holds the display's lock until the original returns, so displayedSurface stays until then: it is the picture before
+ * this one. Asking for it makes WindowServer draw the next one whole: only the first pictures of each display, and one in 600 */
 static BOOL malum_finish_update(id self, SEL cmd, void *update, uint32_t flags, uint64_t info) {
-    const uint32_t due = __atomic_exchange_n(&gWholeDue, 0u, __ATOMIC_SEQ_CST);
-    if (due) {
-        malum_gpu_lock();
-        if (gGpuFd >= 0) malum_gpu_msg(MG_WHOLE, &due, sizeof due, NULL, 0);
-        malum_gpu_unlock();
-    }
-    /* the first pictures of each display, and one in 600 later: whether it shows what was drawn */
-    static struct { uint32_t display, n; } seen[8];
+    static struct { uint32_t display, n, drawn; uint64_t size; } seen[8];
     const uint32_t display = ((uint32_t (*)(id, SEL))objc_msgSend)(self, @selector(displayId));
     unsigned at = 0;
     while (at < 7 && seen[at].display && seen[at].display != display) at++;
+    if (seen[at].display != display) seen[at].n = seen[at].drawn = 0, seen[at].size = 0;
     seen[at].display = display;
-    const uint32_t n = seen[at].n++;
-    const int tell = n < 12 || n % 600 == 0;
-    void *before = tell ? ((void *(*)(id, SEL))objc_msgSend)(self, @selector(displayedSurface)) : NULL;
-    const uint32_t was = before ? IOSurfaceGetID(before) : 0, drawn = __atomic_load_n(&gPresented, __ATOMIC_RELAXED);
-    const BOOL ok = gOrigFinish(self, cmd, update, flags, info);
-    if (tell) {
+    const uint32_t n = seen[at].n++, drawn = __atomic_load_n(&gPresented, __ATOMIC_RELAXED);
+    char b[240] = "";
+    if (n < 12 || n % 600 == 0) {
         void *io = ((void *(*)(id, SEL))objc_msgSend)(self, @selector(displayedSurface));
-        char b[240];
-        if (io) CFRetain(io);
-        snprintf(b, sizeof b, "display %u, picture %u: surface %u, before %u, drawn %u, finished %u; %ux%u, type %08x, seed %u, use %d, one color %d, flags %x, %d",
-                 display, n, io ? IOSurfaceGetID(io) : 0, was, drawn, due, io ? (unsigned)IOSurfaceGetWidth(io) : 0,
-                 io ? (unsigned)IOSurfaceGetHeight(io) : 0, io ? IOSurfaceGetPixelFormat(io) : 0, io ? IOSurfaceGetSeed(io) : 0,
-                 io ? (int)IOSurfaceGetUseCount(io) : 0, io ? malum_one_color(io) : -1, flags, ok);
-        if (io) CFRelease(io);
-        ravyn_public_log(b);
+        if (io) {
+            const size_t w = IOSurfaceGetWidth(io), h = IOSurfaceGetHeight(io);
+            seen[at].size = (uint64_t)w << 32 | h;
+            snprintf(b, sizeof b, "display %u, picture %u: shows surface %u, %ux%u, type %08x, seed %u, use %d, one color %d; drawn then %u, now %u; flags %x",
+                     display, n, IOSurfaceGetID(io), (unsigned)w, (unsigned)h, IOSurfaceGetPixelFormat(io), IOSurfaceGetSeed(io),
+                     (int)IOSurfaceGetUseCount(io), malum_one_color(io), seen[at].drawn, drawn, flags);
+        } else {
+            snprintf(b, sizeof b, "display %u, picture %u: shows nothing; drawn then %u, now %u; flags %x", display, n, seen[at].drawn, drawn, flags);
+        }
     }
+    seen[at].drawn = drawn;
+    const uint32_t due = __atomic_load_n(&gWholeDue, __ATOMIC_SEQ_CST);
+    /* another display's end isn't this picture's */
+    if (due && (!seen[at].size || seen[at].size == __atomic_load_n(&gWholeSize, __ATOMIC_SEQ_CST))) {
+        const uint32_t surface = __atomic_exchange_n(&gWholeDue, 0u, __ATOMIC_SEQ_CST);
+        malum_gpu_lock();
+        if (surface && gGpuFd >= 0) malum_gpu_msg(MG_WHOLE, &surface, sizeof surface, NULL, 0);
+        malum_gpu_unlock();
+    }
+    const BOOL ok = gOrigFinish(self, cmd, update, flags, info);
+    if (b[0]) ravyn_public_log(b);
     return ok;
 }
 static void malum_install_finish_hook(void) {
@@ -4739,7 +4745,10 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         malum_scanout_tag(tex, p.slot, r.slot, r.w != 0);
 #ifdef MALUM_STOCK_MAC
         __atomic_store_n(&gPresented, p.surface, __ATOMIC_RELAXED);
-        if (p.slot) __atomic_store_n(&gWholeDue, p.surface, __ATOMIC_SEQ_CST);
+        if (p.slot) {
+            __atomic_store_n(&gWholeSize, (uint64_t)p.w << 32 | p.h, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&gWholeDue, p.surface, __ATOMIC_SEQ_CST);
+        }
 #endif
 #endif
         size_t bpp = (tex->_pixelFormat == 115u || tex->_pixelFormat == 113u) ? 8 : 4;
