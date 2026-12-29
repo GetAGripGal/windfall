@@ -65,19 +65,21 @@ const windfall_desktop::Target *g_target = nullptr;
 bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
 std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
-bool g_direct = false; // a program's own frames are on the monitor
+std::atomic<bool> g_direct{false}; // a program's own frames are on the monitor
+std::atomic<bool> g_alone{false};  // no other display draws frames of this one's size
 uint64_t g_shown = 0;  // how many so far
 CGDirectDisplayID g_display = 0;
 SCStreamConfiguration *g_config = nil;
 SCStream *open_capture(int attempts);
 dispatch_queue_t g_arrivals = nullptr;
-dispatch_queue_t g_queue = nullptr; // everything but the arrival of macOS's frames
+dispatch_queue_t g_looks = nullptr; // what asks WindowServer, which answers only when it has drawn: the pointer, other displays
+dispatch_queue_t g_queue = nullptr; // the rest
 using Newest = windfall_desktop::NewestFrame<CMSampleBufferRef>;
 Newest g_newest; // it stays there during a program's own frames: macOS may send no other until something changes
 
 // ARC may release a local after its last use, even before dispatch_main(); a released
 // timer source stops firing. Keep every long-lived object here.
-id g_keep[7];
+id g_keep[8];
 
 uint64_t now_ms() {
     timespec ts;
@@ -159,48 +161,54 @@ struct Pointer {
     }
 } g_pointer;
 
-// No other display draws frames of this size
-bool alone(CGDirectDisplayID display) {
+CGRect g_bounds; // the display's place on the desktop. On g_looks
+
+// Once a second, on g_looks: CGDisplayBounds() alone can take 38 ms while the desktop is drawn
+void look_displays(CGDirectDisplayID display) {
     static uint64_t looked = 0;
-    static bool is = false;
-    if (looked && now_ms() - looked < 1000) return is;
+    if (looked && now_ms() - looked < 1000) return;
     looked = now_ms();
+    g_bounds = CGDisplayBounds(display);
     CGDirectDisplayID active[16];
     uint32_t count = 0;
-    if (CGGetActiveDisplayList(16, active, &count) != kCGErrorSuccess) return is;
+    if (CGGetActiveDisplayList(16, active, &count) != kCGErrorSuccess) return;
     bool now = true;
     for (uint32_t i = 0; i < count; ++i) {
         CGDisplayModeRef mode = active[i] == display ? nullptr : CGDisplayCopyDisplayMode(active[i]);
         if (mode && CGDisplayModeGetPixelWidth(mode) == g_target->width && CGDisplayModeGetPixelHeight(mode) == g_target->height) now = false;
         if (mode) CGDisplayModeRelease(mode);
     }
-    if (is && !now) printf("  Another display has this one's size: a desktop that the card draws comes here by way of the Mac\n"), fflush(stdout);
-    return is = now;
+    if (g_alone && !now) printf("  Another display has this one's size: a desktop that the card draws comes here by way of the Mac\n"), fflush(stdout);
+    g_alone = now;
 }
 
-void show_pointer(CGDirectDisplayID display, bool on) {
+int32_t g_at[3] = {-1, 0, 0}; // the pointer as last told: whether it is there, and where. On g_looks
+
+// On g_looks, during a program's own frames; the card hears of it on g_queue
+void look_pointer() {
     static uint64_t looked = 0;
-    static int32_t last[3] = {-1, 0, 0};
     const auto &t = *g_target;
     int32_t at[3] = {0, 0, 0};
-    const uint32_t *image = nullptr;
-    if (on) {
-        if (now_ms() - looked >= 50) {
-            looked = now_ms();
-            if (g_pointer.look()) image = g_pointer.pixels;
-        }
-        const CGRect r = CGDisplayBounds(display);
-        CGEventRef e = CGEventCreate(nullptr);
-        const CGPoint p = e ? CGEventGetLocation(e) : CGPointMake(-1e6, -1e6);
-        if (e) CFRelease(e);
-        if (CGRectContainsPoint(r, p) && r.size.width > 0) {
-            const double pixels = t.width / r.size.width;
-            at[0] = 1, at[1] = int32_t((p.x - r.origin.x) * pixels) - g_pointer.hotX, at[2] = int32_t((p.y - r.origin.y) * pixels) - g_pointer.hotY;
-        }
+    NSData *image = nil;
+    if (now_ms() - looked >= 50) {
+        looked = now_ms();
+        if (g_pointer.look()) image = [NSData dataWithBytes:g_pointer.pixels length:sizeof g_pointer.pixels];
     }
-    if (!image && !memcmp(at, last, sizeof at)) return;
-    memcpy(last, at, sizeof at);
-    t.pointer(t.cookie, at[0], at[1], at[2], image);
+    const CGRect r = g_bounds;
+    CGEventRef e = CGEventCreate(nullptr);
+    const CGPoint p = e ? CGEventGetLocation(e) : CGPointMake(-1e6, -1e6);
+    if (e) CFRelease(e);
+    if (CGRectContainsPoint(r, p) && r.size.width > 0) {
+        const double pixels = t.width / r.size.width;
+        at[0] = 1, at[1] = int32_t((p.x - r.origin.x) * pixels) - g_pointer.hotX, at[2] = int32_t((p.y - r.origin.y) * pixels) - g_pointer.hotY;
+    }
+    if (!image && !memcmp(at, g_at, sizeof at)) return;
+    memcpy(g_at, at, sizeof at);
+    const bool on = at[0];
+    const int32_t x = at[1], y = at[2];
+    dispatch_async(g_queue, ^{
+      g_target->pointer(g_target->cookie, on && g_direct, x, y, static_cast<const uint32_t *>(image.bytes));
+    });
 }
 
 // Device memory: aligned 32-bit stores only (memcpy's wide unaligned stores fault on the BAR).
@@ -490,14 +498,17 @@ int run(const Target &target, double fps, bool left) {
         g_keep[3] = sigint;
         dispatch_resume(sigint);
 
-        if (target.direct) { // looks for a program's frames: twenty times a second, and every millisecond while they come
+        if (target.direct) { // looks for a program's frames: twenty times a second, and every millisecond while they come. Nothing here waits for macOS
             dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
             dispatch_source_set_timer(look, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             dispatch_source_set_event_handler(look, ^{
-              const bool on = target.direct(target.cookie, alone(displayID), &g_shown);
-              if (target.pointer && (on || g_direct)) show_pointer(displayID, on);
+              const bool on = target.direct(target.cookie, g_alone, &g_shown);
               if (on == g_direct) return;
               g_direct = on;
+              if (target.pointer && !on) {
+                  target.pointer(target.cookie, false, 0, 0, nullptr);
+                  dispatch_async(g_looks, ^{ g_at[0] = -1; }); // told anew the next time
+              }
               config.minimumFrameInterval = on ? CMTimeMake(1, 1) : CMTimeMake(1000, int32_t(fps * 1000)); // few to come back to, meanwhile
               [(SCStream *)g_keep[2] updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
@@ -510,6 +521,16 @@ int run(const Target &target, double fps, bool left) {
               else dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             });
             g_keep[6] = look;
+            g_looks = dispatch_queue_create("windfall.amdgpu.desktop.looks", urgent);
+            look_displays(displayID);
+            dispatch_source_t pointer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g_looks);
+            dispatch_source_set_timer(pointer, DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC, NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(pointer, ^{
+              look_displays(displayID);
+              if (target.pointer && g_direct) look_pointer();
+            });
+            g_keep[7] = pointer;
+            dispatch_resume(pointer);
             dispatch_resume(look);
         }
 
