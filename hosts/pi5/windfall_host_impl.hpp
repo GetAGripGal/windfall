@@ -10,8 +10,8 @@
 #include "vma2_kpi.hpp"
 #include "windfall_abi.h"
 
-#ifdef WF_PI5_NVIDIA // windfall_accel_nvidia.cpp: the desktop stays on the Pi's own GPU
-#define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_IDS | WF_CAP_TURNS)
+#ifdef WF_PI5_NVIDIA // windfall_accel_nvidia.cpp: windfall-nvidia only reads the Pi's display
+#define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_IDS | WF_CAP_TURNS | WF_CAP_SCANOUT | WF_CAP_DISPLAY)
 #else
 #define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY)
 #endif

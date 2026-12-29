@@ -26,6 +26,7 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
 class Screen {
 public:
     static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or less, if the constructor is told so
+    static constexpr uint32_t kGlyphs = 3; // the pointer's picture, and room for mirror.cpp to make one
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
     Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB); // after Compute::start(), before share()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits

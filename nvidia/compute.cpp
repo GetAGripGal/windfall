@@ -137,6 +137,19 @@ Compute::Buffer Compute::host_buffer(size_t size) {
     flush_tlb();
     return b;
 }
+uint64_t Compute::range(uint64_t size) {
+    if (shared_) fail("no tables for more addresses after share()");
+    const uint64_t at = space_->reserve(size, kHugePage);
+    for (uint64_t i = 0; i < size; i += kHugePage) space_->table(4, at + i);
+    return at;
+}
+void Compute::point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was) {
+    for (uint64_t i = 0; i < std::max(size, was); i += kPage) {
+        if (i < size) space_->map(address + i, physical + i, false, AddressSpace::kHost | AddressSpace::kReadOnly);
+        else vram_wr64(space_->table(4, address + i) + ((address + i) >> 12 & 511) * 8, 0);
+    }
+    flush_tlb();
+}
 Compute::Buffer Compute::vram_buffer(uint64_t size) {
     Buffer b;
     b.size = up(size, kHugePage);

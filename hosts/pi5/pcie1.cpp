@@ -585,7 +585,7 @@ void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
                     .hostPieces = pieces,
                     .hostPieceCount = count,
                     .hostCtx = state->host,
-                    .capsOff = 0,
+                    .capsOff = (host::has_display(state->host) ? 0 : WF_CAP_SCANOUT) | (host::has_monitor(state->host) ? 0 : WF_CAP_DISPLAY),
                     .acceleratorOnly = acceleratorOnly});
 }
 

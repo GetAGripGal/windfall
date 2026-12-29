@@ -34,6 +34,7 @@ went through Windfall's own Metal compiler.
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
+| `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |

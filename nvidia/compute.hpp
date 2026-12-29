@@ -51,6 +51,10 @@ public:
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
     uint64_t show_area(uint64_t size, uint64_t more);
+    // Addresses that show the card other host memory than its own, which it can only read: range() before share(), point() at any
+    // time. physical: on the bus. was: how many bytes the last point() there had
+    uint64_t range(uint64_t size);
+    void point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was);
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the first channel has failed. Another
                              // one's client hears of it from the kernel (WF_NV_LOST), and the rest goes on
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on

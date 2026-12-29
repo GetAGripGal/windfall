@@ -10,7 +10,7 @@
 #   sudo windfall desktop on | off                on: with the last recording, or on a Navi card, which needs none
 #   sudo windfall apps NAME... | all | off        the card draws these apps too, such as Maps, when next opened
 #   windfall video COMMAND...                     run a program, such as ffmpeg, with the card's video encoder and decoder
-#   sudo windfall nvidia COMMAND [OPTIONS]        an Nvidia card: stop, start [--clocks max], identify, compute
+#   sudo windfall nvidia COMMAND [OPTIONS]        an Nvidia card: stop, start [--clocks max] [--monitor any], identify, compute
 #   sudo windfall uninstall
 #
 # Each takes effect at the next restart, except mirror and apps. A new Pectin or Malum kernel comes without Windfall: run
@@ -263,7 +263,7 @@ nvidia() { # COMMAND [OPTIONS]
     compute) # the card's own test, with the job stopped
         ! pgrep -x windfall-nvidia >/dev/null || die "stop it first: windfall nvidia stop"
         exec "$ROOT/windfall-nvidia" compute "$ROOT/nvidia-firmware" "$@" ;;
-    *) die "nvidia stop | start [--clocks max] | identify | compute" ;;
+    *) die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute" ;;
     esac
 }
 
@@ -292,6 +292,7 @@ mirror() { # on [CONNECTOR [MODE]] | off, for the user who ran sudo
     case $1 in
     on)
         [ -x "$ROOT/windfall-amdgpu" ] || die "install Windfall first"
+        ! nvidia_card || die "an Nvidia card: windfall nvidia stop, then windfall nvidia start --monitor any"
         case ${2:-0} in *[!0-9]*) die "mirror on [CONNECTOR [MODE]], for example: mirror on 2 1920x1080@60" ;; esac
         # the login item reads the card's connectors and copies the picture as root, with nobody there to type a password
         mkdir -p "$(dirname "$SUDOERS")"
@@ -404,7 +405,7 @@ video) shift; video "$@" ;;
 start) need_root; start_card ;;
 serve-apps) need_root; serve_apps ;;
 serve-nvidia) need_root; serve_nvidia ;;
-nvidia) need_root; shift; [ $# -gt 0 ] || die "nvidia stop | start [--clocks max] | identify | compute"; nvidia "$@" ;;
+nvidia) need_root; shift; [ $# -gt 0 ] || die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute"; nvidia "$@" ;;
 apps) need_root; shift; [ $# -gt 0 ] || die "apps NAME... | all | off"; apps "$@" ;;
 mirror) need_root; shift; mirror "${1:-}" "${2:-}" "${3:-}" ;;
 desktop) need_root; [ $# -ge 2 ] || die "desktop on | CARD.REC [PIPELINES] | off"; desktop "$2" "${3:-}" ;;

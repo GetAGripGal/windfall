@@ -10,6 +10,7 @@
 #include "compute.hpp"
 #include "dp_sim.hpp"
 #include "mac_screen.hpp"
+#include "mirror.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -1521,6 +1522,134 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
+void run_mirror(const Files &files) {
+    current = "the host's display";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    constexpr uint64_t kBus = 0x1234560000; // of the host's RAM that the card may read
+    Bytes ram(16 * M);
+    const auto paint = [&](uint64_t at, uint32_t w, uint32_t h, uint32_t pitch, uint32_t seed) {
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint32_t v = seed ^ y << 12 ^ x;
+                memcpy(&ram[at + uint64_t(y) * pitch + x * 4], &v, 4);
+            }
+    };
+    Mirror::View view{.picture = kBus + 0x10100, .width = 1280, .height = 720, .pitch = 5376, .flips = 1, .swaps = true};
+    uint32_t offered = 0, pushes = 0, copied = 0;
+    uint64_t waiting = 0;
+    const auto run = [&] { // the copies, only when the card gets to them
+        const uint64_t entry = waiting, at = entry & ((1ull << 40) - 1);
+        waiting = 0;
+        const uint32_t dwords = uint32_t(entry >> 42);
+        std::vector<uint32_t> c(dwords);
+        card.gpu(at, c.data(), dwords * 4);
+        CHECK(dwords > kCopyBeginDwords && (dwords - kCopyBeginDwords) % kCopyDwords == 0 && c[1] == 0xc7b5);
+        for (uint32_t i = kCopyBeginDwords; i < dwords; i += kCopyDwords) {
+            const uint64_t from = uint64_t(c[i + 1]) << 32 | c[i + 2], to = uint64_t(c[i + 3]) << 32 | c[i + 4];
+            Bytes row(c[i + 7]);
+            for (uint32_t y = 0; y < c[i + 8]; y++) {
+                card.gpu(from + uint64_t(y) * c[i + 5], row.data(), row.size());
+                card.gpu(to + uint64_t(y) * c[i + 6], row.data(), row.size(), true);
+            }
+        }
+        copied++;
+    };
+    Mirror::Host host;
+    host.look = [&](Mirror::View &v) { return v = view, true; };
+    host.push = [&](uint64_t entry) { CHECK(!waiting); waiting = entry; return uint64_t(++pushes); };
+    host.done = [&](uint64_t n) { CHECK(n == pushes); return !waiting; };
+    host.modes = [&](const wf_display &d) {
+        offered++;
+        windfall::Mode m{};
+        CHECK(windfall::edid_block_ok(d.edid) && windfall::detailed_timing(d.edid + 54, m) && m.hdisplay == 1280 && m.vdisplay == 720);
+    };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        Screen screen(compute, display);
+        display.start();
+        Mirror mirror(compute, card, host);
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = base + 3 * step;
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        paint(0x10100, 1280, 720, 5376, 0x11000000);
+        CHECK(screen.begin(mirror.screen_host(screen)));
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) { screen.tick(); if (waiting) run(); } };
+        const auto shows = [&](uint32_t seed, uint32_t w, uint32_t h) {
+            for (const uint32_t y : {0u, 1u, h - 1})
+                for (const uint32_t x : {0u, w / 2, w - 1})
+                    if (card.vram<uint32_t>(card.pictureAt + uint64_t(y) * screen.pitch() + x * 4) != (seed ^ y << 12 ^ x)) return false;
+            return true;
+        };
+        ticks(6);
+        CHECK(shows(0x11000000, 1280, 720) && card.flips);
+        for (uint32_t i = 0; i < 12; i++) { // seven framebuffers, more than stay mapped
+            view.picture = kBus + 0x10100 + i % 7 * 0x4000, view.flips++;
+            paint(view.picture - kBus, 1280, 720, 5376, i << 24);
+            const uint64_t before = card.pictureAt;
+            screen.tick();
+            CHECK(waiting && card.pictureAt == before); // the old one until the copy is done
+            screen.tick();
+            CHECK(card.pictureAt == before);
+            run();
+            ticks(4);
+            CHECK(card.pictureAt != before && shows(i << 24, 1280, 720));
+        }
+        const uint64_t copies = mirror.copies();
+        ticks(50);
+        CHECK(mirror.copies() == copies && offered == 1); // nothing new
+        card.delay_us(1100000);
+        ticks(3);
+        CHECK(mirror.copies() == copies + 1);
+
+        view.pointer = kBus + 0xf00040, view.pointerWidth = view.pointerHeight = 64, view.pointerPitch = 256, view.x = 100, view.y = 50;
+        paint(0xf00040, 64, 64, 256, 0x77000000);
+        ticks(4);
+        const auto glyph_is = [&](uint32_t side, uint32_t seed) {
+            for (uint32_t y = 0; y < 128; y += 7)
+                for (uint32_t x = 0; x < 128; x += 7)
+                    if (card.vram<uint32_t>(glyph + (y * 128 + x) * 4) != (x < side && y < side ? seed ^ y << 12 ^ x : 0)) return false;
+            return true;
+        };
+        CHECK(glyph_is(64, 0x77000000) && card.pointerAt == (50u << 16 | 100));
+        paint(0xf00040, 64, 64, 256, 0x78000000); // another at the same address, and a smaller one
+        view.pointerWidth = view.pointerHeight = 32, view.x = 101;
+        ticks(4);
+        CHECK(glyph_is(32, 0x78000000) && card.pointerAt == (50u << 16 | 101));
+        view.pointer = 0;
+        ticks(4);
+        CHECK((card.pointerAt & 0xffff) >= 4096);
+
+        // A smaller size picked on the host, whose display enlarges it: so does the card's
+        card.pictureWidth = 800, card.pictureHeight = 600;
+        view = {.picture = kBus, .width = 800, .height = 600, .pitch = 3200, .flips = view.flips + 1, .swaps = true,
+                .pointer = kBus + 0xf00000, .x = 160 + 480, .y = 360, .pointerWidth = 32, .pointerHeight = 32, .pointerPitch = 128};
+        paint(0, 800, 600, 3200, 0x22000000);
+        ticks(40);
+        CHECK(shows(0x22000000, 800, 600) && card.pointerAt == (300u << 16 | 400));
+        display.stop();
+        compute.stop();
+        CHECK(card.objects.empty() && !card.picture);
+        CHECK(copied == pushes);
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    } catch (const Card::PageFault &f) {
+        bad("the copy engine finds nothing at 0x%llx", (unsigned long long)f.address);
+    }
+    card.pieces.erase(kBus);
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 // A stock Mac's display on it: `serve` and `desktop` talk through a file
 void run_mac_screen(const Files &files) {
     current = "a stock Mac's display";
@@ -1898,6 +2027,7 @@ int main(int argc, char **argv) {
             run_port(k, files);
         run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
         run_mac_screen(files);
+        run_mirror(files);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
     }

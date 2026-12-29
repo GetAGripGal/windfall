@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+// The host's own display on a monitor on the card, for a host whose GPU draws the desktop into RAM (the Pi 5: WF_SEL_SCANOUT).
+// The card's copy engine fetches each new picture straight from the host's framebuffer, on a channel of this program's own, and
+// Screen shows it. The host's pointer is a plane of its own, so its picture is copied beside, and the card's display engine moves it.
+#pragma once
+#include "screen.hpp"
+
+#include <functional>
+
+namespace windfall::nvidia {
+
+class Mirror {
+public:
+    // What the host's display shows now; addresses on the bus
+    struct View {
+        uint64_t picture = 0; // 32-bit XRGB
+        uint32_t width = 0, height = 0, pitch = 0, flips = 0;
+        bool swaps = false;   // the host counts its flips, so without one the picture is the same
+        uint64_t pointer = 0; // premultiplied ARGB; 0: none
+        int32_t x = 0, y = 0; // in the display's pixels, also while it enlarges a smaller picture
+        uint32_t pointerWidth = 0, pointerHeight = 0, pointerPitch = 0;
+    };
+    struct Host {
+        std::function<bool(View &)> look;         // false: nothing is shown
+        std::function<uint64_t(uint64_t)> push;   // one entry for the ring (wf_nv_entry); its number
+        std::function<bool(uint64_t)> done;       // whether that one has run
+        std::function<void(const wf_display &)> modes; // or none: the host can't take the monitor's size
+    };
+    static constexpr uint32_t kGlyphBytes = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
+
+    Mirror(Compute &compute, Bus &bus, Host host, const Mode &size = {}); // after Compute::start(), before share(). size: for the desktop, or 0
+    ScreenHost screen_host(const Screen &screen);   // for screen.begin()
+    uint64_t copies() const { return copies_; }
+
+private:
+    static constexpr uint32_t kViews = 4; // framebuffers that stay mapped
+    struct Range {
+        uint64_t address = 0, from = 0, size = 0, used = 0;
+    };
+    template <size_t N> uint64_t reach(Range (&ranges)[N], uint64_t most, uint64_t bus, uint64_t size); // 0: too large
+    ScreenHost::State state(uint64_t glyph);
+    ScreenHost::Pick wanted();
+    void point_at(ScreenHost::State &state, const View &view) const;
+
+    Compute &c_;
+    Bus &bus_;
+    Host host_;
+    Mode size_{};
+    const Screen *screen_ = nullptr;
+    std::vector<wf_mode> modes_;
+    Compute::Buffer commands_;
+    Range pictures_[kViews], pointers_[kViews];
+    uint64_t uses_ = 0, copies_ = 0, sequence_ = 0; // sequence: of the copy that runs, or 0
+    uint32_t next_ = 0, slot_ = 1, taken_ = 0;      // next: the slot that copy fills, or 0; slot: to show; taken: on the monitor
+    uint32_t width_ = 0, height_ = 0, serial_ = 1;
+    uint32_t displayWidth_ = 0, displayHeight_ = 0; // the largest picture since the monitor's size was offered
+    View last_{};                                   // that was copied
+    uint64_t pictureAt_ = 0, pointerAt_ = 0;        // when, in microseconds
+    bool any_ = false, flips_ = false, pointer_ = false; // pointer: its picture is on the card
+};
+
+} // namespace windfall::nvidia
