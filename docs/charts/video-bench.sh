@@ -104,5 +104,6 @@ videotoolbox)
       -i "${codec#* }" -vf hwdownload,format=nv12
   done ;;
 drm)
-  speed "decode HEVC, Pi 5 video block" $CLIP_FRAMES -hwaccel drm -hwaccel_output_format drm_prime -i "$hevc" ;;
+  speed "decode HEVC, Pi 5 video block" $CLIP_FRAMES -hwaccel drm -i "$hevc" # copies the pictures back, like the others
+  echo "Check with ffmpeg -v verbose that it names the hwaccel: without one it decodes on the CPU." ;;
 esac

@@ -85,12 +85,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox |
-|---|---:|---:|---:|
-| Encode H.264 | 75.6 | 69.1 | 60.5 |
-| Encode HEVC | 81.0 | 19.5 | 57.9 |
-| Decode H.264 | 103.6 | 390.1 | 150.3 |
-| Decode HEVC | 122.7 | 178.9 | 157.2 |
+| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder |
+|---|---:|---:|---:|---:|
+| Encode H.264 | 75.6 | 69.1 | 60.5 | |
+| Encode HEVC | 81.0 | 19.5 | 57.9 | |
+| Decode H.264 | 103.6 | 390.1 | 150.3 | |
+| Decode HEVC | 122.7 | 178.9 | 157.2 | 115.3 |
 
 ### Apple silicon Macs
 
