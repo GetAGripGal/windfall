@@ -49,8 +49,8 @@ Other cards may work but are not yet verified.
 | Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ <sup>6</sup> | Untested |
 | Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | ✅ <sup>6</sup> | Untested |
 | **Video** | | | | | | | |
-| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ✅ |
-| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ✅ |
+| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
+| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
 | **Power** | | | | | | | |
 | Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
@@ -61,7 +61,7 @@ Other cards may work but are not yet verified.
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
-<sup>6</sup> With Windfall's own tests on an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5.<br>
+<sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg.<br>
 <sup>7</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort.
 
 ## Benchmark results
@@ -73,14 +73,14 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [262208](https://browser.geekbench.com/v7/gpu/555798) |
 | Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 1185.3 | 423.9 | 1179.5 | 1382.9 | 2598.0 | 1784 | 8081.6 |
 | Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 89.1 | 62.7 | 123.8 | 128.9 | 190.4 | 114.8 | 345.8 |
-| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 72 <sup>4</sup> | Untested | Untested | Untested | Untested | Untested | 119 |
+| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 68 <sup>4</sup> | Untested | Untested | Untested | Untested | Untested | 119 |
 | Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 9 <sup>3</sup> | Untested | Untested | Untested | Untested | Untested | 16 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-59 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
 <sup>2</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.<br>
 <sup>3</sup> With MetalFX, the demo's default, and the desktop drawn by the card; 11 with FSR 2. The Pi's CPU is the limit.<br>
-<sup>4</sup> With the desktop drawn by the card; 24.8 with the desktop drawn by the Pi's GPU, which gets each picture through the CPU.
+<sup>4</sup> With the desktop drawn by the card; 24.8 with the desktop drawn by the Pi's GPU, which gets each picture through the CPU. The middle of twelve runs; six runs earlier the same day reached 72.
 
 - **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT in the Pi 5, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX A2000 and RTX 3060, and with `GGML_METAL_MUL_MM_GCN=1`, `GGML_METAL_CHUNK=44` and `GGML_METAL_ADD_NORM=1` on the RTX PRO 6000).
 - **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it, except on the RX 460, whose prompts are 25% faster with it. The RTX A2000, the RTX 3060 and the RTX PRO 6000's Geekbench ran with [`--clocks max`](nvidia/README.md).
@@ -91,12 +91,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
-|---|---:|---:|---:|---:|---:|
-| Encode H.264 | 86.4 | 69.1 | 60.5 | | 7.3 |
-| Encode HEVC | 93.2 | 19.5 | 57.9 | | 3.5 |
-| Decode H.264 | 125.3 | 390.1 | 150.3 | | 66.0 |
-| Decode HEVC | 170.4 | 178.9 | 157.2 | 115.3 | 48.8 |
+| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Encode H.264 | 86.4 | 35.1 | 69.1 | 60.5 | | 7.3 |
+| Encode HEVC | 93.2 | 35.5 | 19.5 | 57.9 | | 3.5 |
+| Decode H.264 | 125.3 | 38.7 | 390.1 | 150.3 | | 66.0 |
+| Decode HEVC | 170.4 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 |
 
 ### Apple silicon Macs
 
@@ -142,7 +142,7 @@ On the Raspberry Pi 5, an RTX A2000 12GB runs Metal compute, apps' 3D graphics, 
 | Frames per second on the RTX A2000 in the Raspberry Pi 5 | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
 |---|---:|---:|
 | SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
-| vkQuake, 1920x1080 full screen | 24.8 | 72 |
+| vkQuake, 1920x1080 full screen | 24.8 | 68 |
 | UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 61 |
 | Godot, a small scene with Vulkan | 31-36 | 58-66 |
 | 0 A.D. | 27 | 57 |
@@ -189,7 +189,7 @@ Metal compute apps can now use the card. Check it with `/usr/local/windfall/wind
 | Let the card draw the desktop (needs a [recording](#card-recording); keep the mirror on) | `sudo windfall desktop card.rec pipelines.bin`, then restart |
 | The same on an RX 6700 XT, PRO W7700 or RX 9070 XT, which need no recording | `sudo windfall desktop on`, then restart |
 | Let the card draw an app, such as Maps | `sudo windfall apps Maps`, then open it again |
-| Encode video on a PRO W7700, RX 9070 XT or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
+| Encode video on a PRO W7700, RX 9070 XT, RTX A2000 or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | The same, decoding on the card too | `windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | Go back to the Pi's GPU for the desktop | `sudo windfall desktop off`, then restart |
 | Remove everything | `sudo windfall uninstall`, then restart |

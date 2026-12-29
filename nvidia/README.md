@@ -70,7 +70,21 @@ went through Windfall's own Metal compiler.
 
 ### Video
 
-Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
+GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and C7B7). On an RTX A2000 12GB in the Raspberry Pi 5
+(2026-12-29, 806167d) eight H.264 and HEVC streams, one of them with 10 bits and two in 4K, decode exactly like ffmpeg with `video-test`,
+and encoding works in both up to 4K. The H.264 encoder stops at a reference picture that isn't whole blocks wide, so its size is
+rounded up. ffmpeg through VideoToolbox, the charts' 4K clips:
+
+| 4K, RTX A2000, Pi 5 | Frames per second | On the card, for each frame |
+|---|---|---|
+| Decode H.264 | 38.7 | 20.7 ms |
+| Decode HEVC | 42.8 | 17.9 ms |
+| Encode H.264 | 35.1 (47.6 dB) | 20.8 ms |
+| Encode HEVC | 35.5 (48.3 dB) | 21.0 ms |
+
+Decoding includes the copy over the Pi's one PCIe lane, 15 ms for a 4K picture. The Pi's CPU decodes 4K faster (66.0 and 48.8).
+
+On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
 H.264 and HEVC decode exactly like ffmpeg, HEVC also with 10 bits, and encoding works in both up to 4K. For 10 bits the engine needs a bit that no
 header names (`reserved7` in `nvdec.hpp`), found by trying on the card. ffmpeg through VideoToolbox, one 4K stream of the charts' clips
 (`docs/charts/video-bench.sh`, 0afa55f), in macOS on the Ampere Altra with the card drawing the desktop:
@@ -96,6 +110,7 @@ through shared memory; the service turns them into the engines' tiles and back. 
 
 `video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
 (compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`, or `p010le` for 10 bits), then encodes pictures of its own, decodes them again and compares.
+`encode:HEVC,WIDTH,HEIGHT,PRESET,BITRATE,PICTURES` in place of a stream, with 0 or 1 for `HEVC`, runs one such encoder test alone.
 
 ## Test on a card
 

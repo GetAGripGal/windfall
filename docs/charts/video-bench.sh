@@ -23,7 +23,7 @@ HEVC_SUM=0edc374124065b76b42a402e428c3d8ef79ca79262a84240466c9999bcd11a96
 check() {
   local sums
   sums=$(for codec in libx264 libx265; do
-    "$FFMPEG" -v error -nostdin -i "$1/clip-$codec.mp4" -map 0:v -c copy -f streamhash -hash sha256 - 2>/dev/null | sed 's/.*[=, ]//' # "0,v,SHA256=...", or "0, size, ..." from ffmpeg 9.1
+    "$FFMPEG" -v error -nostdin -i "$1/clip-$codec.mp4" -map 0:v -c copy -f streamhash -hash sha256 - 2>/dev/null | sed '/^#/d;s/.*[=, ]//' # "0,v,SHA256=...", or "0, size, ..." below a header from ffmpeg 9.1
   done)
   [ "$sums" = "$H264_SUM
 $HEVC_SUM" ]

@@ -14,12 +14,13 @@ struct Free { uint32_t client, parent, object, status; };
 
 enum Class : uint32_t {
     kRoot = 0, kDevice = 0x80, kSubdevice = 0x2080, kAddressSpace = 0x90f1,
-    kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kFermi2d = 0x902d, kKeplerInline = 0xa140,
+    kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kAmpereDecoder = 0xc7b0, kAmpereEncoder = 0xc7b7, kFermi2d = 0x902d, kKeplerInline = 0xa140,
     kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellDecoder = 0xcfb0, kBlackwellEncoder = 0xcfb7, kBlackwellInline = 0xcd40,
 };
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
+    kVideoStates = 0x208001b0, // NV2080_CTRL_CMD_GPU_GET_CONSTRUCTED_FALCON_INFO in 570
     kPerformanceState = 0x20802068, kBoost = 0x20800a9a, kShareReadings = 0x20800afe, kPollReadings = 0x20800aff,
     kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104, kDoorbell = 0xc36f0108,
 };
@@ -105,9 +106,12 @@ struct Schedule { uint8_t enable, skipSubmit; };
 struct DeviceEntry { uint32_t data[16], pbdma[2], pbdmaFault[2], pbdmas; char name[16]; };
 struct CopyParams { uint32_t version, engine; }; // version 1: engine as in the device table
 struct VideoParams { uint32_t size, alone, instance; }; // NV_BSP_ALLOCATION_PARAMETERS and NV_MSENC_ALLOCATION_PARAMETERS
-enum DeviceData { kEngineType = 2, kRunlist = 3 };
+enum DeviceData { kEngineDescription = 0, kEngineType = 2, kRunlist = 3 };
 struct DeviceTable { uint32_t first, count; uint8_t more, padding[3]; DeviceEntry entry[32]; };
 static_assert(sizeof(DeviceTable) == 12 + 32 * 0x64);
+
+struct VideoStates { uint32_t count; struct { uint32_t engine, attributes, size, spaces, registers; } entry[0x40]; }; // engine: kEngineDescription
+static_assert(sizeof(VideoStates) == 4 + 0x40 * 20);
 
 struct ContextBuffers { struct { uint32_t size, alignment; } engine[8][0x1a]; };
 struct PromoteContext {

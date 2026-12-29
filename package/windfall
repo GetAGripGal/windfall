@@ -10,7 +10,7 @@
 #   sudo windfall desktop on | off                on: with the last recording; a Navi or Nvidia card needs none
 #   sudo windfall apps NAME... | all | off        the card draws these apps too, such as Maps, when next opened
 #   windfall video COMMAND...                     run a program, such as ffmpeg, with the card's video encoder and decoder
-#   sudo windfall nvidia COMMAND [OPTIONS]        an Nvidia card: stop, start [--clocks max] [--monitor any], identify, compute
+#   sudo windfall nvidia COMMAND [OPTIONS]        an Nvidia card: stop, start [--clocks max] [--monitor any], identify, compute, video-test
 #   sudo windfall uninstall
 #
 # Each takes effect at the next restart, except mirror and apps. A new Pectin or Malum kernel comes without Windfall: run
@@ -261,10 +261,10 @@ nvidia() { # COMMAND [OPTIONS]
         done
         tail -2 "$LOG" ;;
     identify) exec "$ROOT/windfall-nvidia" identify ;;
-    compute) # the card's own test, with the job stopped
+    compute | video-test) # the card's own tests, with the job stopped
         ! pgrep -x windfall-nvidia >/dev/null || die "stop it first: windfall nvidia stop"
-        exec "$ROOT/windfall-nvidia" compute "$ROOT/nvidia-firmware" "$@" ;;
-    *) die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute" ;;
+        exec "$ROOT/windfall-nvidia" "$command" "$ROOT/nvidia-firmware" "$@" ;;
+    *) die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute | video-test" ;;
     esac
 }
 
@@ -409,7 +409,7 @@ video) shift; video "$@" ;;
 start) need_root; start_card ;;
 serve-apps) need_root; serve_apps ;;
 serve-nvidia) need_root; serve_nvidia ;;
-nvidia) need_root; shift; [ $# -gt 0 ] || die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute"; nvidia "$@" ;;
+nvidia) need_root; shift; [ $# -gt 0 ] || die "nvidia stop | start [--clocks max] [--monitor any] | identify | compute | video-test"; nvidia "$@" ;;
 apps) need_root; shift; [ $# -gt 0 ] || die "apps NAME... | all | off"; apps "$@" ;;
 mirror) need_root; shift; mirror "${1:-}" "${2:-}" "${3:-}" ;;
 desktop) need_root; [ $# -ge 2 ] || die "desktop on | CARD.REC [PIPELINES] | off"; desktop "$2" "${3:-}" ;;

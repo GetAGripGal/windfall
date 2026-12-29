@@ -32,6 +32,10 @@ public:
     size_t check(Compute &compute);
     uint64_t now_us() { return bus_.now_us(); }
     uint64_t busy_us() const { return busy_; } // how long callers have waited for the engines, all together
+    bool blackwell() const { return blackwell_; }
+    uint32_t encoder_class() const { return encoders_.empty() ? 0 : encoders_[0]->channel.cls; }
+    // Between the CPU's caches and host memory that the engines use: after writing there, and before reading what they wrote
+    void sync(const void *p, size_t size) { bus_.sync(p, size); }
     bool works() const; // a stream needs one of each kind that is still there
 
 private:
@@ -50,6 +54,7 @@ private:
     bool run(Engine &engine, std::vector<uint32_t> commands, uint32_t release);
 
     Bus &bus_;
+    const bool blackwell_;
     std::atomic<uint64_t> busy_{0};
     Compute::Buffer fences_;
     Engines decoders_, encoders_, copiers_;
@@ -79,7 +84,7 @@ private:
 struct VideoMemory {
     struct Piece {
         uint64_t address = 0; // for the card; a multiple of 4 KiB
-        uint8_t *cpu = nullptr; // host memory: for the CPU, coherent
+        uint8_t *cpu = nullptr; // host memory: for the CPU, with VideoEngines::sync()
         uint64_t handle = 0;
     };
     std::function<bool(uint64_t bytes, bool host, Piece &)> allocate;
@@ -117,8 +122,10 @@ public:
     bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);
     const std::string &problem() const { return problem_; } // of the last picture; it can be there although one came out
     const vcn::CodedLayout &layout() const { return out_; }
+    uint64_t copy_us() const { return copy_; } // the part of card_us() that brought pictures to the host
 
 private:
+    uint64_t copy_ = 0;
     const vcn::CodedFormat f_;
     video::Nvdec decoder_;
     const vcn::CodedLayout out_;

@@ -3,6 +3,8 @@
 // Work on pictures by several CPU cores: a 4K one is 12 MB, which takes one core as long as the card needs to decode it
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #endif
@@ -24,5 +26,34 @@ template <class F> void in_bands(uint32_t lines, const F &work) {
 #endif
     for (uint32_t i = 0; i < bands; ++i) band(&job, i);
 }
+
+// Work that goes on beside the caller, piece by piece, until wait()
+class Beside {
+public:
+    Beside() = default;
+    Beside(const Beside &) = delete;
+    ~Beside() { wait(); }
+#if defined(__APPLE__)
+    template <class F> void add(F work) {
+        dispatch_group_async_f(group_, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), new F(std::move(work)), [](void *of) {
+            const std::unique_ptr<F> f(static_cast<F *>(of));
+            (*f)();
+        });
+    }
+    void wait() { dispatch_group_wait(group_, DISPATCH_TIME_FOREVER); }
+
+private:
+    struct Group { // released in the end, with or without ARC
+        dispatch_group_t it = dispatch_group_create();
+#if !__has_feature(objc_arc)
+        ~Group() { dispatch_release(it); }
+#endif
+        operator dispatch_group_t() const { return it; }
+    } group_;
+#else
+    template <class F> void add(F work) { work(); }
+    void wait() {}
+#endif
+};
 
 } // namespace windfall::nvidia
