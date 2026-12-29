@@ -66,13 +66,15 @@ if command -v xcrun >/dev/null; then
     CXX="$(xcrun -f clang++)"
     export SDKROOT="$SDK"
     ARCH=(-arch arm64 -mmacosx-version-min=15.0 -isysroot "$SDK")
+    CACHE="" # Meson finds ccache by itself only without a native file that names the compiler
+    if command -v ccache > /dev/null; then CACHE="'ccache', "; fi
     # HAVE_TSERVER: addrlib's portable build. Without it, __APPLE__ selects
     # headers from Apple's own AMD driver (addrExtDef.h) that Mesa doesn't ship.
     NATIVE="$ROOT/macos-arm64.native"
     cat > "$NATIVE" <<EOF
 [binaries]
-c = '$CC'
-cpp = '$CXX'
+c = [$CACHE'$CC']
+cpp = [$CACHE'$CXX']
 objc = '$CC'
 ar = '$(xcrun -f ar)'
 pkg-config = '/usr/bin/false'
