@@ -67,6 +67,10 @@ uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
 std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
 bool g_direct = false; // a program's own frames are on the monitor
 uint64_t g_shown = 0;  // how many so far
+CGDirectDisplayID g_display = 0;
+SCStreamConfiguration *g_config = nil;
+SCStream *open_capture(int attempts);
+dispatch_queue_t g_arrivals = nullptr;
 dispatch_queue_t g_queue = nullptr; // everything but the arrival of macOS's frames
 using Newest = windfall_desktop::NewestFrame<CMSampleBufferRef>;
 Newest g_newest; // it stays there during a program's own frames: macOS may send no other until something changes
@@ -92,7 +96,7 @@ void clear_screen() {
 }
 
 // Ends the capture and lets go of the virtual display before the process ends.
-bool g_leaving = false;
+std::atomic<bool> g_leaving{false};
 [[noreturn]] void leave(int status) {
     g_leaving = true;
     clear_screen();
@@ -292,9 +296,71 @@ void draw_newest() {
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     if (g_leaving) return;
     fprintf(stderr, "\ncapture stopped: %s\n", error.localizedDescription.UTF8String);
-    leave(1);
+    if ([error.domain isEqualToString:SCStreamErrorDomain] && error.code == SCStreamErrorUserStopped) leave(1);
+    // macOS rebuilds its displays when one comes or goes, Screen Sharing's too, and ends every capture then
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      SCStream *again = nil;
+      for (int attempt = 0; !again && !g_leaving && attempt < 15; ++attempt) {
+          sleep(1);
+          if (CGDisplayIsOnline(g_display)) again = open_capture(1);
+      }
+      dispatch_async(g_queue, ^{
+        if (!again) {
+            fprintf(stderr, "macOS doesn't show this display any more\n");
+            leave(1);
+        }
+        g_keep[2] = again;
+        if (g_newest.wake()) draw_newest(); // what comes next is whole
+        printf("  capturing again\n");
+        fflush(stdout);
+      });
+    });
 }
 @end
+
+namespace {
+
+// The capture of g_display, running; nil, and a word about it, if macOS doesn't give one
+SCStream *open_capture(int attempts) {
+    __block SCDisplay *display = nil;
+    for (int attempt = 0; attempt < attempts && !display; ++attempt) {
+        if (attempt) usleep(100000);
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSError *failure = nil;
+        [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+          failure = error;
+          for (SCDisplay *d in content.displays)
+              if (d.displayID == g_display) display = d;
+          dispatch_semaphore_signal(done);
+        }];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (failure) {
+            fprintf(stderr,
+                    "ScreenCaptureKit: %s\n"
+                    "Allow Screen & System Audio Recording for the app that runs this tool (Terminal) in\n"
+                    "System Settings > Privacy & Security, then run it again.\n",
+                    failure.localizedDescription.UTF8String);
+            return nil;
+        }
+    }
+    if (!display) return fprintf(stderr, "the display isn't in ScreenCaptureKit's list\n"), nil;
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:g_config delegate:g_keep[1]];
+    NSError *error = nil;
+    if (![stream addStreamOutput:g_keep[1] type:SCStreamOutputTypeScreen sampleHandlerQueue:g_arrivals error:&error])
+        return fprintf(stderr, "addStreamOutput: %s\n", error.localizedDescription.UTF8String), nil;
+    dispatch_semaphore_t started = dispatch_semaphore_create(0);
+    __block NSError *startError = nil;
+    [stream startCaptureWithCompletionHandler:^(NSError *e) {
+      startError = e;
+      dispatch_semaphore_signal(started);
+    }];
+    dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
+    if (startError) return fprintf(stderr, "startCapture: %s\n", startError.localizedDescription.UTF8String), nil;
+    return stream;
+}
+
+} // namespace
 
 namespace windfall_desktop {
 
@@ -391,60 +457,17 @@ int run(const Target &target, double fps, bool left) {
             }
         }
 
-        __block SCDisplay *scDisplay = nil;
-        for (int attempt = 0; attempt < 50 && !scDisplay; ++attempt) {
-            dispatch_semaphore_t done = dispatch_semaphore_create(0);
-            __block NSError *failure = nil;
-            [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
-              failure = error;
-              for (SCDisplay *d in content.displays)
-                  if (d.displayID == displayID) scDisplay = d;
-              dispatch_semaphore_signal(done);
-            }];
-            dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-            if (failure) {
-                fprintf(stderr,
-                        "ScreenCaptureKit: %s\n"
-                        "Allow Screen & System Audio Recording for the app that runs this tool (Terminal) in\n"
-                        "System Settings > Privacy & Security, then run it again.\n",
-                        failure.localizedDescription.UTF8String);
-                return 1;
-            }
-            if (!scDisplay) usleep(100000);
-        }
-        if (!scDisplay) {
-            fprintf(stderr, "the virtual display never appeared in ScreenCaptureKit\n");
-            return 1;
-        }
-
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:scDisplay excludingWindows:@[]];
-        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+        SCStreamConfiguration *config = g_config = [[SCStreamConfiguration alloc] init];
         config.width = target.width;
         config.height = target.height;
         config.pixelFormat = kCVPixelFormatType_32BGRA;
         config.minimumFrameInterval = CMTimeMake(1000, int32_t(fps * 1000));
         config.queueDepth = 4; // one is being drawn, one waits
         config.showsCursor = YES;
-        WindfallFrameSink *sink = [[WindfallFrameSink alloc] init];
-        SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:sink];
-        g_keep[1] = sink;
-        g_keep[2] = stream;
-        NSError *error = nil;
-        if (![stream addStreamOutput:sink type:SCStreamOutputTypeScreen sampleHandlerQueue:arrivals error:&error]) {
-            fprintf(stderr, "addStreamOutput: %s\n", error.localizedDescription.UTF8String);
-            return 1;
-        }
-        dispatch_semaphore_t started = dispatch_semaphore_create(0);
-        __block NSError *startError = nil;
-        [stream startCaptureWithCompletionHandler:^(NSError *e) {
-          startError = e;
-          dispatch_semaphore_signal(started);
-        }];
-        dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
-        if (startError) {
-            fprintf(stderr, "startCapture: %s\n", startError.localizedDescription.UTF8String);
-            return 1;
-        }
+        g_display = displayID;
+        g_arrivals = arrivals;
+        g_keep[1] = [[WindfallFrameSink alloc] init];
+        if (!(g_keep[2] = open_capture(50))) return 1;
         printf("Mirroring display %u to the card at up to %g fps. Arrange it in System Settings > Displays.\n"
                "Ctrl-C to stop.\n",
                displayID, fps);
@@ -476,7 +499,7 @@ int run(const Target &target, double fps, bool left) {
               if (on == g_direct) return;
               g_direct = on;
               config.minimumFrameInterval = on ? CMTimeMake(1, 1) : CMTimeMake(1000, int32_t(fps * 1000)); // few to come back to, meanwhile
-              [stream updateConfiguration:config completionHandler:^(NSError *e) {
+              [(SCStream *)g_keep[2] updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
               }];
               if (!on && g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); });
