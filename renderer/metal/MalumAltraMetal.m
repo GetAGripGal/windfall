@@ -367,15 +367,31 @@ static int gRavynTraceCount = 0;
 - (void)setReturnValue:(void *)retLoc;
 @end
 
-/* as blocks: a pointer taken out of one by hand is a signed one on Apple's processors */
+/* Calls a block: RAVYN_CALL_BLOCK(block, (argument, ...), its types...). Apple's blocks are arm64e: their code's address carries a
+ * signature. Code built for arm64e checks it, as any call of a block does. A call from arm64 code, also relabelled, doesn't strip it. */
+#if __has_feature(ptrauth_calls)
+#define RAVYN_CALL_BLOCK(blk, args, ...) ((void (^)(__VA_ARGS__))(blk)) args
+#else
+struct ravyn_block_literal {
+    void *isa;
+    int flags;
+    int reserved;
+    void *invoke;
+    void *descriptor;
+};
+#define RAVYN_ARGS(...) __VA_ARGS__
+#define RAVYN_CALL_BLOCK(blk, args, ...) \
+    ((void (*)(void *, __VA_ARGS__))((uintptr_t)((struct ravyn_block_literal *)(blk))->invoke & 0x00007FFFFFFFFFFFULL))(blk, RAVYN_ARGS args)
+#endif
+
 static inline void ravyn_invoke_block1(id blk, id a1) {
     if (!blk) return;
-    ((void (^)(id))blk)(a1);
+    RAVYN_CALL_BLOCK(blk, (a1), id);
 }
 
 static inline void ravyn_invoke_block2(id blk, id a1, id a2) {
     if (!blk) return;
-    ((void (^)(id, id))blk)(a1, a2);
+    RAVYN_CALL_BLOCK(blk, (a1, a2), id, id);
 }
 
 static int gRavynStubLogCount = 0;
@@ -1512,7 +1528,7 @@ RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
     if (_isNoCopy) {
         if (_deallocator) {
-            ((void (^)(void *, NSUInteger))_deallocator)(_contents, _length);
+            RAVYN_CALL_BLOCK(_deallocator, (_contents, _length), void *, NSUInteger);
             [_deallocator release];
             _deallocator = nil;
         }
@@ -5428,7 +5444,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newRenderPipelineStateWithDescriptor:desc error:&err];
     if (handler) {
-        ((void (^)(id, id, id))handler)(pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }
@@ -5473,7 +5489,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newComputePipelineStateWithFunction:MALUM_KERNEL_OF(desc) error:&err];
     if (handler) {
-        ((void (^)(id, id, id))handler)(pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }
@@ -5487,7 +5503,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newComputePipelineStateWithFunction:fn error:&err];
     if (handler) {
-        ((void (^)(id, id, id))handler)(pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }
