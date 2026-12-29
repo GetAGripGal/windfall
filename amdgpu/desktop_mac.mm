@@ -97,11 +97,50 @@ void clear_screen() {
     if (t.home) t.home(t.cookie);
 }
 
+// Target::only: the Mac's other displays, off while this runs. The function is private; display tools use it to "disconnect" one.
+// kCGConfigureForAppOnly: macOS takes it back itself if this process dies
+uint32_t g_off_count = 0;
+CGDirectDisplayID g_off[16];
+bool switch_displays(const CGDirectDisplayID *displays, uint32_t count, bool on) {
+    using Set = CGError (*)(CGDisplayConfigRef, CGDirectDisplayID, bool);
+    static const auto set = reinterpret_cast<Set>(dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled"));
+    CGDisplayConfigRef config = nullptr;
+    if (!set || CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (set(config, displays[i], on) != kCGErrorSuccess) return CGCancelDisplayConfiguration(config), false;
+    return CGCompleteDisplayConfiguration(config, on ? kCGConfigureForSession : kCGConfigureForAppOnly) == kCGErrorSuccess;
+}
+void others_off() {
+    CGDirectDisplayID online[16];
+    uint32_t count = 0;
+    CGGetOnlineDisplayList(16, online, &count);
+    for (uint32_t i = 0; i < count; ++i)
+        if (online[i] != g_display) g_off[g_off_count++] = online[i];
+    if (g_off_count && !switch_displays(g_off, g_off_count, false)) {
+        g_off_count = 0;
+        fprintf(stderr, "macOS didn't turn the other displays off\n");
+    }
+    for (int attempt = 0; g_off_count && attempt < 50; ++attempt) { // it takes a moment, and ends a capture that has begun
+        CGGetOnlineDisplayList(16, online, &count);
+        if (count == 1 && online[0] == g_display) break;
+        usleep(100000);
+    }
+    if (g_off_count) printf("%u other display%s off until this ends\n", g_off_count, g_off_count == 1 ? " is" : "s are");
+}
+void others_on() {
+    const uint32_t count = g_off_count;
+    g_off_count = 0;
+    if (!count || switch_displays(g_off, count, true)) return;
+    for (uint32_t i = 0; i < count; ++i) // one may have been unplugged meanwhile
+        if (!switch_displays(&g_off[i], 1, true)) fprintf(stderr, "display %u doesn't come back: plug it in again, or log out\n", g_off[i]);
+}
+
 // Ends the capture and lets go of the virtual display before the process ends.
 std::atomic<bool> g_leaving{false};
 [[noreturn]] void leave(int status) {
     g_leaving = true;
     clear_screen();
+    others_on(); // while there is still this display
     if (SCStream *stream = g_keep[2]) {
         dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
         [stream stopCaptureWithCompletionHandler:^(NSError *) { dispatch_semaphore_signal(stopped); }];
@@ -475,7 +514,8 @@ int run(const Target &target, double fps, bool left) {
         g_display = displayID;
         g_arrivals = arrivals;
         g_keep[1] = [[WindfallFrameSink alloc] init];
-        if (!(g_keep[2] = open_capture(50))) return 1;
+        if (target.only && !target.capture_main) others_off();
+        if (!(g_keep[2] = open_capture(50))) return others_on(), 1;
         printf("Mirroring display %u to the card at up to %g fps. Arrange it in System Settings > Displays.\n"
                "Ctrl-C to stop.\n",
                displayID, fps);

@@ -65,6 +65,9 @@ An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set 
 
 Its DisplayPort outputs are untested on a Mac.
 
+`./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
+is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
+
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
 the monitor stayed black. `desktop` says so when that happens; log out and in again, or restart the Mac.

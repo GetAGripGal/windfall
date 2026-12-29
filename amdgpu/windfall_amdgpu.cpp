@@ -2798,6 +2798,7 @@ struct Video {
     double fps = 30;
     bool mono = true; // 1 bit per pixel, MSB first (ffmpeg -pix_fmt monob); else 8-bit gray
     double seconds = 0; // desktop: stop after this long (0: until Ctrl-C)
+    bool only = false;  // desktop: the Mac's other displays are off meanwhile
 };
 
 volatile sig_atomic_t g_stop = 0;
@@ -3114,7 +3115,7 @@ void usage() {
     fprintf(stderr,
             "usage: sudo windfall-amdgpu [options] info|modeset|pattern|off\n"
             "       sudo windfall-amdgpu play FILE|- [--size WxH] [--fps N] [--gray]\n"
-            "       sudo windfall-amdgpu desktop [--fps N] [--left] [--seconds S] [--cpu-copy] [--capture-main | --scanout [--full-frames]]\n"
+            "       sudo windfall-amdgpu desktop [--fps N] [--left] [--only] [--seconds S] [--cpu-copy] [--capture-main | --scanout [--full-frames]]\n"
             "       sudo windfall-amdgpu snapshot FILE.ppm   (what CRTC 0 shows)\n"
             "                                         (macOS: extend the desktop onto the card; frames go by GPU DMA\n"
             "                                          after gfx-init, else or with --cpu-copy by CPU stores)\n"
@@ -3355,7 +3356,7 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
     }
     target.name = name, target.product = dev.deviceId;
     if (monitorId) target.serial = monitorId;
-    target.seconds = video.seconds;
+    target.seconds = video.seconds, target.only = video.only;
     return windfall_desktop::run(target, video.fps, left);
 }
 #endif
@@ -3673,6 +3674,7 @@ int main(int argc, char **argv) {
         else if (a == "--card" && i + 1 < argc) cardFile = argv[++i];
         else if (a == "--tiling" && i + 1 < argc) tilingRec = argv[++i];
         else if (a == "--left") left = true;
+        else if (a == "--only") video.only = true;
         else if (a == "--gen" && i + 1 < argc) pcieGen = atoi(argv[++i]);
         else if (a == "--pcie-gen" && i + 1 < argc) pcieGen = atoi(argv[++i]);
         else if (a == "--no-pcie-retrain") pcieGen = -1;
@@ -3901,7 +3903,7 @@ int main(int argc, char **argv) {
             target.copy_rects = dmadesk::copy_rects;
             target.gpu_stats = dmadesk::stats;
         }
-        target.seconds = video.seconds;
+        target.seconds = video.seconds, target.only = video.only;
         target.capture_main = captureMain;
         const int r = windfall_desktop::run(target, video.fps, left);
         atom::destroy(ctx);

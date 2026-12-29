@@ -77,6 +77,6 @@ inline uint32_t copy_begin(uint32_t *p) {
 }
 
 // `windfall-nvidia desktop` (desktop.cpp): runs until Ctrl-C
-int run_desktop(double fps, double seconds, bool left, bool cpuCopy);
+int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only);
 
 } // namespace windfall::nvidia

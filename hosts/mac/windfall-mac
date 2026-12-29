@@ -8,6 +8,7 @@
 #                                  --monitor any|hdmi|dp [--mode 1280x720@60]: also the monitor on it, for `desktop`
 #   ./windfall-mac stop            stops an Nvidia card: before the dock is switched off, too
 #   ./windfall-mac desktop         after start --monitor any: a second display of the Mac's on the Nvidia card's monitor, until Ctrl-C
+#                                  --only yes: the only one, the Mac's own displays are off meanwhile
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while

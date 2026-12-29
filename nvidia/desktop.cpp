@@ -112,7 +112,7 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
 
 } // namespace
 
-int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
+int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only) {
     g.screen = MacScreen::open(false);
     MacScreen *s = g.screen;
     if (!s || s->magic != MacScreen::kMagic || s->version != MacScreen::kVersion || !MacScreen::runs(s->server))
@@ -171,7 +171,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     t.name = *name ? name : "Windfall";
     t.vendor = 0x10de, t.product = s->product;
     if (s->serial) t.serial = s->serial;
-    t.seconds = seconds;
+    t.seconds = seconds, t.only = only;
     return windfall_desktop::run(t, fps, left);
 }
 

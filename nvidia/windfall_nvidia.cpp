@@ -18,8 +18,9 @@
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
 //                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
 //                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
-//   desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]
+//   desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]
 //                         a stock Mac, beside `serve --monitor`: a second display of the Mac's on that monitor, until Ctrl-C
+//                         --only yes: the Mac's own displays are off meanwhile
 //   monitor [--seconds N] beside `serve`, no root needed: the card's power, temperature and clocks, a line each second until Ctrl-C, and
 //                         then the average and the highest power
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
@@ -857,7 +858,7 @@ int monitor(double seconds) {
 }
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -868,16 +869,17 @@ int main(int argc, char **argv) try {
 #ifdef WINDFALL_MAC
     if (command == "desktop" && argc % 2 == 0) {
         double fps = 60, seconds = 0;
-        bool left = false, cpu = false;
+        bool left = false, cpu = false, only = false;
         for (int i = 2; i < argc; i += 2) {
             if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--seconds")) seconds = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--left")) left = !strcmp(argv[i + 1], "yes");
+            else if (!strcmp(argv[i], "--only")) only = !strcmp(argv[i + 1], "yes");
             else if (!strcmp(argv[i], "--copy")) cpu = !strcmp(argv[i + 1], "cpu");
             else return usage();
         }
         if (!(fps >= 1 && fps <= 240)) return usage();
-        return run_desktop(fps, seconds, left, cpu);
+        return run_desktop(fps, seconds, left, cpu, only);
     }
 #endif
     if (command == "check" && argc == 4) return check_files(argv[2], argv[3]);

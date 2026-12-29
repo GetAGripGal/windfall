@@ -30,6 +30,7 @@ struct Target {
     uint32_t vendor = 0x1002, product = 0x67ef;
     uint32_t serial = 0x0460; // of the virtual display: the same for the same monitor
     double seconds = 0; // stop after this long (0: until Ctrl-C)
+    bool only = false; // the Mac's other displays are off meanwhile
     bool capture_main = false; // diagnostic: show the main display's frames instead of the virtual display's
 };
 
