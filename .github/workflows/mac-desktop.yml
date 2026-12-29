@@ -89,10 +89,6 @@ jobs:
           ls -l /System/Library/Frameworks/QuartzCore.framework/Versions/A/Resources/default.metallib \
             /System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/*.metallib \
             /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSImage.framework/Versions/A/Resources/default.metallib || true
-          sudo launchctl submit -l org.windfall.submittest -o /tmp/submit.log -e /tmp/submit.log -- /usr/bin/sudo -n -u _windowserver /usr/bin/env A=b /bin/sh -c 'id -un; echo $A; sleep 30'
-          sleep 2; cat /tmp/submit.log; grep -q _windowserver /tmp/submit.log
-          sudo launchctl bootout system/org.windfall.submittest || true; sleep 1
-          ! sudo launchctl print system/org.windfall.submittest >/dev/null 2>&1
           shellcheck -x -P SCRIPTDIR -S warning hosts/mac-desktop/*.sh
       - uses: actions/upload-artifact@v4
         with:
