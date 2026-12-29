@@ -2114,7 +2114,7 @@ static int wf_open(io_service_t service) {
     }
     gPol.service = service;
     IOObjectRetain(service);
-    snprintf(gPol.model, sizeof gPol.model, gPol.nvidia ? "NVIDIA GeForce Graphics" : "AMD Radeon Graphics");
+    snprintf(gPol.model, sizeof gPol.model, gPol.nvidia ? "NVIDIA Graphics" : "AMD Radeon Graphics");
     CFTypeRef model = IORegistryEntryCreateCFProperty(service, CFSTR("model"), kCFAllocatorDefault, 0);
     if (model && CFGetTypeID(model) == CFStringGetTypeID())
         CFStringGetCString(model, gPol.model, sizeof gPol.model, kCFStringEncodingUTF8);

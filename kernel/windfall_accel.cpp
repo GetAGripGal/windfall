@@ -1101,6 +1101,7 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
     const char *prefix = "AMD Radeon ";
 #if WF_HOST_CAPS & WF_CAP_IDS
     if (device == 0x2503 || device == 0x2504) prefix = "NVIDIA GeForce ", suffix = "RTX 3060"; // nvidia/README.md
+    if (device == 0x2bb4) prefix = "NVIDIA RTX PRO ", suffix = "6000 Blackwell Max-Q";
 #endif
     while (*prefix) *out++ = *prefix++;
     while ((*out++ = *suffix++)) {}
