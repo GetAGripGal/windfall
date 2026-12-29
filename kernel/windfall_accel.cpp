@@ -440,7 +440,7 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     const uint64_t dwords = in[1];
     uint64_t ringBytes = dwords * 4;
 #if WF_NVIDIA
-    const bool nv = inputs >= 14 && in[8] == WF_NV_CARD;
+    const bool nv = inputs >= 14 && (in[8] == WF_NV_CARD || in[8] == WF_NV_CARD_BLACKWELL);
     if (nv && !dwords) { // windfall-nvidia stops the card, or it failed
         a->ready = false;
         a->stopped = true;
@@ -496,12 +496,13 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
 #endif
     a->gfx10 = gfx10;
 #if WF_NVIDIA
-    a->caps = (a->caps & ~(WF_CAP_NVIDIA | WF_CAP_CHANNELS)) | (nv ? WF_CAP_NVIDIA : 0u);
+    a->caps = (a->caps & ~(WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL | WF_CAP_CHANNELS)) | (nv ? WF_CAP_NVIDIA : 0u);
     if (!nv) a->channels->count = 0;
     a->hostTaken = nv ? in[11] : 0;
     a->stopped = false;
     if (nv) { // the firmware set up everything else
         a->caps &= ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12);
+        if (in[8] == WF_NV_CARD_BLACKWELL) a->caps |= WF_CAP_NVIDIA_BLACKWELL;
         a->ringMask = WF_NV_RING_ENTRIES - 1;
         a->doorbell = uint32_t(in[10]);
         a->hdpFlushReg = a->hdpInvalidateReg = 0;
@@ -1129,6 +1130,7 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
         if (device == 0x24b0) suffix = "RTX A4000";
     }
+    if (device == 0x2bb4) prefix = "NVIDIA RTX PRO ", suffix = "6000 Blackwell Max-Q";
 #endif
     while (*prefix) *out++ = *prefix++;
     while ((*out++ = *suffix++)) {}

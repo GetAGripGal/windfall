@@ -131,6 +131,8 @@ jobs:
           build/windfall-aco/windfall-aco --builtin copy_bytes --gfx 12 -o build/copy12.paco
           build/windfall-aco/windfall-aco --builtin fill_buffer --gfx sm86 -o build/fill86.paco
           build/windfall-aco/windfall-aco --builtin copy_bytes --gfx sm86 -o build/copy86.paco
+          build/windfall-aco/windfall-aco --builtin fill_buffer --gfx sm120 -o build/fill120.paco
+          build/windfall-aco/windfall-aco --builtin copy_bytes --gfx sm120 -o build/copy120.paco
           ls -l build/*.paco
 
   malum:

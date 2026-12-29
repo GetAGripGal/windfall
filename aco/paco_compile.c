@@ -49,13 +49,18 @@ static uint32_t g_gfx = PACO_GFX8;
 static bool
 is_nvidia(void)
 {
-   return g_gfx == PACO_SM86;
+   return g_gfx == PACO_SM86 || g_gfx == PACO_SM120;
 }
 
 bool
 paco_is_nvidia(void)
 {
    return is_nvidia();
+}
+uint32_t
+paco_gfx(void)
+{
+   return g_gfx;
 }
 
 /* air2nir asks the driver for its NIR options; this "driver" is ACO or NAK. */
@@ -1516,11 +1521,20 @@ plane_address(nir_builder *b, nir_def *side, nir_def *x, nir_def *row)
    nir_def *at = nir_imul(b, nir_ushr(b, y, nir_iadd_imm(b, y_log2, 3)), nir_channel(b, side, 3));
    at = nir_iadd(b, at, nir_ishl(b, nir_ushr_imm(b, x, 6), block_log2));
    at = nir_iadd(b, at, nir_ishl_imm(b, piece, 9));
-   at = nir_iadd(b, at, nir_ishl_imm(b, nir_iand_imm(b, x, 32), 3));
-   at = nir_iadd(b, at, nir_ishl_imm(b, nir_iand_imm(b, x, 16), 2));
-   at = nir_iadd(b, at, nir_ishl_imm(b, nir_iand_imm(b, y, 4), 5));
-   at = nir_iadd(b, at, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 4));
-   at = nir_iadd(b, at, nir_iand_imm(b, x, 15));
+   nir_def *in = nir_ishl_imm(b, nir_iand_imm(b, x, 32), 3);
+   in = nir_iadd(b, in, nir_ishl_imm(b, nir_iand_imm(b, x, 16), 2));
+   in = nir_iadd(b, in, nir_ishl_imm(b, nir_iand_imm(b, y, 4), 5));
+   in = nir_iadd(b, in, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 4));
+   in = nir_iadd(b, in, nir_iand_imm(b, x, 15));
+   if (g_gfx == PACO_SM120) { /* the other two orders of paco_plane_offset */
+      nir_def *order = nir_iand_imm(b, nir_ushr_imm(b, tiling, 17), 3);
+      nir_def *two = nir_iadd(b, nir_ishl_imm(b, nir_iand_imm(b, x, 48), 3), nir_ishl_imm(b, nir_iand_imm(b, y, 7), 4));
+      two = nir_iadd(b, two, nir_iand_imm(b, x, 15));
+      nir_def *one = nir_iadd(b, nir_ishl_imm(b, nir_iand_imm(b, x, 56), 3), nir_ishl_imm(b, nir_iand_imm(b, y, 7), 3));
+      one = nir_iadd(b, one, nir_iand_imm(b, x, 7));
+      in = nir_bcsel(b, nir_ieq_imm(b, order, PACO_ORDER_1), one, nir_bcsel(b, nir_ieq_imm(b, order, PACO_ORDER_2), two, in));
+   }
+   at = nir_iadd(b, at, in);
    return nir_bcsel(b, nir_ine_imm(b, tiling, 0), at, x);
 }
 

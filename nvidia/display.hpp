@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A picture on a GA10x card's own outputs. The GSP firmware finds the monitors and runs clocks and links; the picture itself goes
+// A picture on the own outputs of a GA10x or Blackwell card. The GSP firmware finds the monitors and runs clocks and links; the picture itself goes
 // through the display engine's channels. The steps follow nouveau (Linux, MIT): rm/r535/disp.c and rm/r570/disp.c in
 // nvkm/subdev/gsp, and dispnv50. HDMI up to 340 MHz, and DisplayPort up to four lanes of
 // 5.4 Gbit/s with one monitor behind each connector.
@@ -62,9 +62,13 @@ private:
     };
     template <class T> T ask(uint32_t command, T params); // of the common object
     template <class T> T ask_internal(uint32_t command, T params);
+    bool blackwell() const { return c_.generation() == Generation::Blackwell; }
+    uint32_t cls(uint32_t kind) const; // the card's class of a kind: the last ones of rm::DisplayClass
+    uint32_t root() const { return cls(0x70) << 16; }
     void open(Channel &channel, uint32_t cls, uint32_t instance, uint32_t id, uint32_t user);
     void name_memory(const Channel &channel, uint32_t handle, uint64_t start, uint64_t last, bool hugePages);
     void push(Channel &channel, const std::vector<uint32_t> &commands);
+    void show_from(std::vector<uint32_t> &commands, uint64_t vram) const;
     void put_at(Channel &channel, uint32_t put);
     void update(bool withWindow); // sends the core's settings, and waits until the card uses them
     uint64_t make_lut(bool half);

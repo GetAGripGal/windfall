@@ -76,6 +76,7 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 /* One for the process: NVK has one physical device, and it doesn't matter which of its devices a buffer is for. */
 static struct card {
    io_connect_t conn;
+   bool kext;                           /* its calls run side by side, unlike a stock Mac's driver extension's */
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
    uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets.
                                          * A read before it spoils others for a moment */
@@ -108,6 +109,7 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       return false;
 #endif
    io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching(WF_SERVICE_CLASS));
+   card.kext = s != 0; /* an extension only has the name */
    if (!s)
       s = IOServiceGetMatchingService(0, IOServiceNameMatching(WF_SERVICE_CLASS));
    if (!s)
@@ -264,10 +266,11 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, 0}, begin = os_time_get(), end = begin + timeout_us;
+   const uint64_t in[2] = {seq, card.kext ? timeout_us : 0}, begin = os_time_get(), end = begin + timeout_us;
    uint64_t last = 0;
    int r;
-   /* The time passes here: a stock Mac's driver takes one call of a process at a time, and a wait there held up the next commands */
+   /* On a stock Mac the time passes here: its driver takes one call of a process at a time, and a wait there held up the next
+    * commands. A kext wakes this thread sooner than macOS does after a short sleep. */
    for (uint64_t now; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
       os_time_sleep(CLAMP((now - begin) / 32, 50, 1000)); /* late by a small part of the wait at most, not by 1 ms after 5 */
    mtx_lock(&card.sync_lock);
@@ -840,14 +843,20 @@ const struct nvkmd_pdev_ops nvkmd_windfall_pdev_ops = {
 
 VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk_debug debug_flags, struct nvkmd_pdev **out)
 {
+   static const struct generation {
+      uint8_t sm, blocks; /* blocks: that an SM runs at a time */
+      uint16_t copy, eng3d, m2mf, compute, gpfifo;
+   } ampere = {86, 16, 0xc7b5, 0xc797, 0xa140, 0xc7c0, 0xc56f}, blackwell = {120, 24, 0xcab5, 0xce97, 0xcd40, 0xcec0, 0xca6f};
    static const struct {
       uint16_t device, chipset;
-      uint8_t gpcs, tpcs;
+      uint8_t gpcs, tpcs; /* tpcs: with those that are off, as the card counts them in numbers for scratch memory */
+      const struct generation *is;
       const char *name, *chip;
    } cards[] = {
-      {0x2503, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
-      {0x2504, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
-      {0x2571, 0x176, 3, 13, "NVIDIA RTX A2000 12GB", "GA106"},
+      {0x2503, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2504, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2571, 0x176, 3, 13, &ampere, "NVIDIA RTX A2000 12GB", "GA106"},
+      {0x2bb4, 0x1b2, 12, 96, &blackwell, "NVIDIA RTX PRO 6000 Blackwell Max-Q", "GB202"},
    };
    static uint64_t info[9];
    static uint32_t device;
@@ -866,24 +875,24 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
       return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
    pdev->ops = &nvkmd_windfall_pdev_ops;
    pdev->debug_flags = debug_flags;
-   /* What Mesa's nouveau_device.c finds out from Linux, for a GA10x card */
+   /* What Mesa's nouveau_device.c finds out from Linux, */
    pdev->dev_info = (struct nv_device_info){
       .type = NV_DEVICE_TYPE_DIS,
       .device_id = device,
       .chipset = cards[i].chipset,
-      .sm = 86,
+      .sm = cards[i].is->sm,
       .gpc_count = cards[i].gpcs,
       .tpc_count = cards[i].tpcs,
       .mp_per_tpc = 2,
       .max_warps_per_mp = 48,
-      .max_blocks_per_mp = 16,
+      .max_blocks_per_mp = cards[i].is->blocks,
       .nc_atom_size_B = 64,
-      .cls_copy = 0xc7b5,
+      .cls_copy = cards[i].is->copy,
       .cls_eng2d = 0x902d,
-      .cls_eng3d = 0xc797,
-      .cls_m2mf = 0xa140,
-      .cls_compute = 0xc7c0,
-      .cls_gpfifo = 0xc56f,
+      .cls_eng3d = cards[i].is->eng3d,
+      .cls_m2mf = cards[i].is->m2mf,
+      .cls_compute = cards[i].is->compute,
+      .cls_gpfifo = cards[i].is->gpfifo,
       .vram_size_B = info[2] << 20,
       /* The CPU reaches all of it, but slowly, so that NVK should have the card copy large things. */
       .bar_size_B = MIN2(card.vram_visible, 256ull << 20),

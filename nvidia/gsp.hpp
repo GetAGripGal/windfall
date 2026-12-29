@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Starts the GSP firmware of an Nvidia GA10x card (RTX 30 series) from user space, and stops it again.
+// Starts the GSP firmware of an Nvidia GA10x (RTX 30 series) or GB20x card (Blackwell) from user space, and stops it again.
 // The card's own firmware then runs clocks, power and memory; everything after this is messages to it.
-// The steps follow nouveau (Linux, MIT): fwsec.c, tu102.c and ga102.c in nvkm/subdev/gsp, rm/r535/rpc.c, rm/r570/gsp.c.
+// The steps follow nouveau (Linux, MIT): fwsec.c, tu102.c and ga102.c in nvkm/subdev/gsp, rm/r535/rpc.c, rm/r570/gsp.c;
+// for Blackwell gh100.c there and in nvkm/subdev/fsp.
 #pragma once
 #include <cstdint>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 
 namespace windfall::nvidia {
 
+namespace abi { struct FspBoot; }
 struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -43,15 +45,19 @@ struct Bus {
 };
 
 struct PciInfo {
-    uint64_t bar0 = 0, bar1 = 0, bar3 = 0; // registers, VRAM, instance memory
+    uint64_t bar0 = 0, bar1 = 0, bar3 = 0; // registers, VRAM, instance memory. If the registers' address has 64 bits, the others come one later
     uint32_t id = 0, subsystem = 0;        // (device << 16) | vendor
     uint8_t revision = 0;
     uint16_t busDevFn = 0;
 };
 
+enum class Generation : uint8_t { Ampere, Blackwell }; // GA10x, GB20x
 struct Identity {
     uint32_t boot0 = 0, chipset = 0;
-    const char *name = nullptr; // null: not a GA10x
+    const char *name = nullptr; // null: neither of them
+    Generation generation = Generation::Ampere;
+    // The PCI configuration space, among the registers
+    uint32_t config() const { return generation == Generation::Blackwell ? 0x92000 : 0x88000; }
     uint64_t vram = 0;
     bool booted = false; // the card's boot firmware has finished: clocks and VRAM work
     uint64_t wpr2Low = 0, wpr2High = 0; // the protected part of VRAM; 0: no GSP firmware is loaded
@@ -61,7 +67,10 @@ void wait_booted(Bus &bus);
 std::vector<uint8_t> read_rom(Bus &bus); // the VBIOS in the card's flash, without the flash's own header
 
 struct Firmware {
-    std::vector<uint8_t> gsp, bootloader, booterLoad, booterUnload; // linux-firmware's nvidia/ga102/gsp, 570.144
+    // linux-firmware's nvidia/ga102/gsp, 570.144. Blackwell: gsp from there, the others from nvidia/gb202/gsp
+    std::vector<uint8_t> gsp, bootloader;
+    std::vector<uint8_t> booterLoad, booterUnload; // GA10x
+    std::vector<uint8_t> fmc;                      // GB20x
 };
 
 // A signed program for one of the card's small processors (Falcons)
@@ -88,6 +97,13 @@ enum class Fwsec : uint32_t { Frts = 0x15, Sb = 0x19 };
 Ucode fwsec_from_rom(const std::vector<uint8_t> &rom, Fwsec command, Region frts);
 Ucode booter_from_file(const std::vector<uint8_t> &file, const char *name);
 std::pair<size_t, size_t> elf_section(const std::vector<uint8_t> &elf, const char *name); // offset, size
+// The GSP's first program on Blackwell, which the card's security processor checks and starts
+struct Fmc {
+    std::vector<uint8_t> image, hash, publicKey, signature;
+};
+Fmc fmc_from_file(const std::vector<uint8_t> &file);
+const char *firmware_signature(Generation g); // the name of its section in gsp.bin
+uint64_t heap_size(uint64_t vram, Generation g); // what the firmware needs of VRAM for itself
 
 struct StaticInfo {
     std::string name, shortName;
@@ -107,6 +123,7 @@ public:
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
     std::vector<uint32_t> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
     bool stop();                         // safe at any point; false: the card needs a reset before it is used again
+    Generation generation() const { return generation_; }
     const Layout &layout() const { return layout_; }
     const Memory &log_buffer(int i) const { return logs_[i]; } // "LOGINIT", "LOGINTR", "LOGRM"
     static const char *log_name(int i);
@@ -120,6 +137,11 @@ private:
     template <class F> bool wait(uint32_t us, F done);
     bool firmware_runs();
     void prepare();
+    void queue_first_messages();
+    void start_ampere();
+    void start_blackwell();
+    void ask_fsp(const abi::FspBoot &message);
+    void set_flush_page(uint64_t address);
     void reset_engine(uint32_t base);
     void select_falcon(uint32_t base);
     void falcon_reset(uint32_t base);
@@ -144,11 +166,14 @@ private:
     std::vector<uint8_t> rom_;
     Layout layout_;
     Memory image_, radix_, signature_, boot_, meta_, libos_, rmArgs_, queues_, logs_[3], ucodeMemory_[4];
+    Memory fmcImage_, fmcArguments_, flushPage_;
+    Generation generation_ = Generation::Ampere;
+    uint64_t oldFlushPage_ = 0;
     uint32_t appVersion_ = 0, elementSequence_ = 0, rpcSequence_ = 0;
     uint8_t *commands_ = nullptr, *status_ = nullptr;
     std::string channelError_;
     std::vector<uint32_t> lostChannels_;
-    bool touched_ = false, running_ = false;
+    bool touched_ = false, running_ = false, asked_ = false; // asked_: the FSP to start the GSP
 };
 
 } // namespace windfall::nvidia

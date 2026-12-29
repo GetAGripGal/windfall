@@ -10,7 +10,6 @@ namespace windfall::nvidia {
 namespace {
 
 constexpr uint32_t kClient = 0xc1d00003, kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kCommonHandle = 0x00730000;
-constexpr uint32_t kRootHandle = rm::kAmpereDisplay << 16;
 constexpr uint32_t kNotifierMemory = 0xf0000000, kAllMemory = 0xf0000001, kPictureMemory = 0xfb000000; // names that commands use
 constexpr uint32_t kInstanceSize = 0x10000, kTableSize = 0x2000, kTableBits = 10; // the names' hash table comes first
 constexpr uint32_t kCommandWords = 1024, kWindowNotifier = 0x100;
@@ -24,6 +23,10 @@ void set(Commands &c, uint32_t method, std::initializer_list<uint32_t> values) {
     c.insert(c.end(), values);
 }
 constexpr uint32_t pair(uint32_t x, uint32_t y) { return y << 16 | x; }
+// Blackwell's channels take addresses in VRAM instead of names: the upper half goes in one register, this in another
+constexpr uint32_t kOn = 1, kVram = 1 << 2;
+constexpr uint32_t high(uint64_t vram) { return uint32_t(vram >> 32); }
+constexpr uint32_t low(uint64_t vram) { return (uint32_t(vram) & ~15u) | kVram | kOn; }
 
 } // namespace
 
@@ -43,6 +46,7 @@ std::string Display::Output::name() const {
 }
 
 Display::Display(Compute &compute) : c_(compute) {}
+uint32_t Display::cls(uint32_t kind) const { return (blackwell() ? rm::kBlackwellFamily : rm::kAmpereFamily) | kind; }
 
 template <class T> T Display::ask(uint32_t command, T params) {
     const auto b = c_.control(kClient, kCommonHandle, command, &params, sizeof params);
@@ -316,7 +320,7 @@ void Display::open(Channel &c, uint32_t cls, uint32_t instance, uint32_t id, uin
     rm::DisplayChannelParams params{};
     params.instance = instance;
     params.subdevices = 1;
-    c_.alloc(kClient, kRootHandle, cls << 16 | instance, cls, &params, sizeof params);
+    c_.alloc(kClient, root(), cls << 16 | instance, cls, &params, sizeof params);
 }
 // Lets a channel's commands use a piece of VRAM under a name
 void Display::name_memory(const Channel &c, uint32_t handle, uint64_t start, uint64_t last, bool hugePages) {
@@ -331,8 +335,12 @@ void Display::name_memory(const Channel &c, uint32_t handle, uint64_t start, uin
 }
 void Display::put_at(Channel &c, uint32_t put) {
     c_.bus_.barrier();
-    c_.bus_.wr32(0x70000, 1); // the card fetches commands from VRAM: they must have arrived there
-    wait("end to the writes into VRAM", [&] { return !(c_.bus_.rd32(0x70000) & 2); });
+    // The card fetches commands from VRAM: they must have arrived there
+    if (blackwell()) c_.vram_rd32(c.commands); // a read waits for the writes before it, as nouveau does it with this firmware
+    else {
+        c_.bus_.wr32(0x70000, 1);
+        wait("end to the writes into VRAM", [&] { return !(c_.bus_.rd32(0x70000) & 2); });
+    }
     c.put = put;
     c_.bus_.wr32(c.user, put * 4);
 }
@@ -350,6 +358,7 @@ void Display::push(Channel &c, const Commands &commands) {
 void Display::update(bool withWindow) {
     for (uint32_t i = 0; i < 16; i += 4) c_.vram_wr32(notifier_ + i, 0);
     Commands c;
+    if (blackwell()) set(c, 0x260, {high(notifier_), low(notifier_)}); // SET_SURFACE_ADDRESS_HI_NOTIFIER, _LO_NOTIFIER
     set(c, 0x20c, {1u << 12});             // SET_NOTIFIER_CONTROL: write it, at offset 0
     set(c, 0x218, {0, withWindow ? 1u : 0}); // SET_INTERLOCK_FLAGS, SET_WINDOW_INTERLOCK_FLAGS: together with window 0
     set(c, 0x200, {1});                    // UPDATE
@@ -396,6 +405,11 @@ void Display::draw_test(const Picture &p) {
 }
 uint32_t Display::line() { return c_.bus_.rd32(0x616330) & 0xffff; }
 
+void Display::show_from(std::vector<uint32_t> &c, uint64_t vram) const { // the picture's place, for a window
+    if (!blackwell()) return set(c, 0x260, {uint32_t(vram >> 8)});
+    set(c, 0x658, {high(vram)});
+    set(c, 0x670, {low(vram)}); // rows, not tiles
+}
 void Display::show(const Output &o, const Mode &m, const Picture &p) {
     if (!o.connected) fail("%s: no monitor", o.name().c_str());
     if (o.protocol != rm::kTmdsA && o.protocol != rm::kTmdsB && o.protocol != rm::kDualTmds && !o.display_port()) fail("%s: protocol %u isn't written", o.name().c_str(), o.protocol);
@@ -404,24 +418,26 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     if (!(headMask_ & 1) || !(windows_ & 1)) fail("head 0 or window 0 is missing (heads 0x%x, windows 0x%x)", headMask_, windows_);
     if (sor_ >= 0) hide();
     if (!opened_) {
-        c_.alloc(kClient, kDeviceHandle, kRootHandle, rm::kAmpereDisplay, nullptr, 0);
+        c_.alloc(kClient, kDeviceHandle, root(), cls(rm::kDisplayRoot), nullptr, 0);
         notifier_ = c_.vram_alloc(4096, 4096, true);
         inputLut_ = make_lut(true);
         outputLut_ = make_lut(false);
-        open(core_, rm::kAmpereCore, 0, 0, 0x680000);
-        open(window_, rm::kAmpereWindow, 0, 1, 0x690000);
+        open(core_, cls(rm::kDisplayCore), 0, 0, 0x680000);
+        open(window_, cls(rm::kDisplayWindow), 0, 1, 0x690000);
         opened_ = true;
-        const uint64_t last = c_.info_.vram - 1;
-        for (const Channel *c : {&core_, &window_}) {
-            name_memory(*c, kNotifierMemory, notifier_, notifier_ + 4095, false);
-            name_memory(*c, kAllMemory, 0, last, false);
+        if (!blackwell()) {
+            const uint64_t last = c_.info_.vram - 1;
+            for (const Channel *c : {&core_, &window_}) {
+                name_memory(*c, kNotifierMemory, notifier_, notifier_ + 4095, false);
+                name_memory(*c, kAllMemory, 0, last, false);
+            }
+            name_memory(window_, kPictureMemory, 0, last, true);
         }
-        name_memory(window_, kPictureMemory, 0, last, true);
 
         // UEFI's picture goes off in an update of its own, before anything touches its link: a change from its DisplayPort mode
         // straight to ours never ended. The SORs' armed settings say what is still on.
         Commands off;
-        set(off, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
+        if (!blackwell()) set(off, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
         const size_t none = off.size();
         for (uint32_t i = 0; i < 4; i++)
             if (c_.bus_.rd32(0x688300 + i * 0x20) & 0xff) set(off, 0x300 + i * 0x20, {0});
@@ -440,11 +456,11 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
 
     if (pointerImage_ && !pointerOpen_) {
         rm::DisplayPushbuffer none{};
-        none.cls = rm::kAmperePointer;
+        none.cls = cls(rm::kDisplayPointer);
         none.subdevices = 1;
         ask_internal(rm::kDisplayPushbuffer, none);
         const rm::PointerChannelParams params{};
-        c_.alloc(kClient, kRootHandle, rm::kAmperePointer << 16, rm::kAmperePointer, &params, sizeof params);
+        c_.alloc(kClient, root(), none.cls << 16, none.cls, &params, sizeof params);
         pointerOpen_ = true;
     }
 
@@ -491,10 +507,15 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
 
     Commands c;
     if (!prepared_) {
-        set(c, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
+        if (!blackwell()) set(c, 0x208, {kNotifierMemory}); // SET_CONTEXT_DMA_NOTIFIER
         for (uint32_t i = 0; i < 8; i++) {
             set(c, 0x1004 + i * 0x80, {0xf, 0});                                   // formats of 1 to 8 bytes a pixel; none rotated
             set(c, 0x1010 + i * 0x80, {0x7fff | 1 << 16 | 1 << 20}); // any width, an input LUT, no scaling
+            if (blackwell()) set(c, 0x1014 + i * 0x80, {1u << i});    // WINDOW_SET_PHYSICAL
+        }
+        for (uint32_t i = 0; blackwell() && i < 4; i++) {
+            set(c, 0x2060 + i * 0x800, {1u << i}); // HEAD_SET_TILE_MASK: each head draws with the tile of its number
+            set(c, 0x6000 + i * 0x200, {0});       // TILE_SET_TILE_SIZE
         }
     }
     const uint32_t blankEndX = m.htotal - m.hsync_start - 1u, blankEndY = m.vtotal - m.vsync_start - 1u; // counted from the sync's second pixel and line
@@ -507,6 +528,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     set(c, 0x2008, {0});
     set(c, 0x200c, {m.clock * 1000});
     set(c, 0x2028, {m.clock * 1000});
+    if (blackwell()) set(c, 0x20c0, {0, 0}); // the same two clocks' bits above 2 GHz
     set(c, 0x2030, {4 | 1 << 4 | 1 << 8 | 1 << 12}); // what the head may use: a cursor of 256x256, an output LUT, scaling
     set(c, 0x2018, {0});                             // no dithering
     set(c, 0x2000, {0});                             // RGB, all levels
@@ -518,25 +540,35 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     update(false);
 
     c.clear();
-    set(c, 0x2280, {1 | 2 << 2 | 1029 << 8, ~0u, kAllMemory, uint32_t(outputLut_ >> 8)}); // the head's output LUT: 10 bits, interpolated
+    set(c, 0x2280, {1 | 2 << 2 | 1029 << 8, ~0u}); // the head's output LUT: 10 bits, interpolated
+    if (blackwell()) set(c, 0x2158, {high(outputLut_), low(outputLut_)});
+    else set(c, 0x2288, {kAllMemory, uint32_t(outputLut_ >> 8)});
     if (pointerImage_) {
         set(c, 0x209c, {1u << 31 | 2 << 8 | 0xcf, 0xff | 2 << 8 | 7 << 12}); // on, 128x128 A8R8G8B8, premultiplied
-        set(c, 0x2088, {kAllMemory});
-        set(c, 0x2090, {uint32_t(pointerImage_ >> 8)});
+        if (blackwell()) {
+            set(c, 0x2170, {high(pointerImage_)});
+            set(c, 0x2178, {low(pointerImage_)});
+        } else {
+            set(c, 0x2088, {kAllMemory});
+            set(c, 0x2090, {uint32_t(pointerImage_ >> 8)});
+        }
     }
     push(core_, c);
     c.clear();
     set(c, 0x308, {1}); // SET_PRESENT_CONTROL: with the next frame
     set(c, 0x224, {pair(p.width, p.height), 0, 0xcf, p.pitch >> 6}); // SET_SIZE, SET_STORAGE, SET_PARAMS: A8R8G8B8, SET_PLANAR_STORAGE
-    set(c, 0x240, {kPictureMemory});
-    set(c, 0x260, {uint32_t(p.vram >> 8)});
+    if (!blackwell()) set(c, 0x240, {kPictureMemory});
+    show_from(c, p.vram);
     set(c, 0x290, {0}); // from its first pixel on
     set(c, 0x298, {pair(p.width, p.height)});
     set(c, 0x2a4, {pair(p.width, p.height)});
     set(c, 0x400, {0x10000, 0, 0, 0, 0, 0x10000, 0, 0, 0, 0, 0x10000, 0}); // colors as they are
-    set(c, 0x440, {2 << 2 | 1029 << 8, kAllMemory, uint32_t(inputLut_ >> 8)});
+    set(c, 0x440, {2 << 2 | 1029 << 8});
+    if (blackwell()) set(c, 0x688, {high(inputLut_), low(inputLut_)});
+    else set(c, 0x444, {kAllMemory, uint32_t(inputLut_ >> 8)});
     set(c, 0x2ec, {255 << 4, 0xff, 0x4422, 0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000}); // opaque, whatever its alpha says
-    set(c, 0x21c, {kNotifierMemory, kWindowNotifier});
+    if (blackwell()) set(c, 0x650, {high(notifier_ + kWindowNotifier), low(notifier_ + kWindowNotifier)}), set(c, 0x220, {0});
+    else set(c, 0x21c, {kNotifierMemory, kWindowNotifier});
     set(c, 0x370, {1, 1}); // together with the core
     set(c, 0x200, {1});
     push(window_, c);
@@ -555,7 +587,7 @@ bool Display::flip(const Picture &p) {
     if (sor_ < 0 || p.width != width_ || p.height != height_) fail("a flip to a picture of %ux%u while %ux%u are shown", p.width, p.height, width_, height_);
     if (!settled()) return false;
     Commands c;
-    set(c, 0x260, {uint32_t(p.vram >> 8)});
+    show_from(c, p.vram);
     set(c, 0x370, {0, 0}); // the core has nothing new
     set(c, 0x200, {1});
     push(window_, c);
@@ -576,17 +608,16 @@ void Display::hide() {
     }
     Commands c;
     set(c, 0x308, {0});
-    set(c, 0x240, {0});
-    set(c, 0x444, {0});
-    set(c, 0x21c, {0});
+    static constexpr uint32_t kPlaces[2][3] = {{0x240, 0x444, 0x21c}, {0x670, 0x68c, 0x654}}; // of the picture, the LUT, the notifier
+    for (const uint32_t place : kPlaces[blackwell()]) set(c, place, {0});
     set(c, 0x370, {1, 1});
     set(c, 0x200, {1});
     push(window_, c);
     c.clear();
-    set(c, 0x2288, {0});
+    set(c, blackwell() ? 0x215c : 0x2288, {0});
     if (pointerOpen_) {
         set(c, 0x209c, {0xcf});
-        set(c, 0x2088, {0});
+        set(c, blackwell() ? 0x2178 : 0x2088, {0});
     }
     set(c, 0x300 + uint32_t(sor_) * 0x20, {0});
     push(core_, c);
@@ -599,9 +630,9 @@ void Display::hide() {
 void Display::stop() {
     if (!started_) return;
     hide();
-    if (pointerOpen_) c_.free(kClient, rm::kAmperePointer << 16);
+    if (pointerOpen_) c_.free(kClient, cls(rm::kDisplayPointer) << 16);
     if (opened_)
-        for (const uint32_t object : {window_.cls << 16, core_.cls << 16, kRootHandle}) c_.free(kClient, object);
+        for (const uint32_t object : {window_.cls << 16, core_.cls << 16, root()}) c_.free(kClient, object);
     for (const uint32_t object : {kCommonHandle, kSubdeviceHandle, kDeviceHandle, kClient}) c_.free(kClient, object);
     started_ = opened_ = prepared_ = pointerOpen_ = false;
 }

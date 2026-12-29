@@ -105,8 +105,10 @@ for name, kernel, gfx in [("kPolarisFillPaco", "fill_buffer", "8"), ("kPolarisCo
                           ("kNavi3FillPaco", "fill_buffer", "11"), ("kNavi3CopyPaco", "copy_bytes", "11"),
                           ("kNavi4FillPaco", "fill_buffer", "12"), ("kNavi4CopyPaco", "copy_bytes", "12"),
                           ("kNvidiaFillPaco", "fill_buffer", "sm86"), ("kNvidiaCopyPaco", "copy_bytes", "sm86"),
-                          ("kNvidiaPlanePaco", "copy_plane", "sm86")]:
-    if gfx == "sm86" and sys.argv[3] == "0":
+                          ("kNvidiaPlanePaco", "copy_plane", "sm86"),
+                          ("kBlackwellFillPaco", "fill_buffer", "sm120"), ("kBlackwellCopyPaco", "copy_bytes", "sm120"),
+                          ("kBlackwellPlanePaco", "copy_plane", "sm120")]:
+    if gfx.startswith("sm") and sys.argv[3] == "0":
         lines.append(f"static const uint32_t {name}[] = {{0}};")
         continue
     f = out / f"{kernel}{gfx}.paco"

@@ -28,14 +28,17 @@ public:
         if (ids[5] < kRegisters) fail("the kernel has 0x%llx bytes of registers, not an Nvidia card's 16 MiB", (unsigned long long)ids[5]);
         regs_ = reinterpret_cast<volatile uint32_t *>(map(WF_MAP_REGS, kRegisters, "registers (as root?)"));
         // The card shows its PCI configuration among its registers.
+        configAt_ = identify(*this).config();
         info.id = config(0);
         if ((info.id & 0xffff) != 0x10de || info.id >> 16 != ids[0]) fail("not an Nvidia card (ID %08x, the kernel has %04llx)", info.id, (unsigned long long)ids[0]);
         vramSize_ = ids[6];
         info.revision = uint8_t(config(8));
         info.subsystem = config(0x2c);
-        info.bar0 = config(0x10) & ~15u;
-        info.bar1 = uint64_t(config(0x18)) << 32 | (config(0x14) & ~15u);
-        info.bar3 = uint64_t(config(0x20)) << 32 | (config(0x1c) & ~15u);
+        const uint32_t wide = (config(0x10) & 6) == 4 ? 4 : 0; // an address of 64 bits, as some Blackwell cards have it
+        const auto address = [&](uint32_t at) { return uint64_t(config(at + 4)) << 32 | (config(at) & ~15u); };
+        info.bar0 = wide ? address(0x10) : config(0x10) & ~15u;
+        info.bar1 = address(0x14 + wide);
+        info.bar3 = address(0x1c + wide);
         // The bus number isn't there. The firmware only prints it.
         unsigned domain, bus = 1, device = 0, function = 0;
         if (const char *pci = getenv("WINDFALL_PCI"); pci && sscanf(pci, "%4x:%2x:%2x.%1u", &domain, &bus, &device, &function) != 4)
@@ -202,7 +205,7 @@ private:
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
     }
-    uint32_t config(uint32_t at) { return rd32(0x88000 + at); }
+    uint32_t config(uint32_t at) { return rd32(configAt_ + at); }
     mach_vm_address_t map(uint32_t type, uint64_t want, const char *what) {
         mach_vm_address_t address = 0;
         mach_vm_size_t size = 0;
@@ -214,6 +217,7 @@ private:
     io_connect_t connection_ = 0;
     volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
     uint64_t vramSize_ = 0;
+    uint32_t configAt_ = 0;
     uint8_t *window_ = nullptr;
     bool coherent_ = false;
     uint64_t caps_ = 0;

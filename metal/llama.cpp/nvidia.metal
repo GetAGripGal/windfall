@@ -650,7 +650,7 @@ constant short FC_nv_ne12 [[function_constant(FC_MUL_MV + 2)]];
 constant short FC_nv_r2   [[function_constant(FC_MUL_MV + 3)]];
 constant short FC_nv_r3   [[function_constant(FC_MUL_MV + 4)]];
 
-template<typename row_t>
+template<typename row_t, int steps>
 kernel void kernel_mul_mv_windfall(
         constant ggml_metal_kargs_mul_mv & args,
         device const char * src0,
@@ -672,25 +672,44 @@ kernel void kernel_mul_mv_windfall(
 #define NV_SUM0(r) sum[r] = 0.0f;
     NV_ALLROWS(NV_SUM0)
 
-#define NV_FETCHX(r) xc[r].fetch(x + r*row, part, skip);
-#define NV_FETCHY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].fetch(y + row_t::apart*i); }
-#define NV_GETY(i) if (i < row_t::vectors) { yc[i%row_t::vectors].get(l >> 5); }
-#define NV_ADDROW(r) sum[r] += xc[r].dot(part, skip, yc);
-    for (int at = 0; ib + at < nb; at += row_t::blocks) {
-        device const char * x = x0 + row_t::bytes*at;
-        device const float4 * y = y0 + row_t::weights/4*at;
-        row_t xc[row_t::rows];
-        typename row_t::values yc[row_t::vectors];
-        NV_ALLROWS(NV_FETCHX)
-        NV_EACH4(NV_FETCHY)
-        NV_EACH4(NV_GETY)
-        NV_ALLROWS(NV_ADDROW)
+    // steps at once: the data of all of them is asked for before the first waits. A step beyond the row's end reads the first's.
+#define NV_FETCHX(s, r) if (r < row_t::rows) { xc[s%steps][r%row_t::rows].fetch(x + r*row, part, skip); }
+#define NV_FETCHY(s, i) if (i < row_t::vectors) { yc[s%steps][i%row_t::vectors].fetch(y + row_t::apart*i); }
+#define NV_EACH4S(X, s) X(s, 0) X(s, 1) X(s, 2) X(s, 3)
+#define NV_EACH8S(X, s) NV_EACH4S(X, s) X(s, 4) X(s, 5) X(s, 6) X(s, 7)
+#define NV_FETCHSTEP(s) if (s < steps) { \
+            const int more = row_t::blocks*s; \
+            const bool in = s == 0 || ib + at + more < nb; \
+            const int from = in ? at + more : at; \
+            ok[s%steps] = in; \
+            device const char * x = x0 + row_t::bytes*from; \
+            device const float4 * y = y0 + row_t::weights/4*from; \
+            NV_EACH8S(NV_FETCHX, s) \
+            NV_EACH4S(NV_FETCHY, s) }
+#define NV_GETY(s, i) if (i < row_t::vectors) { yc[s%steps][i%row_t::vectors].get(l >> 5); }
+#define NV_ADDROW(s, r) if (r < row_t::rows) { \
+            const float d = xc[s%steps][r%row_t::rows].dot(part, skip, yc[s%steps]); \
+            sum[r%row_t::rows] += ok[s%steps] ? d : 0.0f; }
+#define NV_ADDSTEP(s) if (s < steps) { NV_EACH4S(NV_GETY, s) NV_EACH8S(NV_ADDROW, s) }
+    for (int at = 0; ib + at < nb; at += row_t::blocks*steps) {
+        row_t xc[steps][row_t::rows];
+        typename row_t::values yc[steps][row_t::vectors];
+        bool ok[steps];
+        NV_EACH4(NV_FETCHSTEP)
+        if (steps > 1) { // the compiler moves nothing across it
+            simdgroup_barrier(mem_flags::mem_none);
+        }
+        NV_EACH4(NV_ADDSTEP)
     }
     nv_store<row_t::rows>(sum, l, first_row, args.ne01, (device float *) dst + (ulong) im*args.ne0*args.ne1 + (ulong) r1*args.ne0);
 }
 
-typedef decltype(kernel_mul_mv_windfall<nv_row_q4_K>) mul_mv_windfall_t;
-template [[host_name("kernel_mul_mv_q4_K_f32_windfall")]] kernel mul_mv_windfall_t kernel_mul_mv_windfall<nv_row_q4_K>;
-template [[host_name("kernel_mul_mv_q6_K_f32_windfall")]] kernel mul_mv_windfall_t kernel_mul_mv_windfall<nv_row_q6_K>;
-template [[host_name("kernel_mul_mv_q8_0_f32_windfall")]] kernel mul_mv_windfall_t kernel_mul_mv_windfall<nv_row_q8_0>;
+typedef decltype(kernel_mul_mv_windfall<nv_row_q4_K, 1>) mul_mv_windfall_t;
+#define NV_KERNEL(type, suffix, steps) \
+template [[host_name("kernel_mul_mv_" #type "_f32_windfall" suffix)]] kernel mul_mv_windfall_t kernel_mul_mv_windfall<nv_row_##type, steps>;
+NV_KERNEL(q4_K, "", 1)
+NV_KERNEL(q6_K, "", 1)
+NV_KERNEL(q8_0, "", 1)
+NV_KERNEL(q8_0, "_x2", 2)
+NV_KERNEL(q8_0, "_x4", 4)
 #endif // GGML_METAL_NVIDIA

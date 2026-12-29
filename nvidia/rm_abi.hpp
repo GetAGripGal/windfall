@@ -15,6 +15,7 @@ struct Free { uint32_t client, parent, object, status; };
 enum Class : uint32_t {
     kRoot = 0, kDevice = 0x80, kSubdevice = 0x2080, kAddressSpace = 0x90f1,
     kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kFermi2d = 0x902d, kKeplerInline = 0xa140,
+    kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellInline = 0xcd40,
 };
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
@@ -98,7 +99,9 @@ struct ChannelFault { // rpc_rc_triggered_v17_02
 static_assert(sizeof(ChannelFault) == 0x28);
 
 // --- the display. The "common" object answers questions about outputs; the channels below the root take the picture's settings
-enum DisplayClass : uint32_t { kDisplayCommon = 0x73, kAmpereDisplay = 0xc670, kAmpereCore = 0xc67d, kAmpereWindow = 0xc67e, kAmperePointer = 0xc67a };
+enum DisplayClass : uint32_t {
+    kDisplayCommon = 0x73, kDisplayRoot = 0x70, kDisplayPointer = 0x7a, kDisplayCore = 0x7d, kDisplayWindow = 0x7e, // the lower byte
+    kAmpereFamily = 0xc600, kBlackwellFamily = 0xca00 };
 enum DisplayCommand : uint32_t {
     kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
     kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,

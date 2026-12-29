@@ -9,6 +9,10 @@ The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
 Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
 136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
 
+**Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** on 2026-12-29 the firmware of an RTX PRO 6000 Blackwell Max-Q
+started in 1.5 s on the Altra, in Linux and in macOS. In macOS `windfall-metal-test` passed all 164 checks in 2 of 2 runs, and llama.cpp runs on it
+([benchmarks](../README.md#benchmark-results)). How it differs from the steps below is in [Blackwell](#blackwell). The macOS desktop and apps' windows run on it from boot, on DisplayPort (its only kind of output) at 3840x2160 and 60 Hz, checked through the VGA copy and the card's line counter.
+
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
 
@@ -23,6 +27,23 @@ opens a channel (a ring of commands in host memory), and sends fences and a smal
 Collatz steps for up to 65,536 numbers, from and to host memory and VRAM, and the CPU checks every result.
 Then it does the same work the way Metal's apps will: `shared_test.cpp` plays the kernel and an app, and runs kernels that
 went through Windfall's own Metal compiler.
+
+### Blackwell
+
+- The card's security processor (FSP) starts the firmware, so there is no FWSEC or booter and the VBIOS isn't needed. The tool
+  sends it one message with the place of a signed program (`fmc`), which protects the VRAM and starts the GSP.
+- The page tables have one more level (version 3), and the launch description (QMD 5.0), the texture headers and the order of
+  8- and 16-bit texels in tiled textures are new.
+- Its files go in a subdirectory of FWDIR: `nvidia/fetch_firmware.sh ~/nvidia-fw gb202`. `windfall-nvidia check - ~/nvidia-fw`
+  reads them without a card.
+- In macOS the kernel has 97,264 MiB of its 97,887 MiB of VRAM.
+- The window into host memory must start at a multiple of 4 GiB, or the channel stops with error 69.
+- The Altra's UEFI gives this card no addresses, because its VRAM window is 128 GiB. macos-on-ampere's kernel driver sets them.
+- After a minute without work the card's memory is slow at first: 43 GB/s in the first test of `windfall-metal-test --perf`, about
+  1,700 GB/s from the next one on. `--clocks max` avoids that. llama.cpp is as fast without it.
+- The built-in shaders for it (`shaders/*_blackwell.hpp`) were made with Mesa 26.3.3.
+- The protected VRAM is given back after a stop, and the card then starts again. After a run that didn't stop cleanly, a reset by
+  Linux (FLR) was enough; the card's own firmware needs some seconds after it. One [owner of this card](https://forums.developer.nvidia.com/t/rtx-pro-6000-blackwell-max-q-10de-2bb4-flr-fails-on-vfio-pci-release-after-kvm-guest-shutdown-gpu-inaccessible-until-cold-power-cycle/386790) needed a power cycle after a VM.
 
 | File | |
 |---|---|
@@ -112,7 +133,7 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
   loads run four rounds at once. `metal/test_loads.m` compares such kernels with the CPU.
 - `WINDFALL_NV_CHECK=1` finds kernels that write over the launches, and lists what ran when the card stopped.
 - Registers that don't fit and private arrays of more than 8 words are in scratch memory, 4 KiB per thread at most. Each process
-  has its own area for as many threads as the largest GA10x card runs. Smaller arrays are branches over registers. With 32 words,
+  has its own area for as many threads as the largest GA10x or GB20x card runs. Smaller arrays are branches over registers. With 32 words,
   a stack for walking a tree, those took 1.5 times as long as scratch memory.
 - Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
 
