@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2 };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1822,6 +1822,116 @@ static int results_later(struct side *s, int copied) {
     }
     return last[0] && last[1] <= last[0] ? printf("its numbers don't rise\n"), 1 : 0;
 }
+/* Draws whose counts and starts only the card has: from a private buffer that it copied them into. The triangle is the one that
+ * the starts lead to; what is before it has no pixels */
+static int private_draws(struct side *s) {
+    enum { VERTS = 1024, COLOR = 2048, INDICES = 3072, WORDS = 4096 };
+    static const float corner[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+    static const struct { uint32_t indexed, offset, word[5], drawn; } what[] = {
+        {0, 0, {3, 1, 5, 0}, 1}, {1, 64, {3, 1, 3, 3, 0}, 1}, {1, 0, {3, 1, 19, 3, 0}, 1}, {1, 64, {3, 1, 3, 3, 0}, 1}, {0, 0, {3, 0, 5, 0}, 0}, {1, 64, {0, 1, 3, 3, 0}, 0},
+    };
+    float *v = (void *)(s->mem + at[SMALL] + VERTS), *color = (void *)(s->mem + at[SMALL] + COLOR);
+    uint32_t *index = (void *)(s->mem + at[SMALL] + INDICES);
+    memset(v, 0, 16 * 16), memset(index, 0, 256);
+    memcpy(v + 4 * 5, corner, sizeof corner);
+    for (int i = 0; i < 4; i++) color[i] = 1;
+    for (uint32_t i = 0; i < 3; i++) index[16 + 3 + i] = 2 + i;
+    len = 0;
+    struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+    b->id = PRIVATE_ARGS, b->arena = ARENA, b->offset = (3u << 20) + 589824, b->size = 4096, b->hidden = 1;
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < sizeof what / sizeof *what; i++) {
+        memcpy(s->mem + at[SMALL] + WORDS, what[i].word, 20);
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *c = add(MA_COPY_BB, sizeof *c);
+        c->src = BUF0 + SMALL, c->dst = PRIVATE_ARGS, c->src_offset = WORDS, c->dst_offset = 256 + 32 * i, c->bytes = 20;
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d); /* the card writes the buffer: a word nobody uses */
+        d->pipe = KERNEL, d->s.buf[0].id = PRIVATE_ARGS, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, INDICES};
+        for (int k = 0; k < 3; k++) d->size[k] = d->groups[k] = 1;
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_draw *w = add(MA_DRAW, sizeof *w);
+        w->pipe = DRAWS, w->prim = 3, w->index_type = what[i].indexed ? 1 : ~0u, w->indirect = PRIVATE_ARGS, w->indirect_offset = 256 + 32 * i;
+        if (what[i].indexed) w->index = BUF0 + SMALL, w->index_offset = INDICES + what[i].offset;
+        w->v.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, VERTS}, w->f.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, COLOR};
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        for (uint32_t x = 0; x < W; x += W - 1) {
+            const uint8_t is = s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x];
+            if (is != (what[i].drawn ? 255 : 0)) return printf("draw %u with private arguments: %u in column %u\n", i, is, x), 1;
+        }
+    }
+    len = 0;
+    ((struct ma_free *)add(MA_FREE, sizeof(struct ma_free)))->id = PRIVATE_ARGS;
+    return post(s);
+}
+/* A texture over a private buffer: what is drawn there stays on the card, and what reads or writes the buffer later still finds it */
+static int over_private(struct side *s, int copied) {
+    enum { WORDS = 2048, OUT = 4096, ROW = 256 };
+    static const uint64_t mem = (3u << 20) + 593920;
+    uint32_t *word = (void *)(s->mem + at[SMALL] + WORDS), *out = (void *)(s->mem + at[SMALL] + OUT);
+    word[0] = 5, word[1] = word[2] = word[3] = 0, word[4] = 0x12345678;
+    memset(s->mem + mem, 0xee, 4096);
+    len = 0;
+    struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+    b->id = OVER_PRIVATE, b->arena = ARENA, b->offset = mem, b->size = 4096, b->hidden = 1;
+    struct ma_texture *t = add(MA_TEXTURE, sizeof *t);
+    *t = (struct ma_texture){.h = t->h, .id = OVER_PRIVATE_TEX, .format = 80, .type = 2, .w = 4, .height = 2, .depth = 1, .layers = 1,
+                             .levels = 1, .samples = 1, .usage = 5, .mem = OVER_PRIVATE, .stride = ROW};
+    if (post(s)) return 1;
+    /* c: clear the texture, d: a dispatch writes the first row through the buffer, w: a copy its first texel, b and t: look at buffer or texture */
+    static const char steps[] = "cbctdtbcwtbccbt";
+    uint32_t want[2][4] = {{0}};
+    for (uint32_t i = 0; steps[i]; i++) {
+        len = 0;
+        ((struct ma_begin *)add(MA_BEGIN, sizeof(struct ma_begin)))->later = 1;
+        struct ma_copy *c;
+        switch (steps[i]) {
+        case 'c': {
+            struct ma_pass *p = add(MA_PASS, sizeof *p);
+            p->colors = 1, p->color[0].tex = OVER_PRIVATE_TEX, p->color[0].clear = 1;
+            for (int k = 0; k < 4; k++) p->color[0].color[k] = (float)(i + 1) / 255;
+            for (int k = 0; k < 8; k++) want[k / 4][k % 4] = (i + 1) * 0x01010101u;
+            break;
+        }
+        case 'd': {
+            struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+            d->pipe = KERNEL, d->s.buf[0].id = OVER_PRIVATE, d->s.buf[1] = (struct ma_bind){BUF0 + SMALL, 0, WORDS};
+            for (int k = 0; k < 3; k++) d->size[k] = 1, d->groups[k] = k ? 1 : 4;
+            for (uint32_t k = 0; k < 4; k++) want[0][k] = 5 + k;
+            break;
+        }
+        case 'w':
+            c = add(MA_COPY_BB, sizeof *c);
+            c->src = BUF0 + SMALL, c->src_offset = WORDS + 16, c->dst = OVER_PRIVATE, c->bytes = 4;
+            want[0][0] = word[4];
+            break;
+        case 'b':
+            c = add(MA_COPY_BB, sizeof *c);
+            c->src = OVER_PRIVATE, c->dst = BUF0 + SMALL, c->dst_offset = OUT, c->bytes = ROW + 16;
+            break;
+        case 't':
+            c = add(MA_COPY_TB, sizeof *c);
+            c->src = OVER_PRIVATE_TEX, c->dst = BUF0 + SMALL, c->dst_offset = OUT, c->row = ROW, c->image = 2 * ROW;
+            c->size[0] = 4, c->size[1] = 2, c->size[2] = 1;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        const uint32_t number = s->ctl->later;
+        const time_t began = time(NULL);
+        while (number && (int32_t)(__atomic_load_n(&s->ctl->came, __ATOMIC_ACQUIRE) - number) < 0)
+            if (time(NULL) - began > PATIENCE) return printf("step %u: its results never came\n", i), 1;
+        if (!i && copied && s->mem[mem] != 0xee) return printf("a private buffer's texture came back to the app's memory\n"), 1;
+        for (uint32_t k = 0; k < 8 && (steps[i] == 'b' || steps[i] == 't'); k++)
+            if (out[k / 4 * (ROW / 4) + k % 4] != want[k / 4][k % 4])
+                return printf("step %u (%c), texel %u: 0x%x, not 0x%x\n", i, steps[i], k, out[k / 4 * (ROW / 4) + k % 4], want[k / 4][k % 4]), 1;
+    }
+    len = 0;
+    ((struct ma_free *)add(MA_FREE, sizeof(struct ma_free)))->id = OVER_PRIVATE_TEX;
+    ((struct ma_free *)add(MA_FREE, sizeof(struct ma_free)))->id = OVER_PRIVATE;
+    return post(s);
+}
 /* a thread's own memory, stored to as a long and as half of it, at places that only the thread knows */
 static int punned(struct side *s, const uint8_t *air, uint32_t n) {
     uint32_t *b = (void *)(s->mem + at[SMALL]);
@@ -2324,6 +2434,8 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(deep, air[50], n[50])
     CHECK(late)
     CHECK(results_later, i)
+    CHECK(private_draws)
+    CHECK(over_private, i)
     CHECK(punned, air[51], n[51])
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])

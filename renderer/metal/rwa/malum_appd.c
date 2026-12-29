@@ -126,6 +126,7 @@ struct obj {
     int whole;               /* ... once, all of it was */
     uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
                               * for one that it has committed, but for one that waits for an event */
+    int ours;                /* ... it was, until a texture used its memory */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
     int carded;              /* ... the card wrote it at some time */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
@@ -430,12 +431,23 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
     return 0;
 }
 #define BACK_BYTES (4u << 20) /* of host memory at once for what comes back: the Pi 5 has little that the card can reach */
+static struct at_once { const char *why; uint32_t id, times; } at_once[16], stops[16], brought[16]; /* for times_report() */
+static void count_why(struct at_once *list, const char *reason, uint32_t id) {
+    for (unsigned i = 0; i < 16; i++) {
+        struct at_once *a = &list[i];
+        if (a->why && (a->why != reason || a->id != id)) continue;
+        a->why = reason, a->id = id, a->times++;
+        break;
+    }
+}
+static int now_for(const char *reason, uint32_t id) { return count_why(at_once, reason, id), 0; }
 /* before the CPU reads or writes it in the middle of a command buffer */
 static int buf_out(struct obj *o) {
     arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
     if (!copies || !o->dirty) return 0;
     o->dirty = 0;
+    if (pending) count_why(stops, reading, (uint32_t)(o->size >> 10));
     if (rwa_buffer_out_begin(o->buf, BACK_BYTES)) pending = 1;
     if (settle()) return -1;
     o->came += o->size;
@@ -447,6 +459,7 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
     if (offset >= o->back[0] && offset + n <= o->back[1]) return 0;
     const uint64_t from = offset & ~65535ull, to = offset + n + 65536; /* the next draw's are probably near */
     o->back[0] = o->back[1] = 0;
+    count_why(stops, reading, (uint32_t)(o->size >> 10));
     if (rwa_buffer_out_part(o->buf, from, to, why, sizeof why)) return -1;
     o->back[0] = from, o->back[1] = to;
     return 0;
@@ -594,6 +607,16 @@ static int others_newer(const struct obj *r) {
         if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
     return 0;
 }
+/* a texture over a private buffer: what the card wrote there can stay on the card until the buffer itself is used */
+static int stays(const struct obj *r) {
+    const struct obj *b = get(r->memory, K_BUFFER);
+    return copies && b && b->ours && !r->blocks && !r->keep;
+}
+/* after a command buffer */
+static void none_over(struct obj *b) {
+    b->drawn_over = 0;
+    for (const struct obj *r = b->linear; r && b->ours; r = r->linear) b->drawn_over |= r->dirty;
+}
 static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
@@ -608,6 +631,7 @@ static int tex_in(struct obj *t) {
     r->seen = cb_no;
     if (r->ahead) return 0;
     struct obj *b = get(r->memory, K_BUFFER);
+    if (r->dirty && !b->dirty && stays(r)) return 0; /* since an earlier command buffer */
     if (b && buf_out(b)) return -1; /* its own newer texels, too, or the app's would go over them */
     if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
@@ -641,6 +665,7 @@ static int tex_out(struct obj *r) {
     if ((r->ahead = r->keep)) return 0;
     const unsigned size[3] = {r->shape.width, r->shape.height, 1};
     const size_t bytes = (size_t)r->stride * r->shape.height;
+    count_why(brought, "before it", r->root);
     if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) return r->known = 0, -1;
     struct obj *b = get(r->memory, K_BUFFER);
     if (b) linear_old(b);
@@ -680,27 +705,21 @@ static int tex_out_all(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (r && r->kind == K_TEXTURE && r->dirty && tex_out(r)) rc = -1;
-        if (r && r->kind == K_BUFFER) r->drawn_over = 0;
+        if (r && r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
+    }
+    for (uint32_t i = 1; i < n_objs; i++) {
+        struct obj *r = objs[i];
+        if (r && r->kind == K_BUFFER) none_over(r);
     }
     return rc;
 }
 
 /* The same after the answer, for a command buffer that wrote a few linear textures, or nothing that the app sees: a game's frame.
  * 0 if this isn't one */
-static struct at_once { const char *why; uint32_t id, times; } at_once[16]; /* for times_report() */
-static int now_for(const char *reason, uint32_t id) {
-    for (unsigned i = 0; i < 16; i++) {
-        struct at_once *a = &at_once[i];
-        if (a->why && (a->why != reason || a->id != id)) continue;
-        a->why = reason, a->id = id, a->times++;
-        break;
-    }
-    return 0;
-}
 static int out_later(void) {
     static const char *const app[] = {"the app can't take them later", "a part of a command buffer", "it shows a frame", "it wrote memory of the app's own"};
     struct obj *t[LATE_PICS];
+    uint32_t ids[LATE_PICS];
     unsigned n = 0;
     size_t room = 0;
     if (late_on <= 0) return 0;
@@ -709,6 +728,7 @@ static int out_later(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
+        if (r->kind == K_TEXTURE && stays(r)) continue;
         if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
         if (r->blocks || r->keep || r->shape.type != 2) return now_for("it wrote a texture that is not plain", i);
         if (n == LATE_PICS) return now_for("it wrote many textures that the app sees", i);
@@ -719,7 +739,7 @@ static int out_later(void) {
                 r->texels < t[k]->texels + (size_t)t[k]->stride * t[k]->shape.height) return now_for("it wrote two textures over each other", r->memory);
         room += (size_t)r->stride * r->shape.height;
         if (n && room > LATE_BYTES) return now_for("it wrote more texels than there is room for", i);
-        t[n++] = r;
+        ids[n] = i, t[n++] = r;
     }
     if (!late_sent) {
         pthread_t thread;
@@ -755,10 +775,11 @@ static int out_later(void) {
     for (unsigned i = 0; i < n; i++) {
         struct obj *b = get(t[i]->memory, K_BUFFER);
         t[i]->dirty = t[i]->ahead = 0, t[i]->known = t[i]->last != NULL, t[i]->late = late_sent;
+        count_why(brought, "after the answer", ids[i]);
         if (b) b->late = late_sent;
     }
     for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_BUFFER) objs[i]->drawn_over = 0;
+        if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
     return 1;
 }
 
@@ -1667,8 +1688,15 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         size_t n = ib ? 20 : 16;
         if (dry) return 1;
         if (!ind || ind->size < n || m->indirect_offset > ind->size - n) return bad("indirect arguments past their buffer");
-        if (settle_in_place() || buf_out_part(ind, m->indirect_offset, n)) return -1;
-        memcpy(a, ind->p + m->indirect_offset, n);
+        int from = 0;
+        if (copies && ind->dirty && !rates.across) { /* the card wrote it: no wait for it here */
+            reading = "indirect arguments";
+            if (buf_in_range(ind, m->indirect_offset, m->indirect_offset + n)) return -1;
+            from = rwa_draw_from(p->rp, ind->buf, m->indirect_offset);
+        }
+        if (from) memcpy(a, (const uint32_t[5]){1, 1}, sizeof a);
+        else if (settle_in_place() || buf_out_part(ind, m->indirect_offset, n)) return -1;
+        else memcpy(a, ind->p + m->indirect_offset, n);
         dp->vertex_count = a[0];
         dp->instance_count = a[1];
         if (ib) {
@@ -1799,7 +1827,10 @@ static int draw(const struct ma_draw *m) {
     in_row = NULL;
     int r = prepare(m, &pass, p, 0, &w);
     fetched.on = 0;
-    if (r) return r < 0 ? -1 : 0;
+    if (r) {
+        rwa_draw_from(p->rp, NULL, 0);
+        return r < 0 ? -1 : 0;
+    }
     struct rwa_draw d = w.d;
     struct obj *z = depth_of(&pass);
     pending = 1;
@@ -2954,7 +2985,7 @@ static int make_texture(const struct ma_texture *m) {
             o->stride2 = m->stride2, o->matrix = m->matrix, o->full = m->full;
         }
         o->texels = b->p + m->offset;
-        b->hidden = 0; /* both use its memory */
+        b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
         o->stride = m->stride;
@@ -3087,7 +3118,14 @@ static void times_report(void) {
         if (t) printf(" (%u of %ux%u, format %u)", at_once[i].id, t->shape.width, t->shape.height, t->shape.pixel_format);
         printf("\n");
     }
-    memset(at_once, 0, sizeof at_once);
+    for (unsigned i = 0; i < 16 && stops[i].why; i++)
+        printf("renderer %d: %u waits for the card within command buffers, last looked at: %s (a buffer of %u KB)\n", (int)getpid(), stops[i].times, stops[i].why, stops[i].id);
+    for (unsigned i = 0; i < 16 && brought[i].why; i++) {
+        const struct obj *t = get(brought[i].id, K_TEXTURE), *b = t ? get(t->memory, K_BUFFER) : NULL;
+        if (t) printf("renderer %d: texture %u (%ux%u, format %u, %u KB%s) brought back %u times %s\n", (int)getpid(), brought[i].id, t->shape.width, t->shape.height,
+                      t->shape.pixel_format, (unsigned)((uint64_t)t->stride * t->shape.height >> 10), b && b->ours ? ", private" : "", brought[i].times, brought[i].why);
+    }
+    memset(at_once, 0, sizeof at_once), memset(stops, 0, sizeof stops), memset(brought, 0, sizeof brought);
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
@@ -3295,6 +3333,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_END: {
         int rc = count_end();
         if (rc || !out_later()) rc |= tex_out_all();
+        if (times.on) times_step("what the card waits for between command buffers"), rwa_flush(dev); /* after the texels that go back */
         if (copies && (cb_no == 300 || cb_no == 3000 || cb_no == 30000)) tally(cb_no == 300 ? 300 : cb_no * 9 / 10);
         return rc;
     }
