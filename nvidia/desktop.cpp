@@ -175,7 +175,8 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only) 
     t.vendor = 0x10de, t.product = s->product;
     if (s->serial) t.serial = s->serial;
     t.seconds = seconds, t.only = only;
-    return windfall_desktop::run(t, fps, left);
+    t.hz = std::max(60u, (s->millihertz + 500) / 1000); // a slower monitor leaves pictures out
+    return windfall_desktop::run(t, fps > 0 ? fps : t.hz, left);
 }
 
 } // namespace windfall::nvidia

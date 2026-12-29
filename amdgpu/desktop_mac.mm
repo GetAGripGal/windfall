@@ -466,7 +466,7 @@ int run(const Target &target, double fps, bool left) {
             };
             CGVirtualDisplaySettings *settings = [[settingsClass alloc] init];
             settings.hiDPI = 0;
-            settings.modes = @[ [[modeClass alloc] initWithWidth:target.width height:target.height refreshRate:60] ];
+            settings.modes = @[ [[modeClass alloc] initWithWidth:target.width height:target.height refreshRate:target.hz] ];
             // The same number each time: macOS makes a color profile for every new one and never deletes it. But macOS 27 may
             // keep a display after its process is gone, and refuses a second with its number: then one of the next, or a new one
             CGVirtualDisplay *display = nil;

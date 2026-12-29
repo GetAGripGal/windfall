@@ -872,7 +872,7 @@ int main(int argc, char **argv) try {
     const std::string command = argc > 1 ? argv[1] : "";
 #ifdef WINDFALL_MAC
     if (command == "desktop" && argc % 2 == 0) {
-        double fps = 60, seconds = 0;
+        double fps = 0, seconds = 0; // 0: as the monitor
         bool left = false, cpu = false, only = false;
         for (int i = 2; i < argc; i += 2) {
             if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
@@ -882,7 +882,7 @@ int main(int argc, char **argv) try {
             else if (!strcmp(argv[i], "--copy")) cpu = !strcmp(argv[i + 1], "cpu");
             else return usage();
         }
-        if (!(fps >= 1 && fps <= 240)) return usage();
+        if (fps && !(fps >= 1 && fps <= 240)) return usage();
         return run_desktop(fps, seconds, left, cpu, only);
     }
 #endif
