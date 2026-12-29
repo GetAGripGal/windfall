@@ -38,7 +38,7 @@ Other cards may work but are not yet verified.
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | N/A |
 | DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
-| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | Sound over HDMI and DisplayPort <sup>2</sup> | ➖ | ➖ | Untested | ✅ | ✅ | Untested | ➖ |
 | **Graphics and compute** | | | | | | | |
@@ -72,8 +72,8 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [262208](https://browser.geekbench.com/v7/gpu/555798) |
 | Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 1185.3 | 423.9 | 1179.5 | 1382.9 | 2598.0 | 1784 | 8081.6 |
 | Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 89.1 | 62.7 | 123.8 | 128.9 | 190.4 | 114.8 | 345.8 |
-| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 68 <sup>4</sup> | Untested | Untested | Untested | Untested | Untested | 59 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 9 <sup>3</sup> | Untested | Untested | Untested | Untested | Untested | Untested |
+| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 68 <sup>4</sup> | Untested | Untested | Untested | Untested | Untested | 119 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 9 <sup>3</sup> | Untested | Untested | Untested | Untested | Untested | 16 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-59 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
@@ -122,7 +122,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
 | vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 170 <sup>2</sup> | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 91 | 100 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 

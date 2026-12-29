@@ -406,6 +406,7 @@ static void app_unalloc(struct app_arena *a, size_t at) {
     uint32_t _id;
     id _label;
     uint64_t _usedBy; /* the last command buffer that said it uses this */
+    unsigned _keptAt; /* where the last command buffer that kept this has it, atomic */
 }
 - (const char *)protocols;
 - (int)usedOften;
@@ -2129,11 +2130,12 @@ APP_EXECUTE
 }
 - (void)keep:(MalumAppObject *)o wrote:(int)w {
     if (!o) return;
-    for (unsigned i = _nrefs; i-- > 0 && i + 64 > _nrefs;) /* most repeats are recent */
-        if (_refs[i] == o) {
-            _wrote[i] |= (uint8_t)w;
-            return;
-        }
+    const unsigned at = __atomic_load_n(&o->_keptAt, __ATOMIC_RELAXED);
+    if (at < _nrefs && _refs[at] == o) {
+        _wrote[at] |= (uint8_t)w;
+        return;
+    }
+    __atomic_store_n(&o->_keptAt, _nrefs, __ATOMIC_RELAXED); /* twice in the list does no harm */
     if (_nrefs == _refroom) {
         _refroom = _refroom * 2 + 32;
         _refs = realloc(_refs, _refroom * sizeof *_refs);
@@ -3346,7 +3348,32 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxTotalComputeThreadsPerThreadgroup { return 1024; }
 - (NSUInteger)maxFunctionConstantIndices { return 65536; }
 
+/* A layer with vsync off and two drawables, as MoltenVK makes for vkQuake, gets one of them back for each refresh of the
+ * monitor, so it draws no faster than that. A third one lets it draw twice as fast. */
+typedef void (*AppSetCount)(id, SEL, NSUInteger);
+typedef void (*AppSetSync)(id, SEL, BOOL);
+static AppSetCount gAppSetCount;
+static AppSetSync gAppSetSync;
+static void app_set_count(id layer, SEL sel, NSUInteger n) {
+    gAppSetCount(layer, sel, n == 2 && !((BOOL (*)(id, SEL))objc_msgSend)(layer, sel_registerName("displaySyncEnabled")) ? 3 : n);
+}
+static void app_set_sync(id layer, SEL sel, BOOL on) {
+    gAppSetSync(layer, sel, on);
+    if (!on && app_u(layer, "maximumDrawableCount", 3) == 2) gAppSetCount(layer, sel_registerName("setMaximumDrawableCount:"), 3);
+}
+static void app_hook_layer(void) {
+    static uint32_t done;
+    id c = objc_getClass("CAMetalLayer"); /* QuartzCore may load after this */
+    void *count = c ? class_getInstanceMethod(c, sel_registerName("setMaximumDrawableCount:")) : NULL;
+    void *sync = c ? class_getInstanceMethod(c, sel_registerName("setDisplaySyncEnabled:")) : NULL;
+    if (!count || !sync || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    gAppSetCount = (AppSetCount)method_getImplementation(count);
+    gAppSetSync = (AppSetSync)method_getImplementation(sync);
+    method_setImplementation(count, (MalumIMP)app_set_count);
+    method_setImplementation(sync, (MalumIMP)app_set_sync);
+}
 - (id)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n {
+    app_hook_layer();
     MalumAppQueue *q = [[MalumAppQueue alloc] init];
     q->_device = self;
     q->_max = n;
