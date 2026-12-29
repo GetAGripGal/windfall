@@ -28,7 +28,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
 | Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | Untested | ✅ |
+| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
 | **Graphics and compute** | | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -49,7 +49,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX A2000).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
-<sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg.<br>
+<sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg, sound by ear.<br>
 <sup>7</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort.
 
 ## Benchmark results

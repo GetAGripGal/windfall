@@ -295,14 +295,18 @@ the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while 
 That monitor is then told to sleep and its link goes off: before, an LG flashed "no input" every 15 to 30 seconds. With this it stays dark.
 Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
-firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
-seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
+firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. When
+the firmware reports a change on the port, and otherwise every 32 seconds, `serve` looks whether the monitor still has its link, and
+sets it up again after the monitor was off.
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
-is first plugged in while `serve` runs.
+Without a monitor, or when it is pulled out, `serve` looks for the next one, on every port that `--monitor` allows, and gives macOS its
+name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a monitor on one Mini DisplayPort connector to
+another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
+
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
 
 Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
-macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the
+it was heard, clean, on the same day, over DisplayPort and over HDMI through a passive adapter. Once a picture is on, `serve` tells the card's HD Audio codec what the
 monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
 use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the
 program sends the infoframe for sound, with a checksum on DisplayPort too. On the Altra the kernel driver gives it the controller's registers and

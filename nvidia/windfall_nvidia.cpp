@@ -638,7 +638,9 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     }
-    try_screen("first picture", [&] {
+    bool waits = false; // for a first monitor: one may still be asleep, and the desktop can be copied to it whenever it comes
+    const auto first_picture = [&] {
+        waits = false;
         ScreenHost host;
 #ifdef WINDFALL_MAC
         MacScreen *const file = MacScreen::open(true);
@@ -666,7 +668,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         return true;
 #endif
         if (mirror) {
-            if (!screen->begin(mirror->screen_host(*screen), *port)) return false;
+            if (!screen->begin(mirror->screen_host(*screen), *port)) return waits = screen->no_monitor();
             printf("the card copies the desktop to its monitor\n");
             frames = open_frames(*screen);
             return true;
@@ -690,7 +692,8 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         bus.follow_pointer();
         printf("the renderer's frames go to VRAM +%u MiB, %u MiB apart\n", screen->vram_mib(), Screen::kBufferMiB); // the startup job reads this
         return true;
-    });
+    };
+    try_screen("first picture", first_picture);
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", channels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
     try_video([&] {
@@ -710,7 +713,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     size_t lost = 0;
     try {
         const uint64_t since = bus.now_us();
-        uint64_t asked = since;
+        uint64_t asked = since, looked = since;
         int state = c.performance_state();
         VideoClocks clocks;
         bool boosted = false;
@@ -730,6 +733,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
             }
+            if (waits && bus.now_us() - looked >= 1000000) try_screen("first picture", first_picture), looked = bus.now_us();
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
