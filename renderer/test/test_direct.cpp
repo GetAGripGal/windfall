@@ -14,6 +14,7 @@ struct Texture { std::atomic<unsigned> first, second; };
 extern Texture test_buffers[8];
 int test_frame(unsigned number, unsigned w, unsigned h, int stays);
 int test_frame_later(unsigned number, unsigned w, unsigned h); // the display hears of it from another thread, later
+void test_whole(void); // the last frame is a finished picture
 void test_end(void);
 }
 static int failed;
@@ -117,6 +118,30 @@ int main() {
     test_end();
     stop = true;
     t.join();
+    // The renderer says which are finished: no fixed wait, whether the steps are far apart or the next picture has begun
+    for (lent = 4; lent >= 3; lent--) { // not three again at once: the renderer makes its file anew only for another number
+        usleep(300000);
+        settles = 0.001, atMost = 0.2, stop = false, last = 0;
+        std::thread w(display);
+        CHECK(until([&] { return test_frame(2, 1920, 1080, 1) == 1; }) && until([&] { return last == 2; }));
+        test_whole();
+        halves = 0;
+        const unsigned start = flips;
+        for (unsigned i = 3; i < 203; i += 2) {
+            CHECK(test_frame(i, 1920, 1080, 1));
+            usleep(i < 103 ? 12000 : 3000);
+            CHECK(test_frame(i + 1, 1920, 1080, 1));
+            test_whole();
+            if (i < 103) usleep(8000);
+            CHECK(i >= 103 || last == i + 1);
+        }
+        CHECK(until([&] { return last == 202; }) && !halves && flips - start > 80);
+        printf("finished pictures: %u of 100 shown, %u unfinished\n", flips - start, halves.load());
+        CHECK(test_frame(203, 1920, 1080, 1) && until([&] { return last == 203; })); // it never says so: shown all the same
+        test_end();
+        stop = true;
+        w.join();
+    }
     CHECK(!torn && !backwards);
     unlink(RV_RXD_PATH), unlink(RV_RXD_ACK_PATH);
     if (failed) return printf("torn %u, backwards %u\n", torn.load(), backwards.load()), 1;

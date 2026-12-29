@@ -1897,6 +1897,7 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
 /* A stock Mac's desktop that the card draws: straight on the card's monitor, if a display has its size and `desktop` runs. */
 #define DESK_DIRECT
 #include "malum_direct.h"
+static uint32_t desk_surface; /* the framebuffer whose pixels the monitor got last */
 #define DESK_BACK_MS 100 /* a large change goes back to macOS this often at most, for Screen Sharing and screenshots */
 #endif
 
@@ -2001,7 +2002,9 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
         unsigned at = 0, room = 8;
         for (; at < 8 && behind[at] != m->surface; at++)
             if (!behind[at]) room = at;
-        if (direct_texture(e->t, e->w, e->h, 1) && m->surface && (at < 8 || room < 8) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
+        const int direct_now = direct_texture(e->t, e->w, e->h, 1);
+        if (direct_now) desk_surface = m->surface;
+        if (direct_now && m->surface && (at < 8 || room < 8) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
             to_cpu = 0;
             behind[at < 8 ? at : room] = m->surface;
         } else {
@@ -2514,6 +2517,15 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
     case MG_VIDEO:
         if (h->len >= sizeof(struct mg_video)) on_video((const struct mg_video *)buf, buf + sizeof(struct mg_video), h->len - sizeof(struct mg_video));
         break;
+    case MG_WHOLE: {
+#ifdef DESK_DIRECT
+        uint32_t surface;
+        if (h->len != sizeof surface) return -1;
+        memcpy(&surface, buf, sizeof surface);
+        if (surface && surface == desk_surface) direct_whole();
+#endif
+        break;
+    }
     case MG_MIPS: {
         uint64_t id;
         if (h->len != sizeof id) return -1;

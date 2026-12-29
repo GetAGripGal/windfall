@@ -1988,6 +1988,7 @@ extern ptrdiff_t ivar_getOffset(void *ivar);
 #include "malum_surface_seed.h"
 extern MalumIMP method_setImplementation(void *m, MalumIMP imp);
 extern MalumIMP method_getImplementation(void *m);
+extern const char *method_getTypeEncoding(void *m);
 
 typedef struct {
     int32_t index; /* -1: set by name */
@@ -3860,6 +3861,7 @@ static uint64_t malum_texel_check(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
 #include "malum_ycbcr.h"
 extern uint32_t IOSurfaceGetPixelFormat(void *surface);
+extern int32_t IOSurfaceGetUseCount(void *surface);
 extern void *IOSurfaceCopyValue(void *surface, void *key);
 static int malum_has_suffix(const char *s, const char *p) {
     size_t n = strlen(s), m = strlen(p);
@@ -4608,6 +4610,74 @@ static uint32_t malum_mac_screen(RavynV3DMTLTexture *tex) {
     return screen ? 3 : 0;
 }
 #endif
+#ifdef MALUM_STOCK_MAC
+/* WindowServer draws a picture in one or more command buffers and then calls -[CAWindowServerDisplay
+ * finishExternalUpdate:withFlags:debugInfo:] (its subclass for virtual displays inherits it). Only then is the picture whole, so
+ * that is when the renderer hears of it (MG_WHOLE), and before the display shows it */
+static uint32_t gWholeDue; /* the surface of the last present of a screen that the card may show, until then */
+static uint32_t gPresented; /* of any large present */
+typedef BOOL (*MalumFinishFn)(id, SEL, void *, uint32_t, uint64_t);
+static MalumFinishFn gOrigFinish;
+/* whether 200 places all over it have the same texels: 1, 0, or -1 if it can't tell */
+static int malum_one_color(void *io) {
+    if (IOSurfaceLock(io, 1u, NULL) != KERN_SUCCESS) return -1;
+    const uint8_t *px = IOSurfaceGetBaseAddress(io);
+    const size_t pitch = IOSurfaceGetBytesPerRow(io), h = IOSurfaceGetHeight(io), len = IOSurfaceGetAllocSize(io);
+    int one = px && pitch >= 64 && h >= 16 && pitch * h <= len ? 1 : -1;
+    const uint8_t *first = px;
+    for (size_t i = 0; one == 1 && i < 200; i++) /* a 10-bit format's black isn't zero */
+        if (memcmp(first, px + (i * 37 % h) * pitch + (i * 53 % (pitch / 8)) * 8, 8)) one = 0;
+    IOSurfaceUnlock(io, 1u, NULL);
+    return one;
+}
+static BOOL malum_finish_update(id self, SEL cmd, void *update, uint32_t flags, uint64_t info) {
+    const uint32_t due = __atomic_exchange_n(&gWholeDue, 0u, __ATOMIC_SEQ_CST);
+    if (due) {
+        malum_gpu_lock();
+        if (gGpuFd >= 0) malum_gpu_msg(MG_WHOLE, &due, sizeof due, NULL, 0);
+        malum_gpu_unlock();
+    }
+    /* the first pictures of each display, and one in 600 later: whether it shows what was drawn */
+    static struct { uint32_t display, n; } seen[8];
+    const uint32_t display = ((uint32_t (*)(id, SEL))objc_msgSend)(self, @selector(displayId));
+    unsigned at = 0;
+    while (at < 7 && seen[at].display && seen[at].display != display) at++;
+    seen[at].display = display;
+    const uint32_t n = seen[at].n++;
+    const int tell = n < 12 || n % 600 == 0;
+    void *before = tell ? ((void *(*)(id, SEL))objc_msgSend)(self, @selector(displayedSurface)) : NULL;
+    const uint32_t was = before ? IOSurfaceGetID(before) : 0, drawn = __atomic_load_n(&gPresented, __ATOMIC_RELAXED);
+    const BOOL ok = gOrigFinish(self, cmd, update, flags, info);
+    if (tell) {
+        void *io = ((void *(*)(id, SEL))objc_msgSend)(self, @selector(displayedSurface));
+        char b[240];
+        if (io) CFRetain(io);
+        snprintf(b, sizeof b, "display %u, picture %u: surface %u, before %u, drawn %u, finished %u; %ux%u, type %08x, seed %u, use %d, one color %d, flags %x, %d",
+                 display, n, io ? IOSurfaceGetID(io) : 0, was, drawn, due, io ? (unsigned)IOSurfaceGetWidth(io) : 0,
+                 io ? (unsigned)IOSurfaceGetHeight(io) : 0, io ? IOSurfaceGetPixelFormat(io) : 0, io ? IOSurfaceGetSeed(io) : 0,
+                 io ? (int)IOSurfaceGetUseCount(io) : 0, io ? malum_one_color(io) : -1, flags, ok);
+        if (io) CFRelease(io);
+        ravyn_public_log(b);
+    }
+    return ok;
+}
+static void malum_install_finish_hook(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    id cls = objc_getClass("CAWindowServerDisplay");
+    void *m = cls ? class_getInstanceMethod(cls, @selector(finishExternalUpdate:withFlags:debugInfo:)) : NULL;
+    const char *types = m ? method_getTypeEncoding(m) : NULL;
+    const int same = types && !strcmp(types, "B36@0:8^v16I24Q28");
+    if (same) {
+        gOrigFinish = (MalumFinishFn)method_getImplementation(m);
+        method_setImplementation(m, (MalumIMP)malum_finish_update);
+    }
+    char b[160];
+    snprintf(b, sizeof b, "finished pictures: %s (%.60s)", same ? "WindowServer says when" : "unknown, the monitor waits instead", types ? types : "no such method");
+    ravyn_public_log(b);
+}
+#endif
 static uint32_t malum_scanout_slot(RavynV3DMTLTexture *tex) {
     static uint32_t ids[2], last;
     if (!tex->_iosurface || tex->_width < 640 || tex->_height < 480 ||
@@ -4667,6 +4737,10 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         r.status == 0) {
 #if TARGET_ALTRA
         malum_scanout_tag(tex, p.slot, r.slot, r.w != 0);
+#ifdef MALUM_STOCK_MAC
+        __atomic_store_n(&gPresented, p.surface, __ATOMIC_RELAXED);
+        if (p.slot) __atomic_store_n(&gWholeDue, p.surface, __ATOMIC_SEQ_CST);
+#endif
 #endif
         size_t bpp = (tex->_pixelFormat == 115u || tex->_pixelFormat == 113u) ? 8 : 4;
         uint32_t x1 = r.x + r.w, y1 = r.y + r.h;
@@ -5062,6 +5136,9 @@ RAVYN_RESOLVE_FALLBACK
         if (getenv("RAVYN_NO_METAL_WS")) { return nil; }
         gRavynIsWS = 1;
         malum_install_fc_hooks();
+#ifdef MALUM_STOCK_MAC
+        malum_install_finish_hook();
+#endif
 #if TARGET_ALTRA
     } else {
         return malum_app_device(port);
@@ -5447,7 +5524,14 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
 }
 - (id)newSharedEvent { return [self newEvent]; }
 - (id)newSharedEventWithHandle:(id)h { (void)h; return [self newEvent]; }
-- (id)newSharedEventWithMachPort:(mach_port_t)p { (void)p; return [self newEvent]; }
+/* WindowServer's picture-is-ready event for a display. It makes one only for a device of the family Apple7, which this isn't: a
+ * real IOSurfaceSharedEvent would have to be signaled */
+- (id)newSharedEventWithMachPort:(mach_port_t)p {
+    static int told;
+    if (!told++) ravyn_public_log("a shared event that nothing signals: a display may wait for it");
+    (void)p;
+    return [self newEvent];
+}
 /* macOS 27 WindowServer / SkyLight / CompositorMetal / QuartzCore SPIs */
 - (BOOL)supportPriorityBand { return NO; }
 - (BOOL)supportDynamicAttributeStride { return NO; }

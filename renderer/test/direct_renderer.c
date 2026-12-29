@@ -59,4 +59,5 @@ int test_frame_later(unsigned number, unsigned w, unsigned h) {
     if (!runs) finish(NULL);
     return 1;
 }
+void test_whole(void) { direct_whole(); }
 void test_end(void) { direct.file->active = 0; }

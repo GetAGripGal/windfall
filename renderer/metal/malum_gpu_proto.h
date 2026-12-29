@@ -64,6 +64,8 @@ enum {
     MG_MIPS = 11, /* uint64_t texture ID: its smaller levels from its largest; older renderers ignore it */
     MG_FRAME = 12, /* texture contents that an app left in VRAM, with MG_CAP_FRAMES */
     MG_VIDEO = 13, /* texture contents as YCbCr, with MG_CAP_VIDEO */
+    MG_WHOLE = 14, /* uint32_t IOSurface ID: WindowServer has finished the picture in it, which can take several presents. No
+                    * answer; only a stock Mac's add-on sends it, and a renderer that doesn't know it goes on without */
 #endif
 };
 

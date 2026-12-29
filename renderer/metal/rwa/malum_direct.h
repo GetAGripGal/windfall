@@ -90,6 +90,7 @@ static int direct_setup(unsigned w, unsigned h, int stays) {
     memset(f->owner, 0, sizeof f->owner);
     for (unsigned i = 0; i < RV_RXS_BUFFERS; i++) f->mc[i] = i < count ? mc + ((uint64_t)i * step << 20) : 0;
     f->reserved[0] = stays != 0;
+    __atomic_store_n(&f->reserved[1], 0ull, __ATOMIC_SEQ_CST);
     f->pid = getpid();
     f->width = w, f->height = h, f->pitch = pitch, f->format = 0;
     f->version = RV_RXS_VERSION, f->magic = RV_RXS_MAGIC;
@@ -100,14 +101,15 @@ static int direct_setup(unsigned w, unsigned h, int stays) {
     return 1;
 }
 
-/* a buffer that is neither shown nor about to be, nor the newest without `newest`; RV_RXS_BUFFERS: none */
+/* a buffer that is neither shown nor about to be, nor, without `newest`, the newest's or the newest finished picture's;
+ * RV_RXS_BUFFERS: none */
 static unsigned direct_slot(uint64_t seq, int newest) {
     RvRxsFile *f = direct.file;
     /* before the display follows this generation, its taken and pending belong to another */
     const int follows = __atomic_load_n(&direct.ack->generation, __ATOMIC_ACQUIRE) == f->generation;
     for (unsigned i = 0; i < direct.count; i++) {
         const uint64_t was = f->owner[i];
-        if (was && ((was == direct.seq && !newest) || (follows && (was == __atomic_load_n(&direct.ack->pending, __ATOMIC_SEQ_CST) ||
+        if (was && (((was == direct.seq || was == f->reserved[1]) && !newest) || (follows && (was == __atomic_load_n(&direct.ack->pending, __ATOMIC_SEQ_CST) ||
                                                       was == __atomic_load_n(&direct.ack->taken, __ATOMIC_SEQ_CST)))))
             continue;
         __atomic_store_n(&f->owner[i], seq, __ATOMIC_SEQ_CST);
@@ -156,6 +158,10 @@ static void direct_publish(uint64_t seq, unsigned slot, int done) {
     r->fence = r->pi = r->handle = 0; /* finished */
     __atomic_store_n(&r->seq, seq, __ATOMIC_SEQ_CST);
     __atomic_store_n(&f->head, seq, __ATOMIC_SEQ_CST);
+}
+/* the newest frame is a finished picture (include/rx_scanout.h, reserved[1]) */
+static void direct_whole(void) {
+    if (direct.file && direct.w && direct.file->head == direct.seq) __atomic_store_n(&direct.file->reserved[1], direct.seq, __ATOMIC_SEQ_CST);
 }
 /* 1: the monitor gets this texture, now */
 static int direct_texture(struct rwa_texture *tex, unsigned w, unsigned h, int stays) {

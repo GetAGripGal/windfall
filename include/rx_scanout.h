@@ -32,7 +32,8 @@
  * the card's monitor, shown from VRAM. The buffers must have the size in the ack's reserved[0] (width, height << 32); 'pi',
  * 'fence', 'promised', 'other', rect[] and surface[] stay 0.
  * The desktop renderer uses it as well, for macOS's whole desktop (hosts/mac-desktop): reserved[0] of its file is 1, which
- * says that the last frame stays right for as long as the program lives, however long ago it came.
+ * says that the last frame stays right for as long as the program lives, however long ago it came. Its reserved[1] is the
+ * newest frame that holds a finished picture, 0 if the program can't tell: macOS draws many a picture in several steps.
  * The ack's 'promises' is 1 there while the desktop must not: another display of the Mac's has the same size, and the renderer
  * can't tell their frames apart.
  * The ack's reserved[1]: 0, or the memory that the display lends for the buffers, because it can show no other (Nvidia, whose

@@ -29,7 +29,8 @@ class DirectFrames {
 public:
     uint64_t shown = 0; // so far
     // macOS draws many a picture of the desktop in two steps, up to 6 ms apart (measured), and both come here as frames: the first
-    // lacks parts of windows. One is shown when none has followed for so long, or, if they never stop, after `atMost`. Seconds
+    // lacks parts of windows. If the renderer says which frames are finished pictures, others are shown only when no such one has
+    // come for `atMost`. If not, a frame is shown when none has followed for `settles`, or after `atMost`. Seconds
     double settles = 0.008, atMost = 0.04;
     // `ticks`: mach_absolute_time(), or what a test has. True while a program's frames are on the monitor
     // alone: no other display has this one's size
@@ -71,19 +72,25 @@ public:
             say(ack_->taken, taken_), say(ack_->pending, 0);
         }
         if (pending_ || !latched || head_ <= taken_) return on_;
-        const RvRxsFrame &r = f_->ring[head_ % RV_RXS_RING];
-        if (f_->reserved[0] == 1 && now - newest_ < settles && now - waits_ < atMost) return on_;
+        uint64_t next = head_;
+        if (f_->reserved[0] == 1 && now - waits_ < atMost) {
+            const uint64_t whole = __atomic_load_n(&f_->reserved[1], __ATOMIC_ACQUIRE);
+            if (whole > taken_) next = whole;
+            else if (whole || now - newest_ < settles) return on_;
+        }
+        const RvRxsFrame &r = f_->ring[next % RV_RXS_RING];
         const uint32_t index = __atomic_load_n(&r.index, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&r.seq, __ATOMIC_ACQUIRE) != head_ || index >= RV_RXS_BUFFERS || (s.lent && index >= RV_RXD_LENT_COUNT(s.lent))) return on_;
-        say(ack_->pending, head_);
+        if (__atomic_load_n(&r.seq, __ATOMIC_ACQUIRE) != next || index >= RV_RXS_BUFFERS || (s.lent && index >= RV_RXD_LENT_COUNT(s.lent))) return on_;
+        say(ack_->pending, next);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&f_->owner[index], __ATOMIC_SEQ_CST) != head_) { // it is being written again
+        if (__atomic_load_n(&f_->owner[index], __ATOMIC_SEQ_CST) != next) { // it is being written again
             say(ack_->pending, 0);
             return on_;
         }
         s.flip(index, f_->mc[index]);
-        pending_ = head_;
+        if (next != head_) waits_ = now; // for the picture that the newest frame is a part of
+        pending_ = next;
         return on_ = true;
     }
 

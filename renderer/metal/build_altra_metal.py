@@ -155,6 +155,7 @@ exports:
       - _class_getInstanceVariable
       - _ivar_getOffset
       - _method_getImplementation
+      - _method_getTypeEncoding
       - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
@@ -238,6 +239,7 @@ exports:
       - _IOSurfaceGetID
       - _IOSurfaceLookupFromMachPort
       - _IOSurfaceGetSeed
+      - _IOSurfaceGetUseCount
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress
