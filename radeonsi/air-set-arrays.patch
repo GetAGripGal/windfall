@@ -1,0 +1,59 @@
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -4171,6 +4171,44 @@
+    return true;
+ }
+ 
++/* the constant part of an offset: where the array starts that the rest is an index into */
++static uint64_t
++constant_part(nir_def *d)
++{
++   nir_scalar s = nir_scalar_resolved(d, 0);
++   while (nir_scalar_is_alu(s) && (nir_scalar_alu_op(s) == nir_op_u2u32 || nir_scalar_alu_op(s) == nir_op_u2u64 ||
++                                   nir_scalar_alu_op(s) == nir_op_i2i32 || nir_scalar_alu_op(s) == nir_op_i2i64))
++      s = nir_scalar_chase_alu_src(s, 0);
++   if (nir_scalar_is_const(s))
++      return nir_scalar_as_uint(s);
++   if (!nir_scalar_is_alu(s) || nir_scalar_alu_op(s) != nir_op_iadd)
++      return 0;
++   const nir_scalar x = nir_scalar_chase_alu_src(s, 0), y = nir_scalar_chase_alu_src(s, 1);
++   return (x.comp ? 0 : constant_part(x.def)) + (y.comp ? 0 : constant_part(y.def));
++}
++
++/* An array of textures that a set has beside others of another kind (Godot's 8 volumes to write beside one to read): the
++ * member it was declared as, where an offset that isn't constant points into it, or NULL for any member. */
++static const struct air_md *
++indexed_array(const struct air_argbuf *ab, nir_def *offset, unsigned addrspace)
++{
++   const uint64_t start = constant_part(offset);
++   const struct air_argbuf_member *at = NULL;
++   unsigned same = 0;
++   bool mixed = false;
++   for (unsigned i = 0; i < ab->num_members; i++)
++      if (ab->members[i].offset == start && !ab->members[i].value)
++         at = &ab->members[i];
++   for (unsigned i = 0; at && i < ab->num_members; i++) {
++      const struct air_argbuf_member *m = &ab->members[i];
++      if (m->value || m->addrspace != addrspace)
++         continue;
++      same += m->node == at->node;
++      mixed |= m->kind != at->kind || !m->type_name || !at->type_name || strcmp(m->type_name, at->type_name);
++   }
++   return same > 1 && mixed ? at->node : NULL;
++}
++
+ static struct air_val *
+ argbuf_load(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+             unsigned align)
+@@ -4223,9 +4261,10 @@
+          struct air_val *chosen = NULL;
+          unsigned n = 0;
+          nir_def *at = nir_u2u32(&c->b, ptr.offset);
++         const struct air_md *array = indexed_array(ab, ptr.offset, type->addrspace);
+          for (unsigned i = ab->num_members; i-- > 0;) {
+             const struct air_argbuf_member *m = &ab->members[i];
+-            if ((m->value && !m->pipeline) || m->addrspace != type->addrspace || n == 32)
++            if ((m->value && !m->pipeline) || m->addrspace != type->addrspace || n == 32 || (array && m->node != array))
+                continue;
+             struct air_ptr mp = ptr;
+             mp.offset = nir_imm_int(&c->b, (int)m->offset);

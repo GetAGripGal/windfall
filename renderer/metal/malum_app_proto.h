@@ -54,7 +54,7 @@ struct ma_begin {
     uint32_t commit; /* what ma_ctl.commits was once the app committed it; 0: not a command buffer of the app's */
     uint32_t waited; /* for an event that came after the app may have written more */
     uint32_t later;  /* ma_ctl.later may be used */
-    uint32_t pad;
+    uint32_t why;    /* ... or not: 1 for a part of a command buffer, 2 for one that shows a frame, 3 for one that wrote memory of the app's own */
 };
 
 enum {

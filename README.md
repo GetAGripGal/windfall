@@ -85,12 +85,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder |
-|---|---:|---:|---:|---:|
-| Encode H.264 | 75.6 | 69.1 | 60.5 | |
-| Encode HEVC | 81.0 | 19.5 | 57.9 | |
-| Decode H.264 | 103.6 | 390.1 | 150.3 | |
-| Decode HEVC | 122.7 | 178.9 | 157.2 | 115.3 |
+| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
+|---|---:|---:|---:|---:|---:|
+| Encode H.264 | 86.4 | 69.1 | 60.5 | | 7.3 |
+| Encode HEVC | 93.2 | 19.5 | 57.9 | | 3.5 |
+| Decode H.264 | 125.3 | 390.1 | 150.3 | | 66.0 |
+| Decode HEVC | 170.4 | 178.9 | 157.2 | 115.3 | 48.8 |
 
 ### Apple silicon Macs
 
@@ -116,7 +116,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 86 <sup>2</sup> | 211 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 137 <sup>2</sup> | 211 |
 | Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 91 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
