@@ -2397,10 +2397,11 @@ static void rq_end(pthread_t t) {
 #define read_full(fd, buf, n) rq_read(buf, n)
 
 /* MALUM_GPU_RECORD=FILE keeps the requests, for replay on Linux; stops at 8 GB. With MALUM_GPU_RECORD_SMALL=1 the texels of pictures
- * over 4 MB, such as a moving wallpaper's, are left out as holes in the file: they replay as zeros */
+ * over 4 MB, such as a moving wallpaper's, are left out as holes in the file: they replay as zeros. Holes may take room on the disk
+ * all the same, so the file ends at 32 GB with them. The process's number is added to FILE then: a crashed renderer's stays */
 static FILE *rec_file;
 static int rec_small;
-static long long rec_left = 8ll << 30;
+static long long rec_left = 8ll << 30, rec_room = 32ll << 30;
 #endif
 
 static int write_full(int fd, const void *buf, size_t n) {
@@ -2673,12 +2674,12 @@ static int serve(int rfd, int fd, int keeper) {
         if (h.type < 16) tm_req_n[h.type]++, tm_req_bytes[h.type] += sizeof h + h.len;
         if (rec_file) {
             fwrite(&h, sizeof h, 1, rec_file);
-            const size_t kept = rec_small && h.type == MG_TEX && h.len > 4u << 20 ? 4096 : h.len;
+            const size_t kept = rec_small && (h.type == MG_TEX || h.type == MG_VIDEO) && h.len > 4u << 20 ? 4096 : h.len;
             fwrite(buf, 1, kept, rec_file);
             if (kept < h.len && fseeko(rec_file, (off_t)(h.len - kept), SEEK_CUR)) rec_left = -1;
-            rec_left -= (long long)(sizeof h + kept);
+            rec_left -= (long long)(sizeof h + kept), rec_room -= (long long)(sizeof h + h.len);
             if (h.type == MG_PRESENT) fflush(rec_file); /* launchd's bootout kills the job: keep whole frames on disk */
-            if (rec_left < 0 || ferror(rec_file)) {
+            if (rec_left < 0 || rec_room < 0 || ferror(rec_file)) {
                 fclose(rec_file);
                 rec_file = NULL;
                 printf("recording ended\n");
@@ -2813,7 +2814,11 @@ int main(int argc, char **argv) {
     printf("device: %s\n", rwa_device_name(dev));
 #if TARGET_ALTRA
     rec_small = getenv("MALUM_GPU_RECORD_SMALL") != NULL;
-    if (getenv("MALUM_GPU_RECORD")) rec_file = fopen(getenv("MALUM_GPU_RECORD"), "wb");
+    if (getenv("MALUM_GPU_RECORD")) {
+        char path[1024];
+        snprintf(path, sizeof path, rec_small ? "%s.%d" : "%s", getenv("MALUM_GPU_RECORD"), (int)getpid());
+        rec_file = fopen(path, "wb");
+    }
 #endif
 #if TARGET_ALTRA
     for (int i = 3; i < argc; i++) /* more libraries, e.g. SkyLight's: WindowServer draws with those shaders too */

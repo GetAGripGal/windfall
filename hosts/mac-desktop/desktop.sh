@@ -140,6 +140,7 @@ on)
     may_restart
     package=$(cd "${2:?the folder with windfall-mac}" && pwd)
     [ ! -e "$ROOT" ] || die "$ROOT is there already: '$0 off' first"
+    recording= # this start's own: an earlier one stays if it fails
     case "${3:-}" in
     "") ;;
     --record) [ ! -e "$RECORD" ] || die "$RECORD has an earlier recording: move it away first" ;;
@@ -149,7 +150,7 @@ on)
     [ ! -e "$BUNDLE" ] || die "$BUNDLE is there already, and not from this script"
     the_card "$package"
     the_renderer "$ROOT/gpu.card" # the window server's account may not read the package
-    trap 'echo "failed: putting everything back" >&2; clean' EXIT
+    trap 'echo "failed: putting everything back" >&2; clean; [ -z "$recording" ] || rm -rf "${RECORD:?}"' EXIT
     mkdir -p "$ROOT/cache" /Library/GPUBundles
     install -p -o root -g wheel -m 755 "$package/$renderer_name" "$ROOT/malum_gpud"
     [ ! -f "$package/gpu.card" ] || install -o root -g wheel -m 644 "$package/gpu.card" "$ROOT/gpu.card"
@@ -159,6 +160,7 @@ on)
     cp -R "$HERE/AddonDesktop.bundle" "$BUNDLE"
     chown -R root:wheel "$BUNDLE"
     if [ "${3:-}" = --record ]; then
+        recording=1
         install -d -o _windowserver -g wheel -m 700 "$RECORD"
         settings+=(MALUM_GPU_RECORD="$RECORD/requests" MALUM_GPU_RECORD_SMALL=1)
     fi
