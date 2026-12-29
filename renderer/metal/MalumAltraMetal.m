@@ -4579,11 +4579,43 @@ static int malum_is_framebuffer(void *io) {
     if (v) CFRelease((void *)v);
     return yes;
 }
+#if __has_feature(ptrauth_calls)
+#define MALUM_STOCK_MAC 1 /* the add-on for one (hosts/mac-desktop), built with Apple's compiler */
+/* There a real display's surfaces have that name, and a virtual one's "NAME Framebuffer". None is tagged, because no display
+ * driver looks: the renderer only has to know that this is a whole screen (malum_direct.h). It takes 8 bits and half floats */
+static uint32_t malum_mac_screen(RavynV3DMTLTexture *tex) {
+    static int test = -1;
+    if (test < 0) test = getenv("WINDFALL_DESKTOP_TEST") != NULL;
+    if (test) return 3;
+    id v = (id)IOSurfaceCopyValue(tex->_iosurface, (void *)[NSString stringWithUTF8String:"IOSurfaceName"]);
+    const char *n = (v && [v respondsToSelector:@selector(UTF8String)]) ? [(NSString *)v UTF8String] : NULL;
+    static const char kEnd[] = " Framebuffer";
+    const size_t len = n ? strlen(n) : 0;
+    const int named = len >= sizeof kEnd - 1 && !strcmp(n + len - (sizeof kEnd - 1), kEnd);
+    const int screen = named && (tex->_pixelFormat == 80u || tex->_pixelFormat == 81u || tex->_pixelFormat == 115u);
+    static uint32_t told[16], count;
+    const uint32_t sid = IOSurfaceGetID(tex->_iosurface);
+    unsigned i = 0;
+    while (i < count && told[i] != sid) i++;
+    if (i == count && count < 16) {
+        char b[160];
+        told[count++] = sid;
+        snprintf(b, sizeof b, "surface %u, %lux%lu, format %lu, \"%.60s\": %s", sid, (unsigned long)tex->_width, (unsigned long)tex->_height,
+                 (unsigned long)tex->_pixelFormat, n ? n : "", screen ? "a screen" : named ? "a screen in a format that isn't shown directly" : "not a screen");
+        ravyn_public_log(b);
+    }
+    if (v) CFRelease((void *)v);
+    return screen ? 3 : 0;
+}
+#endif
 static uint32_t malum_scanout_slot(RavynV3DMTLTexture *tex) {
     static uint32_t ids[2], last;
     if (!tex->_iosurface || tex->_width < 640 || tex->_height < 480 ||
         (uint64_t)tex->_width * tex->_height * 4u > (32u << 20)) /* the renderer's buffers are at most this large */
         return 0;
+#ifdef MALUM_STOCK_MAC
+    return malum_mac_screen(tex);
+#endif
     static int test = -1; /* desktop.sh try: the one screen there is */
     if (test < 0) test = getenv("WINDFALL_DESKTOP_TEST") != NULL;
     /* A virtual display's framebuffers are half-float, and no other screen-sized target is. A real display's (Pectin

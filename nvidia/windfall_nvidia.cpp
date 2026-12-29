@@ -532,7 +532,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600. One more of them
         // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
-        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, small ? 4 : Screen::kBuffers, bus.caps() & WF_CAP_SCANOUT);
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
         // A host that draws the desktop itself, into RAM (the Pi 5)
         if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode, frames), true; });

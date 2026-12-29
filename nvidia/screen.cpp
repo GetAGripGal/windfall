@@ -14,7 +14,7 @@ uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as t
 bool Screen::fits(uint32_t width, uint32_t height) const { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(mib_) << 20; }
 uint32_t Screen::pitch() const { return pitch_of(width_); }
 
-Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, uint32_t buffers, bool far)
+Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, bool far, uint32_t buffers)
     : c_(compute), d_(display), mib_(bufferMiB), count_(buffers) {
     const auto area = c_.show_area(uint64_t(count_) * mib_ << 20, kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4, far);
     buffers_ = area.pictures, glyph_ = area.rest;

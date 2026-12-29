@@ -28,7 +28,7 @@ public:
     static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or what the constructor is told
     static constexpr uint32_t kGlyphs = 3; // the pointer's picture, and room for mirror.cpp to make one
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
-    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, uint32_t buffers = kBuffers, bool far = false); // after Compute::start(), before share(); far: Compute::show_area()
+    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, bool far = false, uint32_t buffers = kBuffers); // after Compute::start(), before share(); far: Compute::show_area()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     void tick(); // about once a millisecond
