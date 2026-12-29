@@ -105,10 +105,12 @@ private:
         bool global, initialize, readOnly;
         uint64_t vram = 0;
     };
-    struct Classes { uint32_t channel, graphics, compute, copy, inlined; };
+    struct Classes { uint32_t channel, graphics, compute, copy, inlined, decoder, encoder; };
     const Classes &classes() const;
     bool blackwell() const { return gsp_.generation() == Generation::Blackwell; }
-    uint32_t doorbell(uint32_t channel) const;
+    uint32_t doorbell(uint32_t channel) const { return doorbell(runlist_, channel); }
+    uint32_t doorbell(uint32_t runlist, uint32_t channel) const;
+    uint64_t video_state(uint32_t engine); // how much memory an engine wants for its state
     void move_window(uint64_t address);
     uint32_t vram_rd32(uint64_t address);
     void vram_wr32(uint64_t address, uint32_t value);
@@ -151,7 +153,8 @@ private:
     std::vector<Channel> channels_;
     std::vector<UnitChannel> units_;
     std::vector<uint32_t> lostUnits_;
-    std::vector<std::pair<uint32_t, uint32_t>> engines_; // the device table: engine and runlist
+    struct EngineEntry { uint32_t engine, runlist, description; };
+    std::vector<EngineEntry> engines_; // the device table
     Handoff sharedArea_{};
     Buffer commands_, fence_, launch_;
     uint32_t fenceValue_ = 0;

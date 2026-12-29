@@ -38,7 +38,8 @@ cp "$PROJECT/build/pi5-module/windfall-kernel.so" "$HERE/windfall" "$HERE/firmwa
     "$PROJECT/renderer/desktop/windfall-desktop" "$PROJECT/amdgpu/desk-agent.sh" "$PROJECT/amdgpu/desk-auto.sh" \
     "$PROJECT/build/windfall-metal/windfall-metal-test" "$PROJECT/LICENSE" "$PROJECT/LICENSE-MIT" "$OUT/"
 cp -R "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
-sed -n 's/^\([0-9a-f]\{64\} .*\.bin\)$/\1/p' "$PROJECT/nvidia/fetch_firmware.sh" >"$OUT/nvidia.sha256"
+# GA10x's list only: Blackwell's bootloader has the same name
+sed -n '/^fetch ga102 /,/^EOF/s/^\([0-9a-f]\{64\} .*\.bin\)$/\1/p' "$PROJECT/nvidia/fetch_firmware.sh" >"$OUT/nvidia.sha256"
 echo "$VERSION" >"$OUT/VERSION"
 # macOS's own metadata files would end up in the bundles
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-pi5.tar.gz" windfall-pi5
