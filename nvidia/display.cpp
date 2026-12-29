@@ -284,6 +284,7 @@ void Display::start_sound(const Output &o) {
     e[2] = uint8_t((16 + name + 3 + 3) / 4); // words from e[4] on
     caps.size = 4 + e[2] * 4u;
     caps.present = 3; // the monitor, and its ELD
+    caps.maxRate = 3; // 48 kHz
     ask(rm::kSoundCaps, caps);
 }
 void Display::end_sound() {

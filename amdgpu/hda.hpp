@@ -101,7 +101,9 @@ public:
         }
         bus.clean(bus.ram, kRingBytes + 16 * kParts);
         w8(stream + 3, 0x1c);                   // SDSTS: clear what is left
-        w8(stream + 2, kTag << 4);
+        const uint32_t lines = amd || !(parameter(outputs[output].converter, 9) & 0x20) ? 0 : r16(kGcap) >> 1 & 3; // how many wires carry it, as Linux does
+        w8(stream + 2, kTag << 4 | lines);
+        if (!amd) verb(outputs[output].converter, 0x724, lines); // the converter's end
         w32(stream + 8, kRingBytes);            // SDCBL
         w16(stream + 12, kParts - 1);           // SDLVI
         w16(stream + 18, kFormat);              // SDFMT
@@ -173,11 +175,12 @@ private:
         verb(o.pin, 0x701, o.choice);                          // which converter
         verb(o.converter, 0x2, kFormat);
         verb(o.converter, 0x70d, 1);                           // digital
-        verb(o.converter, 0x706, kTag << 4);
+        if (amd) verb(o.converter, 0x706, kTag << 4);
         if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
         if (!amd) {
             infoframe(o);
             verb(o.pin, 0x707, 0x40);
+            verb(o.converter, 0x706, kTag << 4); // last, as Linux does
             return;
         }
         verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
