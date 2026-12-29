@@ -137,10 +137,9 @@ static Boolean app_boolean(CFStringRef key, CFStringRef app, Boolean *valid) {
     return CFPreferencesGetAppBooleanValue(key, app, valid);
 }
 
-/* Video, such as the moving wallpaper, comes compressed all the same, and the Mac's own hardware has to unpack it. Called by the
- * device (MalumAltraMetal.m) with its lock held. The picture as BGRA8, valid until the next call, or NULL. */
-__attribute__((visibility("default"))) const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch);
-const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch) {
+/* Video, such as the moving wallpaper, comes compressed all the same, and the Mac's own hardware has to unpack it. The device
+ * (MalumAltraMetal.m) calls these two with its lock held; what they return is valid until the next call. */
+static CVPixelBufferRef unpack(IOSurfaceRef from, OSType type) {
     enum { kSizes = 4 };
     static VTPixelTransferSessionRef session;
     static CVPixelBufferRef out[kSizes], locked;
@@ -153,14 +152,19 @@ const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch) {
     OSStatus r = session ? noErr : VTPixelTransferSessionCreate(NULL, &session);
     if (!r) r = CVPixelBufferCreateWithIOSurface(NULL, from, NULL, &in);
     for (int i = 0; i < kSizes; i++)
-        if (out[i] && CVPixelBufferGetWidth(out[i]) == w && CVPixelBufferGetHeight(out[i]) == h) to = out[i];
+        if (out[i] && CVPixelBufferGetWidth(out[i]) == w && CVPixelBufferGetHeight(out[i]) == h && CVPixelBufferGetPixelFormatType(out[i]) == type)
+            to = out[i];
     if (!r && !to) {
         CVPixelBufferRef *slot = &out[next++ % kSizes];
         if (*slot) CVPixelBufferRelease(*slot);
         *slot = NULL;
-        r = CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA,
-                                (__bridge CFDictionaryRef)@{ (id)kCVPixelBufferIOSurfacePropertiesKey : @{} }, slot);
+        r = CVPixelBufferCreate(NULL, w, h, type, (__bridge CFDictionaryRef)@{ (id)kCVPixelBufferIOSurfacePropertiesKey : @{} }, slot);
         to = *slot;
+    }
+    if (!r && type != kCVPixelFormatType_32BGRA) { /* the same matrix, so that only the depth and the layout change */
+        CFTypeRef matrix = CVBufferCopyAttachment(in, kCVImageBufferYCbCrMatrixKey, NULL);
+        r = VTSessionSetProperty(session, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, matrix ?: kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+        if (matrix) CFRelease(matrix);
     }
     if (!r) r = VTPixelTransferSessionTransferImage(session, in, to);
     if (!r) r = CVPixelBufferLockBaseAddress(to, kCVPixelBufferLock_ReadOnly);
@@ -170,9 +174,53 @@ const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch) {
         said = r;
         return NULL;
     }
-    locked = to;
+    return locked = to;
+}
+
+/* The picture as BGRA8, or NULL. */
+__attribute__((visibility("default"))) const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch);
+const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch) {
+    CVPixelBufferRef to = unpack(from, kCVPixelFormatType_32BGRA);
+    if (!to) return NULL;
     *pitch = CVPixelBufferGetBytesPerRow(to);
     return CVPixelBufferGetBaseAddress(to);
+}
+
+/* A 4:2:0 picture with 8 bits, a third of BGRA's bytes, and how to make RGB of it. 0 for other surfaces, and nothing is done. */
+__attribute__((visibility("default"))) int windfall_video_surface(IOSurfaceRef from, struct mg_video *m, const void *planes[2]);
+int windfall_video_surface(IOSurfaceRef from, struct mg_video *m, const void *planes[2]) {
+    bool full;
+    switch (IOSurfaceGetPixelFormat(from)) {
+    case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange:
+    case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange:
+    case kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarVideoRange:
+    case kCVPixelFormatType_Lossy_420YpCbCr10PackedBiPlanarVideoRange: full = false; break;
+    case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange:
+    case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarFullRange:
+    case kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarFullRange: full = true; break;
+    default: return 0;
+    }
+    CVPixelBufferRef to = unpack(from, full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+    if (!to) return 0;
+    double kr = .2126, kb = .0722;
+    CFTypeRef matrix = CVBufferCopyAttachment(to, kCVImageBufferYCbCrMatrixKey, NULL);
+    if (matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) kr = .299, kb = .114;
+    if (matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_2020)) kr = .2627, kb = .0593;
+    if (matrix) CFRelease(matrix);
+    const double kg = 1 - kr - kb, red = 2 * (1 - kr), blue = 2 * (1 - kb), chroma = full ? 1 : 255 / 224.0;
+    m->w = (uint32_t)CVPixelBufferGetWidth(to);
+    m->h = (uint32_t)CVPixelBufferGetHeight(to);
+    m->ypitch = (uint32_t)CVPixelBufferGetBytesPerRowOfPlane(to, 0);
+    m->cpitch = (uint32_t)CVPixelBufferGetBytesPerRowOfPlane(to, 1);
+    m->scale = full ? 1 : 255 / 219.0;
+    m->zero = full ? 0 : 16 / 255.0;
+    m->red = red * chroma;
+    m->blue = blue * chroma;
+    m->green_cb = kb * blue / kg * chroma;
+    m->green_cr = kr * red / kg * chroma;
+    planes[0] = CVPixelBufferGetBaseAddressOfPlane(to, 0);
+    planes[1] = CVPixelBufferGetBaseAddressOfPlane(to, 1);
+    return 1;
 }
 
 /* dyld gives every other image the first function for the second. */

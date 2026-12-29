@@ -939,6 +939,32 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     free(baked);
 }
 
+#if TARGET_ALTRA
+/* as on_tex, but the card makes RGB of it, in the order of the draws: nothing has to wait */
+static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len) {
+    char why[600] = "";
+    struct tex *e = tex_find(m->id);
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != 70 || e->rt || e->sw)) {
+        tex_drop(e);
+        e = NULL;
+    }
+    if (!e) {
+        evict();
+        e = tex_make(m->id, m->w, m->h, 70, 0, why, sizeof why);
+    }
+    if (!e) {
+        note("video texture create", why);
+        return;
+    }
+    e->last_use = frame_no;
+    const struct rwa_video how = {.width = m->w, .height = m->h, .luma_pitch = m->ypitch, .chroma_at = m->ypitch * m->h,
+                                  .chroma_pitch = m->cpitch, .luma_scale = m->scale, .luma_zero = m->zero, .red = m->red,
+                                  .green_cb = m->green_cb, .green_cr = m->green_cr, .blue = m->blue};
+    if (rwa_texture_video(e->t, &how, bytes, len, why, sizeof why)) note("video", why);
+    dirty_since_finish = 1;
+}
+#endif
+
 #if TARGET_ALTRA && defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR)
 #define DESK_FRAMES 1
 #include "malum_desk_frames.h"
@@ -2398,10 +2424,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
 #ifdef DESK_FRAMES
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | MG_CAP_VIDEO;
         if (!frames_offer((client_caps & MG_CAP_FRAMES) != 0)) client_caps &= ~MG_CAP_FRAMES;
 #else
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_VIDEO;
 #endif
         memset(same_len, 0, sizeof same_len); /* MG_SAME starts again with each client */
         printf("client hello (texture release %s, unchanged constants %s)\n", client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
@@ -2458,6 +2484,9 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len == sizeof(struct mg_frame)) on_frame((const struct mg_frame *)buf);
         break;
 #endif
+    case MG_VIDEO:
+        if (h->len >= sizeof(struct mg_video)) on_video((const struct mg_video *)buf, buf + sizeof(struct mg_video), h->len - sizeof(struct mg_video));
+        break;
     case MG_MIPS: {
         uint64_t id;
         if (h->len != sizeof id) return -1;

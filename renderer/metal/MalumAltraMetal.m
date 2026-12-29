@@ -3738,7 +3738,7 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     uint32_t caps = MG_CAP_TEX_RELEASE
 #if TARGET_ALTRA
-                    | MG_CAP_SAME | MG_CAP_FRAMES | (gRingBad ? 0 : MG_CAP_RING)
+                    | MG_CAP_SAME | MG_CAP_FRAMES | MG_CAP_VIDEO | (gRingBad ? 0 : MG_CAP_RING)
 #endif
         ;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
@@ -3987,10 +3987,34 @@ static const void *malum_gpu_linear(RavynV3DMTLTexture *t, void *io, size_t *pit
     return px;
 }
 
+/* A whole video picture as 4:2:0, a third of the bytes; the renderer makes RGB of it. 1 when it went there, 0 when it has to go
+ * another way, -1 for an error. windfall_video_surface is beside the function above. */
+static int malum_gpu_video(RavynV3DMTLTexture *t, void *io) {
+    static int (*make)(void *, struct mg_video *, const void *[2]);
+    static int looked;
+    if (!(gGpuCaps & MG_CAP_VIDEO) || ravyn_bpp(t->_pixelFormat) <= 2 || (t->_swizzle && t->_swizzle != 0x05040302u)) return 0;
+    if (!looked) {
+        make = (int (*)(void *, struct mg_video *, const void *[2]))dlsym((void *)-2l, "windfall_video_surface");
+        looked = 1;
+    }
+    struct mg_video m;
+    memset(&m, 0, sizeof m);
+    const void *planes[2];
+    if (!make || !make(io, &m, planes) || m.w != t->_width || m.h != t->_height) return 0;
+    m.id = malum_gpu_id(t);
+    const size_t y = (size_t)m.ypitch * m.h, c = (size_t)m.cpitch * ((m.h + 1) / 2);
+    if (y + c > MG_TEX_MAX) return 0;
+    struct mg_hdr h = {MG_MAGIC, MG_VIDEO, (uint32_t)(sizeof m + y + c), ++gGpuSeq};
+    return malum_gpu_wr(&h, sizeof h) || malum_gpu_wr(&m, sizeof m) || malum_gpu_wr(planes[0], y) || malum_gpu_wr(planes[1], c) ? -1 : 1;
+}
+
 /* as malum_gpu_texture */
 static int malum_gpu_tiled(RavynV3DMTLTexture *t, void *io) {
     const uint64_t tok = surface_seed(io);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
+    const int video = malum_gpu_video(t, io);
+    if (video < 0) return 0;
+    if (video) goto sent;
     struct mg_tex m;
     memset(&m, 0, sizeof m);
     m.id = malum_gpu_id(t);
@@ -4013,6 +4037,7 @@ static int malum_gpu_tiled(RavynV3DMTLTexture *t, void *io) {
     }
     free(black);
     if (bad) return 0;
+sent:
     t->_gpuTX = gGpuEpoch;
     t->_gpuTok = tok;
     ++gGpuStat[0];
