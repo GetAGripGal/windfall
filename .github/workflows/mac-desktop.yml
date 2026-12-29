@@ -24,6 +24,30 @@ jobs:
           export WINDFALL_PROBE_STDERR=1
           DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib /bin/ls -d / 2>&1 || echo "ls: exit $?"
           log show --last 1m --style compact --predicate 'eventMessage CONTAINS "windfall-probe" OR subsystem == "org.windfall.probe"' | tail -30
+      - name: In Apple's programs that ask for library validation, as the window server does
+        run: |
+          export WINDFALL_PROBE_STDERR=1
+          codesign -dv /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer 2>&1 | grep -E 'flags|Platform'
+          found=()
+          for f in /usr/bin/* /usr/libexec/* /usr/sbin/*; do
+            if [ -f "$f" ] && codesign -dv "$f" 2>&1 | grep -q 'flags=.*library-validation'; then found+=("$f"); fi
+          done
+          echo "${#found[@]} programs"; printf '%s\n' "${found[@]}"
+      - name: As a service, for one start (launchctl debug)
+        run: |
+          sudo tee /Library/LaunchDaemons/org.windfall.probetest.plist >/dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Label</key><string>org.windfall.probetest</string>
+          <key>ProgramArguments</key><array><string>/bin/sleep</string><string>1</string></array></dict></plist>
+          PLIST
+          sudo cp build/mac-desktop/windfall-probe.dylib /Library/
+          t=system/org.windfall.probetest
+          sudo launchctl bootstrap system /Library/LaunchDaemons/org.windfall.probetest.plist
+          sudo launchctl debug $t --environment DYLD_INSERT_LIBRARIES=/Library/windfall-probe.dylib
+          sudo launchctl kickstart -k $t; sleep 3
+          echo "second start:"; sudo launchctl kickstart -k $t; sleep 3
+          log show --last 1m --style compact --predicate 'subsystem == "org.windfall.probe" AND process == "sleep"'
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-desktop-probe

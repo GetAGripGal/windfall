@@ -9,6 +9,7 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #include <dlfcn.h>
+#include <mach-o/loader.h>
 #include <objc/runtime.h>
 #include <os/log.h>
 #include <os/lock.h>
@@ -145,10 +146,8 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
 };
 
 __attribute__((constructor)) static void loaded(void) {
-#if __has_feature(ptrauth_calls)
-    const char *slice = "arm64e";
-#else
-    const char *slice = "arm64";
-#endif
+    Dl_info self;
+    const struct mach_header *head = dladdr(&kInterpose, &self) ? self.dli_fbase : NULL;
+    const char *slice = !head ? "?" : (head->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E ? "arm64e" : "arm64";
     say("loaded into %s, process %d, %s", getprogname(), getpid(), slice);
 }
