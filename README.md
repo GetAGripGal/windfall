@@ -38,7 +38,7 @@ Other cards may work but are not yet verified.
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | N/A |
 | DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
-| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | Sound over HDMI and DisplayPort <sup>2</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ➖ | ➖ |
 | **Graphics and compute** | | | | | | | |

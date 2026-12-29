@@ -3314,6 +3314,8 @@ static void free_dispatch(struct WfDispatch *d);
     WfOp *_ops;
     uint32_t _opCount, _opCap;
     NSMutableArray *_completedHandlers, *_scheduledHandlers;
+    NSUInteger _signals;    /* the first _completedHandlers signal events */
+    NSMutableArray *_waits; /* events, each with its value */
     MTLCommandBufferStatus _status;
     NSError *_error;
     BOOL _encoding, _encodeFailed;
@@ -4847,6 +4849,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     free(_ops);
     [_completedHandlers release];
     [_scheduledHandlers release];
+    [_waits release];
     [_error release];
     [_label release];
     [_userDictionary release];
@@ -4961,8 +4964,43 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     queue_take_seq(self);
     _status = MTLCommandBufferStatusEnqueued;
 }
-- (void)encodeSignalEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
-- (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
+/* Shared events, by the CPU: signaled once the card is done with the whole command buffer, and waited for before any of it.
+ * llama.cpp commits an empty command buffer only for its signal, and waits for that. A plain MTLEvent has no value to see:
+ * all of a process's work runs in the order of its commits anyway. */
+- (void)encodeSignalEvent:(id)event value:(uint64_t)value {
+    if (![event respondsToSelector:@selector(setSignaledValue:)]) return;
+    [self addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+        (void)cb;
+        if ([(id<MTLSharedEvent>)event signaledValue] < value) [(id<MTLSharedEvent>)event setSignaledValue:value];
+    }];
+    /* before the app's own handlers, which may look at it */
+    id last = [[_completedHandlers lastObject] retain];
+    [_completedHandlers removeLastObject];
+    [_completedHandlers insertObject:last atIndex:_signals++];
+    [last release];
+}
+- (void)encodeSignalEvent:(id)event value:(uint64_t)value agentMask:(uint64_t)mask { (void)mask; [self encodeSignalEvent:event value:value]; }
+- (void)encodeWaitForEvent:(id)event value:(uint64_t)value {
+    if (![event respondsToSelector:@selector(signaledValue)]) return;
+    if (!_waits) _waits = [[NSMutableArray alloc] init];
+    [_waits addObject:event];
+    [_waits addObject:[NSNumber numberWithUnsignedLongLong:value]];
+}
+/* The app may commit first and signal later, from this thread too: then it gets commit back after this time */
+#define EVENT_WAIT_S 5
+- (void)waitForEvents {
+    for (NSUInteger i = 0; i + 1 < [_waits count]; i += 2) {
+        id<MTLSharedEvent> e = [_waits objectAtIndex:i];
+        const uint64_t v = [[_waits objectAtIndex:i + 1] unsignedLongLongValue];
+        for (const double end = now_s() + EVENT_WAIT_S; [e signaledValue] < v;) {
+            if (now_s() > end) {
+                NSLog(@"WindfallMetal: gave up waiting for a shared event at %llu", (unsigned long long)v);
+                break;
+            }
+            usleep(20);
+        }
+    }
+}
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
 /* Runs the operations in order. The command buffer is complete when commit returns, unless nothing of it is read back
@@ -4973,6 +5011,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     _status = MTLCommandBufferStatusCommitted;
     [self retain];
     queue_wait_turn(self);
+    [self waitForEvents];
     _status = MTLCommandBufferStatusScheduled;
     for (id h in _scheduledHandlers) call_block1(h, self); /* the app's code: it may call -contents, which takes gpuLock */
     os_unfair_lock_lock(&gPol.gpuLock);
