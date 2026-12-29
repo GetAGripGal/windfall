@@ -113,5 +113,6 @@ shifts between Mesa versions. Drop each one once a Mesa release we use has it.
 | Images that a shader declares and never reaches: radeonsi uploads images 0 to `num_images` - 1 and finds each by its binding, but Mesa adds up the image variables, so gaps between bindings left the last images out. The shader then took whatever lay in front of the table, and an RX 9070 XT hung in Godot's FSR 2. Now the count is the highest binding + 1 | `radeonsi/mesa-image-count.patch` | Maybe: GL numbers them without gaps |
 | Zink with up to 128 textures and samplers per shader instead of 32, for pairs of a texture and a sampler | `mesa-units.patch` | Maybe |
 | Zink on a card whose memory the CPU reaches only a part of: buffers that only copies reach stay out of that part, constants are in VRAM, and host-visible memory is the host's. A pipeline without memory for its shaders skips the draw instead of crashing | `mesa-placement.patch` | Maybe |
+| Zink: indirect draws whose indices start further on in the index buffer, given as the draw's `start`, as radeonsi takes it | `mesa-indirect.patch` | Maybe |
 
 Malum's own Mesa build (`radeonsi/mesa.patch`, Mesa `a2ca0acb`) has its own list. It also lets shaders write RGBA8 and BGRA8 sRGB textures on llvmpipe, which Maps asks for.
