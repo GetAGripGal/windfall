@@ -136,6 +136,7 @@ on)
     launchctl debug "$SERVICE" --environment "DYLD_INSERT_LIBRARIES=$LIB"
     trap - EXIT # from here on `off` is the way back
     restart
+    server >"$ROOT/server"
     sleep 5
     "$0" status
     ;;
@@ -143,8 +144,8 @@ off)
     may_restart
     [ -e "$ROOT" ] || die "it isn't on"
     rm -f "$FLAG"
-    # it may have ended by itself, and then the Mac's own GPU draws already
-    if lsof -p "$(server)" 2>/dev/null | grep -qF "$LIB"; then (restart) || true; fi
+    # another one than `on` started: the Mac's own GPU draws already
+    if [ ! -s "$ROOT/server" ] || [ "$(cat "$ROOT/server")" = "$(server)" ]; then (restart) || true; fi
     clean
     echo "The Mac's own GPU draws the desktop, and library validation is on again"
     ;;
