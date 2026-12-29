@@ -141,6 +141,9 @@ Dragging a window runs at 57 frames a second at 1080p60 (17.4 ms each; 33.5 ms b
 In a drag of 300 frames, 5 to 8 took over 25 ms and the longest 100 ms. The mode
 changes were made with a command-line tool, not in System Settings.
 
+On a stock Mac, `windfall-mac start --monitor any` and `windfall-mac desktop` make that monitor a second display (`desktop.cpp`, `mac_screen.hpp`).
+The Mac's own GPU draws it and the card's copy engine fetches the frames, 57 a second for full-screen movement at 1280x720 on 2026-12-28.
+
 DisplayPort ran on the RTX 3060 in macOS from boot on 2026-12-28, with an LG Ultra HD: `serve` trained four lanes at 5.4 Gbit/s and set 1920x1080,
 then 3840x2160, both at 60 Hz. UEFI's own picture on that port must go off first, in an update of its own: without that, the display engine
 got stuck. The picture was right, and still there after the monitor had been off for 10 seconds; that monitor kept its link meanwhile.

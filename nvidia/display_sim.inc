@@ -338,7 +338,7 @@ void display_check(bool together) {
     const uint64_t output = named(0, s[0x2288], false).first + (uint64_t(s[0x228c]) << 8), input = named(1, w[0x444], false).first + (uint64_t(w[0x448]) << 8);
     const auto memory = named(1, w[0x240], true);
     const uint64_t pixels = memory.first + (uint64_t(w[0x260]) << 8);
-    CHECK(memory.second == kVram - 1 && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
+    CHECK(memory.second == model.vram - 1 && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
     CHECK(w[0x22c] == 0xcf && pitch >= pictureWidth * 4 && pitch < pictureWidth * 4 + 256 && w[0x308] == 1 && w[0x2ec] == 0xff0 && w[0x2f0] == 0xff && w[0x2f4] == 0x4422);
     for (uint32_t i = 0; i < 12; i++) CHECK(w[0x400 + i * 4] == (i % 5 ? 0u : 0x10000u));
     named(1, w[0x21c], false);

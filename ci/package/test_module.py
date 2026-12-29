@@ -149,8 +149,8 @@ class Navi(Card):
 class Nvidia(Card):
     """An RTX 3060 as it is after power-on: three memory BARs, one for ports, and Resizable BAR for BAR1."""
 
-    def __init__(self):
-        super().__init__(vendor=0x10DE, device=0x2504)
+    def __init__(self, device=0x2504):
+        super().__init__(vendor=0x10DE, device=device)
         self.regs = {}
         self.cfg[0][8] = 0x030000 << 8 | 0xA1
         self.cfg[1][0] = 0x228E10DE
@@ -557,6 +557,11 @@ def main():
     assert r == 0 and got[0] == 1 and k.card.regs[0xBB0090 // 4] == 7 << 16 | 3, (hex(r), got, k.card.regs)
     r, got = method(1, [(1 << 37) + (6 << 20), 16], 1)
     assert r == 0xE00002C2, "SUBMIT after PUSH"
+
+    for device, name in (0x2571, "NVIDIA RTX A2000"), (0x24B0, "NVIDIA RTX A4000"), (0x2206, "NVIDIA GeForce RTX 3080"), (0x2482, "NVIDIA Graphics"):
+        q = Kernel(image, kc, card=Nvidia(device))
+        q.start()
+        assert q.props[find(q, "WindfallAccelerator")]["model"] == name, q.props
 
     # No card, and a card that is not ours: nothing is written to it.
     for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x8086)):

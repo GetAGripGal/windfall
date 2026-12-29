@@ -37,30 +37,30 @@ Other cards may work but are not yet verified.
 | **Displays** | | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ |
 | DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
-| DVI | Untested | Untested | – | – | – | – |
-| Changing resolution in macOS | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
-| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ❌ | ❌ | Untested | ✅ | ✅ | ❌ |
+| DVI | Untested | Untested | N/A | N/A | N/A | N/A |
+| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ |
+| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ |
+| Sound over HDMI and DisplayPort <sup>2</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ➖ |
 | **Graphics and compute** | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ |
 | Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | Untested |
-| Metal mesh shaders in apps | – | – | Untested | ✅ | Untested | Untested |
+| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | Untested |
 | **Video** | | | | | | |
-| Hardware video encoder (VCE on Polaris, VCN on newer AMD cards, NVENC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
-| Hardware video decoder (UVD on Polaris, VCN on newer AMD cards, NVDEC on Nvidia) <sup>5</sup> | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ |
+| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ |
 | **Power** | | | | | | |
 | Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-✅ works, ❌ not supported by Windfall yet, – not on this card.
+✅ works, ➖ not working yet, N/A not on this card.
 
 <sup>1</sup> The PRO W7700 has only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
 <sup>2</sup> On the Raspberry Pi 5.<br>
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
-<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra.
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.
 
 ## Benchmark results
 
@@ -68,9 +68,9 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 | Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [158304](https://browser.geekbench.com/v7/gpu/540763) | [79398](https://browser.geekbench.com/v7/gpu/554743) |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2534.2 | 1784 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 182.8 | 114.8 |
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [4682](https://browser.geekbench.com/v7/gpu/533753) <sup>1</sup> | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>2</sup> | 2436.8 | 423.9 | 1179.5 | 1382.9 | 2598.0 | 1784 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>2</sup> | 159.2 | 62.7 | 123.8 | 128.9 | 190.4 | 114.8 |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | 57-58 | 57-59 | 56-59 | 57-58 | 57 |
 
 <sup>1</sup> Probably far too low: this run is from before Windfall stopped copying buffers needlessly ([#48](https://github.com/geerlingguy/windfall/pull/48), [#56](https://github.com/geerlingguy/windfall/pull/56)), and the card needs a rerun. With both changes and faster waits, the RX 6700 XT went from 6438 to 119074.<br>
@@ -91,20 +91,22 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
-| 3D in one program, started with `windfall-mac draw` | ❌ | ❌ | Godot | vkQuake and Godot | vkQuake and Godot | ❌ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | ➖ |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| System Integrity Protection on | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+
+✅ works, ➖ not working yet, ❌ not possible on stock macOS, as far as we know.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | M4's own GPU (10 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ❌ | ❌ | Untested | Untested | 95 | ❌ | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ❌ | ❌ | 69 | 66 | 79 | ❌ | 100 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | ➖ | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | ➖ | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 

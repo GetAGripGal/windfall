@@ -23,7 +23,7 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 ## Nvidia cards
 
-Not run on a Pi with a real card yet. An RTX 3060 should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop and
+Not run on a Pi with a real card yet. An RTX 30 series card (or an RTX A2000 or A4000: they have the same chips) should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop and
 apps, on the Pi's own HDMI port. The card's ports, sound and video encoder stay off, so leave `mirror` and `desktop` off.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.

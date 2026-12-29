@@ -20,7 +20,8 @@ elif [ "$mode" = pi5 ]; then
     xcrun clang++ -arch arm64 -mmacosx-version-min=14.0 -mcpu=cortex-a76 -DWINDFALL_MALUM "$@" -framework IOKit -framework CoreFoundation
     codesign -s - -f "$out"
 elif [ "$mode" = mac ]; then
-    xcrun clang++ -arch arm64 -mmacosx-version-min=26.0 -DWINDFALL_MALUM "$@" -framework IOKit -framework CoreFoundation
+    xcrun clang++ -arch arm64 -mmacosx-version-min=26.0 -DWINDFALL_MALUM -DWINDFALL_MAC -fobjc-arc "$@" "$here/desktop.cpp" "$here/../amdgpu/desktop_mac.mm" \
+        -framework IOKit -framework Foundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit
 else
     ${CXX:-$(command -v clang++ || echo g++)} "$@"
 fi

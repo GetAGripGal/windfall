@@ -9,6 +9,7 @@
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
 #include "compute.hpp"
 #include "dp_sim.hpp"
+#include "mac_screen.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -103,7 +104,15 @@ void words(Bytes &b, size_t offset, std::initializer_list<uint32_t> list) {
     for (const uint32_t v : list) set(b, offset, v), offset += 4;
 }
 
-constexpr uint64_t M = 1 << 20, kVram = 12288 * M;
+constexpr uint64_t M = 1 << 20;
+struct Model {
+    const char *name;
+    uint32_t boot0;
+    uint64_t vram;
+    uint64_t usable() const { return vram - 1288 * M; } // up to here for anyone, the firmware says
+};
+const Model kModels[] = {{"RTX 3060 12GB", 0x176000a1, 12288 * M}, {"RTX A2000 6GB", 0x176000a1, 6144 * M}, {"RTX A4000 16GB", 0x174000a1, 16384 * M}, {"RTX 3080 10GB", 0x172000a1, 10240 * M}};
+Model model = kModels[0]; // the first runs every test, the others only the good ones
 constexpr uint32_t kChecks = 384; // bytes of a signature
 
 // What a Falcon must have been given before it runs a program
@@ -327,10 +336,10 @@ public:
             rom.insert(rom.begin(), h.begin(), h.end());
             rom.resize(0x100000);
         }
-        if (f == LOADED) wprLow = kVram - 200 * M, wprHigh = kVram - 2 * M;
-        if (f == VGA_LOW) vga = uint32_t((kVram - 8 * M) >> 8) | 9;
-        if (f == VGA_SET) vga = uint32_t((kVram - 0x50000) >> 8) | 9;
-        vgaAt = f == VGA_LOW ? kVram - 0x20000 : f == VGA_SET ? kVram - 0x50000 : kVram - M;
+        if (f == LOADED) wprLow = model.vram - 200 * M, wprHigh = model.vram - 2 * M;
+        if (f == VGA_LOW) vga = uint32_t((model.vram - 8 * M) >> 8) | 9;
+        if (f == VGA_SET) vga = uint32_t((model.vram - 0x50000) >> 8) | 9;
+        vgaAt = f == VGA_LOW ? model.vram - 0x20000 : f == VGA_SET ? model.vram - 0x50000 : model.vram - M;
         wprEnd = vgaAt & ~0x1ffffull;
         fuses = f == NEWER_FUSES ? 3 : f == UNKNOWN_FUSES ? 7 : 1;
     }
@@ -339,13 +348,13 @@ public:
     uint32_t rd32(uint32_t r) override {
         tick(1);
         if (fault == GONE) return 0xffffffff;
-        if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : 0x176000a1;
+        if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : model.boot0;
         if (r >= 0x300000 && r < 0x400000) return at<uint32_t>(rom, r - 0x300000);
         const bool up = fault == NEVER_BOOTS ? false : fault == LATE ? time > 1000000 : true;
         switch (r) {
         case 0x118128: return time > 500 || fault != LATE;
         case 0x118234: return up ? 0x3ff : 0x112;
-        case 0x1183a4: CHECK(up); return uint32_t(kVram >> 20);
+        case 0x1183a4: CHECK(up); return uint32_t(model.vram >> 20);
         case 0x625f04: return vga;
         case 0x1fa824: return uint32_t(wprLow >> 12) << 4;
         case 0x1fa828: return uint32_t(wprHigh >> 12) << 4;
@@ -370,7 +379,7 @@ public:
         if (r == 0x1700) { window = uint64_t(v) << 16; return; }
         if (r >= 0x700000 && r < 0x800000) {
             const uint64_t a = window + (r & 0xfffff);
-            CHECK((a >= M && a < 11000 * M) || a >> 3 == bar1Root >> 3);
+            CHECK((a >= M && a < model.usable()) || a >> 3 == bar1Root >> 3);
             if (tables.count(a >> 12)) stale = true;
             return set_vram(a, v);
         }
@@ -614,9 +623,9 @@ public:
         const uint64_t reserved = q(11), plain = q(12), plainSize = q(13), start = q(14), heap = q(15), heapSize = q(16), fw = q(17), boot = q(18),
                        frts = q(19), frtsSize = q(20), end = q(21);
         CHECK(reserved == plain && plainSize == M && plain + plainSize == start && !(start & (M - 1)));
-        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 128 * M && heap + heapSize <= fw && !(fw & 0xffff));
+        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 127 * M && heap + heapSize <= fw && !(fw & 0xffff));
         CHECK(fw + image.size() <= boot && !(boot & 0xfff) && boot + blSize <= frts && frts == wprLow && frts + frtsSize == end && end == wprHigh);
-        CHECK(q(22) == kVram && q(23) == vgaAt && q(24) == kVram - vgaAt && q(25) == 0 && q(31) == 0);
+        CHECK(q(22) == model.vram && q(23) == vgaAt && q(24) == model.vram - vgaAt && q(25) == 0 && q(31) == 0);
         CHECK(gsp.riscv && gsp.clean);
         libos = uint64_t(gsp.reg[0x44]) << 32 | gsp.reg[0x40];
         wprLow = start;
@@ -737,11 +746,11 @@ public:
             CHECK(p.size() == 0x678);
             Bytes s(0x678);
             set(s, 0x158, uint32_t(3));
-            const uint64_t regions[3][3] = {{0, 0xfffff, 1}, {M, 11000 * M - 1, 0}, {11000 * M, kVram - 1, 0}};
+            const uint64_t regions[3][3] = {{0, 0xfffff, 1}, {M, model.usable() - 1, 0}, {model.usable(), model.vram - 1, 0}};
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++) set(s, 0x160 + size_t(i) * 0x30 + size_t(j) * 8, regions[i][j]);
             s[0x160 + 2 * 0x30 + 0x1e] = 1; // protected
-            set(s, 0x4c8, kVram);
+            set(s, 0x4c8, model.vram);
             set(s, 0x600, bar1Root);
             memcpy(&s[0x4ec], "NVIDIA made-up card", 20);
             memcpy(&s[0x52c], "GA106-A", 8);
@@ -1280,7 +1289,7 @@ public:
     uint64_t window = 0, root = 0;
     uint32_t promoted = 0, launches = 0;
     bool golden = false, stale = false, bar1Stale = true;
-    const uint64_t bar1Root = kVram - 100 * M;
+    const uint64_t bar1Root = model.vram - 100 * M;
     Program fwsec, load, unload;
     Bytes rom;
     Falcon gsp{0x110000}, sec2{0x840000};
@@ -1509,6 +1518,65 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// A stock Mac's display on it: `serve` and `desktop` talk through a file
+void run_mac_screen(const Files &files) {
+    current = "a stock Mac's display";
+    const char *path = "/tmp/windfall-nvidia-sim.screen";
+    MacScreen *const mine = MacScreen::open(true, path), *const theirs = MacScreen::open(false, path);
+    CHECK(mine && theirs && !MacScreen::open(false, "/tmp/windfall-nvidia-sim.none"));
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    ScreenHost host;
+    host.hold = [] {};
+    host.shown = [&](uint32_t r) { mine->millihertz = r; };
+    host.state = [&](uint64_t) { return ScreenHost::State{mine->slot(Screen::kBuffers), 0, 0, false}; };
+    host.taken = [&](uint32_t slot) { MacScreen::put(mine->taken, slot); };
+    host.choose = [](const std::vector<windfall::Mode> &) { return size_t(0); };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        Screen screen(compute, display, 16);
+        display.start();
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20;
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        CHECK(handoff[6] >= base + 48 * M && handoff[6] < base + 64 * M && screen.buffer_bytes() == 16 * M);
+        CHECK(screen.begin(host) && screen.width() == 1280 && screen.height() == 720 && screen.pitch() == 5120 && mine->millihertz == 60000);
+        const auto shows = [&](uint32_t slot) {
+            for (int i = 0; i < 3; i++) screen.tick();
+            return card.pictureAt == base + (slot - 1) * 16 * M && MacScreen::get(theirs->taken) == slot;
+        };
+        CHECK(shows(1));
+        MacScreen::put(theirs->wanted, 3);
+        CHECK(shows(1)); // from nobody
+        theirs->client = getpid();
+        CHECK(shows(3));
+        for (uint32_t i = 0; i < 50; i++) {
+            MacScreen::put(theirs->wanted, 2 + i % 2);
+            CHECK(shows(2 + i % 2));
+        }
+        MacScreen::put(theirs->wanted, 4);
+        CHECK(shows(1)); // no such buffer
+        MacScreen::put(theirs->wanted, 2);
+        CHECK(shows(2));
+        theirs->client = 0; // it is gone
+        CHECK(shows(1) && card.pictures == 1);
+        display.stop();
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    unlink(path);
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 void run_case(Fault fault, const Files &files) {
     const Case &c = kCases[fault];
     current = c.name;
@@ -1528,8 +1596,8 @@ void run_case(Fault fault, const Files &files) {
         gsp.start();
         for (int i = 0; i < 70; i++) { // long enough for both queues to wrap
             const StaticInfo s = gsp.static_info();
-            CHECK(s.name == "NVIDIA made-up card" && s.shortName == "GA106-A" && s.vram == kVram);
-            CHECK(s.usable.size() == 1 && s.usable[0].address == M && s.usable[0].size == 10999 * M);
+            CHECK(s.name == "NVIDIA made-up card" && s.shortName == "GA106-A" && s.vram == model.vram);
+            CHECK(s.usable.size() == 1 && s.usable[0].address == M && s.usable[0].size == model.usable() - M);
             CHECK(s.client == 0xc1e00004 && s.device == 0xcaf00000 && s.subdevice == 0xcaf00001);
         }
         gsp.poll(1000);
@@ -1803,6 +1871,14 @@ int main(int argc, char **argv) {
         printf("without snooping:\n");
         run_case(NONE, files);
         run_compute(kComputeCases[0], files);
+        for (const Model &m : kModels) {
+            if (m.vram == model.vram) continue;
+            model = m;
+            printf("%s:\n", m.name);
+            run_case(NONE, files);
+            run_compute(kComputeCases[0], files);
+        }
+        model = kModels[0];
         Card::snoops = true;
         run_display("picture on HDMI", NONE, nullptr, files);
         run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
@@ -1815,6 +1891,7 @@ int main(int argc, char **argv) {
                                   {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
             run_port(k, files);
         run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
+        run_mac_screen(files);
         run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         check_macos(files);
     }

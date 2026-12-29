@@ -1099,7 +1099,13 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         if (n[0] == revision && device == kDevice[n[1] >> 5]) suffix = kSuffix[n[1] & 0x1f];
     const char *prefix = "AMD Radeon ";
 #if WF_HOST_CAPS & WF_CAP_IDS
-    if (device == 0x2503 || device == 0x2504) prefix = "NVIDIA GeForce ", suffix = "RTX 3060"; // nvidia/README.md
+    if (device >= 0x2200 && device < 0x2600) { // GA10x, names from pci.ids
+        prefix = "NVIDIA ";
+        if (device == 0x2503 || device == 0x2504) suffix = "GeForce RTX 3060";
+        if (device == 0x2206 || device == 0x2216 || device == 0x220a) suffix = "GeForce RTX 3080";
+        if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
+        if (device == 0x24b0) suffix = "RTX A4000";
+    }
 #endif
     while (*prefix) *out++ = *prefix++;
     while ((*out++ = *suffix++)) {}
