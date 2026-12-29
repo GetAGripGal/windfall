@@ -1,10 +1,50 @@
-# windfall-amdgpu
+# AMD cards
 
-An experimental display bring-up tool for an AMD Polaris card (tested target: Radeon RX 460, DCE 11.2) on the Pi 5's external PCIe lane. It runs on the Pi as root and drives the card's own AtomBIOS display tables through the same interpreter the kernel uses to post the card ([kernel/atom_bios.cpp](../../../kernel/atom_bios.cpp)).
+## Compatibility
+
+✅ works, Untested: the chip is supported but nobody has tried the card, ➖ needs driver changes first.
+
+| Card | Chip | PCI ID (1002:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
+|---|---|---|:---:|:---:|:---:|
+| RX 460 | Polaris 11 | 67ef | ✅ | ✅ | ✅ |
+| RX 560 | Polaris 21 | 67ef, 67ff | Untested | Untested | Untested |
+| RX 580 | Polaris 20 | 67df | ✅ | ✅ | ✅ |
+| RX 470, 480, 570, 590 | Polaris 10, 20, 30 | 67df | Untested | Untested | Untested |
+| RX 540, 550 | Polaris 12 | 6980-699f | Untested | Untested | ➖ |
+| RX 5600 XT, 5700, 5700 XT | Navi 10 | 731f | ➖ | ➖ | ➖ |
+| Radeon Pro W5700 | Navi 10 | 7312 | ➖ | ➖ | ➖ |
+| RX 5500 XT | Navi 14 | 7340 | ➖ | ➖ | ➖ |
+| Radeon Pro W5500 <sup>1</sup> | Navi 14 | 7341 | ➖ | ➖ | ➖ |
+| RX 6800, 6800 XT, 6900 XT, 6950 XT | Navi 21 | 73bf, 73af, 73a5 | ➖ | ➖ | ➖ |
+| PRO W6800 | Navi 21 | 73a3 | ➖ | ➖ | ➖ |
+| RX 6700 XT | Navi 22 | 73df | ✅ | ✅ | ✅ |
+| RX 6700, 6750 XT | Navi 22 | 73df | Untested | Untested | Untested |
+| RX 6600, 6600 XT, 6650 XT | Navi 23 | 73ff, 73ef | ➖ | ➖ | ➖ |
+| PRO W6600 | Navi 23 | 73e3 | ➖ | ➖ | ➖ |
+| RX 6400, 6500 XT | Navi 24 | 743f | ➖ | ➖ | ➖ |
+| PRO W6400 | Navi 24 | 7422 | ➖ | ➖ | ➖ |
+| RX 7900 GRE, 7900 XT, 7900 XTX | Navi 31 | 744c | ➖ | ➖ | ➖ |
+| PRO W7800, W7900 | Navi 31 | 745e, 7449, 7448, 744a | ➖ | ➖ | ➖ |
+| PRO W7700 | Navi 32 | 7470 | ✅ | ✅ | ✅ |
+| RX 7700 XT, 7800 XT | Navi 32 | 747e | ➖ | ➖ | ➖ |
+| RX 7600, 7600 XT, PRO W7600 | Navi 33 | 7480 | ➖ | ➖ | ➖ |
+| PRO W7500 | Navi 33 | 7489 | ➖ | ➖ | ➖ |
+| RX 9070 XT | Navi 48 | 7550 | ✅ | ✅ | ✅ |
+| RX 9070, 9070 GRE | Navi 48 | 7550 | Untested | Untested | Untested |
+| Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
+| RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
+
+<sup>1</sup> In progress: it runs compute kernels under Linux ([#115](https://github.com/geerlingguy/windfall/pull/115)).
+
+What works on each tested card is in the [main README](../README.md#supported-features).
+
+## windfall-amdgpu
+
+`windfall-amdgpu` starts the card and handles its firmware, power management and displays. It began as a display bring-up tool for a Radeon RX 460 on the Pi 5's external PCIe lane. It runs as root and drives the card's own AtomBIOS display tables through the same interpreter the kernel uses to post the card ([kernel/atom_bios.cpp](../kernel/atom_bios.cpp)).
 
 Requirements: a kernel with `pcie1_devices.cpp` that posts the card at boot and publishes `WindfallPCIUserClient`. The user client maps the register BAR (uncached) and the VRAM BAR (write-combined) into the tool. It refuses non-root callers.
 
-## Build
+### Build
 
 ```sh
 amdgpu/build.sh
@@ -12,7 +52,7 @@ amdgpu/build.sh
 
 The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 
-## Run
+### Run
 
 | Command | What it does |
 | --- | --- |
@@ -42,7 +82,7 @@ Use `--size WxH`, `--fps N`, and `--gray` (with `-pix_fmt gray`) for other mater
 
 The scanout buffer is linear XRGB8888 at VRAM offset 16 MiB.
 
-### DisplayPort
+## DisplayPort
 
 The PRO W7700 and the RX 9070 XT (on the Altra) and the RX 6700 XT (on the Pi) drive a real monitor at 3840x2160 and 60 Hz, and the PRO W7700 on the Pi one at 2560x1440. Active adapters have run only against a simulated monitor (`ci/gfx10_sim.sh`, `ci/gfx11_sim.sh`). On Polaris the code has not run at all.
 
@@ -193,14 +233,14 @@ It runs on a Raspberry Pi 5 too (2026-12-28): the desktop at 1920x1080 over HDMI
 
 ## Metal kernels
 
-`windfall-aco` compiles a Metal kernel for the card: Pectin's own AIR translator ([air2nir.c](../../../compiler/air2nir.c)) turns the kernel's AIR into NIR, and Mesa's ACO compiler, the back end of the RADV Vulkan driver, turns that into GCN 3 machine code. It runs on the Mac, at build time:
+`windfall-aco` compiles a Metal kernel for the card: Pectin's own AIR translator ([air2nir.c](../compiler/air2nir.c)) turns the kernel's AIR into NIR, and Mesa's ACO compiler, the back end of the RADV Vulkan driver, turns that into GCN 3 machine code. It runs on the Mac, at build time:
 
 ```
 aco/build.sh
 build/windfall-aco/windfall-aco --builtin fill_buffer -o fill.paco
 ```
 
-The build uses the same pinned Mesa archive and patches as [third_party/mesa/build.sh](../../../third_party/mesa/build.sh), plus [amd-compiler.patch](../../../third_party/mesa/patches/amd-compiler.patch), which builds ACO and its support libraries without libdrm. It unpacks and builds them in `build/windfall-aco`, so the Metal plug-in's own Mesa build is untouched. LLVM comes from Homebrew, as for `graphics/build.sh`. `--air FILE --kernel NAME` compiles a kernel from an AIR file instead of the built-in one, `--local X,Y,Z` sets the threadgroup size (default 64,1,1), and `--nir` and `--disasm` print the NIR and the machine code.
+The build uses the same pinned Mesa archive and patches as [third_party/mesa/build.sh](../../../third_party/mesa/build.sh), plus [amd-compiler.patch](../mesa/patches/amd-compiler.patch), which builds ACO and its support libraries without libdrm. It unpacks and builds them in `build/windfall-aco`, so the Metal plug-in's own Mesa build is untouched. LLVM comes from Homebrew, as for `graphics/build.sh`. `--air FILE --kernel NAME` compiles a kernel from an AIR file instead of the built-in one, `--local X,Y,Z` sets the threadgroup size (default 64,1,1), and `--nir` and `--disasm` print the NIR and the machine code.
 
 The kernel ABI, in [paco.h](paco.h): buffers bound at Metal `[[buffer(n)]]` slots become global memory accesses through a binding table whose VRAM address the kernel receives in its first two user SGPRs, followed by the grid size in threadgroups. Textures, samplers, threadgroup buffers and imageblocks are not supported yet, and the threadgroup size is fixed at compile time.
 

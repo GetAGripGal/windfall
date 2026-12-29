@@ -16,19 +16,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 
-Other cards may work but are not yet verified.
-
-| Card | Chip | PCI ID (1002:) | Expected |
-|---|---|---|---|
-| RX 470, 480, 570, 590 | Polaris 10, 20, 30 | 67df | Should work |
-| RX 560 | Polaris 21 | 67ef, 67ff | Should work |
-| RX 540, 550 | Polaris 12 | 6980-699f | Might work |
-| RX 6700, 6750 XT | Navi 22 | 73df | Should work |
-| RX 6600, 6650 XT | Navi 23 | 73ff, 73ef | Needs driver changes |
-| RX 6800, 6900 XT, 6950 XT | Navi 21 | 73bf, 73af, 73a5 | Needs driver changes |
-| RX 6400, 6500 XT | Navi 24 | 743f | Needs driver changes |
-| RX 7700 XT, 7800 XT | Navi 32 | 747e | Needs driver changes |
-| RX 9070 | Navi 48 | 7550 | Should work |
+All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
 
 ## Supported features
 
@@ -58,7 +46,7 @@ Other cards may work but are not yet verified.
 
 <sup>1</sup> The PRO W7700 has only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
 <sup>2</sup> On the Raspberry Pi 5.<br>
-<sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700).<br>
+<sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX A2000).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
 <sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg.<br>
@@ -111,11 +99,13 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](https://github.com/geerlingguy/windfall/issues/319) |
+| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
-✅ works, ➖ not working yet, ❌ not possible on stock macOS, as far as we know.
+✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
+
+In the trial, the RTX 3060 draws the whole macOS desktop and all apps' windows, on its own HDMI port. It isn't part of Windfall yet, needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | M4's own GPU (10 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -129,37 +119,13 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 
 <sup>2</sup> In a window, where each frame goes from the card back to the Mac.
 
-## Nvidia GPU Support
-
-In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code starts an RTX 3060 12GB and runs compute shaders on it, and in macOS apps can use it for Metal compute. The card can also draw the macOS desktop, shown over the Altra's VGA: macos-on-ampere's `harness/astra-nvidia` starts it from boot (3 of 3 boots on 2026-12-27).
-
-App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
-
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). An RTX PRO 6000 Blackwell Max-Q (96 GB) runs Metal compute and llama.cpp on the Ampere Altra since 2026-12-29, with [all of its memory](nvidia/README.md#blackwell). It also draws the macOS desktop and apps' windows from boot, on DisplayPort at 4K and 60 Hz, and macOS's sound plays on that monitor.
-
-On the Raspberry Pi 5, an RTX A2000 12GB runs Metal compute, apps' 3D graphics, ray tracing and mesh shaders, and draws the desktop, on its own DisplayPort at up to 1920x1080 and 60 Hz (2026-12-29), started by [the package](package/README.md#nvidia-cards). Sound plays there without errors, but nobody has listened to it yet. Games there, with the CPU as the limit in most:
-
-| Frames per second on the RTX A2000 in the Raspberry Pi 5 | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
-|---|---:|---:|
-| SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
-| vkQuake, 1920x1080 full screen | 24.8 | 68 |
-| UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 61 |
-| Godot, a small scene with Vulkan | 31-36 | 58-66 |
-| 0 A.D. | 27 | 57 |
-| Godot's third-person shooter demo, 1280x720 window, with MetalFX, its default | 8 | 9 |
-| The same with FSR 2 | 10 | 11 |
-
-The RTX 3060 hasn't been tried there yet, and other Nvidia cards haven't been tried at all.
-
-See the [Nvidia README](nvidia/README.md) for more details.
-
 ## Install
 
 ### Raspberry Pi 5 (Pectin or Malum)
 
 You need:
 
-- A Polaris card, an RX 6700 XT, a PRO W7700 or an RX 9070 XT
+- A Polaris card, an RX 6700 XT, a PRO W7700, an RX 9070 XT or an RTX A2000 ([Nvidia setup](package/README.md#nvidia-cards))
 - macOS 27.2.1 (26B131) on a Pectin or Malum main branch from Dec 22, 2026 or later
 - For the desktop, a monitor or HDMI dummy plug in the Pi's own HDMI port. With Pectin's main branch from Dec 24, 2026 or later the port can stay empty, and the desktop takes the resolution of the monitor on the card ([details](amdgpu/README.md#mirroring-the-pis-desktop))
 
@@ -228,7 +194,7 @@ To draw the desktop on a Polaris card, Windfall needs answers recorded once from
 - **Desktop:** [radeonsi](radeonsi/), Mesa's OpenGL driver for AMD cards, draws WindowServer's frames in its own process ([renderer/](renderer/)).
 - **Metal compute:** a separate Metal device ([metal/](metal/)) compiles kernels with ACO, Mesa's shader compiler.
 - **Kernel driver:** [kernel/](kernel/) owns the card's ring and memory. [hosts/](hosts/README.md) has what differs between the Pi and the Altra.
-- **Card setup:** [amdgpu/](amdgpu/README.md) starts the card and handles firmware, power management and displays.
+- **Card setup:** [amdgpu/](amdgpu/README.md) starts an AMD card and handles firmware, power management and displays. [nvidia/](nvidia/README.md) does the same for Nvidia cards.
 
 ## Build
 
