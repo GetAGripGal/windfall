@@ -92,7 +92,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | ➖ |
+| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -105,10 +105,12 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | ➖ | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | ➖ | 100 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 86 <sup>2</sup> | 211 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 30 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
+
+<sup>2</sup> In a window, where each frame goes from the card back to the Mac.
 
 ## Nvidia GPU Support
 
