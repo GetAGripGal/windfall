@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the Pi 5 package on an Apple silicon Mac: build/windfall-pi5.tar.gz, for any Pectin or Malum with an add-on
 # slot. Needs the Command Line Tools and Homebrew's llvm, lld, meson, ninja and python mako, pyyaml, packaging; no host
-# checkout and no kernel. Usage: package/build.sh [--no-desktop]   (without the renderer that draws the desktop)
+# checkout and no kernel. For Nvidia cards also Homebrew's rust, bindgen and cbindgen. Usage: package/build.sh [--no-desktop]   (without the renderer that draws the desktop)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
@@ -14,6 +14,7 @@ rm -rf "${PROJECT:?}/build/windfall-pi5"
 mkdir -p "$OUT"
 "$PROJECT/hosts/pi5/build.sh" "$PROJECT/build/pi5-module"
 "$PROJECT/amdgpu/build.sh" macos "$OUT/windfall-amdgpu"
+"$PROJECT/nvidia/build.sh" pi5 "$OUT/windfall-nvidia"
 "$PROJECT/aco/build.sh"
 "$PROJECT/metal/build.sh"
 "$PROJECT/video/build.sh" "$OUT/WindfallVideo.dylib"
@@ -29,6 +30,7 @@ cp "$PROJECT/build/pi5-module/windfall-kernel.so" "$HERE/windfall" "$HERE/firmwa
     "$PROJECT/renderer/desktop/windfall-desktop" "$PROJECT/amdgpu/desk-agent.sh" "$PROJECT/amdgpu/desk-auto.sh" \
     "$PROJECT/build/windfall-metal/windfall-metal-test" "$PROJECT/LICENSE" "$PROJECT/LICENSE-MIT" "$OUT/"
 cp -R "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
+sed -n 's/^\([0-9a-f]\{64\} .*\.bin\)$/\1/p' "$PROJECT/nvidia/fetch_firmware.sh" >"$OUT/nvidia.sha256"
 echo "$VERSION" >"$OUT/VERSION"
 # macOS's own metadata files would end up in the bundles
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-pi5.tar.gz" windfall-pi5

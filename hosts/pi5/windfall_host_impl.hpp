@@ -3,13 +3,19 @@
 // Windfall's host glue for the Raspberry Pi 5 (kernel/windfall_host.hpp): one module for Pectin and Malum, run
 // through the host's add-on slot (addon_slot.h). The BCM2712's PCIe does not snoop CPU caches; host memory comes
 // from HOSTALLOC; windfall-amdgpu gfx-init programs the AGP aperture; pcie1.cpp posts the card before publish.
+// An Nvidia card gets a build of its own, with one host window that pcie1.cpp allocates.
 
 #include <stddef.h>
 #include "addon_slot.h"
 #include "vma2_kpi.hpp"
 #include "windfall_abi.h"
 
+#ifdef WF_PI5_NVIDIA // windfall_accel_nvidia.cpp: the desktop stays on the Pi's own GPU
+#define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_IDS | WF_CAP_TURNS)
+#else
 #define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY)
+#endif
+#define WF_HOST_PIECES 1 // of RAM, for an Nvidia card's host window: in both builds, which share struct Card
 #define WF_HOST_IOGPU 1
 #define WF_HOST_PROGRAM_AGP 0
 #define WF_HOST_LATE_POST 1
@@ -47,5 +53,20 @@ inline void scanout_release(const void *ctx, uintptr_t client) {
 }
 inline bool has_monitor(const addon_host *h) { return h->bytes >= sizeof(addon_host) && h->monitor; }
 inline void display_modes(const void *ctx, const wf_display &d) { env(ctx)->monitor(d.edid); }
+
+inline uint64_t now_us() { return now_usec(); }
+inline bool start_thread(void (*fn)(void *), void *ctx) { return kpi_IOCreateThread(fn, ctx) != nullptr; }
+inline void polling_thread() {}
+inline void sleep(IOLock *lock, void *event, uint32_t us) {
+    if (!us) {
+        (void)kpi_IOLockSleep(lock, event, 0);
+        return;
+    }
+    uint64_t now = 0, wait = 0;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(uint64_t(us) * 1000, &wait);
+    (void)kpi_IOLockSleepDeadline(lock, event, now + wait, 0);
+}
+inline void wake(IOLock *lock, void *event) { kpi_IOLockWakeup(lock, event, true); }
 } // namespace host
 } // namespace windfall
