@@ -20,27 +20,200 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 ## Supported features
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A4000 | RTX PRO 6000 Blackwell |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Displays** | | | | | | | | |
-| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | ✅ <sup>1</sup> | N/A |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A | N/A |
-| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
-| **Graphics and compute** | | | | | | | | |
-| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal graphics in apps <sup>3</sup> | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ <sup>6</sup> | ✅ | Untested |
-| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | ✅ <sup>6</sup> | ✅ | Untested |
-| **Video** | | | | | | | | |
-| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
-| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
-| **Power** | | | | | | | | |
-| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+<table>
+  <thead>
+    <tr>
+      <th></th>
+      <th>RX 460</th>
+      <th>RX 580</th>
+      <th>RX 6700 XT</th>
+      <th>PRO W7700</th>
+      <th>RX 9070 XT</th>
+      <th>RTX 3060</th>
+      <th>RTX A4000</th>
+      <th>RTX PRO 6000 Blackwell</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th colspan="9" align="left">Displays</th>
+    </tr>
+    <tr align="center">
+      <td align="left">HDMI</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅ <sup>1</sup></td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅ <sup>1</sup></td>
+      <td>N/A</td>
+    </tr>
+    <tr align="center">
+      <td align="left">DisplayPort</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">DVI</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>N/A</td>
+      <td>N/A</td>
+      <td>N/A</td>
+      <td>N/A</td>
+      <td>N/A</td>
+      <td>N/A</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Changing resolution in macOS</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Same picture on several monitors <sup>2</sup></td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Sound over HDMI and DisplayPort <sup>7</sup></td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅ <sup>6</sup></td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr>
+      <th colspan="9" align="left">Graphics and compute</th>
+    </tr>
+    <tr align="center">
+      <td align="left">Desktop drawn by the card</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Metal compute</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Metal textures</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Metal graphics in apps <sup>3</sup></td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Metal ray tracing in apps <sup>4</sup></td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>✅ <sup>6</sup></td>
+      <td>✅</td>
+      <td>Untested</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Metal mesh shaders in apps</td>
+      <td>N/A</td>
+      <td>N/A</td>
+      <td>Untested</td>
+      <td>✅</td>
+      <td>Untested</td>
+      <td>✅ <sup>6</sup></td>
+      <td>✅</td>
+      <td>Untested</td>
+    </tr>
+    <tr>
+      <th colspan="9" align="left">Video</th>
+    </tr>
+    <tr align="center">
+      <td align="left">Hardware video encoder <sup>5</sup></td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅ <sup>6</sup></td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Hardware video decoder <sup>5</sup></td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅ <sup>6</sup></td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+    <tr>
+      <th colspan="9" align="left">Power</th>
+    </tr>
+    <tr align="center">
+      <td align="left">Clock, power and fan control</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+      <td>✅</td>
+    </tr>
+  </tbody>
+</table>
 
 ✅ works, ➖ not working yet, N/A not on this card.
 
