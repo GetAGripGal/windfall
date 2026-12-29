@@ -11,7 +11,7 @@ constexpr uint64_t kTimeout = 2000000; // us
 
 } // namespace
 
-VideoEngines::VideoEngines(Compute &c, Bus &bus) : bus_(bus) {
+VideoEngines::VideoEngines(Compute &c, Bus &bus) : bus_(bus), blackwell_(c.generation() == Generation::Blackwell) {
     const auto open = [&](Compute::Unit unit, Engines &to, const char *name, uint32_t most) {
         for (const auto &channel : c.open_units(unit, most)) {
             to.push_back(std::make_unique<Engine>());
@@ -65,7 +65,11 @@ bool VideoEngines::run(Engine &e, std::vector<uint32_t> commands, uint32_t relea
     bus_.bar1_rd32(e.channel.userd + kUserdGpPut); // it has arrived
     bus_.wr32(WF_NV_DOORBELL, e.channel.doorbell);
     const uint64_t begin = bus_.now_us();
-    for (const uint64_t end = begin + kTimeout; __atomic_load_n(e.fence, __ATOMIC_ACQUIRE) != value; bus_.delay_us(20))
+    const auto reached = [&] {
+        bus_.sync(const_cast<const uint32_t *>(e.fence), sizeof *e.fence);
+        return __atomic_load_n(e.fence, __ATOMIC_ACQUIRE) == value;
+    };
+    for (const uint64_t end = begin + kTimeout; !reached(); bus_.delay_us(20))
         if (e.lost || bus_.now_us() > end) return e.lost = true, false; // whatever it still does, nothing more goes in
     busy_ += bus_.now_us() - begin;
     bus_.barrier();
@@ -127,12 +131,13 @@ VideoSession::~VideoSession() {
     if (vram_.address) memory_.release(vram_);
 }
 bool VideoSession::take(uint64_t host, uint64_t vram) {
-    return memory_.allocate(host, true, host_) && memory_.allocate((vram + 8191) & ~4095ull, false, vram_) &&
-           engines_.clear(which_, vram_.address, (vram + 3) & ~3ull);
+    if (!memory_.allocate(host, true, host_) || !memory_.allocate((vram + 8191) & ~4095ull, false, vram_)) return false;
+    engines_.sync(host_.cpu, host); // nothing that an earlier owner wrote may land on the engines' work later
+    return engines_.clear(which_, vram_.address, (vram + 3) & ~3ull);
 }
 
 DecodeSession::DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &f, const video::Nvdec::Patches &patches)
-    : VideoSession(engines, memory, which), f_(f), decoder_(f, patches), out_(f) {
+    : VideoSession(engines, memory, which), f_(f), decoder_(f, engines.blackwell(), patches), out_(f) {
     statusAt_ = video::DecodeLayout::kSetupBytes, bitstreamAt_ = statusAt_ + 0x1000;
     pictureAt_ = bitstreamAt_ + vcn::align(out_.bitstream, 0x1000) + 0x1000; // the engine reads a little further
     const video::DecodeLayout &l = decoder_.layout();
@@ -148,8 +153,10 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     memset(h + statusAt_, 0, 0x1000);
     auto commands = decoder_.frame({host_.address, host_.address + bitstreamAt_, host_.address + statusAt_, vram_.address}, p, h + bitstreamAt_, h);
     if (commands.empty()) return problem_ = "the picture doesn't fit the stream", false;
+    engines_.sync(h, bitstreamAt_ + p.bytes + 256);
     if (!timed([&] { return engines_.decode(which_, std::move(commands)); })) return problem_ = "the decoder doesn't answer", false;
     video::DecodeStatus s;
+    engines_.sync(h + statusAt_, sizeof s);
     memcpy(&s, h + statusAt_, sizeof s);
     if (s.error || s.bad) {
         char text[200];
@@ -162,18 +169,19 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     const uint64_t from = decoder_.surface(vram_.address, p.slot), to = host_.address + pictureAt_;
     if (!timed([&] { return engines_.copy(which_, to, from, l.lumaTiles) && engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles); }))
         return problem_ = "the copy engine doesn't answer", false;
+    engines_.sync(h + pictureAt_, l.lumaTiles + l.chromaTiles);
     const uint32_t width = f_.width * out_.sample, height = vcn::align(f_.height, 16);
     for (const uint32_t plane : {0u, 1u}) {
         const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles;
         uint8_t *rows = out + uint64_t(plane * height) * out_.pitch;
-        if (f_.hevc) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, f_.height >> plane);
+        if (f_.hevc || !engines_.blackwell()) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, f_.height >> plane);
         else video::rows_of_avc(tiles, l.pitch, rows, out_.pitch, width, f_.height >> plane, plane);
     }
     return true;
 }
 
 EncodeSession::EncodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::Format &f)
-    : VideoSession(engines, memory, which), f_(f), encoder_(f, 0xcfb7), in_(f) {
+    : VideoSession(engines, memory, which), f_(f), encoder_(f, engines.encoder_class()), in_(f) {
     using L = video::EncodeLayout;
     statusAt_ = L::kSetupBytes, rateAt_ = statusAt_ + L::kStatusBytes, inputAt_ = rateAt_ + 2 * L::kRateBytes;
     bitstreamAt_ = inputAt_ + encoder_.layout().input, hostBytes_ = bitstreamAt_ + encoder_.layout().bitstream;
@@ -182,6 +190,7 @@ bool EncodeSession::open() {
     if (!engines_.encoders() || !take(hostBytes_, encoder_.layout().total)) return false;
     memset(host_.cpu, 0, bitstreamAt_);
     encoder_.begin(host_.cpu + rateAt_);
+    engines_.sync(host_.cpu, bitstreamAt_);
     return true;
 }
 
@@ -205,9 +214,13 @@ uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, b
     isKey = encoder_.next_is_key();
     memset(h + statusAt_, 0, 256);
     const uint64_t a = host_.address;
-    if (!timed([&] { return engines_.encode(which_, encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h)); }))
+    auto commands = encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h);
+    engines_.sync(h, video::EncodeLayout::kSetupBytes + 256); // not `rate`, which is the engine's
+    engines_.sync(h + inputAt_, l.input);
+    if (!timed([&] { return engines_.encode(which_, std::move(commands)); }))
         return problem_ = "the encoder doesn't answer", 0;
     video::nvenc_pic_stat_s s;
+    engines_.sync(h + statusAt_, sizeof s);
     memcpy(&s, h + statusAt_, sizeof s);
     const auto r = encoder_.result(s);
     if (!r.bytes || r.bytes > in_.bitstream) {
@@ -215,6 +228,7 @@ uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, b
         snprintf(text, sizeof text, "the encoder made no picture: errors 0x%x and 0x%x, %u bits", uint32_t(s.error_status), uint32_t(s.ucode_error_status), s.total_bit_count);
         return problem_ = text, 0;
     }
+    engines_.sync(h + bitstreamAt_ + r.offset, r.bytes);
     memcpy(out, h + bitstreamAt_ + r.offset, r.bytes);
     return r.bytes;
 }

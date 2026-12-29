@@ -1000,7 +1000,8 @@ public:
     }
     static constexpr uint32_t kRunlist = 5;
     static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit; }
-    static bool video_unit(uint32_t unit) { return gb && ((unit >= 0x13 && unit < 0x17) || (unit >= 0x1b && unit < 0x1e)); }
+    static bool video_unit(uint32_t unit) { return gb ? (unit >= 0x13 && unit < 0x17) || (unit >= 0x1b && unit < 0x1e) : unit == 0x13 || unit == 0x1b; }
+    static uint32_t video_state(uint32_t unit) { return unit == 0x13 ? 0x2000 : 0x1000; }
     static constexpr uint32_t kChannelClass(bool blackwell) { return blackwell ? 0xca6f : 0xc56f; }
     const uint32_t channelClass = kChannelClass(gb), computeClass = gb ? 0xcec0 : 0xc7c0;
     template <class T> T vram(uint64_t a) {
@@ -1073,7 +1074,7 @@ public:
             break;
         case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
         case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
-        case 0xcfb0: case 0xcfb7: CHECK(above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && channel_of(parent).unit == (cls == 0xcfb0 ? 0x13 : 0x1b) + at<uint32_t>(a, 8)); break;
+        case 0xcfb0: case 0xcfb7: case 0xc7b0: case 0xc7b7: CHECK(cls >> 8 == (gb ? 0xcf : 0xc7) && above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && channel_of(parent).unit == ((cls & 0xff) == 0xb0 ? 0x13 : 0x1b) + at<uint32_t>(a, 8)); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
         case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: case 0xca70: case 0xca7a: case 0xca7d: case 0xca7e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
@@ -1087,7 +1088,7 @@ public:
         CHECK(at<uint32_t>(b, 12) == 0 && size == b.size() - 24 && at<uint32_t>(b, 20) == 0);
         const Bytes p(b.begin() + 24, b.end());
         if (display_control(client, object, command, p, b)) return;
-        const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08 || command == 0x20802068;
+        const bool query = command == 0x20800a32 || command == 0x20801112 || command == 0x20802a08 || command == 0x20802068 || command == 0x208001b0;
         if (query) CHECK(client == 0xc1e00004 && object == 0xcaf00001 && p == Bytes(size)); // the firmware's own subdevice
         const uint32_t cls = query || command == 0x20800a9a ? 0 : class_of(client, object);
         switch (command) {
@@ -1101,7 +1102,8 @@ public:
             CHECK(size == 12 + 32 * 0x64);
             set(b, 24 + 4, uint32_t(10));
             for (uint32_t i = 0; i < 10; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
-                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, 0x1e, 0x1f, 0x20, 0x26, 0x27};
+                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
+                set(b, 24 + 12 + i * 0x64, 0x5000 + engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 12, i == 1 || i == 3 ? kRunlist : i ? runlist_of(engine[i] - 10) : 0);
             }
@@ -1109,6 +1111,11 @@ public:
         case 0x20802a08:
             CHECK(size == 4);
             set(b, 24, uint32_t(0x6000));
+            break;
+        case 0x208001b0: // the first decoder and the first encoder: how much memory for their state
+            CHECK(size == 4 + 0x40 * 20);
+            set(b, 24, 3u);
+            words(b, 28, {0x5001, 0, 0x100000, 0, 0}), words(b, 48, {0x501d, 0, 0x1800, 0, 0}), words(b, 68, {0x5025, 0, 0x100, 0, 0});
             break;
         case 0x20802068: CHECK(size == 4); set(b, 24, boosted ? 1u : 0x100u); break;
         case 0x20800a9a:
@@ -1149,14 +1156,14 @@ public:
             const Channel &c = channel_of(at<uint32_t>(p, 16));
             CHECK(cls == 0x2080 && p.size() == 0x230 && at<uint32_t>(p, 0) == c.unit && at<uint32_t>(p, 12) == client);
             if (!at<uint32_t>(p, 0x28)) {
-                CHECK(at<uint64_t>(p, 0x20) == 0x1000 && walk(at<uint64_t>(p, 0x18)) && !(walk(at<uint64_t>(p, 0x18)) & 0x60));
+                CHECK(at<uint64_t>(p, 0x20) == video_state(c.unit) && walk(at<uint64_t>(p, 0x18)) && !(walk(at<uint64_t>(p, 0x18)) & 0x60));
                 return;
             }
             CHECK(at<uint32_t>(p, 0x28) == 1);
             const uint64_t physical = at<uint64_t>(p, 0x30), address = at<uint64_t>(p, 0x38);
-            CHECK(!at<uint16_t>(p, 0x4c) && at<uint64_t>(p, 0x40) == (physical ? 0x1000 : 0) && at<uint32_t>(p, 0x48) == (physical ? 4 : 0) && p[0x4e] == (physical != 0) && p[0x4f] == (physical != 0));
+            CHECK(!at<uint16_t>(p, 0x4c) && at<uint64_t>(p, 0x40) == (physical ? video_state(c.unit) : 0) && at<uint32_t>(p, 0x48) == (physical ? 4 : 0) && p[0x4e] == (physical != 0) && p[0x4f] == (physical != 0));
             if (physical) videoState = physical;
-            else CHECK((walk(address) & ~0xfffull) == videoState && !(walk(address) & 0x60));
+            else for (uint32_t i = 0; i < video_state(c.unit); i += 0x1000) CHECK((walk(address + i) & ~0xfffull) == videoState + i && !(walk(address + i) & 0x60));
             CHECK(!physical || !address);
             return;
         }
@@ -2271,7 +2278,7 @@ int main(int argc, char **argv) {
         gb = true, model = kBlackwell;
         return files;
     };
-    const std::string only = argc > 1 ? argv[1] : ""; // --ga106 or --gb202: one of the two cards, with made-up files
+    const std::string only = argc > 1 ? argv[1] : ""; // --ga106, --pi5 or --gb202: a part of the checks, with made-up files
     if (argc > 1 && only.substr(0, 2) != "--") {
         const std::string dir = argv[1];
         Files files = real_files(dir, false);
@@ -2289,10 +2296,11 @@ int main(int argc, char **argv) {
         files.load = booter_program(files.fw.booterLoad);
         files.unload = booter_program(files.fw.booterUnload);
         fmc_parts(files);
-        for (int f = 0; f < kFaults && only != "--gb202"; f++) run_case(Fault(f), kCases[f], files);
-        if (only != "--gb202") check_broken_files(files);
+        const bool ga106 = only.empty() || only == "--ga106";
+        for (int f = 0; f < kFaults && ga106; f++) run_case(Fault(f), kCases[f], files);
+        if (ga106) check_broken_files(files);
         check_qmd();
-        if (only != "--gb202")
+        if (ga106)
             for (const ComputeCase &c : kComputeCases) run_compute(c, files);
         const auto displays = [&] {
             run_display("picture on HDMI", NONE, nullptr, files);
@@ -2310,7 +2318,24 @@ int main(int argc, char **argv) {
             if (!gb) run_mirror(files); // copies for the Pi 5
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
-        if (only != "--gb202") displays(), check_macos(files);
+        if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't
+            Card::snoops = false;
+            printf("without snooping:\n");
+            run_case(NONE, kCases[NONE], files);
+            run_compute(kComputeCases[0], files);
+            run_video(files);
+            for (const Model &m : kModels) {
+                if (m.vram == model.vram) continue;
+                model = m;
+                printf("%s:\n", m.name);
+                run_case(NONE, kCases[NONE], files);
+                run_compute(kComputeCases[0], files);
+            }
+            model = kModels[0];
+            Card::snoops = true;
+            if (!only.empty()) return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
+        }
+        if (only != "--gb202") run_video(files), displays(), check_macos(files);
         if (only == "--ga106") return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);

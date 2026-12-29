@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-// What the video decoder (NVDEC) of a Blackwell card is told, for the pictures that video/stream.hpp describes: H.264, and HEVC
+// What the video decoder (NVDEC) of a GA10x or Blackwell card is told, for the pictures that video/stream.hpp describes: H.264, and HEVC
 // with 8 or 10 bits. Portable, without any access to a card.
-// Nvidia documents the engine's structures and methods up to class C9B0 (video_abi.hpp). What they leave out follows mickys'
+// Nvidia documents the engine's structures and methods up to class C9B0 (video_abi.hpp), GA10x's C7B0 among them. What they leave out follows mickys'
 // nvenc client (MIT: dec.c, hevcdec.c) and, for Blackwell's class CFB0, tinygrad (MIT: ops_nv.py).
 #include "../amdgpu/vcn_decode.hpp"
 #include "video_abi.hpp"
@@ -81,7 +81,7 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
     uint32_t surfaces;                      // where they start, behind the work memory
     uint64_t total;
 
-    explicit DecodeLayout(const vcn::CodedFormat &f) {
+    DecodeLayout(const vcn::CodedFormat &f, bool blackwell) {
         using vcn::align;
         const uint32_t w = align(f.width, 64), h = align(f.height, 64);
         pitch = w * (f.bits > 8 ? 2 : 1);
@@ -106,7 +106,7 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
         } else {
             history = take(kHistory), blocks = take(kHistory);
         }
-        extra = take(2 << 20);
+        extra = blackwell ? take(2 << 20) : 0;
         work = at;
         surfaces = align(work, 0x10000);
         total = surfaces + uint64_t(surface) * f.slots;
@@ -126,7 +126,7 @@ public:
     // Changes to HEVC's setup, for video-test's search: some bits of the word at this byte
     struct Patch { uint32_t at, mask, value; };
     using Patches = std::vector<Patch>;
-    explicit Nvdec(const vcn::CodedFormat &f, const Patches &patches = {}) : f_(f), l_(f), patches_(patches) { places_.fill(-1); }
+    Nvdec(const vcn::CodedFormat &f, bool blackwell, const Patches &patches = {}) : f_(f), blackwell_(blackwell), l_(f, blackwell), patches_(patches) { places_.fill(-1); }
     const DecodeLayout &layout() const { return l_; }
 
     // Fills `setup` (kSetupBytes) and returns the commands, without a fence. Empty: the picture doesn't fit the session.
@@ -154,7 +154,7 @@ public:
         } else {
             m.at(0x500, b.session + l_.blocks);
         }
-        m.at(kExtraBuffer, b.session + l_.extra);
+        if (blackwell_) m.at(kExtraBuffer, b.session + l_.extra);
         for (uint32_t i = 0; i < vcn::kMaxSlots; ++i) { // one that the session doesn't have points somewhere harmless
             const uint64_t at = surface(b.session, i < f_.slots ? i : p.slot);
             m.at(0x430 + 4 * i, at), m.at(0x474 + 4 * i, at + l_.chroma);
@@ -314,7 +314,7 @@ private:
         // Behind the documented structure Blackwell's engine has three words more (tinygrad). The third is where something starts in the
         // memory at kExtraBuffer, in units of 256 bytes, as page faults showed; without it, pictures with references fail.
         const uint32_t more[] = {0, 0, 0x1000 >> 8};
-        memcpy(setup + sizeof s, more, sizeof more);
+        if (blackwell_) memcpy(setup + sizeof s, more, sizeof more);
         for (const Patch &p : patches_) {
             uint32_t word;
             memcpy(&word, setup + p.at, 4);
@@ -355,6 +355,7 @@ private:
     }
 
     const vcn::CodedFormat f_;
+    const bool blackwell_;
     const DecodeLayout l_;
     const Patches patches_;
     std::array<int, 16> places_; // which surface has this place in H.264's list of references

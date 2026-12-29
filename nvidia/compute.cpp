@@ -240,12 +240,12 @@ void Compute::free(uint32_t client, uint32_t object) {
 }
 
 const Compute::Classes &Compute::classes() const {
-    static constexpr Classes kAmpere{rm::kAmpereChannel, rm::kAmpere3d, rm::kAmpereCompute, rm::kAmpereCopy, rm::kKeplerInline};
-    static constexpr Classes kBlackwell{rm::kBlackwellChannel, rm::kBlackwell3d, rm::kBlackwellCompute, rm::kBlackwellCopy, rm::kBlackwellInline};
+    static constexpr Classes kAmpere{rm::kAmpereChannel, rm::kAmpere3d, rm::kAmpereCompute, rm::kAmpereCopy, rm::kKeplerInline, rm::kAmpereDecoder, rm::kAmpereEncoder};
+    static constexpr Classes kBlackwell{rm::kBlackwellChannel, rm::kBlackwell3d, rm::kBlackwellCompute, rm::kBlackwellCopy, rm::kBlackwellInline, rm::kBlackwellDecoder, rm::kBlackwellEncoder};
     return blackwell() ? kBlackwell : kAmpere;
 }
-uint32_t Compute::doorbell(uint32_t channel) const { // Blackwell: the number is a runlist's, not another card's
-    return (blackwell() ? WF_NV_DOORBELL_LOCAL : 0) | runlist_ << 16 | channel;
+uint32_t Compute::doorbell(uint32_t runlist, uint32_t channel) const { // Blackwell: the number is a runlist's, not another card's
+    return (blackwell() ? WF_NV_DOORBELL_LOCAL : 0) | runlist << 16 | channel;
 }
 
 void Compute::make_client(uint32_t client) {
@@ -285,7 +285,7 @@ void Compute::query() {
     };
     const auto table = ask(rm::kDeviceTable, rm::DeviceTable{});
     for (auto part = table;; part = ask(rm::kDeviceTable, rm::DeviceTable{part.first + 32, 0, 0, {}, {}})) { // a large card has more than 32
-        for (uint32_t i = 0; i < std::min(part.count, 32u); i++) engines_.emplace_back(part.entry[i].data[rm::kEngineType], part.entry[i].data[rm::kRunlist]);
+        for (uint32_t i = 0; i < std::min(part.count, 32u); i++) engines_.push_back({part.entry[i].data[rm::kEngineType], part.entry[i].data[rm::kRunlist], part.entry[i].data[rm::kEngineDescription]});
         if (!part.more || part.first >= 512) break;
     }
     bool found = false;
@@ -458,7 +458,7 @@ void Compute::open_channel(Channel &c) {
 }
 
 std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) {
-    if (shared_ || !blackwell()) return {};
+    if (shared_) return {};
     std::vector<UnitChannel> opened;
     if (unit == Unit::Copy) {
         while (opened.size() < most) opened.push_back(open_copier());
@@ -467,7 +467,7 @@ std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) 
     // The first of each kind, in the numbers that channels are asked for with. NVENC3's isn't next to the others'.
     const uint32_t first = unit == Unit::Decoder ? rm::kFirstDecoder : rm::kFirstEncoder, count = unit == Unit::Decoder ? 8 : 3;
     for (uint32_t i = 0; i < count && opened.size() < most; i++)
-        for (const auto &[engine, runlist] : engines_)
+        for (const auto &[engine, runlist, description] : engines_)
             if (engine == first + i + rm::kVideoInTable) {
                 opened.push_back(open_unit(unit, first + i, i, runlist));
                 break;
@@ -488,17 +488,29 @@ Compute::UnitChannel Compute::open_copier() {
     return u;
 }
 
+uint64_t Compute::video_state(uint32_t engine) {
+    uint32_t description = 0;
+    for (const EngineEntry &e : engines_)
+        if (e.engine == engine + rm::kVideoInTable) description = e.description;
+    rm::VideoStates s{};
+    if (try_control(info_.client, info_.subdevice, rm::kVideoStates, &s, sizeof s)) return kPage;
+    for (uint32_t i = 0; i < std::min(s.count, uint32_t(std::size(s.entry))); i++)
+        if (s.entry[i].engine == description && s.entry[i].size <= 16 << 20) return std::max(up(s.entry[i].size, kPage), kPage);
+    return kPage; // as tinygrad has it
+}
+
 Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist) { // in tinygrad's order
     UnitChannel u;
     u.id = u.handle = kFirstUnit + uint32_t(units_.size()), u.engine = engine;
-    u.cls = unit == Unit::Decoder ? rm::kBlackwellDecoder : rm::kBlackwellEncoder;
+    u.cls = unit == Unit::Decoder ? classes().decoder : classes().encoder;
     const uint64_t size = kUnitRing + kUnitSlots * kUnitSlot;
     u.ring = vram_alloc_low(size, kPage, true);
     const uint64_t block = vram_alloc_low(0x2000, kPage, true); // the instance block, then USERD
     u.userd = block + kUserd;
     for (uint64_t i = 0; i < size; i += kPage) space_->map(kVramBase + u.ring + i, u.ring + i, false, 0);
-    const uint64_t state = vram_alloc(kPage, kPage, true), address = space_->reserve(kPage, kPage); // where the engine's processor leaves its state
-    space_->map(address, state, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
+    const uint64_t stateSize = video_state(engine);
+    const uint64_t state = vram_alloc(stateSize, kPage, true), address = space_->reserve(stateSize, kPage); // where the engine's processor leaves its state
+    for (uint64_t i = 0; i < stateSize; i += kPage) space_->map(address + i, state + i, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
     flush_tlb();
     const uint32_t channel = kChannelHandle | u.handle, object = kUnitHandle | u.handle;
     make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine);
@@ -508,7 +520,7 @@ Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t ins
         rm::PromoteContext p{};
         p.engine = engine, p.channelClient = kClient, p.object = channel, p.count = 1;
         auto &e = p.entry[0];
-        if (physical) e.physical = state, e.size = kPage, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
+        if (physical) e.physical = state, e.size = stateSize, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
         else e.address = address;
         control(kClient, kSubdeviceHandle, rm::kPromoteContext, &p, sizeof p);
     }
@@ -520,7 +532,7 @@ Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t ins
     uint32_t number = ~0u;
     const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number);
     if (!status) u.id = number & 0xffff;
-    u.doorbell = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
+    u.doorbell = doorbell(runlist, u.id);
     if (status || number != u.handle) {
         char text[160];
         snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",

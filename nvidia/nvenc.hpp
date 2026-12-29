@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-// What the video encoder (NVENC) of a Blackwell card is told, for one H.264 or HEVC stream of 8-bit NV12 pictures. Portable, without
+// What the video encoder (NVENC) of a GA10x or Blackwell card is told, for one H.264 or HEVC stream of 8-bit NV12 pictures. Portable, without
 // any access to a card.
 // Nvidia documents the structures and methods up to class C9B7 (video_abi.hpp). Which values the engine wants, and what the headers
 // leave out, follows mickys' nvenc client (github.com/mickys/nvenc: enc.c, h264hdr.c, hevchdr.c; MIT, Copyright (c) 2026 mickys).

@@ -39,7 +39,7 @@
     uint32_t coded = 0, decoded = 0, copies = 0;
     Bytes seenInput; // the encoder's: luma, then chroma, width by height
     void video_method(uint32_t m, uint32_t v) {
-        const uint32_t cls = running == 1 ? 0xcab5 : running < 0x1b ? 0xcfb0 : 0xcfb7;
+        const uint32_t cls = running == 1 ? (gb ? 0xcab5 : 0xc7b5) : (gb ? 0xcf00 : 0xc700) | (running < 0x1b ? 0xb0 : 0xb7);
         CHECK(m == 0 ? v == cls : now->methods[0] == cls);
         now->methods[m] = v;
         if (m == 0x304 && running != 1) {
@@ -87,13 +87,15 @@
             touch(address(0x418), uint64_t(s.HistBufferSize) << 8), touch(address(0x500), 8 * M);
         }
         CHECK(slot == field(0x40c));
-        touch(address(0x4dc), 2 * M), touch(address(0x414), 256);
+        if (gb) touch(address(0x4dc), 2 * M);
+        else CHECK(!now->methods.count(0x4dc)); // GA10x has no such method
+        touch(address(0x414), 256);
         const Bytes stream = read(address(0x408), bytes);
         CHECK(stream[0] == 0 && stream[1] == 0 && stream[2] == 1 && stream.back());
         const auto plane = [&](uint64_t to, uint32_t rows, uint32_t seed) {
             Bytes tiles(size_t(pitch) * ((rows + 15) & ~15u));
             for (uint32_t y = 0; y < rows; y++)
-                for (uint32_t x = 0; x < width * sample; x++) tiles[hevc ? pixel_at(x, y, pitch) : avc_at(x, y, pitch, seed != stream.back())] = shade(x, y, seed);
+                for (uint32_t x = 0; x < width * sample; x++) tiles[hevc || !gb ? pixel_at(x, y, pitch) : avc_at(x, y, pitch, seed != stream.back())] = shade(x, y, seed);
             write(to, tiles);
         };
         plane(address(0x430 + 4 * slot), height, stream.back()), plane(address(0x474 + 4 * slot), height / 2, stream.back() + 1u);
@@ -107,7 +109,7 @@
         const bool hevc = field(0x200) == 3;
         CHECK((field(0x700) & 0xfff) == (hevc ? 0x104 : 0x103) && field(0x704) == coded);
         const Bytes setup = read(address(0x710), 0x1000);
-        CHECK(at<uint32_t>(setup, 0) == 0xcfb70006);
+        CHECK(at<uint32_t>(setup, 0) == (gb ? 0xcfb70006 : 0xc7b70006));
         const auto in = at<v::nvenc_h264_drv_pic_setup_s>(setup, 0).input_cfg; // the same place in both
         const uint32_t width = in.frame_width_minus1 + 1u, height = in.frame_height_minus1 + 1u, pitch = in.sfc_pitch;
         seenInput.clear();
@@ -153,21 +155,21 @@ void run_video(const Files &files) {
     Card card(NONE, files);
     card.load = files.load, card.unload = files.unload;
     const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, Bytes());
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     try {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(2);
         VideoEngines engines(compute, card);
-        CHECK(engines.decoders() == 4 && engines.encoders() == 3 && engines.copiers() == 2);
-        card.set_vram(card.bar1Root, uint64_t(0x7770012));
-        card.windowMemory.resize(8 * M);
-        const uint64_t window = 0x90000000;
-        card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
-        const auto handoff = compute.share(window, card.windowMemory.size(), 0);
+        CHECK(engines.decoders() == (gb ? 4 : 1) && engines.encoders() == (gb ? 3 : 1) && engines.copiers() == 2);
+        card.set_vram(card.bar1Root, uint64_t(gb ? 0x7770012 : 0x7770002));
+        const uint64_t window = Card::snoops ? 0x90000000 : 0x1300000000; // the Altra's, and a Pi 5's with 16 GB
+        const Memory host = card.alloc(8 * M); // in pieces
+        memset(host.cpu, 0x5a, host.size);     // an earlier owner's, still in the CPU's caches
+        const auto handoff = compute.share(window, host.size, 0, &host);
         engines.probe(compute);
         CHECK(engines.check(compute) == 0);
-        VideoArena arena(window, card.windowMemory.data(), card.windowMemory.size(), Compute::kVramBase + handoff[6], handoff[7]);
+        VideoArena arena(window, host.cpu, host.size, Compute::kVramBase + handoff[6], handoff[7]);
         for (const bool hevc : {false, true}) {
             vcn::CodedFormat f;
             f.hevc = hevc, f.width = 208, f.height = 144, f.bits = hevc ? 10 : 8, f.slots = 3;
@@ -245,7 +247,7 @@ void run_video(const Files &files) {
         set(b, 0, 0x13u), set(b, 4, 42u), set(b, 16, 31u);
         card.answer(0x1004, b);
         compute.watch(1000);
-        CHECK(engines.check(compute) == 1 && engines.works() && engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16));
+        CHECK(engines.check(compute) == 1 && engines.works() == gb && (!gb || engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16)));
         compute.stop();
         CHECK(card.objects.empty());
     } catch (const Error &e) {

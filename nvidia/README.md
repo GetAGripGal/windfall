@@ -69,7 +69,10 @@ went through Windfall's own Metal compiler.
 
 ### Video
 
-Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
+GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and C7B7). The code knows them and runs on the
+simulated card, also with the Pi 5's caches that PCIe doesn't snoop, but **no GA10x card has run it yet**.
+
+On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
 H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
 bits comes out wrong, so `serve` leaves it to the CPU. ffmpeg through VideoToolbox, one stream, in macOS on
 the Ampere Altra:

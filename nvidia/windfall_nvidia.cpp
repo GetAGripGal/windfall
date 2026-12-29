@@ -10,7 +10,7 @@
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
 //   video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]
-//                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own (Blackwell);
+//                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own;
 //                         --logs also keeps what it encoded
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
@@ -363,7 +363,7 @@ void video(CardBus &bus, Gsp &gsp, const StaticInfo &info, const std::string &ou
     VideoArena arena(kWindow, host.cpu, kWindowSize, Compute::kVramBase + handoff[6], handoff[7]);
 #else
     const uint64_t used = (bus.window_used() + 0xffff) & ~0xffffull;
-    const auto handoff = c.share(bus.window(), bus.window_size(), used);
+    const auto handoff = c.share(bus.window(), bus.window_size(), used, &bus.window_memory());
     VideoArena arena(bus.window() + used, bus.window_cpu() + used, bus.window_size() - used, Compute::kVramBase + handoff[6], handoff[7]);
 #endif
     const uint32_t bad = test_video(bus, c, engines, arena, out, files, [] { return interrupted != 0; });
