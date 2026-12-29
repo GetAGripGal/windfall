@@ -42,7 +42,8 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
 - **RTX A2000 12GB, Ampere Altra:** the desktop and apps' windows from boot (1920x1080 at 60 Hz on Mini DisplayPort, through a passive HDMI
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
-- **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter; 4K and sound weren't tried.
+- **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter, then on the LG at
+  3840x2160 and 60 Hz. The LG's sound output appeared, but nothing was played on it.
   It reached 73 °C at most, and its 140 W limit slows Llama.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
