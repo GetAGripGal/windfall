@@ -4,7 +4,7 @@
 name: Mac desktop probe
 on:
   pull_request:
-    paths: ['hosts/mac/desktop/**', '.github/workflows/mac-desktop.yml']
+    paths: ['hosts/mac-desktop/**', '.github/workflows/mac-desktop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - run: hosts/mac/desktop/build.sh build/mac-desktop
+      - run: hosts/mac-desktop/build.sh build/mac-desktop
       - name: The Mac it runs on
         run: sw_vers; csrutil status; nvram boot-args || true; ls -l /Library/Preferences/com.apple.security.libraryvalidation.plist || true
       - run: build/mac-desktop/windfall-displays

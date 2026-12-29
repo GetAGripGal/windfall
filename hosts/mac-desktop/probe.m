@@ -106,6 +106,8 @@ static void watch_textures(id<MTLDevice> device) {
 
 /* --- Who asks for a device --- */
 
+extern id<MTLDevice> MTLCopyDeviceForRegistryID(uint64_t registry_id) NS_RETURNS_RETAINED; /* not in Apple's headers */
+
 static void saw_devices(const char *call, const void *from, NSArray<id<MTLDevice>> *all) {
     char who[256];
     caller_name(from, who, sizeof who);
@@ -136,6 +138,12 @@ static id<MTLDevice> create_default_device(void) NS_RETURNS_RETAINED {
     return dev;
 }
 
+static id<MTLDevice> copy_device_for_id(uint64_t registry_id) NS_RETURNS_RETAINED {
+    id<MTLDevice> dev = MTLCopyDeviceForRegistryID(registry_id);
+    saw_devices("MTLCopyDeviceForRegistryID", __builtin_return_address(0), dev ? @[ dev ] : @[]);
+    return dev;
+}
+
 /* dyld gives every other image the first function for the second. */
 __attribute__((used, section("__DATA,__interpose"))) static const struct {
     const void *ours, *metals;
@@ -143,6 +151,7 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
     {(const void *)copy_all_devices, (const void *)MTLCopyAllDevices},
     {(const void *)copy_all_devices_with_observer, (const void *)MTLCopyAllDevicesWithObserver},
     {(const void *)create_default_device, (const void *)MTLCreateSystemDefaultDevice},
+    {(const void *)copy_device_for_id, (const void *)MTLCopyDeviceForRegistryID},
 };
 
 __attribute__((constructor)) static void loaded(void) {
