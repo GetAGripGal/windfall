@@ -1,9 +1,17 @@
 --- a/air_metal.c
 +++ b/air_metal.c
-@@ -3328,6 +3328,35 @@
+@@ -3328,6 +3328,44 @@
     return false;
  }
  
++static uint64_t sent_bytes;
++
++uint64_t
++rwa_sent_bytes(void)
++{
++   return sent_bytes;
++}
++
 +/* What is sent keeps host memory until the card has it, and the Pi 5 has 16 MiB, a Mac's USB4 dock 256: what was sent
 + * since the last flush, and the fence of as much before it. Waiting for that alone lets the card copy while the processor
 + * fills the next. False if the card doesn't finish. */
@@ -30,13 +38,14 @@
 +      sent = 0;
 +   }
 +   sent += bytes;
++   sent_bytes += bytes;
 +   return true;
 +}
 +
  /* n bytes into a buffer of the card, and into `also` if there is one, in pieces that the uploader has room for. False when
   * there is none even once the card is done: buffer_subdata would then write nothing and not say so, and shaders read what
   * was there before. *at is how far it came. */
-@@ -3338,6 +3367,8 @@
+@@ -3338,6 +3376,8 @@
     const size_t start = *at;
     while (*at < to) {
        const unsigned n = (unsigned)MIN2(to - *at, RWA_COPY_BYTES);
@@ -45,7 +54,7 @@
        struct pipe_resource *up = NULL, *release = NULL;
        unsigned from = 0;
        u_upload_data(pipe->stream_uploader, 0, n, 256, data + (*at - start), &from, &up, &release);
-@@ -5253,10 +5284,6 @@
+@@ -5253,10 +5293,6 @@
              size_t row, size_t image, bool to_texture)
  {
     struct pipe_context *pipe = device->pipe;
@@ -56,7 +65,7 @@
     char late[256];
     const unsigned tall = util_format_get_blockheight(res->format), rows = util_format_get_nblocksy(res->format, box->height);
     const size_t line = util_format_get_stride(res->format, box->width);
-@@ -5273,22 +5300,8 @@
+@@ -5273,22 +5309,8 @@
           uint8_t *at = bytes + z * image + y * row;
           const unsigned n = util_format_get_nblocksy(res->format, part.height);
           const size_t bytes_in = line * n * part.depth;
@@ -81,7 +90,7 @@
           const unsigned how = to_texture ? PIPE_MAP_WRITE | PIPE_MAP_DISCARD_RANGE : PIPE_MAP_READ;
           struct pipe_transfer *xfer = NULL;
           uint8_t *map = pipe->texture_map(pipe, res, level, how, &part, &xfer);
-@@ -5301,8 +5314,6 @@
+@@ -5301,8 +5323,6 @@
                 uint8_t *theirs = at + i * image + k * row, *ours = map + i * xfer->layer_stride + (size_t)k * xfer->stride;
                 memcpy(to_texture ? ours : theirs, to_texture ? theirs : ours, MIN2(line, row));
              }
@@ -90,3 +99,14 @@
           pipe->texture_unmap(pipe, xfer);
        }
     return true;
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -853,6 +853,8 @@
+  * waits for it; 0 without such a clock. */
+ void rwa_clock_mark(struct rwa_device *device, unsigned i);
+ uint64_t rwa_clock_read(struct rwa_device *device, unsigned i);
++/* all that went to the card so far, in buffers and texels */
++uint64_t rwa_sent_bytes(void);
+ int rwa_picture_wait(struct rwa_picture *picture, void *bytes, size_t stride, char *why, size_t why_size);
+ void rwa_picture_end(struct rwa_picture *picture);
+ void rwa_picture_destroy(struct rwa_picture *picture);

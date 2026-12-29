@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Has Core Animation, which draws the macOS desktop, draw a small desktop off screen with the default Metal device: a
+ * gradient, windows with rounded corners, shadows and text, and a see-through one. Then times it.
+ *   ./windfall-3d-layers --out mac.ppm                                                on the Mac's own GPU
+ *   WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm    on the card
+ * --compare A.ppm B.ppm says how much two pictures differ.
+ */
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+
+enum { kWidth = 1920, kHeight = 1080 };
+
+static CGColorRef color(CGFloat r, CGFloat g, CGFloat b, CGFloat alpha) { return (CGColorRef)CFAutorelease(CGColorCreateSRGB(r, g, b, alpha)); }
+static CGColorRef gray(CGFloat level, CGFloat alpha) { return color(level, level, level, alpha); }
+
+static CALayer *window(CGRect frame, CGFloat alpha, NSString *words) {
+    CALayer *w = [CALayer layer];
+    w.frame = frame;
+    w.cornerRadius = 20;
+    w.backgroundColor = gray(0.95, alpha);
+    w.borderWidth = 1;
+    w.borderColor = gray(0.3, 0.5);
+    w.shadowOpacity = 0.5f;
+    w.shadowRadius = 24;
+    w.shadowOffset = CGSizeMake(0, -12);
+    CATextLayer *t = [CATextLayer layer];
+    t.frame = CGRectInset(CGRectMake(0, 0, frame.size.width, frame.size.height), 24, 24);
+    t.string = words;
+    t.fontSize = 28;
+    t.wrapped = YES;
+    t.foregroundColor = gray(0.1, 1);
+    [w addSublayer:t];
+    return w;
+}
+
+static CALayer *desktop(void) {
+    CAGradientLayer *root = [CAGradientLayer layer];
+    root.frame = CGRectMake(0, 0, kWidth, kHeight);
+    root.colors = @[ (__bridge id)color(0.1, 0.2, 0.6, 1),
+                     (__bridge id)color(0.9, 0.4, 0.3, 1) ];
+    [root addSublayer:window(CGRectMake(160, 300, 900, 600), 1, @"A window with a shadow, rounded corners and text")];
+    [root addSublayer:window(CGRectMake(760, 160, 900, 600), 0.7, @"A see-through window over it")];
+    CALayer *dock = window(CGRectMake(560, 20, 800, 100), 0.5, @"");
+    for (int i = 0; i < 8; ++i) {
+        CALayer *icon = [CALayer layer];
+        icon.frame = CGRectMake(24 + i * 95, 14, 72, 72);
+        icon.cornerRadius = 16;
+        icon.masksToBounds = YES;
+        icon.backgroundColor = color(0.2 + i * 0.1, 0.9 - i * 0.1, 0.5, 1);
+        [dock addSublayer:icon];
+    }
+    [root addSublayer:dock];
+    return root;
+}
+
+static int compare(const char *one, const char *other) {
+    NSData *a = [NSData dataWithContentsOfFile:@(one)], *b = [NSData dataWithContentsOfFile:@(other)];
+    if (!a.length || a.length != b.length) return printf("FAIL the pictures have other sizes\n"), 1;
+    const uint8_t *p = a.bytes, *q = b.bytes;
+    size_t differ = 0, far = 0;
+    int most = 0;
+    for (size_t i = 0; i < a.length; ++i) {
+        const int d = abs(p[i] - q[i]);
+        differ += d > 0;
+        far += d > 8;
+        most = MAX(most, d);
+    }
+    printf("%zu of %zu bytes differ, %zu by more than 8, at most by %d\n", differ, (size_t)a.length, far, most);
+    return far > a.length / 1000;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc == 4 && !strcmp(argv[1], "--compare")) return compare(argv[2], argv[3]);
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> queue = [dev newCommandQueue];
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:kWidth height:kHeight mipmapped:NO];
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        d.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> target = [dev newTextureWithDescriptor:d];
+        id<MTLBuffer> back = [dev newBufferWithLength:kWidth * kHeight * 4 options:MTLResourceStorageModeShared];
+        if (!queue || !target || !back) return printf("FAIL no Metal device\n"), 1;
+        printf("%s\n", dev.name.UTF8String);
+
+        CARenderer *renderer = [CARenderer rendererWithMTLTexture:target options:@{ kCARendererMetalCommandQueue : queue }];
+        if (!renderer) return printf("FAIL no CARenderer\n"), 1;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CALayer *root = desktop();
+        renderer.layer = root;
+        renderer.bounds = root.frame;
+        [CATransaction commit];
+        [CATransaction flush];
+
+        enum { kFrames = 200 };
+        double began = 0;
+        for (int i = 0; i <= kFrames; ++i) {
+            @autoreleasepool {
+                [renderer beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL];
+                [renderer addUpdateRect:renderer.bounds];
+                [renderer render];
+                [renderer endFrame];
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                if (i == kFrames) {
+                    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                    [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                                 sourceSize:MTLSizeMake(kWidth, kHeight, 1) toBuffer:back destinationOffset:0
+                     destinationBytesPerRow:kWidth * 4 destinationBytesPerImage:kWidth * kHeight * 4];
+                    [blit endEncoding];
+                }
+                [cb commit];
+                [cb waitUntilCompleted];
+                if (cb.status == MTLCommandBufferStatusError) return printf("FAIL %s\n", cb.error.localizedDescription.UTF8String), 1;
+                if (!i) began = CACurrentMediaTime(); /* the first one compiles shaders */
+            }
+        }
+        printf("%d frames of %dx%d in %.2f ms each\n", kFrames, kWidth, kHeight, (CACurrentMediaTime() - began) * 1000 / kFrames);
+
+        const uint8_t *p = back.contents;
+        NSMutableData *out = [NSMutableData dataWithData:[[NSString stringWithFormat:@"P6\n%d %d\n255\n", kWidth, kHeight] dataUsingEncoding:NSASCIIStringEncoding]];
+        size_t drawn = 0;
+        for (size_t i = 0; i < kWidth * kHeight; ++i) {
+            const uint8_t rgb[3] = { p[i * 4 + 2], p[i * 4 + 1], p[i * 4] };
+            drawn += rgb[0] || rgb[1] || rgb[2];
+            [out appendBytes:rgb length:3];
+        }
+        if (argc == 3 && !strcmp(argv[1], "--out") && ![out writeToFile:@(argv[2]) atomically:YES]) return printf("FAIL can't write %s\n", argv[2]), 1;
+        if (drawn < kWidth * kHeight / 2) return printf("FAIL %zu of %d pixels are drawn\n", drawn, kWidth * kHeight), 1;
+        printf("ok\n");
+    }
+    return 0;
+}

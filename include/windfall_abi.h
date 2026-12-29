@@ -39,7 +39,10 @@
  *               [3] bytes per row: the host's display copies its frames
  *               there. Width 0 stops it
  *   8 HOST      (WF_CAP_HOST_WINDOW) out[0] bus address of the host window,
- *               [1] its bytes
+ *               [1] its bytes. On the Pi 5 the window is made of pieces: [0] is
+ *               then only where shaders see it, and with in[0], an offset, [0]
+ *               is that byte's bus address and [1] how many bytes follow it
+ *               without a gap. Older kernels ignore in[0]
  *   9 HOSTALLOC (WF_CAP_HOSTALLOC) in[0] bytes (up to 32 MiB) -> out[0] bus
  *               address of contiguous host RAM, [1] index
  *  10 HOSTFREE  (WF_CAP_HOSTALLOC) in[0] index

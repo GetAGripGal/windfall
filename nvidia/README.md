@@ -71,6 +71,12 @@ sudo ./windfall-nvidia.mac compute FWDIR
 It takes its memory from the kernel's host window, which nothing else uses while this card is in. macOS can't reset the card
 yet: if a run ends with "NOT stopped cleanly" or is killed, restart the machine before the next one.
 
+On the Raspberry Pi 5 the [package](../package/README.md#nvidia-cards) has the tool (`nvidia/build.sh pi5`). The Pi's PCIe doesn't
+see the CPU's caches, so there the tool writes them back before the card reads its memory and drops them before it reads the
+card's answers (`Bus::sync`). Its host window is made of pieces of 4 to 128 MiB,
+because RAM in one large piece isn't always there. `ioreg -rk WindfallState` shows what became of the card, without root. The
+simulator runs both cases. An RTX A2000 12GB starts in 2 to 4 s there (2026-12-28).
+
 On a stock Mac with the card in a dock, [hosts/mac](../hosts/mac/README.md)'s driver extension stands in for the kernel part
 (`nvidia/build.sh mac`). `compute` and `serve` passed on the RTX 3060 in an M4 Mac mini's USB4 dock on 2026-12-28, and the card started
 again after each stop.

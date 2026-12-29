@@ -31,6 +31,9 @@ struct Bus {
     virtual uint64_t now_us() = 0;
     virtual void delay_us(uint32_t us) = 0;
     virtual void barrier() = 0;            // between host memory and registers, both ways
+    // Writes the CPU's cached copy of host memory back and drops it: after the CPU wrote what the card reads, and before the
+    // CPU reads what the card wrote. Only where the card's DMA doesn't see the caches (the Pi 5). Whole lines of 64 bytes
+    virtual void sync(const void *, size_t) {}
     virtual Memory alloc(size_t size) = 0; // zeroed, page aligned, stays until the bus goes away
     virtual void log(const std::string &line) = 0;
     // The CPU's window into VRAM, once Compute::share() has set it up
@@ -115,6 +118,7 @@ private:
     };
     uint32_t mask(uint32_t reg, uint32_t clear, uint32_t set);
     template <class F> bool wait(uint32_t us, F done);
+    bool firmware_runs();
     void prepare();
     void reset_engine(uint32_t base);
     void select_falcon(uint32_t base);
@@ -125,6 +129,8 @@ private:
     std::pair<uint32_t, uint32_t> run(uint32_t base, Ucode &ucode, Memory &memory, uint32_t mailbox0, const uint32_t *mailbox1);
     uint32_t pick_signature(const Ucode &ucode, bool fwsec);
     void run_fwsec(Fwsec command);
+    uint32_t load(const uint8_t *p);
+    void store(uint8_t *p, uint32_t v);
     void send(uint32_t function, const void *payload, size_t size, bool counted);
     bool receive(Message &message);
     void handle(const Message &message);

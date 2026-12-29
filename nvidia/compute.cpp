@@ -148,8 +148,10 @@ Compute::Buffer Compute::vram_buffer(uint64_t size) {
 }
 void Compute::upload(const Buffer &to, const void *data, size_t size) {
     if (size > to.size || size & 3) fail("an upload of 0x%zx bytes into 0x%llx", size, (unsigned long long)to.size);
-    if (!to.vram) memcpy(to.host.cpu, data, size);
-    else for (size_t i = 0; i < size; i += 4) {
+    if (!to.vram) {
+        memcpy(to.host.cpu, data, size);
+        bus_.sync(to.host.cpu, size);
+    } else for (size_t i = 0; i < size; i += 4) {
         uint32_t v;
         memcpy(&v, static_cast<const uint8_t *>(data) + i, 4);
         vram_wr32(to.vram + i, v);
@@ -157,8 +159,10 @@ void Compute::upload(const Buffer &to, const void *data, size_t size) {
 }
 void Compute::download(const Buffer &from, void *data, size_t size) {
     if (size > from.size || size & 3) fail("a download of 0x%zx bytes from 0x%llx", size, (unsigned long long)from.size);
-    if (!from.vram) memcpy(data, from.host.cpu, size);
-    else for (size_t i = 0; i < size; i += 4) {
+    if (!from.vram) {
+        bus_.sync(from.host.cpu, size);
+        memcpy(data, from.host.cpu, size);
+    } else for (size_t i = 0; i < size; i += 4) {
         const uint32_t v = vram_rd32(from.vram + i);
         memcpy(static_cast<uint8_t *>(data) + i, &v, 4);
     }
@@ -416,7 +420,7 @@ uint64_t Compute::show_area(uint64_t size, uint64_t more) {
 
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
     taken = up(taken, 0x10000);
-    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < kWindowsEnd && window + windowSize > kSharedWindow))
+    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > AddressSpace::kPrivate || (window < kWindowsEnd && window + windowSize > kSharedWindow))
         fail("shaders can't see host memory at 0x%llx, 0x%llx bytes", (unsigned long long)window, (unsigned long long)windowSize);
     if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
     for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, host ? host->address(i) : window + i, false, AddressSpace::kHost);
@@ -504,7 +508,7 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     // The fence: once the engine is idle, write the next number
     append(c, WF_NV_FENCE_DWORDS, [&](uint32_t *p) { wf_nv_fence(p, fence_.address, ++fenceValue_); });
     if (c.size() > kCommandWords) fail("too many commands");
-    memcpy(commands_.host.cpu, c.data(), c.size() * 4);
+    upload(commands_, c.data(), c.size() * 4);
     window_ = ~0ull;
     vram_wr64(to.ring.vram + to.put * 8, wf_nv_entry(commands_.address, uint32_t(c.size())));
     to.put = (to.put + 1) % kRingEntries;
@@ -514,7 +518,11 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     bus_.wr32(WF_NV_DOORBELL, runlist_ << 16 | to.id);
 
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
-    for (const uint64_t end = bus_.now_us() + 5000000; __atomic_load_n(value, __ATOMIC_ACQUIRE) != fenceValue_;) {
+    const auto reached = [&] {
+        bus_.sync(value, sizeof *value);
+        return __atomic_load_n(value, __ATOMIC_ACQUIRE) == fenceValue_;
+    };
+    for (const uint64_t end = bus_.now_us() + 5000000; !reached();) {
         gsp_.poll(0);
         if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
         if (bus_.now_us() > end) fail("no fence %u from the card after 5 s (at %u, ring read up to %u of %u)", fenceValue_, *value,
@@ -539,6 +547,7 @@ void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint3
     memset(p + kConstants, 0, 0x100);
     memcpy(p + kConstants, constants.data(), constants.size() * 8);
     memcpy(p + kCode, s.code, bytes);
+    bus_.sync(p, kCode + bytes);
     std::vector<uint32_t> c;
     append(c, WF_NV_BARRIER_DWORDS, [](uint32_t *p) { wf_nv_barrier(p, 1); });
     append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(p, launch_.address); });
