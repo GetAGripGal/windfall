@@ -28,6 +28,9 @@ struct DirectScreen {
 class DirectFrames {
 public:
     uint64_t shown = 0; // so far
+    // macOS draws many a picture of the desktop in two steps, up to 6 ms apart (measured), and both come here as frames: the first
+    // lacks parts of windows. One is shown when none has followed for so long, or, if they never stop, after `atMost`. Seconds
+    double settles = 0.008, atMost = 0.04;
     // `ticks`: mach_absolute_time(), or what a test has. True while a program's frames are on the monitor
     // alone: no other display has this one's size
     bool step(const DirectScreen &s, uint64_t ticks, bool alone = true, const char *path = RV_RXD_PATH, const char *ackPath = RV_RXD_ACK_PATH) {
@@ -69,6 +72,7 @@ public:
         }
         if (pending_ || !latched || head_ <= taken_) return on_;
         const RvRxsFrame &r = f_->ring[head_ % RV_RXS_RING];
+        if (f_->reserved[0] == 1 && now - newest_ < settles && now - waits_ < atMost) return on_;
         const uint32_t index = __atomic_load_n(&r.index, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&r.seq, __ATOMIC_ACQUIRE) != head_ || index >= RV_RXS_BUFFERS || (s.lent && index >= RV_RXD_LENT_COUNT(s.lent))) return on_;
@@ -109,7 +113,10 @@ private:
         if (f_->magic != RV_RXS_MAGIC || f_->version != RV_RXS_VERSION || !__atomic_load_n(&f_->active, __ATOMIC_ACQUIRE)) return false;
         if (f_->width != s.width || f_->height != s.height || f_->pitch != s.pitch || f_->format) return false;
         const uint64_t h = __atomic_load_n(&f_->head, __ATOMIC_ACQUIRE);
-        if (h != head_) head_ = h, newest_ = now;
+        if (h != head_) {
+            if (head_ <= taken_ || head_ == pending_ || h < head_) waits_ = now; // the first that no flip is for
+            head_ = h, newest_ = now;
+        }
         const bool stays = f_->reserved[0] == 1 && h;
         if (stays && ack_->promises) return false;
         // The desktop's renderer is another user's: EPERM says that it is there
@@ -120,7 +127,7 @@ private:
     RvRxsAck *ack_ = nullptr;
     ino_t inode_ = 0;
     uint64_t gen_ = 0, taken_ = 0, pending_ = 0, head_ = 0;
-    double newest_ = -1, opened_ = -1; // when the last frame came, and when the file was looked for
+    double newest_ = -1, waits_ = -1, opened_ = -1; // when the last frame came, and the first that no flip is for; when the file was looked for
     bool on_ = false;
 };
 

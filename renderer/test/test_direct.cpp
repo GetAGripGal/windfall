@@ -51,9 +51,12 @@ int main() {
     constexpr unsigned kAt = 16;
     std::atomic<bool> stop{false}, on{false};
     std::atomic<unsigned> last{0}, torn{0}, backwards{0}, homes{0}, flips{0};
+    std::atomic<unsigned> halves{0};
     unsigned lent = 3;
+    double settles = 0, atMost = 0;
     const auto display = [&] {
         DirectFrames frames;
+        frames.settles = settles, frames.atMost = atMost;
         int wanted = -1, shown = -1; // buffers; -1: the desktop's own
         double blank = 0;
         const auto now = [] { return double(mach_absolute_time()) / 24e3; };
@@ -68,6 +71,7 @@ int main() {
                 const unsigned a = t.second, b = t.first;
                 if (a != b) ++torn;
                 if (a < last) ++backwards;
+                if (a != last && a % 2) ++halves;
                 last = a;
             }
             usleep(100);
@@ -95,6 +99,24 @@ int main() {
         usleep(300000); // the display's heartbeat ends
         CHECK(!test_frame(8, 1920, 1080, 1));
     }
+    // The desktop's pictures in two steps: an odd number is half a picture
+    lent = 3, settles = 0.05, atMost = 0.5, stop = false, last = 0;
+    std::thread t(display);
+    CHECK(until([&] { return test_frame(2, 1920, 1080, 1) == 1; }) && until([&] { return last == 2; }));
+    halves = 0;
+    const unsigned before = flips;
+    for (unsigned i = 3; i < 43; i += 2) {
+        CHECK(test_frame(i, 1920, 1080, 1));
+        usleep(5000);
+        CHECK(test_frame(i + 1, 1920, 1080, 1));
+        usleep(95000);
+    }
+    CHECK(last == 42 && !halves && flips - before == 20);
+    for (unsigned i = 43; i < 443; i++) usleep(test_frame(i, 1920, 1080, 1) ? 3000 : 0); // never quiet
+    CHECK(flips - before > 21);
+    test_end();
+    stop = true;
+    t.join();
     CHECK(!torn && !backwards);
     unlink(RV_RXD_PATH), unlink(RV_RXD_ACK_PATH);
     if (failed) return printf("torn %u, backwards %u\n", torn.load(), backwards.load()), 1;
