@@ -19,7 +19,9 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include "desktop_mac.hpp"
+#include "newest_frame.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstdlib>
@@ -61,11 +63,13 @@ namespace {
 
 const windfall_desktop::Target *g_target = nullptr;
 bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
-uint64_t g_frames = 0, g_pixels = 0, g_idle = 0, g_start_ms = 0;
-bool g_heard = false; // macOS sent something for the display, if only that nothing changed
+uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
+std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
 bool g_direct = false; // a program's own frames are on the monitor
 uint64_t g_shown = 0;  // how many so far
-CMSampleBufferRef g_missed = nullptr; // the newest desktop frame that came meanwhile: macOS may send no other until something changes
+dispatch_queue_t g_queue = nullptr; // everything but the arrival of macOS's frames
+using Newest = windfall_desktop::NewestFrame<CMSampleBufferRef>;
+Newest g_newest; // it stays there during a program's own frames: macOS may send no other until something changes
 
 // ARC may release a local after its last use, even before dispatch_main(); a released
 // timer source stops firing. Keep every long-lived object here.
@@ -206,6 +210,45 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
     g_pixels += uint64_t(w) * h;
 }
 
+// On g_queue, which must not wait here: a program's own frames need it every millisecond, or their renderer takes this tool for dead
+void draw_newest() {
+    static uint64_t waits = 0; // since when the monitor hasn't taken the last picture
+    const auto &t = *g_target;
+    if (g_direct) return g_newest.rest();
+    if (g_gpu && t.ready && !t.ready(t.cookie)) {
+        if (!waits) waits = now_ms();
+        if (now_ms() - waits < 100) return dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC), g_queue, ^{ draw_newest(); });
+    }
+    waits = 0;
+    static Newest::Taken now;
+    if (!g_newest.take(now)) return;
+    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(now.frame);
+    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
+    const size_t stride = CVPixelBufferGetBytesPerRow(pixels);
+    if (now.whole) {
+        now.rects[0][0] = now.rects[0][1] = 0;
+        now.rects[0][2] = uint32_t(MIN(CVPixelBufferGetWidth(pixels), size_t(t.width)));
+        now.rects[0][3] = uint32_t(MIN(CVPixelBufferGetHeight(pixels), size_t(t.height)));
+        now.count = 1;
+    }
+    const auto &rects = now.rects;
+    const unsigned count = base ? now.count : 0;
+    if (count && g_gpu && !t.copy_rects(t.cookie, base, stride, rects, count)) {
+        fprintf(stderr, "\nGPU copy failed; copying frames with the CPU from now on\n");
+        g_gpu = false;
+        for (unsigned i = 0; i < count; ++i) copy_rect(base, stride, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
+    } else if (count && g_gpu) {
+        for (unsigned i = 0; i < count; ++i) g_pixels += uint64_t(rects[i][2]) * rects[i][3];
+    } else {
+        for (unsigned i = 0; i < count; ++i) copy_rect(base, stride, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    CFRelease(now.frame);
+    if (!g_gpu) t.flush(t.cookie);
+    ++g_frames;
+}
+
 } // namespace
 
 @interface WindfallFrameSink : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -219,33 +262,19 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
     if (!infos || CFArrayGetCount(infos) < 1) return;
     NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(infos, 0);
     NSNumber *status = info[SCStreamFrameInfoStatus];
-    if (!status || status.integerValue != SCFrameStatusComplete) {
-        ++g_idle;
-        return;
-    }
+    if (!status || status.integerValue != SCFrameStatusComplete) return;
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
     if (!pixels) return;
-    if (g_direct) {
-        CFRetain(sample);
-        if (g_missed) CFRelease(g_missed);
-        g_missed = sample;
-        return;
-    }
-    const bool whole = g_frames == 0 || g_missed; // frames were missed: the changes since the last one don't cover them
-    const auto &t = *g_target;
-    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
-    const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
-    const size_t stride = CVPixelBufferGetBytesPerRow(pixels);
-    const uint32_t w = uint32_t(MIN(CVPixelBufferGetWidth(pixels), size_t(t.width)));
-    const uint32_t h = uint32_t(MIN(CVPixelBufferGetHeight(pixels), size_t(t.height)));
+    const CGRect all = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(pixels), size_t(g_target->width)), MIN(CVPixelBufferGetHeight(pixels), size_t(g_target->height)));
     NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
-    uint32_t rects[64][4];
+    const bool whole = !dirty.count || dirty.count > Newest::kRects;
+    uint32_t rects[Newest::kRects][4];
     unsigned count = 0;
-    if (base && dirty.count && !whole && dirty.count <= 64) {
+    if (!whole) {
         for (NSDictionary *d in dirty) {
             CGRect r;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d, &r)) continue;
-            r = CGRectIntersection(CGRectIntegral(r), CGRectMake(0, 0, w, h));
+            r = CGRectIntersection(CGRectIntegral(r), all);
             if (CGRectIsEmpty(r)) continue;
             rects[count][0] = uint32_t(r.origin.x);
             rects[count][1] = uint32_t(r.origin.y);
@@ -253,24 +282,11 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
             rects[count][3] = uint32_t(r.size.height);
             ++count;
         }
-    } else if (base) {
-        rects[0][0] = rects[0][1] = 0; // first frame, or no usable dirty-rect list: everything
-        rects[0][2] = w;
-        rects[0][3] = h;
-        count = 1;
     }
-    if (count && g_gpu && !t.copy_rects(t.cookie, base, stride, rects, count)) {
-        fprintf(stderr, "\nGPU copy failed; copying frames with the CPU from now on\n");
-        g_gpu = false;
-        for (unsigned i = 0; i < count; ++i) copy_rect(base, stride, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
-    } else if (count && g_gpu) {
-        for (unsigned i = 0; i < count; ++i) g_pixels += uint64_t(rects[i][2]) * rects[i][3];
-    } else {
-        for (unsigned i = 0; i < count; ++i) copy_rect(base, stride, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
-    }
-    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
-    if (!g_gpu) t.flush(t.cookie);
-    ++g_frames;
+    CFRetain(sample);
+    CMSampleBufferRef old = nullptr;
+    if (g_newest.put(sample, rects, count, whole, &old)) dispatch_async(g_queue, ^{ draw_newest(); });
+    if (old) CFRelease(old);
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -294,7 +310,9 @@ int run(const Target &target, double fps, bool left) {
             fprintf(stderr, "this macOS has no CGVirtualDisplay\n");
             return 1;
         }
-        dispatch_queue_t queue = dispatch_queue_create("windfall.amdgpu.desktop", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_attr_t urgent = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        dispatch_queue_t queue = g_queue = dispatch_queue_create("windfall.amdgpu.desktop", urgent);
+        dispatch_queue_t arrivals = dispatch_queue_create("windfall.amdgpu.desktop.frames", urgent);
 
         // While the main display sleeps, macOS doesn't place a new display and sends no picture of it: wake it, and keep it awake.
         // Both end with this process.
@@ -405,14 +423,14 @@ int run(const Target &target, double fps, bool left) {
         config.height = target.height;
         config.pixelFormat = kCVPixelFormatType_32BGRA;
         config.minimumFrameInterval = CMTimeMake(1000, int32_t(fps * 1000));
-        config.queueDepth = 3;
+        config.queueDepth = 4; // one is being drawn, one waits
         config.showsCursor = YES;
         WindfallFrameSink *sink = [[WindfallFrameSink alloc] init];
         SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:sink];
         g_keep[1] = sink;
         g_keep[2] = stream;
         NSError *error = nil;
-        if (![stream addStreamOutput:sink type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error]) {
+        if (![stream addStreamOutput:sink type:SCStreamOutputTypeScreen sampleHandlerQueue:arrivals error:&error]) {
             fprintf(stderr, "addStreamOutput: %s\n", error.localizedDescription.UTF8String);
             return 1;
         }
@@ -461,11 +479,7 @@ int run(const Target &target, double fps, bool left) {
               [stream updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
               }];
-              if (!on && g_missed) {
-                  [(WindfallFrameSink *)g_keep[1] stream:(SCStream *)g_keep[2] didOutputSampleBuffer:g_missed ofType:SCStreamOutputTypeScreen];
-                  CFRelease(g_missed);
-                  g_missed = nullptr;
-              }
+              if (!on && g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); });
               printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
               fflush(stdout);
               dispatch_source_t timer = g_keep[6];

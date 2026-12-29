@@ -16,6 +16,7 @@ struct Target {
     // tool falls back to CPU stores for good).
     int (*copy_rects)(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4],
                       unsigned count) = nullptr;
+    bool (*ready)(void *cookie) = nullptr; // copy_rects wouldn't wait for the monitor to take the picture before
     void (*gpu_stats)(void *cookie, double *gpuMs, uint64_t *submits) = nullptr;
     void (*home)(void *cookie) = nullptr; // shows fb again, if copy_rects shows frames elsewhere
     // Optional: one program's own frames, shown from VRAM in the desktop's place. Called often, on the frames' queue;
