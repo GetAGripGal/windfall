@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2 };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1777,6 +1777,51 @@ static int late(struct side *s) {
         if (b[512 + i] != 19 + i) return printf("a constant that the card had just written: word %u is %u, not %u\n", i, b[512 + i], 19 + i), 1;
     return 0;
 }
+/* Pictures whose texels come after the answer: three textures, two of them side by side in one buffer. One frame
+ * writes the memory of one through another texture, too, and the last one counts */
+static int results_later(struct side *s, int copied) {
+    static const uint64_t mem[2] = {(3u << 20) + 327680, (3u << 20) + 458752}; /* past the other buffers */
+    static const uint32_t place[4][2] = {{0, 0}, {1, 0}, {1, 32768}, {1, 0}};
+    len = 0;
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+        b->id = LATER_MEM + i, b->arena = ARENA, b->offset = mem[i], b->size = 65536;
+    }
+    for (uint32_t i = 0; i < 4; i++) {
+        struct ma_texture *t = add(MA_TEXTURE, sizeof *t);
+        *t = (struct ma_texture){.h = t->h, .id = LATER_TEX + i, .format = 80, .type = 2, .w = W, .height = H, .depth = 1, .layers = 1,
+                                 .levels = 1, .samples = 1, .usage = 5, .mem = LATER_MEM + place[i][0], .stride = STRIDE, .offset = place[i][1]};
+    }
+    if (post(s)) return 1;
+    uint32_t last[2] = {0, 0};
+    for (uint32_t frame = 0; frame < 12; frame++) {
+        const uint32_t n = frame == 9 ? 4 : 1 + frame % 3;
+        len = 0;
+        ((struct ma_begin *)add(MA_BEGIN, sizeof(struct ma_begin)))->later = 1;
+        for (uint32_t i = 0; i < n; i++) {
+            struct ma_pass *p = add(MA_PASS, sizeof *p);
+            p->colors = 1, p->color[0].tex = LATER_TEX + i, p->color[0].clear = 1;
+            for (int k = 0; k < 4; k++) p->color[0].color[k] = (float)((frame * 7 + i * 3 + 1) & 255) / 255;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        const uint32_t number = s->ctl->later;
+        if (!number == copied && n < 4 && (number || getenv("RWA_ZINK"))) /* test_app_copies.sh's renderer hasn't the call for it */
+            return printf("frame %u: later is %u\n", frame, number), 1;
+        if (number) last[0] = last[1], last[1] = number;
+        if (frame % 4 == 1) continue; /* the next one is sent while it is on its way */
+        const time_t began = time(NULL);
+        while (number && (int32_t)(__atomic_load_n(&s->ctl->came, __ATOMIC_ACQUIRE) - number) < 0)
+            if (time(NULL) - began > PATIENCE) return printf("frame %u: its results never came\n", frame), 1;
+        for (uint32_t i = n == 4 ? 2 : 0; i < n; i++) {
+            const uint8_t *p = s->mem + mem[place[i][0]] + place[i][1], want = (uint8_t)(frame * 7 + i * 3 + 1);
+            for (uint32_t y = 0; y < H; y++)
+                for (uint32_t x = 0; x < 4 * W; x++)
+                    if (p[y * STRIDE + x] != want) return printf("frame %u, texture %u: %u, not %u at %u, %u\n", frame, i, p[y * STRIDE + x], want, x, y), 1;
+        }
+    }
+    return last[0] && last[1] <= last[0] ? printf("its numbers don't rise\n"), 1 : 0;
+}
 /* a thread's own memory, stored to as a long and as half of it, at places that only the thread knows */
 static int punned(struct side *s, const uint8_t *air, uint32_t n) {
     uint32_t *b = (void *)(s->mem + at[SMALL]);
@@ -2278,6 +2323,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(picks, air, n)
     CHECK(deep, air[50], n[50])
     CHECK(late)
+    CHECK(results_later, i)
     CHECK(punned, air[51], n[51])
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])
