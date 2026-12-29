@@ -43,7 +43,7 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
 - **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter, then on the LG at
-  3840x2160 and 60 Hz. The LG's sound output appeared, but nothing was played on it.
+  3840x2160 and 60 Hz, with sound.
   It reached 73 °C at most, and its 140 W limit slows Llama.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
@@ -327,7 +327,8 @@ another in about 2 seconds, and then to an HDMI device behind a passive adapter,
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
 
-Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
+Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60.
+An RTX A2000 and an RTX A4000 played there too, on the same day and monitor. On an RTX A2000 in a Pi 5
 it was heard, clean, on the same day, over DisplayPort and over HDMI through a passive adapter. Once a picture is on, `serve` tells the card's HD Audio codec what the
 monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
 use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the
