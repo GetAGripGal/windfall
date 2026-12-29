@@ -4,7 +4,7 @@
 name: Mac desktop probe
 on:
   pull_request:
-    paths: ['hosts/mac-desktop/**', '.github/workflows/mac-desktop.yml']
+    paths: ['hosts/mac-desktop/**', 'renderer/metal/**', '.github/workflows/mac-desktop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,6 +57,24 @@ jobs:
           sudo ./probe.sh allow; ./probe.sh check | tee allowed.log; grep -q 'take the library' allowed.log
           sudo ./probe.sh forbid; ./probe.sh check | tee after.log; grep -q 'refuse the library' after.log
           [ ! -e /Library/Preferences/com.apple.security.libraryvalidation.plist ]
+      - name: The renderer's device in an arm64e program that calls itself WindowServer, without a card
+        run: |
+          brew install lld
+          PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH" MALUM_ARM64E=apple MALUM_OUT_DIR=$PWD/build/addon-desktop \
+            python3 renderer/metal/build_altra_metal.py --addon
+          export WINDFALL_DESKTOP_TEST=$PWD/build/addon-desktop/AddonDesktop.bundle/Contents/MacOS/AddonDesktop
+          lipo -info "$WINDFALL_DESKTOP_TEST"
+          lib=$PWD/build/mac-desktop/windfall-desktop.dylib
+          try() { (export DYLD_INSERT_LIBRARIES=$lib; exec -a WindowServer /bin/ls -d /) 2>&1 | tee "$1" || true; }
+          echo "== no renderer"; try none.log; grep -q "the Mac's own GPU draws" none.log
+          sudo mkdir -p /Library/GPUBundles; sudo touch /Library/GPUBundles/windfall-desktop.on # and something that reads the requests
+          mkfifo /private/tmp/malum-gpu.req /private/tmp/malum-gpu.rep; touch /private/tmp/malum-gpu.ready
+          (exec 3<>/private/tmp/malum-gpu.req; sleep 60) & sleep 1
+          echo "== a renderer"; try card.log
+          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -3
+          for f in ~/Library/Logs/DiagnosticReports/ls*; do if [ -f "$f" ]; then tail -n +2 "$f" | head -c 6000; fi; done
+          grep -q 'the card draws the desktop' card.log; grep -q 'command buffer finished' card.log
+          rm -f /private/tmp/malum-gpu.*
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-desktop-probe

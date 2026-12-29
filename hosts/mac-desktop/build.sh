@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Builds the two tools for issue 319 on a Mac, into build/mac-desktop: windfall-probe.dylib, which only logs, and
-# windfall-displays. macOS's own programs are arm64e and take only a library that is, too.
+# Builds the tools for issue 319 on a Mac, into build/mac-desktop: windfall-probe.dylib, which only logs, windfall-desktop.dylib,
+# which gives the window server the card, and windfall-displays. macOS's own programs are arm64e and take only a library that is, too.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/../../build/mac-desktop}"
@@ -10,7 +10,10 @@ FLAGS=(-mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework
 xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOSurface \
     -Wl,-U,_MTLCopyDeviceForRegistryID \
     -install_name @rpath/windfall-probe.dylib "$HERE/probe.m" -o "$OUT/windfall-probe.dylib"
+xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOKit -framework CoreFoundation -DTARGET_ALTRA=1 \
+    -I"$HERE/../../include" -Wl,-U,_MTLCopyDeviceForRegistryID \
+    -install_name @rpath/windfall-desktop.dylib "$HERE/desktop.m" -o "$OUT/windfall-desktop.dylib"
 xcrun clang -arch arm64 "${FLAGS[@]}" -framework CoreGraphics "$HERE/displays.m" -o "$OUT/windfall-displays"
 cp "$HERE/probe.sh" "$OUT/"
-codesign --force --sign - --timestamp=none "$OUT/windfall-probe.dylib" "$OUT/windfall-displays"
+codesign --force --sign - --timestamp=none "$OUT/windfall-probe.dylib" "$OUT/windfall-desktop.dylib" "$OUT/windfall-displays"
 lipo -info "$OUT/windfall-probe.dylib"
