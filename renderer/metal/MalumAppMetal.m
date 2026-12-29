@@ -3041,7 +3041,7 @@ static id app_encoder(MalumAppDevice *dev, MalumAppStructType *type);
     id type = nil;
     if (!_into) return;
     uint8_t *to = [self member:i node:&n type:&type];
-    const uint64_t v = !o ? 0 : kind ? o->_id : [(MalumAppBuffer *)o gpuAddress] + off;
+    const uint64_t v = !o ? 0 : kind ? o->_id : ((uint64_t)o->_id << 32) + off; /* acceleration structures too, which have no gpuAddress */
     if (to) memcpy(to, &v, sizeof v);
     struct ma_encode m = {{MA_ENCODE, sizeof m}, _into->_id, (uint32_t)i, kind, to || !o ? 0 : o->_id, _at, o ? off : 0};
     if (!to) app_setup(&m, sizeof m);
