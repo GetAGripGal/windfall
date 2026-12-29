@@ -15,6 +15,7 @@ LABEL=org.windfall.desktop
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 FLAG=/Library/GPUBundles/windfall-desktop.on # WindowServer's sandbox lets it read this folder
 LOG=/var/log/windfall-desktop.log
+FRAMES=/private/tmp/windfall-nvidia.desktop # windfall-nvidia makes it when its monitor shows something (windfall_desktop.h)
 # the card's firmware, a radeonsi recording from the card (its tiling tables and facts; a Navi card has card.txt from
 # gfx-init instead), and pipelines to build early
 FILES=(malum_gpud windfall-amdgpu firmware card.rec pipelines.bin)
@@ -91,8 +92,14 @@ run) # launchd's job
         AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=160 AC_WINDFALL_GTT_MB=16 MALUM_GPU_MIRROR=1)
     if nvidia; then # org.windfall.nvidia starts the card, for the firmware's messages too
         renderer=malum_gpud-nvidia
-        settings=(RWA_ZINK=any)
+        settings=(RWA_ZINK=any MALUM_GPU_DESKTOP="$FRAMES")
         until ./windfall-nvidia ready; do sleep 0.5; done
+        tries=0
+        until [ -e "$FRAMES" ]; do # nothing else shows what the card draws
+            tries=$((tries + 1))
+            [ $tries -le 20 ] || { echo "no monitor on the Nvidia card (windfall nvidia start --monitor any), so the Pi's GPU draws the desktop"; exit 0; }
+            sleep 0.5
+        done
     elif [ -x ./windfall ]; then # the package's command, which also starts the card at boot without this renderer
         ./windfall start || { sleep 5; exit 1; }
     elif ! ./windfall-amdgpu gfx-ready; then

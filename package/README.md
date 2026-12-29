@@ -118,7 +118,8 @@ none.
 
 It is drawn by radeonsi (tested on the RX 460, RX 580, RX 6700 XT and PRO W7700). A Polaris card needs `card.rec`, a
 [recording](../README.md#card-recording) of the same card model; a Navi card needs none. An Nvidia card needs none either: Mesa's Zink and
-NVK draw there, and `windfall nvidia stop` refuses while the desktop is on. `pipelines.bin` is optional:
+NVK draw there, and `windfall nvidia stop` refuses while the desktop is on. The desktop is then only on the card's own monitor (`windfall nvidia start --monitor any`): the Pi's
+screen keeps its last picture. Without a monitor on the card at the start, the Pi's GPU goes on drawing. `pipelines.bin` is optional:
 it lists the shaders to build at boot, as an earlier run logged them, and without it the first session stutters. Before the restart, let `/var/log/windfall-desktop.log` reach "warmed" (no
 such line without `pipelines.bin`).
 

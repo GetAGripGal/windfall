@@ -3,6 +3,7 @@
 #include "mac_screen.hpp" // copy_begin, copy_rows
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace windfall::nvidia {
@@ -93,7 +94,15 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     displayWidth_ = std::max(displayWidth_, v.width), displayHeight_ = std::max(displayHeight_, v.height);
     if (sequence_ && host_.done(sequence_)) {
         sequence_ = 0;
-        if (next_) slot_ = next_, next_ = 0;
+        if (next_ && !drawn_) slot_ = next_;
+        next_ = 0;
+    }
+    if (host_.drawn) {
+        const Drawn d = host_.drawn(v.surface, screen_->width(), screen_->height());
+        if (d.slot) slot_ = d.slot;
+        if (drawn_ && !d.runs) any_ = false; // the host's own picture again
+        if (d.slot && !said_) said_ = true, printf("the card draws the desktop, and nothing is copied from the host\n"), fflush(stdout);
+        drawn_ = d.runs;
     }
     s.slot = slot_;
     point_at(s, v);
@@ -103,7 +112,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     const bool flipped = any_ && (v.picture != last_.picture || v.flips != last_.flips);
     flips_ |= flipped || v.swaps;
     // Only once the last picture is on the monitor: then the other two buffers are free
-    const bool picture = taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
+    const bool picture = !drawn_ && taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
                          (!any_ || flipped || now - pictureAt_ >= (flips_ ? kAgain : kInPlace));
     // New pointers may come at the same address, and near the edges the pointer moves inside its picture
     const bool shape = v.pointer != last_.pointer || v.pointerWidth != last_.pointerWidth || v.pointerHeight != last_.pointerHeight || v.pointerPitch != last_.pointerPitch;
