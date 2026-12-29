@@ -53,7 +53,8 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
 - A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
   55 to 56 frames a second for full-screen movement. vkQuake ran on it full screen with `draw --direct`: the monitor showed 60 frames a second
-  and the picture was right.
+  and the picture was right. At 144 Hz, vkQuake put 142.7 new pictures a second on it.
+- [The whole desktop](../mac-desktop/README.md) drawn by it works, too, as a trial.
 - `serve` takes the first monitor it finds on the card's DisplayPort connectors, also an HDMI one behind an adapter.
 - Without `--clocks max` it idles at 16 to 19 W and 36 to 47 °C, with it at 88 W and 64 °C.
 - Video is untested on a Mac.
@@ -76,6 +77,10 @@ An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set 
 ./windfall-mac start --monitor any --mode 1280x720@60   # --monitor hdmi or dp for one of several; without --mode its own best
 ./windfall-mac desktop
 ```
+
+The second display has the monitor's own rate, 60 Hz at least. While another monitor of the Mac's runs at 60 Hz, macOS may draw only 60 pictures
+a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
+at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
 Its DisplayPort outputs are untested on a Mac. An RTX PRO 6000's DisplayPort works with `--monitor dp`.
 
