@@ -65,7 +65,8 @@ prepare() {
   [ -e "$MARK" ] || { traces >"$DIR/traces-before.txt"; date >"$MARK"; }
 }
 
-running() { [ -s "$DIR/pid" ] && kill -0 "$(cat "$DIR/pid")" 2>/dev/null; }
+# Finished runs can stay in the process list as zombies (Z) while "start" still follows the log.
+running() { [ -s "$DIR/pid" ] && ps -o stat=,command= -p "$(cat "$DIR/pid")" | grep -v '^Z' | grep -q ' _run '; }
 
 # Programs see a home folder of their own, so their settings and caches land in DIR.
 contain() {
@@ -158,7 +159,7 @@ charts() {
   local args="-p 512,4096 -n 128 -r 5"
   bench charts-llama-3.2-1b-q8 bartowski/Llama-3.2-1B-Instruct-GGUF Llama-3.2-1B-Instruct-Q8_0 2 $args -v
   # What Metal offers this chip, such as the M5's matrix units ("has tensor")
-  [ ! -s tmp/charts-llama-3.2-1b-q8.err ] || grep -hE 'ggml_metal.*(GPU name|GPU family|has |tensor|recommended)' tmp/charts-llama-3.2-1b-q8.err | sort -u >"$OUT/metal.txt"
+  [ ! -s tmp/charts-llama-3.2-1b-q8.err ] || grep -hE 'ggml_metal.*(GPU name|GPU family|has |tensor API|recommended)' tmp/charts-llama-3.2-1b-q8.err | sort -u >"$OUT/metal.txt"
   bench charts-llama-3.2-3b-q4 bartowski/Llama-3.2-3B-Instruct-GGUF Llama-3.2-3B-Instruct-Q4_K_M 2 $args
   bench charts-qwen4-35b-iq2 unsloth/Qwen4-35B-A3B-GGUF UD-IQ2_XXS/ 24 $args
   bench charts-qwen4-35b-q4 unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M/ 36 $args
@@ -257,6 +258,7 @@ leftovers() {
   echo "$DIR ($(du -sh "$DIR" | cut -f1))"
   # Only what wasn't there before the first start.
   traces | grep -vxFf "$DIR/traces-before.txt"
+  return 0
 }
 
 what=${1:-}; [ $# = 0 ] || shift
