@@ -37,7 +37,7 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   DisplayPort at up to 1920x1080 and 60 Hz. [The package](../package/README.md#nvidia-cards) starts it. [Games there](#games-on-the-raspberry-pi-5).
 - **RTX A4000, Raspberry Pi 5:** the same, on 2026-12-29: all 165 checks of `windfall-metal-test`, the desktop over DisplayPort's passive
   HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
-  140 W limit and 84 to 85 °C. Ray tracing and mesh shaders haven't been tried on it.
+  140 W limit and 84 to 85 °C. Not tried on it yet: sound, and a monitor without an adapter.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
 
@@ -48,7 +48,7 @@ Frames per second on the RTX A2000 12GB (2026-12-29). The Pi's CPU is the limit 
 | Game | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
 |---|---:|---:|
 | SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
-| vkQuake, 1920x1080 full screen | 24.8 | 68 |
+| vkQuake, 1920x1080 full screen | 24.8 | 72 |
 | UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 61 |
 | Godot, a small scene with Vulkan | 31-36 | 58-66 |
 | 0 A.D. | 27 | 57 |
