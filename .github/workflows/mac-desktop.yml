@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Issue 319: does macOS load an ad hoc signed library into its own programs, and with which settings? On GitHub's Mac, a
+# virtual machine with SIP off that is thrown away afterwards.
+name: Mac desktop probe
+on:
+  pull_request:
+    paths: ['hosts/mac/desktop/**', '.github/workflows/mac-desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: hosts/mac/desktop/build.sh build/mac-desktop
+      - name: The Mac it runs on
+        run: sw_vers; csrutil status; nvram boot-args || true; ls -l /Library/Preferences/com.apple.security.libraryvalidation.plist || true
+      - run: build/mac-desktop/windfall-displays
+      - name: In a program of our own
+        run: DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib WINDFALL_PROBE_STDERR=1 build/mac-desktop/windfall-displays 2>&1 | tee own.log; grep -q 'loaded into windfall-displays' own.log
+      - name: In a program of Apple's
+        run: |
+          export WINDFALL_PROBE_STDERR=1
+          DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib /bin/ls -d / 2>&1 || echo "ls: exit $?"
+          log show --last 1m --style compact --predicate 'eventMessage CONTAINS "windfall-probe" OR subsystem == "org.windfall.probe"' | tail -30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windfall-desktop-probe
+          path: build/mac-desktop
