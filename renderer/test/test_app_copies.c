@@ -600,7 +600,7 @@ static int unseen(struct side *s, int copied) {
 }
 /* frames that the card's monitor shows (app_direct.h): with MA_SHOW_KEEP the app's memory keeps an older one, the card draws
  * on into its own, and the texels come back when a frame isn't shown, or on request */
-static int kept(struct side *s) {
+static int kept(struct side *s, uint32_t later) { /* later: results may come after the answer */
     enum { PLACE = 4096, LOOK = 3, CLEAR = 4 }; /* besides MA_SHOW's `how` */
     static const struct { int how, monitor, fill, from; uint32_t reply; int app, card, below; } steps[] = {
         /* step, monitor, the value drawn (-1: nothing) from this row on, the reply; then the app's first row, the card's first and last */
@@ -629,7 +629,7 @@ static int kept(struct side *s) {
     for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++) {
         mem[STRIDE * H] = (uint8_t)steps[i].monitor;
         len = 0;
-        add(MA_BEGIN, sizeof(struct ma_cmd));
+        ((struct ma_begin *)add(MA_BEGIN, sizeof(struct ma_begin)))->later = later;
         if (steps[i].how == CLEAR) {
             struct ma_pass *p = add(MA_PASS, sizeof *p);
             p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
@@ -645,6 +645,10 @@ static int kept(struct side *s) {
         }
         add(MA_END, sizeof(struct ma_cmd));
         if (post(s)) return 1;
+        const uint32_t number = s->ctl->later;
+        const time_t began = time(NULL);
+        while (number && (int32_t)(__atomic_load_n(&s->ctl->came, __ATOMIC_ACQUIRE) - number) < 0)
+            if (time(NULL) - began > PATIENCE) return printf("kept frames, step %u: its results never came\n", i), 1;
         struct ma_shown reply = {0, 0, 0};
         if (steps[i].how < LOOK) memcpy(&reply, s->data, sizeof reply);
         const uint8_t app = mem[0];
@@ -2515,7 +2519,8 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(scattered)
     CHECK(moved, air, n)
     CHECK(unseen, i)
-    CHECK(kept)
+    CHECK(kept, 0)
+    CHECK(kept, 1)
     CHECK(high, air[39], n[39])
     CHECK(copies, air[40], n[40])
     CHECK(calls, air + 41, n + 41)

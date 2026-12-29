@@ -2072,6 +2072,14 @@ void run_mac_screen(const Files &files) {
             MacScreen::put(theirs->wanted, 2 + i % 2);
             CHECK(shows(2 + i % 2));
         }
+        card.framesPass = false; // the buffer of the last frame stays on the monitor until the next one begins
+        MacScreen::put(theirs->wanted, 2);
+        for (int i = 0; i < 5; i++) screen.tick();
+        CHECK(MacScreen::get(theirs->taken) == 3 && card.pictureAt == base + 32 * M);
+        MacScreen::put(theirs->wanted, 3); // and only one flip at a time
+        screen.tick();
+        card.framesPass = true, card.next_frame();
+        CHECK(card.pictureAt == base + 16 * M && shows(3));
         MacScreen::put(theirs->wanted, 4);
         CHECK(shows(1)); // no such buffer
         MacScreen::put(theirs->wanted, 2);

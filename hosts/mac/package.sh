@@ -19,7 +19,7 @@ cp -R "$PROJECT/build/mac/Windfall.app" "$PROJECT/build/windfall-metal/WindfallM
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -dynamiclib -I"$PROJECT/include" \
     -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -install_name @rpath/windfall-metal-devices.dylib \
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
-cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/README.md" "$PROJECT/LICENSE" \
+cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/card.sh" "$HERE/README.md" "$PROJECT/LICENSE" \
     "$PROJECT/LICENSE-MIT" "$HERE/firmware-nvidia.sha256" "$HERE/firmware-nvidia-gb202.sha256" "$OUT/"
 grep -q /libnak.a "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/mesa.libs" ||
     echo "Metal in this package leaves Nvidia cards alone: that needs rustc, bindgen and cbindgen (aco/build.sh)" >&2
@@ -37,7 +37,7 @@ if [ "${1:-}" = --3d ]; then
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
         -framework Metal -framework QuartzCore "$HERE/test_window.m" -o "$OUT/windfall-3d-window"
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
-        -framework Metal -framework QuartzCore "$HERE/test_layers.m" -o "$OUT/windfall-3d-layers"
+        -framework CoreVideo -framework IOSurface -framework Metal -framework QuartzCore -framework VideoToolbox "$HERE/test_layers.m" -o "$OUT/windfall-3d-layers"
 fi
 sort -u -k2 "$HERE/firmware.sha256" <(grep -vE 'polaris12' "$PROJECT/package/firmware.sha256") >"$OUT/firmware.sha256"
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-mac.tar.gz" windfall-mac

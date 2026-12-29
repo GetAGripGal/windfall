@@ -249,17 +249,24 @@ static int settle(void) {
 static int settle_in_place(void) { return copies ? 0 : settle(); }
 /* ---- command buffers that the app was answered for before the card was done ----
  * Another thread waits for the card and puts the picture into the app's memory. Until then `late` marks that memory. */
-#define LATES 3 /* on their way at once, each with pictures in host memory */
+#define LATES 6 /* on their way at once: frames for the monitor count, too */
+#define LATE_SETS 3 /* ... of which so many with pictures in host memory */
 #define LATE_PICS 4 /* textures that one command buffer may write */
 #define LATE_BYTES (32u << 20) /* ... and what several of them may take: in a Mac's dock the card reaches 256 MiB of its memory, for all programs */
 static struct late {
     unsigned n;
+    struct rwa_picture *only; /* for one without texels */
     struct late_pic {
         struct rwa_picture *pic;
         uint8_t *to, *last;
         size_t stride, bytes;
     } at[LATE_PICS];
+    void (*shown)(uint64_t seq, unsigned slot, int done); /* a frame for the monitor: called when the card is done */
+    uint64_t seq;
+    unsigned slot;
 } lates[LATES];
+static struct { struct rwa_picture *pic[LATE_PICS]; uint32_t used; } late_sets[LATE_SETS];
+static unsigned late_set;
 static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t late_change = PTHREAD_COND_INITIALIZER;
 static uint32_t late_sent, late_came, late_ended; /* numbers; the last is only this thread's */
@@ -273,12 +280,15 @@ static void *late_thread(void *arg) {
         struct late *l = &lates[n % LATES];
         pthread_mutex_unlock(&late_lock);
         char err[sizeof ctl->bad_err];
+        int done = 1;
         for (struct late_pic *p = l->at; p < l->at + l->n; p++) {
             if (rwa_picture_wait(p->pic, p->to, p->stride, err, sizeof err)) {
                 memcpy(ctl->bad_err, err, sizeof err);
                 ctl->bad[n % 8] = n;
+                done = 0;
             } else if (p->last) memcpy(p->last, p->to, p->bytes);
         }
+        if (l->shown) l->shown(l->seq, l->slot, done);
         __atomic_store_n(&ctl->came, n, __ATOMIC_RELEASE);
         wake_word(&ctl->came);
         pthread_mutex_lock(&late_lock);
@@ -297,6 +307,29 @@ static void late_wait(uint32_t n) {
         struct late *l = &lates[++late_ended % LATES];
         for (unsigned i = 0; i < l->n; i++) rwa_picture_end(l->at[i].pic);
     }
+}
+/* the place for the next one, or NULL: nothing can come later */
+static struct late *late_next(void) {
+    if (!late_sent) {
+        pthread_t thread;
+        for (int i = 0; i < LATES + LATE_SETS * LATE_PICS; i++) {
+            struct rwa_picture **p = i < LATES ? &lates[i].only : &late_sets[(i - LATES) / LATE_PICS].pic[(i - LATES) % LATE_PICS];
+            if (!*p && !(*p = rwa_picture_create(dev))) return NULL;
+        }
+        if (pthread_create(&thread, NULL, late_thread, NULL)) return late_on = 0, NULL;
+        pthread_detach(thread);
+    }
+    late_wait(late_sent + 1 - LATES); /* the one that had this place */
+    struct late *l = &lates[(late_sent + 1) % LATES];
+    l->shown = NULL;
+    return l;
+}
+static uint32_t late_go(void) {
+    pthread_mutex_lock(&late_lock);
+    const uint32_t n = ++late_sent;
+    pthread_cond_broadcast(&late_change);
+    pthread_mutex_unlock(&late_lock);
+    return n;
 }
 static void arrive(struct obj *o) {
     if (o && o->late) late_wait(o->late), o->late = 0;
@@ -730,7 +763,8 @@ static int out_later(void) {
         if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
         if (r->kind == K_TEXTURE && stays(r)) continue;
         if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
-        if (r->blocks || r->keep || r->shape.type != 2) return now_for("it wrote a texture that is not plain", i);
+        if (r->keep && !r->blocks) continue;
+        if (r->blocks || r->shape.type != 2) return now_for("it wrote a texture that is not plain", i);
         if (n == LATE_PICS) return now_for("it wrote many textures that the app sees", i);
         struct obj *b = get(r->memory, K_BUFFER);
         if (b && b->seen) return now_for("the card has a texture's texels as a buffer, too", r->memory);
@@ -741,21 +775,15 @@ static int out_later(void) {
         if (n && room > LATE_BYTES) return now_for("it wrote more texels than there is room for", i);
         ids[n] = i, t[n++] = r;
     }
-    if (!late_sent) {
-        pthread_t thread;
-        for (int i = 0; i < LATES * LATE_PICS; i++) {
-            struct late_pic *p = &lates[i / LATE_PICS].at[i % LATE_PICS];
-            if (!p->pic && !(p->pic = rwa_picture_create(dev))) return 0;
-        }
-        if (pthread_create(&thread, NULL, late_thread, NULL)) return late_on = 0;
-        pthread_detach(thread);
-    }
-    late_wait(late_sent + 1 - LATES); /* the one that had this place */
-    struct late *l = &lates[(late_sent + 1) % LATES];
+    struct late *l = late_next();
+    if (!l) return 0;
     for (unsigned i = 0; i < n; i++) arrive(t[i]);
+    const unsigned set = late_set % LATE_SETS;
+    if (n) late_wait(late_sets[set].used);
     l->n = n ? n : 1; /* without a texture, one that only waits */
     for (unsigned i = 0; i < l->n; i++) {
         struct late_pic *p = &l->at[i];
+        p->pic = n ? late_sets[set].pic[i] : l->only;
         struct obj *r = n ? t[i] : NULL;
         const size_t bytes = r ? (size_t)r->stride * r->shape.height : 0;
         if (r && !r->last) r->last = malloc(bytes);
@@ -768,16 +796,16 @@ static int out_later(void) {
         *p = (struct late_pic){p->pic, r ? r->texels : NULL, r ? r->last : NULL, r ? r->stride : 0, bytes};
     }
     pending = 0;
-    pthread_mutex_lock(&late_lock);
-    ctl->later = ++late_sent;
-    pthread_cond_broadcast(&late_change);
-    pthread_mutex_unlock(&late_lock);
+    ctl->later = late_go();
+    if (n) late_sets[set].used = late_sent, late_set++;
     for (unsigned i = 0; i < n; i++) {
         struct obj *b = get(t[i]->memory, K_BUFFER);
         t[i]->dirty = t[i]->ahead = 0, t[i]->known = t[i]->last != NULL, t[i]->late = late_sent;
         count_why(brought, "after the answer", ids[i]);
         if (b) b->late = late_sent;
     }
+    for (uint32_t i = 1; i < n_objs; i++)
+        if (objs[i] && objs[i]->kind == K_TEXTURE && objs[i]->keep && objs[i]->dirty) objs[i]->dirty = 0, objs[i]->ahead = 1;
     for (uint32_t i = 1; i < n_objs; i++)
         if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
     return 1;
@@ -3044,11 +3072,33 @@ static int stitch(const struct ma_stitch *m, const uint8_t *end) {
     return rc;
 }
 
-#if defined WINDFALL_MIRROR && !defined WINDFALL_DIRECT_H
-#define WINDFALL_DIRECT_H "malum_direct.h" /* a test has its own */
-#endif
-#ifdef WINDFALL_DIRECT_H
-#include WINDFALL_DIRECT_H
+#if (defined WINDFALL_MIRROR || defined WINDFALL_NVK) && !defined WINDFALL_DIRECT_H
+#include "malum_direct.h"
+#define DIRECT_BACK_MS 500 /* how often each drawable's texels also go back: macOS has an old picture of the window, not none */
+/* 1: the monitor gets this texture. *back: its texels are to go to the app's memory all the same. */
+static int direct_show(struct obj *t, int *back) {
+    if ((t->shape.pixel_format != 80 && t->shape.pixel_format != 81) || t->shape.sample_count > 1) return 0;
+    static uint32_t last;
+    struct late *l = NULL;
+    if (late_on > 0) late_wait(last), l = late_next(); /* the last frame has to be the display's before the next one's buffer is chosen */
+    if (!l) {
+        if (!direct_texture(t->tex, t->shape.width, t->shape.height, 0)) return 0;
+    } else {
+        uint64_t seq;
+        const int slot = direct_copy(t->tex, t->shape.width, t->shape.height, 0, &seq);
+        if (slot < 0) return 0;
+        l->n = !rwa_picture_begin(l->only, NULL);
+        if (l->n) l->at[0] = (struct late_pic){.pic = l->only}, l->seq = seq, l->slot = (unsigned)slot, l->shown = direct_publish, last = late_go();
+        else direct_publish(seq, (unsigned)slot, !rwa_finish(dev, why, sizeof why));
+    }
+    pending = 0; /* it has waited for the card, or sent all of it */
+    *back = now_ms() - t->back_at >= DIRECT_BACK_MS;
+    if (*back) t->back_at = now_ms();
+    return 1;
+}
+#define WINDFALL_DIRECT_H
+#elif defined WINDFALL_DIRECT_H
+#include WINDFALL_DIRECT_H /* a test has its own */
 #endif
 #ifdef WINDFALL_FRAMES_H
 #include WINDFALL_FRAMES_H

@@ -2,6 +2,7 @@
 // `windfall-nvidia desktop`: the Mac's second display on an Nvidia card's monitor (mac_screen.hpp, amdgpu/desktop_mac.mm).
 // Frames go through host memory, and the card's copy engine fetches them, on a channel of this program's own.
 #include "desktop_mac.hpp"
+#include "direct_frames.hpp"
 #include "mac_screen.hpp"
 #include "malum_iokit.h"
 #include "windfall_nvidia.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mach/mach_time.h>
 #include <vector>
 
 namespace windfall::nvidia {
@@ -21,6 +23,7 @@ constexpr uint32_t kCommandBytes = 64 << 10, kRects = 64;
 struct Desktop {
     MacScreen *screen = nullptr;
     io_connect_t connection = 0;
+    volatile uint32_t *pointer = nullptr; // its picture, in VRAM
     uint8_t *host = nullptr; // commands, and one frame's worth of rows behind them
     uint64_t hostAddress = 0, vramAddress = 0, room = 0;
     uint32_t back = 3, frames = 0, lastCount = 0;
@@ -109,7 +112,7 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
 
 } // namespace
 
-int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
+int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only) {
     g.screen = MacScreen::open(false);
     MacScreen *s = g.screen;
     if (!s || s->magic != MacScreen::kMagic || s->version != MacScreen::kVersion || !MacScreen::runs(s->server))
@@ -122,9 +125,11 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     uint32_t n = 9;
     mach_vm_address_t vram = 0;
     if (IOConnectCallScalarMethod(g.connection, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !(info[8] & WF_CAP_NVIDIA)) return fprintf(stderr, "The card isn't running\n"), 1;
-    if (s->vram + s->step * 3 > info[1] || !map(WF_MAP_VRAM, s->vram + s->step * 3, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
+    const uint64_t end = s->vram + s->step * s->buffers, glyph = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
+    if (end + glyph > info[1] || !map(WF_MAP_VRAM, end + glyph, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
     g.vramAddress = info[3];
-    s->wanted = MacScreen::kBlack;
+    g.pointer = reinterpret_cast<volatile uint32_t *>(vram + end);
+    s->wanted = MacScreen::kBlack, s->pointer = 0;
     __atomic_store_n(&s->client, int32_t(getpid()), __ATOMIC_RELEASE);
 
     windfall_desktop::Target t{};
@@ -133,22 +138,40 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     t.flush = [](void *) { __asm__ volatile("dsb sy" ::: "memory"); };
     if (!cpuCopy && open_copies(info[8])) {
         t.copy_rects = copy_rects;
+        t.ready = [](void *) { return MacScreen::get(g.screen->taken) == MacScreen::get(g.screen->wanted); };
         t.gpu_stats = [](void *, double *ms, uint64_t *submits) { *ms = g.gpuMs, *submits = g.submits; };
     } else {
         printf("The CPU copies the frames\n");
     }
     t.home = [](void *) { MacScreen::put(g.screen->wanted, MacScreen::kBlack); };
-    t.direct = [](void *, uint64_t *) { // twenty times a second
-        if (MacScreen::runs(g.screen->server)) return false;
-        fprintf(stderr, "\nThe card was stopped\n");
-        _exit(1); // its memory is gone, so nothing is left to clean up there
+    t.direct = [](void *, bool alone, uint64_t *shown, bool *waiting) { // twenty times a second, or every millisecond while a program's own frames are shown
+        if (!MacScreen::runs(g.screen->server)) {
+            fprintf(stderr, "\nThe card was stopped\n");
+            _exit(1); // its memory is gone, so nothing is left to clean up there
+        }
+        static windfall_desktop::DirectFrames direct;
+        static windfall_desktop::DirectScreen screen;
+        MacScreen &s = *g.screen;
+        if (!screen.width)
+            screen = {s.width, s.height, s.pitch, RV_RXD_LENT((s.vram + s.step) >> 20, s.step >> 20, s.buffers - 1),
+                      [&s] { return MacScreen::get(s.taken) == MacScreen::get(s.wanted); },
+                      [&s](uint32_t index, uint64_t) { MacScreen::put(s.wanted, 2 + index); }, [&s] { MacScreen::put(s.wanted, MacScreen::kBlack), g.frames = 0; }};
+        const bool on = direct.step(screen, mach_absolute_time(), alone);
+        *shown = direct.shown, *waiting = direct.waiting;
+        return on;
+    };
+    static_assert(windfall_desktop::Target::kPointerSide == WF_GLYPH_SIDE);
+    t.pointer = [](void *, bool on, int32_t x, int32_t y, const uint32_t *image) {
+        for (uint32_t i = 0; image && i < WF_GLYPH_SIDE * WF_GLYPH_SIDE; i++) g.pointer[i] = image[i];
+        __asm__ volatile("dsb sy" ::: "memory");
+        __atomic_store_n(&g.screen->pointer, on ? MacScreen::pointer_at(x, y) : 0, __ATOMIC_RELEASE);
     };
     static char name[sizeof s->name + 1];
     memcpy(name, s->name, sizeof s->name);
     t.name = *name ? name : "Windfall";
     t.vendor = 0x10de, t.product = s->product;
     if (s->serial) t.serial = s->serial;
-    t.seconds = seconds;
+    t.seconds = seconds, t.only = only;
     return windfall_desktop::run(t, fps, left);
 }
 

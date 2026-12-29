@@ -2,6 +2,7 @@
 // A second display of a stock Mac on an Nvidia card's monitor. `windfall-nvidia serve --monitor` looks after the monitor, because
 // the firmware answers only to it. `windfall-nvidia desktop` has the Mac's frames and puts them into the buffers. They talk
 // through this small file, which `serve` makes. Buffer 1 stays black: it is shown while no `desktop` runs.
+// `desktop` lends the others to a program that draws the whole monitor itself (include/rx_scanout.h, RV_RXD_LENT).
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -14,7 +15,7 @@
 namespace windfall::nvidia {
 
 struct MacScreen {
-    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 1; // "WFNM"
+    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 2; // "WFNM"
     static constexpr const char *kPath = "/tmp/windfall-nvidia.screen";
     static constexpr uint32_t kBlack = 1; // slots count from 1
     uint32_t magic, version;
@@ -22,13 +23,21 @@ struct MacScreen {
     uint64_t vram, step;               // where the buffers start in VRAM, and how far they are apart; both in bytes
     uint32_t width, height, pitch, millihertz; // pitch in bytes
     uint32_t serial, product;          // the monitor's, and the card's
+    uint32_t buffers;                  // how many there are
     char name[16];                     // the monitor's
+    uint64_t pointer;                  // by the client: pointer_at(), or 0: hidden. Its picture is behind the last buffer
     uint32_t wanted;                   // by the client: the slot to show
     uint32_t taken;                    // by the server: the slot that is on the monitor, and no other one is
 
     static bool runs(int32_t pid) { return pid > 0 && (!kill(pid, 0) || errno == EPERM); }
     static uint32_t get(const uint32_t &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void put(uint32_t &v, uint32_t to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
+    static uint64_t pointer_at(int32_t x, int32_t y) { return 1ull << 63 | uint64_t(uint16_t(x)) << 16 | uint16_t(y); }
+    bool pointer_now(int32_t &x, int32_t &y) const {
+        const uint64_t v = __atomic_load_n(&pointer, __ATOMIC_ACQUIRE);
+        x = int16_t(v >> 16), y = int16_t(v);
+        return v >> 63;
+    }
     // What the server shows now. A client that ended without a word leaves black.
     uint32_t slot(uint32_t buffers) const {
         const uint32_t want = get(wanted);
@@ -68,6 +77,6 @@ inline uint32_t copy_begin(uint32_t *p) {
 }
 
 // `windfall-nvidia desktop` (desktop.cpp): runs until Ctrl-C
-int run_desktop(double fps, double seconds, bool left, bool cpuCopy);
+int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only);
 
 } // namespace windfall::nvidia

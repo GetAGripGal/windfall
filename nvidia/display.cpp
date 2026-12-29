@@ -13,7 +13,7 @@ constexpr uint32_t kClient = 0xc1d00003, kDeviceHandle = 0xde1d0000, kSubdeviceH
 constexpr uint32_t kHotplugHandle = 0x007e0000, kInterruptHandle = 0x007e0001;
 constexpr uint32_t kNotifierMemory = 0xf0000000, kAllMemory = 0xf0000001, kPictureMemory = 0xfb000000; // names that commands use
 constexpr uint32_t kInstanceSize = 0x10000, kTableSize = 0x2000, kTableBits = 10; // the names' hash table comes first
-constexpr uint32_t kCommandWords = 1024, kWindowNotifier = 0x100;
+constexpr uint32_t kCommandWords = 1024, kWindowNotifier = 0x100, kSilentFlips = 3;
 constexpr uint32_t kPointer = 0x6d8000; // its channel is registers, not commands
 constexpr uint32_t kNowhere = 0x7000;   // a place that no picture reaches
 constexpr uint32_t kMostClock = 340000; // kHz: above this, HDMI needs scrambling
@@ -620,6 +620,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     push(window_, c);
     update(true);
     width_ = p.width, height_ = p.height;
+    flips_ = silent_ = 0, flipUntil_ = 0;
     pointer(false, 0, 0);
     try {
         start_sound(o);
@@ -628,15 +629,34 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
         c_.bus_.log(std::string("no sound on the monitor: ") + e.what());
     }
 }
-bool Display::settled() { return c_.bus_.rd32(window_.user + 4) == window_.put * 4; }
+bool Display::settled() {
+    if (!flipUntil_) return true;
+    // Never told: rather a torn picture than five a second
+    if (silent_ >= kSilentFlips) return c_.bus_.rd32(window_.user + 4) == window_.put * 4;
+    // The card fetches the commands long before the next frame begins. Only the notifier says that it has begun with this picture
+    if (!(c_.vram_rd32(notifier_ + kWindowNotifier + flips_ % 2 * 16) >> 30)) {
+        if (c_.bus_.now_us() < flipUntil_) return false;
+        if (++silent_ == kSilentFlips) printf("the display engine doesn't say when a frame begins\n"), fflush(stdout);
+    } else {
+        silent_ = 0;
+    }
+    flipUntil_ = 0;
+    return true;
+}
 bool Display::flip(const Picture &p) {
     if (sor_ < 0 || p.width != width_ || p.height != height_) fail("a flip to a picture of %ux%u while %ux%u are shown", p.width, p.height, width_, height_);
     if (!settled()) return false;
+    const uint32_t notifier = kWindowNotifier + ++flips_ % 2 * 16; // the other one gets a word when this picture replaces its own
+    for (uint32_t i = 0; i < 16; i += 4) c_.vram_wr32(notifier_ + notifier + i, 0);
+    c_.vram_rd32(notifier_ + notifier); // it has arrived
     Commands c;
+    if (!blackwell()) set(c, 0x220, {notifier});
+    else set(c, 0x650, {high(notifier_ + notifier), low(notifier_ + notifier)});
     show_from(c, p.vram);
     set(c, 0x370, {0, 0}); // the core has nothing new
     set(c, 0x200, {1});
     push(window_, c);
+    flipUntil_ = c_.bus_.now_us() + 200000; // over four frames at 24 Hz
     return true;
 }
 bool Display::pointer(bool on, int32_t x, int32_t y) {
