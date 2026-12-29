@@ -13,34 +13,34 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A4000 | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | Untested |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
 
 ## Supported features
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX PRO 6000 Blackwell |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Displays** | | | | | | | |
-| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | N/A |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
-| DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
-| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
-| **Graphics and compute** | | | | | | | |
-| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ <sup>6</sup> | Untested |
-| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | ✅ <sup>6</sup> | Untested |
-| **Video** | | | | | | | |
-| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
-| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ |
-| **Power** | | | | | | | |
-| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A4000 | RTX PRO 6000 Blackwell |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Displays** | | | | | | | | |
+| HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | ✅ <sup>1</sup> | N/A |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A | N/A |
+| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | Untested | ✅ |
+| **Graphics and compute** | | | | | | | | |
+| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ <sup>6</sup> | ✅ | Untested |
+| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | ✅ <sup>6</sup> | ✅ | Untested |
+| **Video** | | | | | | | | |
+| Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
+| Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
+| **Power** | | | | | | | | |
+| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ✅ works, ➖ not working yet, N/A not on this card.
 
