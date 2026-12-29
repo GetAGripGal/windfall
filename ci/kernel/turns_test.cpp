@@ -28,7 +28,7 @@ constexpr IOReturn kNoResources = IOReturn(0xe00002beu);
 uint64_t clock_us;
 std::vector<uint32_t> vram(kVram / 4), regs(4 << 20);
 bool gfx8, nvidia, manyChannels;
-constexpr uint64_t kNvVram = 1ull << 37, kHostPa = 0x90000000, kHostTaken = 6u << 20; // the Nvidia card's
+constexpr uint64_t kNvVram = 1ull << 37, kHostPa = 0x90000000, kHostBytes = 16u << 20, kSoundCpu = 0x24080000, kHostTaken = 6u << 20; // the Nvidia card's
 constexpr uint32_t kUserdAt = 0x190000, kDoorbell = 5u << 16 | 2, kChannels = 4, kStride = 0xb000, kNvFence = 0x8000 + 128; // in the ring's part
 
 // ---- the card: runs what the ring says, in order; an indirect buffer takes the time its address was given
@@ -234,6 +234,7 @@ void mem_zero(void *p, size_t n) noexcept { memset(p, 0, n); }
 void klog(const char *, ...) noexcept {}
 bool DmaRegion::alloc(size_t, size_t) noexcept { return false; }
 } // namespace wfci
+uint64_t mappedAt, mappedBytes; // by the last clientMemoryForType
 extern "C" {
 const uint64_t kpi_gMetaClass_IOGPU = 0, kpi_gMetaClass_IOAccelerator = 0, kpi_gMetaClass_IOUserClient = 0;
 const uint64_t kpi_vtable_IOUserClient[1] = {}, kpi_vtable_IOGPU[1] = {}, kpi_vtable_IOAccelerator[1] = {};
@@ -245,7 +246,7 @@ void kpi_IOLockUnlock(IOLock *) { CHECK(locked, "unlocked twice"); locked = 0; }
 void kpi_IODelay(uint32_t us) { CHECK(!locked, "waits with the lock held"); advance(us); }
 void kpi_IOSleep(uint32_t ms) { CHECK(!locked, "sleeps with the lock held"); advance(ms * 1000 + 100); }
 void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *) { return nullptr; }
-IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(uint64_t, uint64_t, uint32_t) { return nullptr; }
+IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(uint64_t at, uint64_t bytes, uint32_t) { return mappedAt = at, mappedBytes = bytes, nullptr; }
 void kpi_OSObject_retain(const OSObject *) {}
 void kpi_OSObject_release(const OSObject *) {}
 OSObject *kpi_OSData_withBytes(const void *, unsigned) { return nullptr; }
@@ -326,6 +327,12 @@ struct Client {
         using Call = IOReturn (*)(void *, uint32_t, IOExternalMethodArguments *, IOExternalMethodDispatch *, OSObject *, void *);
         const auto table = *static_cast<uint64_t **>(uc);
         return reinterpret_cast<Call>(table[kpi::kSlotUCExternalMethod])(uc, sel, &args, nullptr, nullptr, nullptr);
+    }
+    IOReturn map(uint32_t type) {
+        IOOptionBits options = 0;
+        IOMemoryDescriptor *memory = nullptr;
+        using Map = IOReturn (*)(void *, uint32_t, IOOptionBits *, IOMemoryDescriptor **);
+        return reinterpret_cast<Map>((*static_cast<uint64_t **>(uc))[kpi::kSlotUCClientMemoryForType])(uc, type, &options, &memory);
     }
     void close() {
         reinterpret_cast<IOReturn (*)(void *)>((*static_cast<uint64_t **>(uc))[kpi::kSlotUCClientClose])(uc);
@@ -815,12 +822,30 @@ void nvidia_only(Client &root) {
     CHECK((info[8] & (WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL)) == (WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL) && !info[0], "INFO of a Blackwell card");
     CHECK(!root.call(WF_SEL_HANDOFF, off, &none, 0), "the end was refused");
 }
+// The card's HD Audio function: its registers and the end of the host window, which nothing else gets, for root alone
+void sound(Client &root) {
+    uint64_t host[4] = {}, at = 0;
+    Client user;
+    CHECK(!root.call(WF_SEL_HOST, {}, host, 2) && host[0] == kHostPa && host[1] == kHostBytes && !host[2], "HOST for an older program");
+    CHECK(!root.call(WF_SEL_HOST, {}, host, 4) && host[1] == kHostBytes && host[2] == kHostPa + kHostBytes && host[3] == windfall::kSoundBytes, "HOST");
+    mappedAt = 0;
+    CHECK(user.map(WF_MAP_SOUND) == kIOReturnNotPrivileged && user.map(WF_MAP_SOUND_MEMORY) == kIOReturnNotPrivileged && !mappedAt, "anyone gets the sound function");
+    root.map(WF_MAP_SOUND);
+    CHECK(mappedAt == kSoundCpu && mappedBytes == windfall::kSoundRegs, "its registers are at 0x%llx", (unsigned long long)mappedAt);
+    root.map(WF_MAP_SOUND_MEMORY);
+    CHECK(mappedAt == host[2] && mappedBytes == host[3], "its memory is at 0x%llx", (unsigned long long)mappedAt);
+    root.map(WF_MAP_HOST_WINDOW);
+    CHECK(mappedAt == kHostPa && mappedBytes == kHostBytes, "the host window reaches into it");
+    CHECK(user.call(WF_SEL_ALLOC, {kHostBytes + 1, WF_ALLOC_HOST}, &at, 1) == kIOReturnNoMemory, "its memory was given away");
+    CHECK(!user.call(WF_SEL_ALLOC, {kHostBytes, WF_ALLOC_HOST}, &at, 1), "the rest of the window");
+    user.close();
+}
 } // namespace
 
 int main() {
     windfall::Card card{};
     card.vramCpu = kVramCpu, card.vramBytes = kVram, card.regsCpu = kRegsCpu, card.regsBytes = 16u << 20;
-    card.hostPa = kHostPa, card.hostBytes = 16u << 20;
+    card.hostPa = kHostPa, card.hostBytes = kHostBytes + windfall::kSoundBytes, card.soundCpu = kSoundCpu;
     card.device = 0x7550;
     windfall::publish(card);
     if (!svcTable) return puts("the service was not published"), 1;
@@ -834,6 +859,7 @@ int main() {
             closing(root);
             random_clients(root);
             if (seq == 7) {
+                sound(root);
                 alone();
                 fair_shares();
                 who_waits(root);

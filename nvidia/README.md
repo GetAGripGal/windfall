@@ -1,17 +1,60 @@
-# Nvidia cards (work in progress)
+# Nvidia cards
 
-`windfall-nvidia` starts an Nvidia RTX 30 series card without a driver, the way `windfall-amdgpu` does for AMD cards.
-The first card is the RTX 3060 12GB (GA106): on 2026-12-26 its firmware started in 1.85 s and stopped again, on an
-Ampere Altra's Linux. Other GA10x cards are untested.
-It can also run a compute shader (`compute`): all results were right in 3 of 3 runs on the same card and day.
-The same test passes in macOS on the Altra (3 of 3 runs on 2026-12-26 and 27).
+## Compatibility
 
-Metal compute works in macOS on the Altra (`serve`, below), textures included: on 2026-12-27 `windfall-metal-test` passed all
-136 checks in 2 of 2 runs. In an earlier boot the card was started, used and stopped twice without a restart. The macOS desktop also runs on the card, through Mesa's Zink and NVK, and since the run `nvidia-apps-2` of 2026-12-27 so do apps' windows: see [the design and its results](../docs/nvidia-desktop.md).
+✅ works, Untested: nobody has tried the card, ➖ the Mac's driver extension doesn't accept it yet.
 
-**Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** on 2026-12-29 the firmware of an RTX PRO 6000 Blackwell Max-Q
-started in 1.5 s on the Altra, in Linux and in macOS. In macOS `windfall-metal-test` passed all 164 checks in 2 of 2 runs, and llama.cpp runs on it
-([benchmarks](../README.md#benchmark-results)). How it differs from the steps below is in [Blackwell](#blackwell). The macOS desktop and apps' windows run on it from boot, on DisplayPort (its only kind of output) at 3840x2160 and 60 Hz, checked through the VGA copy and the card's line counter.
+| Card | Chip | PCI ID (10de:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
+|---|---|---|:---:|:---:|:---:|
+| RTX 3060 12GB | GA106 | 2503, 2504 | Untested | ✅ | ✅ |
+| RTX A2000 12GB | GA106 | 2571 | ✅ | Untested | ➖ |
+| RTX A2000 6GB | GA106 | 2531 | Untested | Untested | ➖ |
+| RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
+| RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
+| RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
+| RTX A4000 | GA104 | 24b0 | Untested | Untested | ➖ |
+| RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
+| RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
+| RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
+| RTX 5060, 5060 Ti | GB206 | 2d05, 2d04 | Untested | Untested | ➖ |
+| RTX PRO 2000 Blackwell | GB206 | 2d30 | Untested | Untested | ➖ |
+| RTX 5070 | GB205 | 2f04 | Untested | Untested | ➖ |
+| RTX 5070 Ti, 5080 | GB203 | 2c05, 2c02 | Untested | Untested | ➖ |
+| RTX PRO 4000, 4500 Blackwell | GB203 | 2c34, 2c31 | Untested | Untested | ➖ |
+| RTX 5090 | GB202 | 2b85 | Untested | Untested | ➖ |
+| RTX PRO 5000 Blackwell | GB202 | 2bb3 | Untested | Untested | ➖ |
+| RTX PRO 6000 Blackwell | GB202 | 2bb1 | Untested | Untested | ➖ |
+| RTX PRO 6000 Blackwell Max-Q | GB202 | 2bb4 | Untested | ✅ | Untested |
+
+Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series, are not supported. What works on each tested card is in the
+[main README](../README.md#supported-features), and what is left is in macos-on-ampere's
+[ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md).
+
+- **RTX 3060, Ampere Altra:** draws the macOS desktop and apps' windows from boot (12 of 12 apps were right on 2026-12-27), on HDMI,
+  DisplayPort and the Altra's VGA. How that works is in [the design and its results](../docs/nvidia-desktop.md).
+- **RTX 3060, M4 Mac mini:** Metal compute, a second display and 3D in single programs, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
+- **RTX A2000 12GB, Raspberry Pi 5:** Metal compute, apps' 3D graphics, ray tracing, mesh shaders, video and the desktop, on its own
+  DisplayPort at up to 1920x1080 and 60 Hz. [The package](../package/README.md#nvidia-cards) starts it. [Games there](#games-on-the-raspberry-pi-5).
+- **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
+  sound. See [Blackwell](#blackwell).
+
+### Games on the Raspberry Pi 5
+
+Frames per second on the RTX A2000 12GB (2026-12-29). The Pi's CPU is the limit in most of them.
+
+| Game | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
+|---|---:|---:|
+| SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
+| vkQuake, 1920x1080 full screen | 24.8 | 68 |
+| UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 61 |
+| Godot, a small scene with Vulkan | 31-36 | 58-66 |
+| 0 A.D. | 27 | 57 |
+| Godot's third-person shooter demo, 1280x720 window, with MetalFX, its default | 8 | 9 |
+| The same with FSR 2 | 10 | 11 |
+
+## How it works
+
+`windfall-nvidia` starts an RTX 30 series or Blackwell card without a driver, the way `windfall-amdgpu` does for AMD cards.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
@@ -28,7 +71,14 @@ Collatz steps for up to 65,536 numbers, from and to host memory and VRAM, and th
 Then it does the same work the way Metal's apps will: `shared_test.cpp` plays the kernel and an app, and runs kernels that
 went through Windfall's own Metal compiler.
 
+On the Altra, an RTX 3060's firmware started in 1.85 s (2026-12-26). `compute` passed in 3 of 3 runs in Linux and in macOS, and
+`windfall-metal-test` passed all 136 checks in 2 of 2 runs in macOS (2026-12-27). In an earlier boot the card was started, used and stopped
+twice without a restart.
+
 ### Blackwell
+
+An RTX PRO 6000 Blackwell Max-Q's firmware starts in 1.5 s on the Altra, in Linux and in macOS. `windfall-metal-test` passed all 164 checks
+in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchmark-results)). How it differs from the steps above:
 
 - The card's security processor (FSP) starts the firmware, so there is no FWSEC or booter and the VBIOS isn't needed. The tool
   sends it one message with the place of a signed program (`fmc`), which protects the VRAM and starts the GSP.
@@ -251,6 +301,9 @@ seconds `serve` looks whether the monitor still has its link, and sets it up aga
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
 is first plugged in while `serve` runs.
 
-Sound ran on an RTX A2000 in a Pi 5 on December 28, 2026: macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
-plays, through the firmware and in nouveau's order. The samples come from `windfall-amdgpu audio`, on the Pi 5 only: the codec takes
-the HD Audio specification's own verbs, and the program sends the infoframe for sound.
+Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
+macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the
+monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
+use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the
+program sends the infoframe for sound, with a checksum on DisplayPort too. On the Altra the kernel driver gives it the controller's registers and
+4 MiB at the end of the host window (`HOST` with 4 outputs, `WF_MAP_SOUND`), which no `HANDOFF` gives to anyone else.

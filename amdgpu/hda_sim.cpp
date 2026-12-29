@@ -179,7 +179,7 @@ bool check_nvidia(bool dp) {
     uint8_t sum = 0;
     for (const uint8_t b : c->packet) sum = uint8_t(sum + b);
     const auto &p = c->packet;
-    if (dp ? p.size() != 13 || p[1] != 0x1b || p[2] != 0x44 || p[3] != 1 : p.size() != 14 || p[1] != 1 || p[2] != 10 || p[4] != 1 || sum) return printf("the infoframe is wrong\n"), false;
+    if (p.size() != 14 || p[1] != (dp ? 0x1b : 1) || p[2] != (dp ? 0x44 : 10) || p[4] != 1 || sum) return printf("the infoframe is wrong\n"), false;
     hda.stop();
     return p[0] == 0x84 && !c->problems;
 }

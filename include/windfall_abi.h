@@ -39,8 +39,12 @@
  *               [3] bytes per row: the host's display copies its frames
  *               there. Width 0 stops it
  *   8 HOST      (WF_CAP_HOST_WINDOW) out[0] bus address of the host window,
- *               [1] its bytes. On the Pi 5 the window is made of pieces: [0] is
- *               then only where shaders see it, and with in[0], an offset, [0]
+ *               [1] its bytes. With 4 outputs: [2] bus address of memory that
+ *               is only for the card's HD Audio controller, [3] its bytes, 0
+ *               if the host has no such controller to offer. A HANDOFF leaves
+ *               that memory alone. Older kernels return 2.
+ *               On the Pi 5 the window is made of pieces: [0] is then only
+ *               where shaders see it, and with in[0], an offset, [0]
  *               is that byte's bus address and [1] how many bytes follow it
  *               without a gap. Older kernels ignore in[0]
  *   9 HOSTALLOC (WF_CAP_HOSTALLOC) in[0] bytes (up to 32 MiB) -> out[0] bus
@@ -207,6 +211,8 @@ enum { WF_KICK_POLL = 1, WF_KICK_REGISTER = 2 };
 #define WF_MAP_REGS 1u          /* the register BAR, uncached, root only (WF_CAP_IDS) */
 #define WF_MAP_ROM 2u           /* the kernel's copy of the option ROM (WF_CAP_IDS) */
 #define WF_MAP_HOST_WINDOW 3u   /* the host window: cached if WF_CAP_COHERENT, else write-combined */
+#define WF_MAP_SOUND 4u         /* the card's HD Audio controller's registers, uncached, root only (HOST out[3]) */
+#define WF_MAP_SOUND_MEMORY 5u  /* the memory for it, root only: cached if WF_CAP_COHERENT, else write-combined */
 #define WF_MAP_HOSTALLOC 0x10u  /* + HOSTALLOC index: write-combined */
 #define WF_MAP_CACHED 0x100u    /* with a host type: cacheable; on a non-coherent host the client cleans */
 
