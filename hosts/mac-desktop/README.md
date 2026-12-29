@@ -45,7 +45,8 @@ On the RTX 3060's HDMI port at 1280x720 and 60 Hz:
 
 - The card's monitor shows its pictures from the card's memory. A monitor on the Mac's own port gets each one through the dock and the CPU:
   16 ms for a 4K picture. It must have another size than the card's monitor. HDR highlights are cut off there.
-- WHITE_FIELD
+- The password field on the first login screen is solid white. It works: type, or press Escape and choose your user again. Known cause,
+  not fixed yet ([issue 319](https://github.com/geerlingguy/windfall/issues/319)).
 - For about a minute after `desktop` starts, macOS rebuilds its color profiles, and pictures stutter.
 - Screen Sharing can hang at "Connecting" if it was open during `on` or `off`. `sudo killall screensharingd` on the Mac frees it.
 
