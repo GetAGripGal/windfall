@@ -77,6 +77,18 @@ public:
         window_ = reinterpret_cast<uint8_t *>(map(WF_MAP_HOST_WINDOW, window[1], "host memory"));
         address_ = window[0];
         size_ = window[1];
+        host_ = {window_, size_, {}};
+        for (uint64_t at = 0; at < size_;) {
+            uint64_t piece[2] = {};
+            n = 2;
+            if (IOConnectCallScalarMethod(connection_, WF_SEL_HOST, &at, 1, piece, &n) != KERN_SUCCESS) { // a host without pieces
+                if (at) fail("the kernel doesn't say where all of its host memory is");
+                piece[0] = address_, piece[1] = size_;
+            }
+            if (!piece[1] || piece[1] % 4096 || piece[1] > size_ - at) fail("the kernel's host memory has a piece of 0x%llx bytes", (unsigned long long)piece[1]);
+            for (uint64_t i = 0; i < piece[1]; i += 4096) host_.pages.push_back(piece[0] + i);
+            ends_.push_back(at += piece[1]);
+        }
     }
     uint32_t rd32(uint32_t reg) override { return regs_[check(reg) / 4]; }
     void wr32(uint32_t reg, uint32_t value) override { regs_[check(reg) / 4] = value; }
@@ -107,11 +119,13 @@ public:
     Memory alloc(size_t size) override {
         if (!window_) fail("no memory for the card yet");
         size = (size + 4095) & ~size_t(4095);
+        for (const uint64_t end : ends_) // what is small enough to have no gaps (gsp.hpp) goes behind one
+            if (size <= kNoGaps && used_ < end && used_ + size > end) used_ = end;
         if (size > size_ - used_) fail("the kernel's host memory for the card is full (0x%llx bytes)", (unsigned long long)size_);
         Memory m;
         m.cpu = window_ + used_;
         m.size = size;
-        for (size_t i = 0; i < size; i += 4096) m.pages.push_back(address_ + used_ + i);
+        for (size_t i = 0; i < size; i += 4096) m.pages.push_back(host_.address(used_ + i));
         used_ += size;
         memset(m.cpu, 0, size);
         sync(m.cpu, size);
@@ -130,6 +144,7 @@ public:
     uint64_t window() const { return address_; }
     uint64_t window_size() const { return size_; }
     uint64_t window_used() const { return used_; }
+    const Memory &window_memory() const { return host_; } // where each page of it is on the bus
     void hand_off(const uint64_t *in, uint32_t count) { // the channel, to the kernel; no memory is left for alloc() then
         size_ = used_;
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_HANDOFF, in, count, nullptr, nullptr);
@@ -159,7 +174,7 @@ public:
     PciInfo info{};
 
 private:
-    static constexpr uint64_t kRegisters = 16 << 20;
+    static constexpr uint64_t kRegisters = 16 << 20, kNoGaps = 2 << 20;
     static uint32_t check(uint32_t reg) {
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
@@ -179,6 +194,8 @@ private:
     uint8_t *window_ = nullptr;
     bool coherent_ = false;
     uint64_t address_ = 0, size_ = 0, used_ = 0;
+    Memory host_;                // the whole window
+    std::vector<uint64_t> ends_; // of the pieces it is made of
 };
 
 } // namespace windfall::nvidia

@@ -529,7 +529,7 @@ bool accelerator_family(bool acceleratorOnly) {
 }
 
 // An Nvidia card posts itself. windfall-nvidia starts its firmware, which takes about 90 MiB of the host window; the rest
-// is for clients. Contiguous RAM of that size is there only this early, and it is never given back.
+// is for clients. RAM in pieces that large is there only this early, and it is never given back.
 void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
     const pcie1::Bar *regs = nullptr, *vram = nullptr;
     for (unsigned i = 0; i < state->barCount; ++i) {
@@ -538,17 +538,37 @@ void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
         if (bar.index == 0) regs = &bar;
         if (bar.index == 1) vram = &bar;
     }
-    if (!regs || !vram || regs->size != 16u << 20) return klog("[windfall] function %u: not the BARs of an Nvidia GPU\n", f.fn);
-    DeviceDmaRegion host;
-    uint32_t mib = 256;
-    while (mib >= 128 && !host.alloc(size_t(mib) << 20, 1u << 21)) mib -= 64;
-    if (!host.desc) return klog("[windfall] function %u: no 128 MiB of contiguous RAM for the card\n", f.fn);
+    // What became of the card, for ioreg: the kernel's log needs root and soon loses its first lines.
+    const auto state_is = [&](const char *s) {
+        kpi_IORegistryEntry_setPropStr(dev, "WindfallState", s);
+        klog("[windfall] function %u: %s\n", f.fn, s);
+    };
+    if (!regs || !vram || regs->size != 16u << 20) return state_is("not the BARs of an Nvidia GPU");
+    // One piece of 128 MiB isn't always there, even at boot (RTX A2000's first start, December 28, 2026).
+    constexpr uint32_t kMostPieces = 64, kWantMiB = 256, kLeastMiB = 128;
+    auto *pieces = static_cast<IOAddressRange *>(kpi_IOMallocData(kMostPieces * sizeof(IOAddressRange)));
+    if (!pieces) return state_is("no memory");
+    uint32_t mib = 0, count = 0, largest = 0;
+    for (uint32_t size = 128; size >= 4 && count < kMostPieces;) {
+        DeviceDmaRegion piece;
+        if (mib + size > kWantMiB || !piece.alloc(size_t(size) << 20, 1u << 16)) {
+            size /= 2;
+            continue;
+        }
+        if (size > largest) largest = size;
+        pieces[count++] = {piece.phys, piece.size_bytes};
+        mib += size;
+    }
+    kpi_IORegistryEntry_setPropU64(dev, "WindfallHostMiB", mib, 32);
+    kpi_IORegistryEntry_setPropU64(dev, "WindfallHostPieceMiB", largest, 32);
+    if (mib < kLeastMiB) return state_is("less than 128 MiB of RAM for the card in pieces of 4 MiB or more");
     // Memory and bus mastering on, INTx off: nobody would answer an interrupt.
     cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xffffu) | 0x406u);
     const bool acceleratorOnly = !host_has_iogpu(state);
-    klog("[windfall] function %u Nvidia GPU, VRAM window %llu MiB, host window %u MiB at 0x%llx\n", f.fn,
-         (unsigned long long)(vram->size >> 20), mib, (unsigned long long)host.phys);
-    if (!accelerator_family(acceleratorOnly)) return;
+    klog("[windfall] function %u Nvidia GPU, VRAM window %llu MiB, host window %u MiB in %u pieces\n", f.fn,
+         (unsigned long long)(vram->size >> 20), mib, count);
+    if (!accelerator_family(acceleratorOnly)) return state_is("no IOGraphicsFamily");
+    state_is("the service is next"); // without a service, making it failed
     publish_nvidia({.nub = dev,
                     .vramCpu = kWinCpu + (vram->address - kWinPci),
                     .vramBytes = vram->size,
@@ -560,8 +580,10 @@ void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
                     .subsystem = f.subsystem,
                     .rom = nullptr,
                     .romBytes = 0,
-                    .hostPa = host.phys,
-                    .hostBytes = host.size_bytes,
+                    .hostPa = 0,
+                    .hostBytes = uint64_t(mib) << 20,
+                    .hostPieces = pieces,
+                    .hostPieceCount = count,
                     .hostCtx = state->host,
                     .capsOff = 0,
                     .acceleratorOnly = acceleratorOnly});

@@ -64,6 +64,15 @@ grep -q -- "tool gfx-init --fw firmware --card card.txt --power-limit 110" "$t/c
 "$inst/windfall" serve-nvidia >/dev/null || fail "serve-nvidia without such a card"
 ! grep -q "^nvidia" "$t/calls" || fail "windfall-nvidia ran without a card"
 ! "$inst/windfall" nvidia identify >/dev/null 2>&1 || fail "nvidia without a card"
+# one that the kernel module could not take: the reason is shown, and AMD's jobs leave it alone
+printf '#!/bin/sh\necho %s\n' "'      \"WindfallState\" = \"less than 128 MiB\"'" >"$t/bin/ioreg"
+chmod +x "$t/bin/ioreg"
+[[ "$("$inst/windfall" serve-nvidia)" == *": less than 128 MiB" ]] || fail "serve-nvidia doesn't say why"
+[[ "$("$inst/windfall" nvidia identify 2>&1)" == *"less than 128 MiB"* ]] || fail "nvidia doesn't say why"
+lines=$(wc -l <"$t/calls")
+! "$inst/windfall" start >/dev/null 2>&1 || fail "start on an Nvidia card without a service"
+[ "$(wc -l <"$t/calls")" = "$lines" ] || fail "windfall-amdgpu ran on an Nvidia card without a service"
+rm "$t/bin/ioreg"
 echo 1 >"$t/nvidia"
 lines=$(wc -l <"$t/calls")
 ! "$inst/windfall" start >/dev/null 2>&1 || fail "start on an Nvidia card"

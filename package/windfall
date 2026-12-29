@@ -222,8 +222,12 @@ nvidia_card() { # whether the kernel has one
     [ $state != 2 ]
 }
 
+nvidia_state() { # what the Pi's kernel module said about one, also where it has no service for it
+    ioreg -r -k WindfallState -d 1 -w 0 2>/dev/null | sed -n 's/.*"WindfallState" = "\(.*\)".*/\1/p' | head -1 || true
+}
+
 serve_nvidia() { # launchd's job: starts the card and stays, for the firmware's messages. It isn't tried again after a failure
-    nvidia_card || return 0
+    nvidia_card || { [ -z "$(nvidia_state)" ] || echo "the kernel has no service for the Nvidia card: $(nvidia_state)"; return 0; }
     # not at install: 61 MiB that only these cards need
     until ( fetch_firmware "$ROOT/nvidia-firmware" "$ROOT/nvidia.sha256" "$NVIDIA_FIRMWARE" ); do sleep 30; done
     echo "$(date '+%F %T') starting the Nvidia card"
@@ -232,10 +236,11 @@ serve_nvidia() { # launchd's job: starts the card and stays, for the firmware's 
 }
 
 nvidia() { # COMMAND [OPTIONS]
-    local command=$1 tries=0
+    local command=$1 tries=0 state
+    state=$(nvidia_state)
     shift
     [ -x "$ROOT/windfall-nvidia" ] || die "install Windfall first"
-    nvidia_card || die "the kernel has no Nvidia card"
+    nvidia_card || die "the kernel has no Nvidia card${state:+ it can use: $state}"
     case $command in
     start) # the options stay for later starts
         printf '%s\n' "$*" >"$ROOT/nvidia.args"
@@ -266,7 +271,7 @@ nvidia() { # COMMAND [OPTIONS]
 start_card() {
     local lock=$DEST/var/run/windfall-start.lock tries=0 args=()
     cd "$ROOT"
-    ! nvidia_card || die "an Nvidia card: $NVIDIA starts it, for Metal compute only"
+    ! { nvidia_card || [ -n "$(nvidia_state)" ]; } || die "an Nvidia card: $NVIDIA starts it, for Metal compute only"
     until mkdir "$lock" 2>/dev/null; do
         tries=$((tries + 1))
         [ $tries -lt 120 ] || die "another start is stuck ($lock)"
@@ -346,6 +351,7 @@ apps() { # NAME...|all|off
 
 serve_apps() { # launchd's job: a renderer for each app, as nobody
     [ -e "$APPLIST" ] || { echo "apps: off"; return; }
+    [ -z "$(nvidia_state)" ] || { echo "apps: not on an Nvidia card yet"; return; } # launchd leaves it at that
     ( start_card ) || { sleep 5; exit 1; }
     cd "$ROOT"
     # The desktop has 160 MiB of the VRAM that the CPU reaches: 1 GiB on Navi cards (card.txt), often only 256 MiB on

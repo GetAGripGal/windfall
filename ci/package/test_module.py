@@ -167,6 +167,7 @@ class Nvidia(Card):
 
 class Kernel:
     contiguous = 1 << 40  # the largest piece of RAM there is
+    ram = 1 << 40  # and all that an Nvidia card's window can get
 
     def __init__(self, image, kc, name=b"pectin", display=True, monitor=True, card=None):
         self.card = card or Card()
@@ -174,6 +175,7 @@ class Kernel:
         self.by_addr = {v: k for k, v in self.syms.items()}
         self.other = fi.BASE + fi.FUNCS + 0x3000
         self.log, self.props, self.published, self.calls = [], {}, [], []
+        self.pieces = {}  # of an Nvidia card's window: address to the CPU: (physical address, bytes)
         self.heap, self.io, self.lock, self.phys = HEAP + 0x1000, IO, 0, {}
         self.error = None
         uc = self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -314,20 +316,29 @@ class Kernel:
         elif "registerService" in n:
             self.published.append(a[0])
         elif "getPhysicalSegment" in n:
-            self.put(a[2], "<Q", 256 << 20)
-            return 0x8000_0000
+            at, size = self.pieces.get(a[0], (0x8000_0000, 256 << 20))
+            self.put(a[2], "<Q", size)
+            return at
         elif "7prepareEj" in n or "8completeEj" in n or "7releaseEv" in n:
             return 0
         elif "getBytesNoCopy" in n:
             return a[0]
         elif "24IOBufferMemoryDescriptor11withOptions" in n:
-            self.buffer = a[1]
             if a[1] > self.contiguous:
                 return 0
-            if a[1] > 16 << 20:
-                self.uc.mem_map(BUFFER, a[1], 3)
-                return BUFFER
+            if isinstance(self.card, Nvidia) and a[1] >= 4 << 20:
+                if sum(size for _, size in self.pieces.values()) + a[1] > self.ram:
+                    return 0
+                p, i = BUFFER + (len(self.pieces) << 28), len(self.pieces)
+                self.uc.mem_map(p, a[1], 3)
+                self.pieces[p] = (0x1_8000_0000 - (i * 0x900_0000), a[1])  # downward, with gaps
+                return p
             return HEAP + (16 << 20)  # one region is enough here
+        elif "withAddressRanges" in n:
+            assert a[2] == 3 and a[3] == 0, "physical ranges, both ways"
+            p = self.alloc(64)
+            self.phys[p] = [(self.u64(a[0] + 16 * i), self.u64(a[0] + 16 * i + 8)) for i in range(a[1])]
+            return p
         elif "withPhysicalAddress" in n:
             p = self.alloc(64)
             self.phys[p] = (a[0], a[1])
@@ -521,12 +532,15 @@ def main():
 
     # An RTX 3060: the other build of the service, with a host window of its own.
     c = Kernel(image, kc, card=Nvidia())
-    c.contiguous = 128 << 20
+    c.contiguous, c.ram = 16 << 20, 152 << 20
     c.start()
     print("\n".join("  " + x.rstrip() for x in c.log if "function 0" in x))
     k, accel = c, find(c, "WindfallAccelerator")
     assert accel in k.published and k.props[accel]["model"] == "NVIDIA GeForce RTX 3060" and "VRAM,totalMB" not in k.props[accel]
-    assert k.buffer == 128 << 20 and k.thread[1], "the host window, and the thread for clients that wait"
+    pieces = list(k.pieces.values())
+    assert [size >> 20 for _, size in pieces] == [16] * 9 + [8] and k.thread[1], "the host window, and the thread for clients that wait"
+    nub = k.props[find(k, "WindfallPCIDevice")]
+    assert (nub["WindfallHostMiB"], nub["WindfallHostPieceMiB"], nub["WindfallState"]) == (152, 16, "the service is next"), nub
     assert not k.card.regs and not k.card.vram, "a card that is not started was written to"
     assert k.card.cfg[0][4] & 0x407 == 0x406 and k.card.cfg[1][4] & 7 == 2, "bus mastering for the GPU alone, and no INTx"
     assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
@@ -536,14 +550,20 @@ def main():
     r, got = method(6, [], 7)
     assert r == 0 and got[0] == 0x2504 and got[1] == 0xA1 and got[5] == 16 << 20 and got[6] == 1 << 30, got
     r, got = method(8, [], 2)
-    window = 1 << 36 | 0x8000_0000
-    assert r == 0 and got[:2] == (window, 128 << 20), got
+    assert r == 0 and got[:2] == (1 << 36, 152 << 20), got
+    at = 0
+    for start, size in pieces:
+        for off in (0, 4096, size - 4096):
+            r, got = method(8, [at + off], 2)
+            assert r == 0 and got[:2] == (1 << 36 | start + off, size - off), (hex(at + off), got)
+        at += size
+    assert method(8, [at], 2)[0] == 0xE00002C2, "behind the window"
     maps = {}
     for kind in (0, 1, 3):
         assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, kind, mem, mem + 8) == 0, kind
         maps[kind] = k.phys[k.u64(mem + 8)]
     regs = WIN_CPU + (k.card.cfg[0][0x10] & ~0xF) - WIN_PCI
-    assert maps == {0: (WIN_CPU, 1 << 30), 1: (regs, 16 << 20), 3: (0x8000_0000, 128 << 20)}, maps
+    assert maps == {0: (WIN_CPU, 1 << 30), 1: (regs, 16 << 20), 3: pieces}, maps
     # As windfall-nvidia hands it over (nvidia/compute.cpp): two channels, 90 MiB of the host window taken
     ring, stride, fence, userd = 0x200000, 0x10000, 0xE000, 0x208000
     r, _ = method(3, [ring, 1024, 0, ring + fence, 5, 1 << 37, 4 << 20, 900 << 20, 86, userd, 7 << 16 | 2, 90 << 20,
@@ -562,6 +582,17 @@ def main():
         q = Kernel(image, kc, card=Nvidia(device))
         q.start()
         assert q.props[find(q, "WindfallAccelerator")]["model"] == name, q.props
+
+    # What there is in RAM for the window: one piece, less than wanted, too little
+    for contiguous, ram, want in ((128, 4096, [128, 128]), (4, 4096, [4] * 64), (64, 128, [64, 64]), (16, 124, None), (2, 4096, None)):
+        q = Kernel(image, kc, card=Nvidia())
+        q.contiguous, q.ram = contiguous << 20, ram << 20
+        q.start()
+        got, state = [size >> 20 for _, size in q.pieces.values()], q.props[find(q, "WindfallPCIDevice")]["WindfallState"]
+        if want:
+            assert got == want and find(q, "WindfallAccelerator") in q.published, (got, state)
+        else:
+            assert not find(q, "WindfallAccelerator") and state.startswith("less than 128 MiB"), (got, state)
 
     # No card, and a card that is not ours: nothing is written to it.
     for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x8086)):

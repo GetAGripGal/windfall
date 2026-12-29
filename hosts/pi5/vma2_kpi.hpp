@@ -34,6 +34,9 @@ struct IOService;
 struct IOUserClient;
 struct IOMemoryDescriptor;
 struct IOBufferMemoryDescriptor;
+struct IOAddressRange {
+    uint64_t address, length;
+};
 struct IOLock;
 struct IORecursiveLock;
 struct IOExternalMethodDispatch;
@@ -131,6 +134,8 @@ void kpi_IOGPU_ctor(void *, const windfall::OSMetaClass *) KPI("__ZN5IOGPUC2EPK1
 
 windfall::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(uint64_t phys, uint64_t bytes, uint32_t direction)
     KPI("__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj");
+windfall::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withAddressRanges(const windfall::IOAddressRange *, uint32_t count, windfall::IOOptionBits, windfall::task_t)
+    KPI("__ZN18IOMemoryDescriptor17withAddressRangesEP14IOAddressRangejjP4task");
 windfall::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(windfall::IOOptionBits, size_t bytes, size_t align)
     KPI("__ZN24IOBufferMemoryDescriptor11withOptionsEjmm");
 void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(windfall::IOBufferMemoryDescriptor *)

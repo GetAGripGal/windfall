@@ -44,6 +44,8 @@ struct {
     std::vector<uint32_t> registers;
     std::vector<uint8_t> window;
     uint64_t registerBytes = 16 << 20, address = 0xa4800000;
+    uint64_t piece = 0; // 0: the window is in one piece, as before the Pi 5 had an Nvidia card
+    uint64_t bus(uint64_t at) const { return piece ? address + (window.size() / piece - 1 - at / piece) * (piece + 0x10000) + at % piece : address + at; }
     uint32_t device = 0x2503;
     int open = 0;
 } kernel;
@@ -54,10 +56,11 @@ kern_return_t IOServiceOpen(io_service_t, unsigned, unsigned, io_connect_t *c) {
 void IOServiceClose(io_connect_t) { kernel.open--; }
 void IOObjectRelease(io_object_t) {}
 unsigned mach_task_self() { return 1; }
-kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const uint64_t *, uint32_t, uint64_t *out, uint32_t *n) {
+kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const uint64_t *in, uint32_t inputs, uint64_t *out, uint32_t *n) {
     if (c == 9 && !selector && *n == 9) return out[8] = WF_CAP_COHERENT, 0;
     if (c != 9 || (selector == 6 ? *n != 7 : selector != 8 || *n != 2)) return 1;
     if (selector == 6) out[0] = kernel.device, out[5] = kernel.registerBytes;
+    else if (inputs && kernel.piece) out[0] = kernel.bus(*in), out[1] = kernel.piece - *in % kernel.piece;
     else out[0] = kernel.address, out[1] = kernel.window.size();
     return 0;
 }
@@ -1773,7 +1776,9 @@ void check_macos(const Files &files) {
     refused("DMA off");
     config[1] = 0x100006;
     kernel.open = 0;
-    {
+    for (const uint64_t piece : {uint64_t(0), 4 * M}) {
+        kernel.piece = piece;
+        kernel.registers[0xbb0090 / 4] = 0;
         CHECK(KextBus::state() == 1);
         KextBus kext;
         const PciInfo &i = kext.info;
@@ -1785,7 +1790,8 @@ void check_macos(const Files &files) {
         Card card(NONE, files);
         card.load = files.load;
         card.unload = files.unload;
-        card.pieces[kernel.address] = {kernel.window.data(), kernel.window.size()};
+        const uint64_t each = piece ? piece : kernel.window.size();
+        for (uint64_t at = 0; at < kernel.window.size(); at += each) card.pieces[kernel.bus(at)] = {kernel.window.data() + at, each};
         MacCard bus(card, kext);
         const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300}; // what the stand-in expects
         Gsp gsp(bus, pci, files.fw, read_rom(bus));

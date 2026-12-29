@@ -15,6 +15,7 @@
 #else
 #define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY)
 #endif
+#define WF_HOST_PIECES 1 // of RAM, for an Nvidia card's host window: in both builds, which share struct Card
 #define WF_HOST_IOGPU 1
 #define WF_HOST_PROGRAM_AGP 0
 #define WF_HOST_LATE_POST 1

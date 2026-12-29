@@ -318,7 +318,7 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
 #ifdef __linux__ // it shares no host memory: there would be nobody to use it
     timed("VRAM shared", [&] { handoff = c.share(0, 0, 0); });
 #else
-    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used()); });
+    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory()); });
 #endif
     timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
     timed("two channels at once", [&] { test_two_channels(bus, c, {c.handoff(1), c.handoff(2)}, host); });
@@ -462,7 +462,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
         try_screen("start", [&] { return display.start(), true; });
     }
-    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
+    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
     try {
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
