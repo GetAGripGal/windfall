@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, LATER_MEM, LATER_TEX = LATER_MEM + 2 };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2 };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1911,6 +1911,43 @@ static int pairs(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
+/* arrays of textures in an argument buffer, to write and to read, at an index known only at run time, and one between them */
+static int arrays(struct side *s, const uint8_t *air, uint32_t n) {
+    enum { SET = 256, COUNT = 512 };
+    len = 0;
+    for (uint32_t i = 0; i < 9; i++) {
+        struct ma_texture *t = add(MA_TEXTURE, sizeof *t); /* R32Uint: four to write, one, four to read */
+        *t = (struct ma_texture){t->h, ARRAY_TEX + i, 53, 2, 1, 1, 1, 1, 1, 1, i < 4 ? 3 : 1, 0, 0, 0};
+        struct ma_tex_io *w = add(MA_TEX_WRITE, sizeof *w + 8);
+        w->tex = ARRAY_TEX + i, w->stride = 4, w->size[0] = w->size[1] = w->size[2] = 1;
+        *(uint32_t *)(w + 1) = i < 4 ? 5 : i == 4 ? 1000 : 10 * i;
+    }
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = ARRAYS;
+    code(&k->code, "arrays", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    if (post(s)) return 1;
+    uint64_t *set = (void *)(s->mem + at[SMALL] + SET);
+    for (uint32_t i = 0; i < 9; i++) set[i] = ARRAY_TEX + i;
+    set[9] = (uint64_t)(BUF0 + SMALL) << 32 | COUNT;
+    *(uint32_t *)(s->mem + at[SMALL] + COUNT) = 3;
+    len = 0;
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = ARRAYS, d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, SET};
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 4; i++) {
+        len = 0;
+        struct ma_tex_io *m = add(MA_TEX_READ, sizeof *m);
+        m->tex = ARRAY_TEX + i, m->stride = 4, m->size[0] = m->size[1] = m->size[2] = 1;
+        if (post(s)) return 1;
+        const uint32_t got = *(uint32_t *)s->data;
+        if (got != (i < 3 ? 1000 + 10 * (5 + i) : 5)) return printf("texture %u of an array in a set: %u\n", i, got), 1;
+    }
+    return 0;
+}
 /* a linked function that is declared otherwise: a float for its two halves, an argument and the result left out */
 static int calls(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     const uint32_t at0 = (n[0] + 7) & ~7u;
@@ -2327,16 +2364,17 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(punned, air[51], n[51])
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])
+    CHECK(arrays, air[54], n[54])
 #undef CHECK
     return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs"};
-    static uint8_t air[54][65536];
-    uint32_t n[54];
-    for (int i = 0; i < 54; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays"};
+    static uint8_t air[55][65536];
+    uint32_t n[55];
+    for (int i = 0; i < 55; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
