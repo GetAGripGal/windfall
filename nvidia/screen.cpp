@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace windfall::nvidia {
 namespace {
@@ -43,17 +44,57 @@ bool Screen::set(const Mode &m) {
     return true;
 }
 
-bool Screen::begin(ScreenHost host, Port port) {
-    host_ = std::move(host);
-    const auto outputs = d_.outputs();
-    const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return x.connected && x.monitorKnown && (port == Any || x.hdmi_port() == (port == Hdmi)); });
-    if (o == outputs.end()) {
-        printf("no monitor on %s\n", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
-        return false;
-    }
-    output_ = *o;
+const Display::Output *Screen::find(const std::vector<Display::Output> &outputs) const {
+    const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return x.connected && x.monitorKnown && (port_ == Any || x.hdmi_port() == (port_ == Hdmi)); });
+    return o == outputs.end() ? nullptr : &*o;
+}
+void Screen::take(const Display::Output &o) {
+    output_ = o;
+    modes_.clear();
     for (const Mode &m : output_.monitor.modes)
         if (output_.can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
+}
+
+// A monitor that is pulled out, and the next one, which may be another or on another port. The card goes on sending its picture
+// meanwhile
+void Screen::look_for_monitor(bool told) {
+    if (!gone_) {
+        if (d_.connected(output_) && (!told || d_.same_monitor(output_))) return;
+        gone_ = true;
+        printf("the monitor %s is gone from %s\n", output_.monitor.name, output_.name().c_str()), fflush(stdout);
+        return;
+    }
+    try {
+        const auto outputs = d_.outputs();
+        const auto *const o = find(outputs);
+        if (!o) return;
+        if (o->id == output_.id && !memcmp(o->edid, output_.edid, sizeof o->edid)) {
+            set(now_); // it may have forgotten its link, or that it can play sound
+        } else {
+            take(*o);
+            printf("the monitor %s is on %s now\n", output_.monitor.name, output_.name().c_str()), fflush(stdout);
+            offered_ = modes_.empty(); // macOS gets its modes, and picks one
+            bool lit = false;
+            for (const bool exactly : {true, false})
+                for (const Mode &m : modes_)
+                    if (!lit && (!exactly || (m.hdisplay == width_ && m.vdisplay == height_))) lit = set(m);
+            if (!lit) d_.hide(), dark_ = true;
+        }
+        gone_ = false;
+    } catch (const Error &e) { // pulled out again, or not ready yet
+        printf("the monitor isn't ready: %s\n", e.what()), fflush(stdout);
+    }
+}
+
+bool Screen::begin(ScreenHost host, Port port) {
+    host_ = std::move(host), port_ = port;
+    const auto outputs = d_.outputs();
+    const auto *const o = find(outputs);
+    if (!o) {
+        if (!std::exchange(told_none_, true)) printf("no monitor on %s\n", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
+        return false;
+    }
+    take(*o);
     if (host_.choose) {
         if (modes_.empty()) return printf("no picture on the card: %s has no mode that this can send\n", output_.monitor.name), false;
         const Mode m = modes_[std::min(host_.choose(modes_), modes_.size() - 1)];
@@ -81,14 +122,21 @@ void Screen::tick() {
     const ScreenHost::State s = host_.state(glyph_);
     if (s.slot && s.slot <= count_ && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
-    if (++ticks_ % 2048 == 0 && d_.lost(output_)) { // about every 2 s: a monitor that was off has forgotten its link
+    changed_ |= d_.changed();
+    // Asking whether there is a monitor takes 50 ms over HDMI, three frames, so while one shows a picture, that's done only when
+    // the firmware tells of a change. DisplayPort's link is quicker to look at: that's also done every 32 s
+    const bool ask = ++ticks_ % 1024 == 0, seldom = d_.tells() && ticks_ % 32768;
+    const bool told = ask && changed_ & output_.id;
+    if (ask) changed_ = 0;
+    if (ask && (gone_ || told || !d_.tells())) look_for_monitor(told);
+    if (!gone_ && (told || (ticks_ % 2048 == 0 && (dark_ || !seldom))) && d_.lost(output_)) { // a monitor that was off has forgotten its link
         if (!dark_) printf("the monitor has lost its link\n");
         set(now_);
         return;
     }
     if (host_.taken && shown_ != told_ && (dark_ || d_.settled())) host_.taken(told_ = shown_);
     if (host_.choose) return;
-    if (!shown_ || ticks_ % 16) return;
+    if (!shown_ || gone_ || ticks_ % 16) return;
     if (!offered_) { // only now: macOS draws anew for the monitor's modes, and by now the renderer's frames come here
         offered_ = true;
         wf_display d{};

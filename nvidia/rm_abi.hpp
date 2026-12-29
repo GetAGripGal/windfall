@@ -129,6 +129,22 @@ struct ChannelFault { // rpc_rc_triggered_v17_02
 };
 static_assert(sizeof(ChannelFault) == 0x28);
 
+// --- events: an object that asks for one of the subdevice's, and the message that comes when it happens
+constexpr uint32_t kEvent = 0x7e, kEventForHost = 0x04000000, kHotplug = 1, kPortInterrupt = 7;
+constexpr uint32_t kSetNotification = 0x20800301, kRepeat = 2;
+struct EventParams { uint32_t client, source, cls, index; uint64_t data; };
+struct SetNotification { uint32_t event, action; uint8_t state, padding0[3]; uint32_t info; uint16_t info16, padding1; };
+static_assert(sizeof(EventParams) == 24 && sizeof(SetNotification) == 20);
+struct PostEvent { // rpc_post_event_v17_00
+    uint32_t client, event, index, data;
+    uint16_t info, padding;
+    uint32_t status, size;
+    uint8_t list;
+    // the event's own data follows at once: kHotplug's are the displays that came and those that went, kPortInterrupt's the display
+};
+constexpr size_t kPostEventData = offsetof(PostEvent, list) + 1;
+static_assert(kPostEventData == 29);
+
 // --- the display. The "common" object answers questions about outputs; the channels below the root take the picture's settings
 enum DisplayClass : uint32_t {
     kDisplayCommon = 0x73, kDisplayRoot = 0x70, kDisplayPointer = 0x7a, kDisplayCore = 0x7d, kDisplayWindow = 0x7e, // the lower byte

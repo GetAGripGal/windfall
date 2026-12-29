@@ -31,6 +31,7 @@ public:
     Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, bool far = false, uint32_t buffers = kBuffers); // after Compute::start(), before share(); far: Compute::show_area()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
+    bool no_monitor() const { return !output_.id; } // begin() found none: it may be called again
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
     uint64_t glyph() const { return glyph_; } // and the pointer's picture
@@ -45,19 +46,25 @@ public:
 private:
     Display::Picture picture(uint32_t slot) const;
     bool set(const Mode &mode);
+    void take(const Display::Output &output); // and its modes
+    const Display::Output *find(const std::vector<Display::Output> &outputs) const;
+    void look_for_monitor(bool told); // told: by the firmware, that something changed on this port
     bool fits(uint32_t width, uint32_t height) const;
 
     Compute &c_;
     Display &d_;
     ScreenHost host_;
+    Port port_ = Hdmi;
     Display::Output output_;
     std::vector<Mode> modes_;
     Mode now_{};
     uint32_t mib_, count_; // of each buffer, and how many
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
-    uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
-    bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train; tried again when the monitor answers
+    uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0, changed_ = 0;
+    bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train, tried again when the monitor answers; or no mode fits
+    bool told_none_ = false;
+    bool gone_ = false; // the monitor was pulled out: the next one may be another
     ScreenHost::State last_{};
 };
 

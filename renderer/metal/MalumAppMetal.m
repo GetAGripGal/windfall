@@ -1355,6 +1355,7 @@ static AppLock gOrderLock;
 - (void)open;
 - (void)close;
 @end
+static int app_opengl(void); /* malum_app_gl.h */
 struct app_act { size_t at; int kind; MalumAppEvent *event; uint64_t value; }; /* kind: 0 wait, 1 signal, 2 signal when scheduled */
 struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 16 */
 @interface MalumAppCommands : MalumAppObject {
@@ -1390,12 +1391,14 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     NSUInteger _errorOptions;
     unsigned _listed;    /* of _uses */
     int _lines, _ready;  /* in its queue's _line; and committed */
+    int _pends; /* its surfaces say that their pictures are on their way */
     int _slot, _loose; /* counted in its queue's _open; made with unretained references, which it retains all the same */
 }
 - (void)number;
 - (void)keep:(MalumAppObject *)o wrote:(int)w;
 - (void)put:(const void *)p size:(size_t)n;
 - (uint32_t)bytes:(const void *)p length:(size_t)n at:(uint64_t *)at;
+- (void)pending:(int)by;
 - (void)commit;
 - (id)renderCommandEncoderWithDescriptor:(id)desc;
 - (unsigned)surfaces;
@@ -2582,6 +2585,7 @@ static void app_hook_present(void) {
     }
     for (unsigned i = first; i < _nacts; i++)
         if (_acts[i].kind == 1) [_acts[i].event raise:_acts[i].value until:_until];
+    if (_pends) [self pending:-1];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];
@@ -2628,6 +2632,29 @@ static void app_hook_present(void) {
     }
     return n;
 }
+/* for the surfaces that it writes, malum_pending.h */
+- (void)pending:(int)by {
+    static struct malum_pendings all;
+    static AppLock lock;
+    static id key, us;
+    os_unfair_lock_lock(&lock);
+    if (!key) {
+        const int32_t pid = getpid();
+        us = [[objc_getClass("NSData") alloc] initWithBytes:&pid length:sizeof pid];
+        key = [app_str(MALUM_PENDING_KEY) retain];
+    }
+    for (unsigned i = 0; i < _nrefs; i++) {
+        if (!(_wrote[i] & 1) || ![_refs[i] respondsToSelector:@selector(iosurfacePlane)]) continue;
+        void *s = ((MalumAppTexture *)_refs[i])->_surface;
+        if (!s || !malum_pending_count(&all, IOSurfaceGetID(s), by)) continue;
+        if (by < 0) IOSurfaceRemoveValue(s, key);
+        else {
+            IOSurfaceSetValue(s, key, us);
+            if (!IOSurfaceLock(s, 0, NULL)) IOSurfaceUnlock(s, 0, NULL); /* a reader looks only at a surface that changed */
+        }
+    }
+    os_unfair_lock_unlock(&lock);
+}
 - (void)commitAndHold { [self commit]; }
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
@@ -2638,6 +2665,7 @@ static void app_hook_present(void) {
     if (_queue->_off) _idle = 1;
     [self busy:1];
     _listed = [self surfaces];
+    if (_listed && !_idle && app_opengl()) _pends = 1, [self pending:1];
     os_unfair_lock_lock(&_queue->_commit); /* listed in the order they run in */
     if (!_queue->_lined) [self start];
     else { /* behind one that was enqueued before it, or this one was enqueued itself */

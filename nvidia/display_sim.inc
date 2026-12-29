@@ -29,9 +29,19 @@ bool testPicture = true, pointerBuffer = false, pointerOpen = false;
 uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
 uint64_t pictureAt = 0, pointerPicture = 0;
 
-static Bytes monitor_edid() {
+bool hdmiPlugged = true, otherMonitor = false, noEvents = false;
+uint32_t hotplugClient = 0, asked = 0; // asked: how often whether there is a monitor
+void tell(uint32_t came, uint32_t went, bool interrupt = false) { // or the display that asks for attention
+    if (!hotplugClient) return;
+    Bytes b(29 + (interrupt ? 4 : 8));
+    words(b, 0, {hotplugClient, 0x7e0000u + interrupt, interrupt ? 7u : 1u, 0, 0, 0, uint32_t(b.size() - 29)});
+    memcpy(&b[29], &came, 4);
+    if (!interrupt) memcpy(&b[33], &went, 4);
+    answer(0x1003, b);
+}
+static Bytes monitor_edid(bool other = false) {
     Bytes e(256);
-    windfall::one_mode_edid(nullptr, *windfall::cta_mode(4), e.data());
+    windfall::one_mode_edid(nullptr, other ? windfall::Mode{25200, 640, 656, 752, 800, 480, 490, 492, 525, true, true} : *windfall::cta_mode(4), e.data());
     e[126] = 1;
     e[127] = uint8_t(e[127] - 1);
     const uint8_t cta[] = {2, 3, 4 + 10, 0, 0x23, 0x09, 0x07, 0x05, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00}; // stereo at 32 to 48 kHz, 16 and 24 bits; HDMI, at 1.0.0.0
@@ -68,6 +78,12 @@ void train_link(uint32_t command, uint32_t data) {
 // The firmware's calls. False: not one of the display's
 bool display_control(uint32_t client, uint32_t object, uint32_t command, const Bytes &p, Bytes &b) {
     const bool internal = command == 0x20800a01 || command == 0x20800a49 || command == 0x20800a58;
+    if (command == 0x20800301) {
+        const uint32_t index = at<uint32_t>(p, 0);
+        CHECK(class_of(client, object) == 0x2080 && p.size() == 20 && at<uint32_t>(p, 4) == 2 && !at<uint32_t>(p, 8) && !at<uint64_t>(p, 12) && (index == 1 || index == 7));
+        if (index == 7) hotplugClient = client;
+        return true;
+    }
     if (!internal && command >> 16 != 0x73) return false;
     if (internal) CHECK(client == 0xc1e00004 && object == 0xcaf00001);
     else CHECK(class_of(client, object) == 0x73 && at<uint32_t>(p, 0) == 0);
@@ -175,11 +191,12 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     case 0x730108:
         CHECK(p.size() == 16 && at<uint32_t>(p, 4) == 0);
-        set(b, 24 + 8, at<uint32_t>(p, 8) & ((fault == NO_MONITOR ? 0u : 0x100u) | (dp.plugged ? 0x200u : 0u)));
+        asked++;
+        set(b, 24 + 8, at<uint32_t>(p, 8) & ((fault == NO_MONITOR || !hdmiPlugged ? 0u : 0x100u) | (dp.plugged ? 0x200u : 0u)));
         break;
     case 0x730245: {
-        CHECK(p.size() == 16 + 2048 && display() == 0x100);
-        const Bytes e = monitor_edid();
+        CHECK(p.size() == 16 + 2048 && display() == 0x100 && hdmiPlugged);
+        const Bytes e = monitor_edid(otherMonitor);
         set(b, 24 + 8, uint32_t(e.size()));
         std::copy(e.begin(), e.end(), b.begin() + 24 + 16);
         break;
@@ -386,10 +403,12 @@ void display_check(bool together) {
     // 1280x720 at 60 Hz, counted from the second pixel and line of the syncs: 40 and 5 wide, 220 and 20 before the picture
     CHECK(s[0x2020] == sorOf && sor == (sorOf == 0x200 ? 0x901u : 0x101u));
     CHECK(sorOf == 0x200 ? dp.receives() && streams == 1 : hdmiOn);
-    CHECK(s[0x2064] == (750u << 16 | 1650) && s[0x2068] == (4u << 16 | 39) && s[0x206c] == (24u << 16 | 259) && s[0x2070] == (744u << 16 | 1539));
-    CHECK(s[0x200c] == 74250000 && s[0x2028] == 74250000 && s[0x2074] == 1 && !s[0x2008] && !s[0x2000] && !s[0x2018]);
+    if (otherMonitor) CHECK(s[0x2064] == (525u << 16 | 800) && s[0x2068] == (1u << 16 | 95) && s[0x206c] == (34u << 16 | 143) && s[0x2070] == (514u << 16 | 783));
+    else CHECK(s[0x2064] == (750u << 16 | 1650) && s[0x2068] == (4u << 16 | 39) && s[0x206c] == (24u << 16 | 259) && s[0x2070] == (744u << 16 | 1539));
+    const uint32_t clock = otherMonitor ? 25200000 : 74250000, shape = otherMonitor ? 480u << 16 | 640 : 720u << 16 | 1280;
+    CHECK(s[0x200c] == clock && s[0x2028] == clock && s[0x2074] == 1 && !s[0x2008] && !s[0x2000] && !s[0x2018]);
     const uint32_t size = pictureHeight << 16 | pictureWidth, pitch = w[0x230] * 64;
-    CHECK(s[0x204c] == size && s[0x2058] == (720u << 16 | 1280) && s[0x2004] == (0x3fu << 26 | 4 << 4) && s[0x2030] == 0x1114);
+    CHECK(s[0x204c] == size && s[0x2058] == shape && s[0x2004] == (0x3fu << 26 | 4 << 4 | (otherMonitor ? 3 << 2 : 0)) && s[0x2030] == 0x1114);
     for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1000 + i * 0x80] == i / 2 && s[0x1004 + i * 0x80] == 0xf && s[0x1010 + i * 0x80] == 0x117fff);
     if (gb) {
         CHECK(s.count(0x20c0) && !s[0x20c0] && !s[0x20c4]);
@@ -402,7 +421,7 @@ void display_check(bool together) {
         uint32_t sum = 0x82 + 2 + 13;
         for (uint32_t r = 0x6f000c; r <= 0x6f0018; r += 4)
             for (uint32_t i = 0; i < 4; i++) sum += infoframe[r] >> 8 * i & 0xff;
-        CHECK(!(sum & 0xff) && (infoframe[0x6f0010] & 0xff) == 4); // format 4
+        CHECK(!(sum & 0xff) && (infoframe[0x6f0010] & 0xff) == (otherMonitor ? 0 : 4)); // format 4, or none of the known
     }
     if (!together) return; // the windows' heads may only change without a window
     CHECK(s[0x2280] == (1 | 2 << 2 | 1029 << 8) && s[0x2284] == ~0u && w[0x440] == (2 << 2 | 1029 << 8));

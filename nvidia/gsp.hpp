@@ -123,6 +123,8 @@ public:
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
     struct LostChannel { uint32_t engine, id; }; // each kind of engine numbers its own
     std::vector<LostChannel> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
+    struct Event { uint32_t client, object; std::vector<uint8_t> data; };
+    std::vector<Event> take_events() { return std::exchange(events_, {}); } // likewise
     bool stop();                         // safe at any point; false: the card needs a reset before it is used again
     Generation generation() const { return generation_; }
     const Layout &layout() const { return layout_; }
@@ -174,6 +176,7 @@ private:
     uint8_t *commands_ = nullptr, *status_ = nullptr;
     std::string channelError_;
     std::vector<LostChannel> lostChannels_;
+    std::vector<Event> events_;
     bool touched_ = false, running_ = false, asked_ = false; // asked_: the FSP to start the GSP
 };
 

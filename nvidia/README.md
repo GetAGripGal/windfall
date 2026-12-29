@@ -12,7 +12,7 @@
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
-| RTX A4000 | GA104 | 24b0 | Untested | Untested | ➖ |
+| RTX A4000 | GA104 | 24b0 | ✅ | Untested | ➖ |
 | RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
@@ -35,6 +35,10 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
 - **RTX 3060, M4 Mac mini:** Metal compute, a second display and 3D in single programs, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
 - **RTX A2000 12GB, Raspberry Pi 5:** Metal compute, apps' 3D graphics, ray tracing, mesh shaders, video and the desktop, on its own
   DisplayPort at up to 1920x1080 and 60 Hz. [The package](../package/README.md#nvidia-cards) starts it. [Games there](#games-on-the-raspberry-pi-5).
+- **RTX A4000, Raspberry Pi 5:** the same, on 2026-12-29: all 165 checks of `windfall-metal-test`, the desktop over DisplayPort's passive
+  HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
+  140 W limit and 84 to 85 °C. The desktop moved from the adapter to a
+  DisplayPort monitor (MSI G241) by itself when the first was unplugged, and sound was heard there.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
 
@@ -45,7 +49,7 @@ Frames per second on the RTX A2000 12GB (2026-12-29). The Pi's CPU is the limit 
 | Game | Desktop drawn by the Pi's GPU | Desktop drawn by the card |
 |---|---:|---:|
 | SuperTuxKart, 1280x720 window (its limit is 120) | 115 | 115 |
-| vkQuake, 1920x1080 full screen | 24.8 | 68 |
+| vkQuake, 1920x1080 full screen | 24.8 | 72 |
 | UZDoom, 1536x864 window (13 if the Pi's GPU also draws the game) | 26 | 61 |
 | Godot, a small scene with Vulkan | 31-36 | 58-66 |
 | 0 A.D. | 27 | 57 |
@@ -124,6 +128,8 @@ GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and 
 (2026-12-29, 806167d) eight H.264 and HEVC streams, one of them with 10 bits and two in 4K, decode exactly like ffmpeg with `video-test`,
 and encoding works in both up to 4K. The H.264 encoder stops at a reference picture that isn't whole blocks wide, so its size is
 rounded up. ffmpeg through VideoToolbox, the charts' 4K clips:
+
+An RTX A4000 is as fast there (39.3, 43.4, 36.6 and 36.5 in the order of this table):
 
 | 4K, RTX A2000, Pi 5 | Frames per second | On the card, for each frame |
 |---|---|---|
@@ -252,7 +258,10 @@ or its firmware doesn't tell. The clocks are those the firmware has set, not mea
 
 Run on an RTX PRO 6000 Blackwell Max-Q in macOS on 2026-12-29: 20 W idle, 241 to 248 W while Llama 3.2 3B writes and up to 293 W while it reads
 prompts, with a limit of 300 W. That card doesn't tell its memory's temperature. llama.cpp was 0.5 to 0.7% slower than in an earlier run without
-the readings; whether they are the cause isn't known. Not yet tried on an RTX 30 card.
+the readings; whether they are the cause isn't known.
+
+Run on an RTX 3060 in an M4 Mac mini's dock on the same day, with `--clocks max`: 31 W idle, 148 W while Llama 3.2 3B writes and 160 W at the
+highest, with a limit of 170 W. It doesn't tell its memory's temperature either. llama.cpp was as fast as without the readings.
 
 ### Monitors on the card's own outputs
 
@@ -295,14 +304,18 @@ the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while 
 That monitor is then told to sleep and its link goes off: before, an LG flashed "no input" every 15 to 30 seconds. With this it stays dark.
 Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
-firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
-seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
+firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. When
+the firmware reports a change on the port, and otherwise every 32 seconds, `serve` looks whether the monitor still has its link, and
+sets it up again after the monitor was off.
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
-is first plugged in while `serve` runs.
+Without a monitor, or when it is pulled out, `serve` looks for the next one, on every port that `--monitor` allows, and gives macOS its
+name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a monitor on one Mini DisplayPort connector to
+another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
+
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
 
 Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
-macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the
+it was heard, clean, on the same day, over DisplayPort and over HDMI through a passive adapter. Once a picture is on, `serve` tells the card's HD Audio codec what the
 monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
 use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the
 program sends the infoframe for sound, with a checksum on DisplayPort too. On the Altra the kernel driver gives it the controller's registers and
