@@ -166,7 +166,7 @@ private:
         if (client_ && f == format_) return noErr;
         client_.reset(); // gives its memory back first
         auto client = std::make_unique<video::DecoderClient>(vram().at, vram().bytes);
-        if (!vram().at || !client->open(f)) return LOG("the card does not take the stream"), OSStatus(kVTVideoDecoderNotAvailableNowErr);
+        if (!client->open(f)) return LOG("the card does not take the stream"), OSStatus(kVTVideoDecoderNotAvailableNowErr);
         client_ = std::move(client), format_ = f;
         if (!decoding_.joinable()) decoding_ = std::thread([this] { decode_all(); }), fetching_ = std::thread([this] { fetch_all(); });
         return noErr;

@@ -21,13 +21,14 @@ public:
     size_t copiers() const { return copiers_.size(); }
 
     // Each waits until the engine is done; false: it isn't, or the firmware took the channel off the card. `which`: any number
-    bool decode(uint32_t which, std::vector<uint32_t> commands) { return run(*decoders_[which % decoders_.size()], std::move(commands), 0x304); }
-    bool encode(uint32_t which, std::vector<uint32_t> commands) { return run(*encoders_[which % encoders_.size()], std::move(commands), 0x304); }
+    bool decode(uint32_t which, std::vector<uint32_t> commands) { return run(pick(decoders_, which), std::move(commands), 0x304); }
+    bool encode(uint32_t which, std::vector<uint32_t> commands) { return run(pick(encoders_, which), std::move(commands), 0x304); }
     bool copy(uint32_t which, uint64_t to, uint64_t from, uint32_t bytes);
     bool clear(uint32_t which, uint64_t at, uint64_t bytes); // multiples of 4
 
     // After Compute::watch(), on its thread: takes note of channels that are off the card. How many are, of all
     size_t check(Compute &compute);
+    bool works() const; // a stream needs one of each kind that is still there
 
 private:
     struct Engine {
@@ -39,6 +40,7 @@ private:
         uint32_t value = 0;
     };
     using Engines = std::vector<std::unique_ptr<Engine>>;
+    static Engine &pick(const Engines &engines, uint32_t which); // another one if that one is lost: the sessions' state is in memory
     bool run(Engine &engine, std::vector<uint32_t> commands, uint32_t release);
 
     Bus &bus_;

@@ -264,7 +264,7 @@ private:
         format_.keyInterval = uint32_t(std::clamp(interval, 0.0, 1e9));
 
         auto client = std::make_unique<video::Client>(vram().at, vram().bytes);
-        failed_ = !vram().at || !client->open(format_) || !describe();
+        failed_ = !client->open(format_) || !describe(client->parameters());
         LOG("%s %ux%u at %.3f fps, %u kbit/s (up to %u), qp %u, a key frame every %u: %s", hevc_ ? "HEVC" : "H.264", format_.width,
             format_.height, fps, format_.bitrate / 1000, format_.peak / 1000, format_.qp, format_.keyInterval, failed_ ? "FAILED" : "ok");
         if (failed_) return;
@@ -272,8 +272,7 @@ private:
         worker_ = std::thread([this] { work(); });
     }
 
-    bool describe() {
-        const std::vector<uint8_t> head = vcn::headers(format_);
+    bool describe(const std::vector<uint8_t> &head) {
         const uint8_t *sets[3];
         size_t sizes[3], n = 0;
         for (const auto &[at, bytes] : vcn::nal_units(head.data(), head.size())) sets[n] = &head[at], sizes[n++] = bytes;
@@ -440,7 +439,7 @@ OSStatus create(FourCharCode codec, CFAllocatorRef allocator, CMBaseObjectRef *o
 
 __attribute__((constructor)) void add_encoders() {
     const int fd = video::connect_to(video::kSocket);
-    if (fd < 0) return LOG("windfall-amdgpu video does not run");
+    if (fd < 0) return LOG("no service for the card runs");
     close(fd);
     const struct { FourCharCode codec; CFStringRef id, name; } all[] = {
         {kCMVideoCodecType_H264, CFSTR("org.windfall.video.h264"), CFSTR("Windfall H.264")},

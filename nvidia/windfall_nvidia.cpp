@@ -26,7 +26,9 @@
 #include "gsp.hpp"
 #include "screen.hpp"
 #include "shared_test.hpp"
+#include "video_service.hpp"
 #include "video_test.hpp"
+#include "../video/protocol.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -506,6 +508,22 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
         try_screen("start", [&] { return display.start(), true; });
     }
+    // Nor does anything that goes wrong with video
+    std::unique_ptr<VideoEngines> engines;
+    std::unique_ptr<VideoService> service;
+    VideoMemory memory;
+    const auto try_video = [&](auto f) {
+        try {
+            f();
+        } catch (const Error &e) {
+            printf("no video encoder and decoder: %s\n", e.what()), fflush(stdout);
+            service.reset(), engines.reset();
+        }
+    };
+    try_video([&] {
+        engines = std::make_unique<VideoEngines>(c, bus);
+        if (!engines->works()) engines.reset();
+    });
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
     try {
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
@@ -563,13 +581,31 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     });
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", channels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
+    try_video([&] {
+        if (!engines) return;
+        memory.allocate = [&bus](uint64_t bytes, bool host, VideoMemory::Piece &p) {
+            uint64_t at = 0;
+            if (!bus.allocate(bytes, host ? WF_ALLOC_HOST : WF_ALLOC_HIGH, at) && (host || !bus.allocate(bytes, WF_ALLOC_TOP, at))) return false;
+            const uint64_t offset = host ? at - WF_HOST_OFFSET : at;
+            p = {host ? bus.window() + offset : Compute::kVramBase + offset, host ? bus.window_cpu() + offset : nullptr, at};
+            return true;
+        };
+        memory.release = [&bus](const VideoMemory::Piece &p) { bus.release(p.handle); };
+        service = std::make_unique<VideoService>(*engines, memory, windfall::video::kSocket);
+        printf("%zu video decoders and %zu encoders at %s\n", engines->decoders(), engines->encoders(), windfall::video::kSocket), fflush(stdout);
+    });
     std::string error;
+    size_t lost = 0;
     try {
         const uint64_t since = bus.now_us();
         uint64_t asked = since;
         int state = c.performance_state();
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
+            if (const size_t n = service ? engines->check(c) : lost; n != lost) {
+                printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
+                if (!engines->works()) service.reset(); // programs use macOS's own from here on
+            }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
@@ -582,6 +618,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     } catch (const Error &e) {
         error = e.what();
     }
+    service.reset(); // ends its streams
     handoff = {};
     handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));

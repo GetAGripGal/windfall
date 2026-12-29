@@ -28,6 +28,16 @@ VideoEngines::VideoEngines(Compute &c, Bus &bus) : bus_(bus) {
         }
 }
 
+VideoEngines::Engine &VideoEngines::pick(const Engines &all, uint32_t which) {
+    for (size_t i = 0; i < all.size(); ++i)
+        if (Engine &e = *all[(which + i) % all.size()]; !e.lost) return e;
+    return *all[which % all.size()];
+}
+bool VideoEngines::works() const {
+    const auto any = [](const Engines &all) { return std::any_of(all.begin(), all.end(), [](const auto &e) { return !e->lost; }); };
+    return any(copiers_) && any(decoders_) && any(encoders_);
+}
+
 bool VideoEngines::run(Engine &e, std::vector<uint32_t> commands, uint32_t release) {
     const std::lock_guard lock(e.mutex);
     if (e.lost) return false;
@@ -65,7 +75,7 @@ bool VideoEngines::copy(uint32_t which, uint64_t to, uint64_t from, uint32_t byt
     m.put(0x408, uint32_t(to >> 32)), m.put(0x40c, uint32_t(to));
     m.put(0x418, bytes), m.put(0x41c, 1);
     m.put(0x300, 2 | 1 << 2 | 1 << 7 | 1 << 8); // once the last one is done, with a flush, from rows to rows
-    return run(*copiers_[which % copiers_.size()], std::move(m.words), 0x300);
+    return run(pick(copiers_, which), std::move(m.words), 0x300);
 }
 bool VideoEngines::clear(uint32_t which, uint64_t at, uint64_t bytes) {
     constexpr uint64_t kMost = 1ull << 30;
@@ -76,7 +86,7 @@ bool VideoEngines::clear(uint32_t which, uint64_t at, uint64_t bytes) {
         m.put(0x408, uint32_t(to >> 32)), m.put(0x40c, uint32_t(to));
         m.put(0x418, uint32_t(std::min(bytes - done, kMost) / 4)), m.put(0x41c, 1);
         m.put(0x300, 2 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 10);
-        if (!run(*copiers_[which % copiers_.size()], std::move(m.words), 0x300)) return false;
+        if (!run(pick(copiers_, which), std::move(m.words), 0x300)) return false;
     }
     return true;
 }

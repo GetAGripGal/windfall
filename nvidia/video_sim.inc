@@ -189,7 +189,39 @@ void run_video(const Files &files) {
             card.failNext = true;
             CHECK(!e.encode(picture.data(), false, out.data(), key) && e.problem().find("0x7") != std::string::npos);
         }
-        CHECK(engines.check(compute) == 0);
+        { // the same through the service, as programs do it
+            const std::string path = "/tmp/windfall-video-sim." + std::to_string(getpid());
+            VideoService service(engines, arena, path.c_str());
+            vcn::Format f;
+            f.width = 202, f.height = 134, f.keyInterval = 4, f.hevc = 1;
+            windfall::video::Client c(nullptr, 0);
+            card.coded = 0;
+            CHECK(c.open(f, path.c_str()) && c.parameters() == nvidia::video::parameter_sets(f));
+            Bytes picture(f.width * f.height * 3 / 2);
+            for (size_t i = 0; i < picture.size(); i++) picture[i] = Card::shade(i % f.width, i / f.width, 9);
+            std::vector<uint8_t> coded;
+            for (uint32_t n = 0; n < 5; n++) {
+                bool key = false;
+                c.put(n % 3, picture.data(), f.width, &picture[f.width * f.height], f.width);
+                CHECK(c.encode(n % 3, false, coded, key) && key == (n % 4 == 0) && coded.size() == 8 && card.seenInput == picture);
+            }
+            vcn::CodedFormat g;
+            g.width = 208, g.height = 144;
+            windfall::video::DecoderClient d(nullptr, 0);
+            CHECK(d.open(g, path.c_str()));
+            Bytes slices(128), luma(200 * 140), chroma(200 * 70);
+            words(slices, 0, {0x65010000, 0x77});
+            vcn::Picture p;
+            p.bytes = 128, p.slot = 1;
+            memset(p.avc.slots, 0xff, 16);
+            CHECK(d.put(2, slices) && d.decode(2, p));
+            d.get(2, {4, 2, 200, 140}, luma.data(), 200, chroma.data(), 200);
+            CHECK(luma[200 * 139 + 199] == Card::shade(203, 141, 0x77) && chroma[200 * 69 + 199] == Card::shade(203, 70, 0x78) && luma[0] == Card::shade(4, 2, 0x77));
+            p.slot = 9;
+            CHECK(!d.decode(2, p));
+            f.width = f.height = 4096; // more than there is memory
+            CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
+        }
         Bytes b(0x28); // the decoder's channel goes, and only that
         set(b, 4, 41u), set(b, 16, 31u);
         card.answer(0x1004, b);

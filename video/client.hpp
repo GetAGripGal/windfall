@@ -5,6 +5,7 @@
 #include <cstring>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <vector>
@@ -90,26 +91,44 @@ inline int connect_to(const char *path) { // -1: nobody serves it
     return -1;
 }
 
-// One connection and the VRAM that its buffers are in.
+// One connection, and the VRAM or the shared memory that its buffers are in.
 class Link {
 protected:
     Link(volatile uint8_t *vram, uint64_t vramBytes) : vram_(vram), bytes_(vramBytes) {}
     Link(const Link &) = delete;
     ~Link() {
+        if (map_) munmap(map_, mapBytes_);
         if (fd_ >= 0) close(fd_);
     }
 
     // The first question of a stream; its buffers have to lie in the mapping.
     bool open(const Request &q, const char *path, uint64_t picture, uint64_t bitstream) {
         if (fd_ >= 0 || (fd_ = connect_to(path)) < 0 || !ask(q)) return false;
-        for (uint32_t i = 0; i < kSlots; ++i)
-            if ((!reply_.shared && reply_.pictures[i] + picture > bytes_) || reply_.bitstream[i] + bitstream > bytes_) return false;
         opened_ = reply_;
+        if (opened_.shared) {
+            const bool all = opened_.shared == EVERYTHING;
+            const int file = receive_file(fd_);
+            for (uint32_t i = 0; i < kSlots; ++i) {
+                mapBytes_ = std::max(mapBytes_, size_t(opened_.pictures[i] + picture));
+                if (all) mapBytes_ = std::max(mapBytes_, size_t(opened_.bitstream[i] + bitstream));
+            }
+            struct stat s;
+            const bool whole = file >= 0 && !fstat(file, &s) && uint64_t(s.st_size) >= mapBytes_;
+            void *at = whole ? mmap(nullptr, mapBytes_, all ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, file, 0) : MAP_FAILED;
+            if (file >= 0) close(file);
+            if (at == MAP_FAILED) return false;
+            map_ = static_cast<uint8_t *>(at);
+        }
+        for (uint32_t i = 0; i < kSlots; ++i)
+            if ((!pictures() && opened_.pictures[i] + picture > bytes_) || (!bitstreams() && opened_.bitstream[i] + bitstream > bytes_)) return false;
         return true;
     }
     bool ask(const Request &q, const void *more = nullptr, size_t bytes = 0) {
         return send_all(fd_, &q, sizeof q) && (!more || send_all(fd_, more, bytes)) && receive_all(fd_, &reply_, sizeof reply_) && reply_.ok;
     }
+
+    uint8_t *pictures() const { return map_; } // in shared memory, or null: in VRAM
+    uint8_t *bitstreams() const { return opened_.shared == EVERYTHING ? map_ : nullptr; }
 
     static void barrier() {
 #if defined(__aarch64__)
@@ -164,6 +183,8 @@ protected:
     volatile uint8_t *vram_;
     uint64_t bytes_;
     int fd_ = -1;
+    uint8_t *map_ = nullptr;
+    size_t mapBytes_ = 0;
     Reply reply_, opened_;
 };
 
@@ -176,8 +197,13 @@ public:
         Request q;
         q.what = OPEN, q.format = f;
         layout_ = vcn::Layout(f), height_ = f.height, width_ = f.width;
-        return Link::open(q, path, layout_.input, layout_.bitstream);
+        if (!Link::open(q, path, layout_.input, layout_.bitstream)) return false;
+        parameters_ = vcn::headers(f);
+        if (opened_.parameters > 4096) return false;
+        if (opened_.parameters) parameters_.resize(opened_.parameters);
+        return !opened_.parameters || receive_all(fd_, parameters_.data(), parameters_.size());
     }
+    const std::vector<uint8_t> &parameters() const { return parameters_; } // the parameter sets, with start codes
 
     // The picture for a slot that is not being encoded. Any thread; several may each bring a part of it.
     void put(uint32_t slot, const uint8_t *luma, size_t lumaPitch, const uint8_t *chroma, size_t chromaPitch, uint32_t part = 0,
@@ -187,7 +213,8 @@ public:
         for (uint32_t y = start(height_, part); y < start(height_, part + 1); ++y) row(at + uint64_t(y) * layout_.pitch, luma + y * lumaPitch);
         for (uint32_t y = start(height_ / 2, part); y < start(height_ / 2, part + 1); ++y)
             row(at + uint64_t(layout_.height + y) * layout_.pitch, chroma + y * chromaPitch);
-        arrive(at);
+        if (pictures()) barrier();
+        else arrive(at);
     }
 
     // Encodes the slot's picture and waits for it; one thread at a time, in the stream's order. With start codes.
@@ -197,12 +224,14 @@ public:
         if (!ask(q) || !reply_.bytes || reply_.bytes > layout_.bitstream) return false;
         isKey = reply_.key;
         out.resize(reply_.bytes);
-        copy(out.data(), opened_.bitstream[slot], out.size());
+        if (bitstreams()) memcpy(out.data(), bitstreams() + opened_.bitstream[slot], out.size());
+        else copy(out.data(), opened_.bitstream[slot], out.size());
         return true;
     }
 
 private:
     void row(uint64_t at, const uint8_t *from) const {
+        if (pictures()) return (void)memcpy(pictures() + at, from, width_); // the service sees to the edge
         uint32_t x = 0;
 #if defined(__aarch64__)
         for (; x + 64 <= width_; x += 64) { // as much as one write over PCIe takes; rows begin at multiples of 256
@@ -219,35 +248,27 @@ private:
 
     uint32_t width_ = 0, height_ = 0;
     vcn::Layout layout_{vcn::Format{}};
+    std::vector<uint8_t> parameters_;
 };
 
 // A stream that the card decodes. For each picture: put, decode, get, with the same slot.
 class DecoderClient : Link {
 public:
     DecoderClient(volatile uint8_t *vram, uint64_t vramBytes) : Link(vram, vramBytes) {}
-    ~DecoderClient() {
-        if (pictures_) munmap(const_cast<uint8_t *>(pictures_), size_t(layout_.output) * kSlots);
-    }
 
     bool open(const vcn::CodedFormat &f, const char *path = kSocket) {
         if (!vcn::usable(f)) return false;
         Request q;
         q.what = OPEN_DECODER, q.coded = f;
         layout_ = vcn::CodedLayout(f), height_ = vcn::align(f.height, 16);
-        if (!Link::open(q, path, layout_.output, layout_.bitstream)) return false;
-        if (!opened_.shared) return true;
-        const int file = receive_file(fd_);
-        void *at = file < 0 ? MAP_FAILED : mmap(nullptr, size_t(layout_.output) * kSlots, PROT_READ, MAP_SHARED, file, 0);
-        if (file >= 0) close(file);
-        if (at == MAP_FAILED) return false;
-        pictures_ = static_cast<const uint8_t *>(at);
-        return true;
+        return Link::open(q, path, layout_.output, layout_.bitstream);
     }
 
     // The slices of a picture, in multiples of 128 bytes. Any thread, for a slot that nothing else uses.
     bool put(uint32_t slot, const std::vector<uint8_t> &slices) {
         if (slices.empty() || slices.size() % 128 || slices.size() > layout_.bitstream) return false;
         const uint64_t at = opened_.bitstream[slot];
+        if (bitstreams()) return memcpy(bitstreams() + at, slices.data(), slices.size()), barrier(), true;
         for (size_t i = 0; i < slices.size(); i += 16) store(at + i, &slices[i]);
         arrive(at);
         return true;
@@ -262,7 +283,7 @@ public:
     void get(uint32_t slot, const Crop &c, uint8_t *luma, size_t lumaPitch, uint8_t *chroma, size_t chromaPitch) const {
         const uint64_t at = opened_.pictures[slot] + c.x * layout_.sample;
         const auto copy = [&](uint8_t *to, uint64_t from, size_t bytes) {
-            if (pictures_) memcpy(to, pictures_ + from, bytes);
+            if (pictures()) memcpy(to, pictures() + from, bytes);
             else Link::copy(to, from, bytes);
         };
         barrier();
@@ -274,7 +295,6 @@ public:
 
 private:
     uint32_t height_ = 0;
-    const uint8_t *pictures_ = nullptr; // shared memory, if they come there
     vcn::CodedLayout layout_{vcn::CodedFormat{}};
 };
 
