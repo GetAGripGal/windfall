@@ -69,20 +69,19 @@ went through Windfall's own Metal compiler.
 ### Video
 
 Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
-H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
-bits needs a bit that no header names (`reserved7` in `nvdec.hpp`), found by trying on the card: with it the first ten pictures of a test stream
-are ffmpeg's. That hasn't run through VideoToolbox yet. ffmpeg through VideoToolbox, one stream, in macOS on
-the Ampere Altra:
+H.264 and HEVC decode exactly like ffmpeg, HEVC also with 10 bits, and encoding works in both up to 4K. For 10 bits the engine needs a bit that no
+header names (`reserved7` in `nvdec.hpp`), found by trying on the card. ffmpeg through VideoToolbox, one 4K stream of the charts' clips
+(`docs/charts/video-bench.sh`, 0afa55f), in macOS on the Ampere Altra with the card drawing the desktop:
 
-| | Frames per second |
-|---|---|
-| Decode 1080p H.264 / 4K HEVC | 210 / 91 |
-| Encode 1080p H.264 / 4K HEVC | 169 / 66 |
-| 4K HEVC to 4K H.264 | 64 |
+| 4K | Frames per second | On the card, for each frame |
+|---|---|---|
+| Decode H.264 | 125.3 | 4.85 ms |
+| Decode HEVC | 170.4 | 2.45 ms |
+| Encode H.264 | 86.4 (47.7 dB) | 10.04 ms |
+| Encode HEVC | 93.2 (48.2 dB) | 9.14 ms |
 
-The charts' own 4K clips (`docs/charts/video-bench.sh`), with several CPU cores moving each picture (10dede8) and the card drawing the desktop:
-125.4 fps to decode H.264, 171.6 HEVC; 76.0 to encode H.264, 82.3 HEVC. Encoding was measured before the service prepared the next picture
-during an encode.
+Another 4K clip, HEVC with 10 bits, decodes at 115 fps, or 94 with ffmpeg's copy back to the CPU. ffmpeg waits for each decoded picture, so several
+CPU cores unpack and copy it; for encoding, the service prepares the next picture while the card has the current one.
 
 HandBrakeCLI encodes with both codecs too, and OBS records with `org.windfall.video.h264`.
 
