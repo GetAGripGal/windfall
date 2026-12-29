@@ -167,9 +167,11 @@ chmod +x "$inst/malum_gpud-nvidia"
 "$inst/windfall" serve-apps >/dev/null || fail "serve-apps on an Nvidia card"
 [ "$(tail -1 "$t/calls")" = "nvidia renderer --apps any" ] || fail "the Nvidia renderer: $(tail -1 "$t/calls")"
 # the desktop on it: windfall-desktop's own job, with sudo and the paths replaced
-sed -e "s|^ROOT=.*|ROOT=$inst|; s|^FLAG=.*|FLAG=$t/dest/Library/GPUBundles/windfall-desktop.on|; s|sudo -n -u _windowserver ||" \
+sed -e "s|^ROOT=.*|ROOT=$inst|; s|^FLAG=.*|FLAG=$t/dest/Library/GPUBundles/windfall-desktop.on|; s|sudo -n -u _windowserver ||; s|^FRAMES=[^ ]*|FRAMES=$t/frames|; s|sleep 0.5|:|" \
     "$inst/windfall-desktop" >"$t/desktop-job"
 touch "$t/dest/Library/GPUBundles/windfall-desktop.on"
+[[ "$(bash "$t/desktop-job" run)" == *"no monitor on the Nvidia card"* ]] || fail "the desktop without a monitor on the Nvidia card"
+touch "$t/frames"
 bash "$t/desktop-job" run >/dev/null || fail "the desktop on an Nvidia card"
 [[ "$(tail -1 "$t/calls")" == "nvidia renderer "*"QuartzCore"*" $inst/pipelines.bin "*" any" ]] || fail "the desktop's renderer: $(tail -1 "$t/calls")"
 [[ "$("$inst/windfall" nvidia stop 2>&1)" == *"draws the desktop"* ]] || fail "nvidia stop under the desktop"

@@ -22,6 +22,7 @@
 #include "video_service.hpp"
 #include "video_test.hpp"
 #include "../video/client.hpp"
+#include "windfall_desktop.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1818,6 +1819,8 @@ void run_mirror(const Files &files) {
     };
     Mirror::Host host;
     host.look = [&](Mirror::View &v) { return v = view, true; };
+    std::function<Mirror::Drawn(uint32_t)> host_drawn;
+    host.drawn = [&](uint32_t surface) { return host_drawn ? host_drawn(surface) : Mirror::Drawn{}; };
     host.push = [&](uint64_t entry) { CHECK(!waiting); waiting = entry; return uint64_t(++pushes); };
     host.done = [&](uint64_t n) { CHECK(n == pushes); return !waiting; };
     host.modes = [&](const wf_display &d) {
@@ -1830,11 +1833,14 @@ void run_mirror(const Files &files) {
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
-        Screen screen(compute, display);
+        Screen screen(compute, display, Screen::kBufferMiB, true);
         display.start();
         Mirror mirror(compute, card, host);
-        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = base + 3 * step;
-        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = screen.glyph();
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        // The pictures are where the CPU doesn't look, and not the clients' either; the pointer's is in front of the clients' memory
+        CHECK(base >= handoff[6] + handoff[7] && base >= (handoff[13] - 16) * M && glyph < handoff[6] && handoff[6] - glyph <= 2 * M);
+        for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i);
         card.pieces[kBus] = {ram.data(), ram.size()};
         paint(0x10100, 1280, 720, 5376, 0x11000000);
         CHECK(screen.begin(mirror.screen_host(screen)));
@@ -1883,6 +1889,49 @@ void run_mirror(const Files &files) {
         view.pointer = 0;
         ticks(4);
         CHECK((card.pointerAt & 0xffff) >= 4096);
+
+        // The card draws the desktop itself: its frames are shown when their surface is swapped in, and nothing is copied
+        wf_desktop frames{};
+        bool runs = true;
+        host_drawn = [&](uint32_t surface) {
+            Mirror::Drawn d{runs};
+            if (runs) d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+            return d;
+        };
+        const uint64_t before = mirror.copies(), first = card.pictureAt;
+        const auto frame = [&](uint32_t buffer, uint32_t surface, uint32_t w, uint32_t h = 720) { wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, w, h); };
+        view.surface = 7, view.flips++;
+        ticks(4);
+        CHECK(card.pictureAt == first); // no frame yet
+        frame(0, 7, 1280);
+        ticks(4);
+        CHECK(card.pictureAt == base);
+        frame(1, 8, 1280);
+        ticks(4);
+        CHECK(card.pictureAt == base); // finished, but not swapped in
+        view.surface = 8;
+        ticks(4);
+        CHECK(card.pictureAt == base + step);
+        frame(2, 7, 1280); // the first surface's next frame, in the third buffer
+        view.surface = 7;
+        ticks(4);
+        CHECK(card.pictureAt == base + 2 * step);
+        card.pictureWidth = 800, card.pictureHeight = 600; // another size, which the host's own display doesn't know
+        frame(0, 9, 800, 600), view.surface = 9;
+        ticks(40);
+        CHECK(card.pictureAt == base && screen.width() == 800 && mirror.copies() == before);
+        view.pointer = kBus + 0xf00000, view.x = 160 + 480, view.y = 360, view.pointerWidth = view.pointerHeight = 32, view.pointerPitch = 128;
+        ticks(4);
+        CHECK(card.pointerAt == (300u << 16 | 400));
+        view.pointer = 0;
+        card.pictureWidth = 1280, card.pictureHeight = 720;
+        frame(1, 7, 1280), view.surface = 7;
+        ticks(40);
+        CHECK(card.pictureAt == base + step && screen.width() == 1280 && mirror.copies() == before);
+        runs = false; // the renderer has ended
+        paint(view.picture - kBus, 1280, 720, 5376, 0x33000000);
+        ticks(8);
+        CHECK(mirror.copies() > before && shows(0x33000000, 1280, 720));
 
         // A smaller size picked on the host, whose display enlarges it: so does the card's
         card.pictureWidth = 800, card.pictureHeight = 600;

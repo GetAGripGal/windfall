@@ -1,0 +1,136 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -117,10 +117,11 @@
+ /* how many textures and images the screen has slots for, and whether a shader can take them by handle (air_place_textures) */
+ static unsigned texture_slots = RWA_MAX_TEXTURES, image_slots = 64;
+ static bool takes_handles, fixed_images;
++static unsigned constant_reach;
+ static nir_shader *air_to_nir_kept(struct rwa_device *device, void *mem_ctx, const void *bitcode, size_t size, const char *entry,
+                                    const struct air_to_nir_options *opts, const nir_shader_compiler_options *nir_options,
+                                    struct air_shader_info *info, const char **error);
+-#define RWA_SLOTS .texture_slots = texture_slots, .image_slots = image_slots, .handles = takes_handles, .fixed_images = fixed_images
++#define RWA_SLOTS .texture_slots = texture_slots, .image_slots = image_slots, .handles = takes_handles, .fixed_images = fixed_images, .constant_reach = constant_reach
+ 
+ struct stage_cache_entry {
+    blake3_hash key;
+@@ -3107,6 +3108,7 @@
+       const struct pipe_shader_caps *caps = &device->screen->shader_caps[MESA_SHADER_FRAGMENT];
+       texture_slots = MIN2(caps->max_sampler_views, RWA_UNITS), image_slots = caps->max_shader_images;
+       fixed_images = true;
++      constant_reach = caps->max_const_buffer0_size;
+    }
+    if (strstr(device->screen->get_name(device->screen), "radeonsi"))
+       texture_slots = 32, image_slots = 16, takes_handles = true; /* SI_NUM_SAMPLERS, SI_NUM_IMAGES */
+@@ -10246,7 +10248,7 @@
+       _mesa_blake3_update(&h, c->more, sizeof(c->more));
+       _mesa_blake3_update(&h, &c->undefined, sizeof(c->undefined));
+    }
+-   const unsigned slots[3] = { o->texture_slots, o->image_slots, o->handles | o->fixed_images << 1 };
++   const unsigned slots[4] = { o->texture_slots, o->image_slots, o->handles | o->fixed_images << 1, o->constant_reach };
+    _mesa_blake3_update(&h, slots, sizeof(slots));
+    _mesa_blake3_final(&h, hash);
+    uint8_t tagged[sizeof(hash) + 4] = "TEX";
+@@ -11396,7 +11398,7 @@
+    }
+    _mesa_blake3_update(&h, &opts->library_wrapper, sizeof(opts->library_wrapper));
+    _mesa_blake3_update(&h, &opts->mesh_vertex, sizeof(opts->mesh_vertex));
+-   _mesa_blake3_update(&h, (unsigned[]){ opts->texture_slots, opts->image_slots, opts->handles | opts->fixed_images << 1 }, 3 * sizeof(unsigned));
++   _mesa_blake3_update(&h, (unsigned[]){ opts->texture_slots, opts->image_slots, opts->handles | opts->fixed_images << 1, opts->constant_reach }, 4 * sizeof(unsigned));
+    /* and the layout a [[stage_in]] is read out of: one kernel or post-tessellation vertex function
+     * under two layouts is two translations */
+    _mesa_blake3_update(&h, &opts->sample_count, sizeof(opts->sample_count));
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -10154,6 +10154,72 @@
+    return true;
+ }
+ 
++struct far_constants {
++   struct air_shader_info *info;
++   unsigned reach;
++   uint32_t far;    /* the buffers read as storage instead, by index */
++};
++
++/* The constant buffer that `in` reads, if it may be longer than the GPU's constant buffers reach */
++static bool
++reads_long_constants(const struct far_constants *f, const nir_intrinsic_instr *in, unsigned *index)
++{
++   if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) >= 32)
++      return false;
++   *index = nir_src_as_uint(in->src[0]);
++   for (unsigned i = 0; i < f->info->num_resources; i++) {
++      const struct air_resource *r = &f->info->resources[i];
++      if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER && r->index == *index)
++         return r->argbuf_set != ~0u || !r->size || r->size > f->reach;
++   }
++   return false;
++}
++
++static bool
++find_far_constants(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   struct far_constants *f = data;
++   unsigned index;
++   if (reads_long_constants(f, in, &index) &&
++       (!nir_src_is_const(in->src[1]) || nir_src_as_uint(in->src[1]) + in->def.num_components * in->def.bit_size / 8 > f->reach))
++      f->far |= 1u << index;
++   return false;
++}
++
++static bool
++read_far_constants(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   struct far_constants *f = data;
++   unsigned index;
++   if (!reads_long_constants(f, in, &index) || !(f->far >> index & 1))
++      return false;
++   b->cursor = nir_before_instr(&in->instr);
++   nir_def *v = nir_load_ssbo(b, in->def.num_components, in->def.bit_size, in->src[0].ssa, in->src[1].ssa,
++                              .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER, .align_mul = nir_intrinsic_align_mul(in),
++                              .align_offset = nir_intrinsic_align_offset(in));
++   nir_def_replace(&in->def, v);
++   return true;
++}
++
++/* Metal's `constant` buffers have any length, and an app picks its place in one while the shader runs: MoltenVK adds a dynamic
++ * offset there, so UZDoom's second draw and all after it read zeros past an Nvidia card's 64 KiB. Those are storage buffers. */
++static bool
++air_far_constants(nir_shader *nir, struct air_shader_info *info, unsigned reach)
++{
++   struct far_constants f = { .info = info, .reach = reach };
++   nir_shader_intrinsics_pass(nir, find_far_constants, nir_metadata_all, &f);
++   if (!f.far)
++      return false;
++   nir_shader_intrinsics_pass(nir, read_far_constants, nir_metadata_control_flow, &f);
++   for (unsigned i = 0; i < info->num_resources; i++) {
++      struct air_resource *r = &info->resources[i];
++      if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER && r->index < 32 && f.far >> r->index & 1)
++         r->kind = AIR_RESOURCE_DEVICE_BUFFER, r->write = false;
++   }
++   nir->info.num_ssbos = MAX2(nir->info.num_ssbos, util_last_bit(f.far));
++   return true;
++}
++
+ struct placement {
+    uint8_t slot[AIR_MAX_TEXTURES]; /* by index */
+    unsigned handles;               /* or the constant buffer of the handles, plus 1 */
+@@ -11492,6 +11558,8 @@
+             info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
+       }
+       info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
++      if (options && options->constant_reach)
++         NIR_PASS(_, c.nir, air_far_constants, info, options->constant_reach);
+       air_find_written_buffers(c.nir, info);
+       bool any_image = air_find_unused_resources(c.nir, info);
+       if (any_image && options && options->fixed_images) {
+--- a/nir_air.h
++++ b/nir_air.h
+@@ -496,6 +496,8 @@
+    bool handles;
+    /* or images by a number known when it is compiled only: one picked at run time is picked by branches */
+    bool fixed_images;
++   /* the bytes of a constant buffer that it reaches; 0: as many as there are */
++   unsigned constant_reach;
+ };
+ 
+ /* Translates one AIR module (one function of a .metallib). entry_point may

@@ -77,14 +77,15 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 static struct card {
    io_connect_t conn;
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
-   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets.
+                                         * A read before it spoils others for a moment */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
 
    simple_mtx_t lock; /* the heaps */
    struct util_vma_heap heap[3]; /* enum place: offsets in VRAM, and in the host window from WF_HOST_OFFSET */
    uint64_t high;                /* where VRAM starts that only the card reaches, or 0 */
-   uint64_t used;                /* VRAM from the kernel */
+   uint64_t used, used_low;      /* VRAM from the kernel; that which the CPU sees, where it doesn't see all */
    bool coherent;                /* the card's DMA snoops the CPU's caches */
 
    mtx_t sync_lock; /* the rest */
@@ -174,6 +175,7 @@ static uint64_t card_alloc(enum place where, uint64_t size, uint64_t align)
          if (!call(WF_SEL_ALLOC, in, 2, &block, 1)) {
             util_vma_heap_free(heap, block, bytes);
             card.used += where == HOST ? 0 : bytes;
+            card.used_low += where == VRAM ? bytes : 0;
             at = util_vma_heap_alloc(heap, size, align);
             break;
          }
@@ -262,12 +264,12 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, 0}, end = os_time_get() + timeout_us;
+   const uint64_t in[2] = {seq, 0}, begin = os_time_get(), end = begin + timeout_us;
    uint64_t last = 0;
    int r;
    /* The time passes here: a stock Mac's driver takes one call of a process at a time, and a wait there held up the next commands */
-   for (unsigned asked = 0; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (uint64_t)os_time_get() < end; asked++)
-      os_time_sleep(asked < 40 ? 50 : 1000);
+   for (uint64_t now; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
+      os_time_sleep(CLAMP((now - begin) / 32, 50, 1000)); /* late by a small part of the wait at most, not by 1 ms after 5 */
    mtx_lock(&card.sync_lock);
    if (r && r != (int)IO_TIMEOUT)
       card.lost = true;
@@ -507,7 +509,8 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
 fail:
    FREE(mem);
    FREE(va);
-   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
+   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes, flags 0x%x; this program has %" PRIu64 " MiB of VRAM, %" PRIu64
+                    " of them where the CPU sees them", size, flags, card.used >> 20, card.used_low >> 20);
 }
 
 /* Host memory for a second screen's frames (renderer/metal/rwa/malum_vga.h). Buffers have the names that ac_windfall_drm.c
@@ -673,7 +676,7 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
 #ifdef __APPLE__
    if (!card.coherent) { /* what the CPU wrote to VRAM is there before the card starts: a read can't pass it */
       __asm__ volatile("dsb sy" ::: "memory");
-      (void)*(volatile uint32_t *)card.vram;
+      (void)*(volatile uint32_t *)(card.vram + card.vram_first);
       __asm__ volatile("dsb sy" ::: "memory");
    }
 #endif

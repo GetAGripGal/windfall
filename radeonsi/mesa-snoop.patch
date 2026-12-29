@@ -117,3 +117,81 @@ diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
  }
  
  static uint32_t
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1342,7 +1342,9 @@
+    else if (templ->usage == PIPE_USAGE_STREAM)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
+-   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE)
++   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE ||
++            (screen->coherent_in_vram && templ->usage == PIPE_USAGE_DEFAULT && !(templ->bind & ZINK_BIND_DESCRIPTOR) &&
++             !(templ->flags & (PIPE_RESOURCE_FLAG_MAP_COHERENT | PIPE_RESOURCE_FLAG_MAP_PERSISTENT))))
+       alloc_info->flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    else
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+@@ -2809,6 +2811,8 @@
+       /* any read, non-HV write, or unmappable that reaches this point needs staging */
+       if ((usage & PIPE_MAP_READ) || !res->obj->host_visible || res->base.b.flags & PIPE_RESOURCE_FLAG_DONT_MAP_DIRECTLY || force_staging) {
+ overwrite:
++         if (usage & PIPE_MAP_PERSISTENT) /* Windfall: writes would never arrive */
++            mesa_loge("ZINK: a lasting map of %u bytes that the CPU doesn't reach", pres->width0);
+          trans->offset = box->x % MAX2(screen->info.props.limits.minMemoryMapAlignment, 1 << MIN_SLAB_ORDER);
+          trans->staging_res = pipe_buffer_create_clientptr(&screen->base, PIPE_BIND_LINEAR, PIPE_USAGE_STAGING, box->width + trans->offset,
+             (usage & PIPE_MAP_CLIENT_POINTER) ? &clientptr_heap->b.b : NULL);
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -2718,6 +2718,8 @@
+             info->avail_staging_memory += (mem.memoryProperties.memoryHeaps[i].size - budget.heapUsage[i]) / 1024;
+          }
+       }
++      if (screen->coherent_in_vram) /* Windfall: uploads go through that instead, and everything else that is coherent */
++         info->total_staging_memory = mem.memoryProperties.memoryHeaps[screen->info.mem_props.memoryTypes[screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT][0]].heapIndex].size / 1024 / 4;
+       /* evictions not yet supported in vulkan */
+    } else {
+       for (unsigned i = 0; i < screen->info.mem_props.memoryHeapCount; i++) {
+@@ -3649,6 +3651,9 @@
+       }
+    }
+ 
++   screen->coherent_in_vram = screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT] &&
++      screen->info.mem_props.memoryTypes[screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT][0]].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++
+    bool maybe_has_rebar = true;
+    /* iterate again to check for missing heaps */
+    for (enum zink_heap i = 0; i < ZINK_HEAP_MAX; i++) {
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1523,6 +1523,7 @@
+    uint8_t heap_map[ZINK_HEAP_MAX][VK_MAX_MEMORY_TYPES];  // mapping from zink heaps to memory type indices
+    uint8_t heap_count[ZINK_HEAP_MAX];  // number of memory types per zink heap
+    bool resizable_bar;
++   bool coherent_in_vram; /* Windfall: no coherent memory but the little VRAM that the CPU sees */
+    bool vis_vram_full;
+ 
+    uint64_t total_video_mem;
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1337,9 +1337,11 @@
+    assert(!modifiers_count);
+    VKSCR(GetBufferMemoryRequirements)(screen->dev, obj->buffer, &reqs);
+ 
+-   if (templ->usage == PIPE_USAGE_STAGING)
++   /* Windfall: where only VRAM is coherent, cached memory isn't, so not for what stays mapped */
++   const bool lasting = screen->coherent_in_vram && templ->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT;
++   if (templ->usage == PIPE_USAGE_STAGING && !lasting)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+-   else if (templ->usage == PIPE_USAGE_STREAM)
++   else if (templ->usage == PIPE_USAGE_STREAM || templ->usage == PIPE_USAGE_STAGING)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
+    else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE ||
+@@ -2890,6 +2892,8 @@
+        || screen->instance_info->have_MVK_moltenvk
+ #endif
+       ) {
++      if (usage & PIPE_MAP_COHERENT && !res->obj->coherent) /* Windfall: the CPU's caches would keep the writes */
++         mesa_loge("ZINK: a lasting map of %u bytes in memory that isn't coherent", pres->width0);
+       VkDeviceSize size = box->width;
+       VkDeviceSize offset = res->obj->offset + trans->offset;
+       VkMappedMemoryRange range = zink_resource_init_mem_range(screen, res->obj, offset, size);

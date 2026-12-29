@@ -189,6 +189,8 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
   `radeonsi/nvkmd_windfall.c` puts an ordinary linear image there.
 - The kernel tells `serve` which buffer WindowServer swapped in last, and where the pointer is (`WF_SEL_SCREEN`, about once a
   millisecond). `serve` shows that buffer from the next frame on. The pointer is the display engine's own.
+- On the Pi 5 the kernel only knows which IOSurface was swapped in last. There the renderer writes into a small shared file whose
+  frame is in which buffer (`include/windfall_desktop.h`). While no renderer runs, the card copies the Pi's own picture (`mirror.cpp`).
 - macOS offers the monitor's modes in System Settings and picks one. A picture smaller than the mode fills the screen.
 - Without a monitor there, or if the display engine refuses something, `serve` says why and goes on without it.
 

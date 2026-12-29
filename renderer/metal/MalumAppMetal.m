@@ -1364,7 +1364,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint8_t *_b;
     size_t _n, _room;
     MalumAppObject **_refs;
-    uint8_t *_wrote; /* for each of _refs */
+    uint8_t *_wrote; /* for each of _refs: 1, and 2 if its old contents don't matter */
+    int _whole;      /* what runs now is all of it */
     unsigned _nrefs, _refroom;
     uint64_t _serial; /* for _usedBy */
     struct app_act *_acts;
@@ -2065,7 +2066,7 @@ APP_EXECUTE
     if (![_all count]) [[self renderCommandEncoder] endEncoding];
     for (NSUInteger i = 0; i < [_all count]; i++) {
         MalumAppCommands *c = [_all objectAtIndex:i];
-        for (unsigned k = 0; k < c->_nrefs; k++) [_cb keep:c->_refs[k] wrote:c->_wrote[k]];
+        for (unsigned k = 0; k < c->_nrefs; k++) [_cb keep:c->_refs[k] wrote:c->_wrote[k] & 1];
         if (c->_n) [_cb put:c->_b size:c->_n];
     }
     [_all release];
@@ -2139,6 +2140,13 @@ APP_EXECUTE
     _wrote[_nrefs] = (uint8_t)w;
     _refs[_nrefs++] = [o retain];
 }
+/* a pass that leaves nothing of what was in a texture: its surface's old texels need not come in, if nothing used it before */
+- (void)replaces:(MalumAppTexture *)t {
+    if (!t || !t->_surface || t->_stride2 || [t root] != t) return;
+    for (unsigned i = 0; i < _nrefs; i++)
+        if ([_refs[i] respondsToSelector:@selector(iosurfacePlane)] && [(MalumAppTexture *)_refs[i] root] == t) return;
+    [self keep:t wrote:3];
+}
 - (void)put:(const void *)p size:(size_t)n {
     size_t need = _n + ((n + 7) & ~7ul);
     if (need > _room) {
@@ -2205,6 +2213,8 @@ APP_EXECUTE
     }
     struct ma_pass m = {{MA_PASS, sizeof m}};
     id all = app_o(desc, "colorAttachments");
+    const NSUInteger across = app_u(desc, "renderTargetWidth", 0), down = app_u(desc, "renderTargetHeight", 0); /* 0: all of it */
+    const int rated = app_o(desc, "rasterizationRateMap") != nil;
     for (NSUInteger i = 0; i < 8 && all; i++) {
         id a = [all objectAtIndexedSubscript:i];
         MalumAppTexture *t = app_o(a, "texture"), *r = app_o(a, "resolveTexture");
@@ -2214,6 +2224,7 @@ APP_EXECUTE
         m.color[i] = (struct ma_target){t->_id, (uint32_t)app_u(a, "level", 0), (uint32_t)app_u(a, "slice", 0) +
                                         (uint32_t)app_u(a, "depthPlane", 0), [a loadAction] == 2,
                                         {(float)c.red, (float)c.green, (float)c.blue, (float)c.alpha}};
+        if (!rated && (!across || across >= t->_w) && (!down || down >= t->_h) && [a loadAction] != 1 && !app_u(a, "level", 0) && !app_u(a, "slice", 0)) [self replaces:t];
         [self keep:t wrote:1];
         if (r) [self resolve:t to:r with:e at:(int)i of:a];
     }
@@ -2330,7 +2341,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
             MalumAppTexture *t = (MalumAppTexture *)o;
             if ((!in && _shown && [t root] == _shown) || [t root]->_kept) continue;
             if (t->_surface) {
-                [t copySurface:in];
+                if (!in || !_whole || !(_wrote[i] & 2)) [t copySurface:in];
                 continue;
             }
             b = t->_buffer;
@@ -2420,8 +2431,10 @@ static void app_hook_present(void) {
     if (_idle) return;
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
     if (from == to && !show) return;
+    _whole = !from && to == _n; /* else other work may come between its parts, and see or change the surface */
     [self copyIn:1];
-    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited, later && !show && [self mayComeLater], 0};
+    const int why = !later ? 1 : show ? 2 : ![self mayComeLater] ? 3 : 0;
+    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited, !why, (uint32_t)why};
     const struct ma_cmd end = {MA_END, sizeof end};
     _waited = 0;
     char err[400];
@@ -2579,7 +2592,7 @@ static void app_hook_present(void) {
         } else if ([o respondsToSelector:@selector(gpuAddress)]) s = ((MalumAppBuffer *)o)->_surface;
         if (!s) continue;
         if (n == room) _uses = realloc(_uses, (room = room * 2 + 4) * sizeof *_uses);
-        _uses[n++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i]};
+        _uses[n++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i] & 1};
     }
     return n;
 }
@@ -2997,7 +3010,7 @@ static id app_encoder(MalumAppDevice *dev, MalumAppStructType *type);
     id type = nil;
     if (!_into) return;
     uint8_t *to = [self member:i node:&n type:&type];
-    const uint64_t v = !o ? 0 : kind ? o->_id : [(MalumAppBuffer *)o gpuAddress] + off;
+    const uint64_t v = !o ? 0 : kind ? o->_id : ((uint64_t)o->_id << 32) + off; /* acceleration structures too, which have no gpuAddress */
     if (to) memcpy(to, &v, sizeof v);
     struct ma_encode m = {{MA_ENCODE, sizeof m}, _into->_id, (uint32_t)i, kind, to || !o ? 0 : o->_id, _at, o ? off : 0};
     if (!to) app_setup(&m, sizeof m);
