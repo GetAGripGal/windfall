@@ -119,6 +119,21 @@ static inline uint32_t wf_nv_launch(uint32_t *p, uint64_t address) {
     return WF_NV_LAUNCH_DWORDS;
 }
 
+/* The dwords behind these commands, a multiple of 4 bytes, go to address in VRAM. They may be in the ring's next entry. A
+ * barrier with everything before a launch uses them. */
+#define WF_NV_INLINE_DWORDS 7u
+#define WF_NV_MAX_INLINE_DWORDS 0x1ffeu
+static inline uint32_t wf_nv_inline(uint32_t *p, uint64_t address, uint32_t dwords) {
+    p[0] = wf_nv_method(WF_NV_COMPUTE, 0x0180, 4); /* LINE_LENGTH_IN, LINE_COUNT, OFFSET_OUT_UPPER, OFFSET_OUT */
+    p[1] = dwords * 4u;
+    p[2] = 1;
+    p[3] = (uint32_t)(address >> 32);
+    p[4] = (uint32_t)address;
+    p[5] = 5u << 29 | (dwords + 1u) << 16 | WF_NV_COMPUTE << 13 | 0x01b0 >> 2; /* one to LAUNCH_DMA, all others to LOAD_INLINE_DATA */
+    p[6] = 1u << 4 | 1u; /* flush at the end; not tiled */
+    return WF_NV_INLINE_DWORDS;
+}
+
 struct wf_nv_dispatch {
     uint64_t code, constants;     /* constants: a multiple of 256, on Blackwell of 64 */
     uint32_t constantBytes;       /* up to 64 KiB, a multiple of 16 */

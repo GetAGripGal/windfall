@@ -10,13 +10,14 @@ State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfal
 | Zink on lavapipe, Mesa's Vulkan driver for the CPU | 48 of 49 | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
+| RTX PRO 6000 Blackwell, NVK over Windfall (2026-12-29, with the fixes since) | 49 | `slots`, `orders`, `imageblock` |
 
 - `slots`, shaders with more than 32 textures, is refused so far.
 - `legacies`, the alpha test of Apple's OpenGL layer: Vulkan has none, so the shader drops the pixel itself, with the draw's reference value from a constant buffer.
 - `chain`, shaders that follow buffer addresses in memory, works on Zink since the merge, not run on a card.
 - `orders` and `imageblock`, Metal's raster order groups and imageblocks in fragment functions, need fragment shader interlock, which NVK doesn't have.
 - `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
-- `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. The shader's buffer table is right now without a card, but the fix hasn't run on one.
+- `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. It is right on the RTX PRO 6000 Blackwell since.
 - Mesa's older driver, nvc0, stopped the card's channel in the first check, a copy into a texture, so Zink stays the plan.
 
 What the runs in macOS found:
