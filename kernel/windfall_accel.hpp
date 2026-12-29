@@ -23,6 +23,9 @@
 
 namespace windfall {
 
+constexpr uint64_t kSoundBytes = 4u << 20; // the unit of Polaris's AGP aperture, which ends where the window does
+constexpr uint32_t kSoundRegs = 0x4000;
+
 // What the host knows about the card when it publishes the service.
 struct Card {
     IOService *nub;          // the GPU's PCI nub; the service attaches under it
@@ -46,6 +49,8 @@ struct Card {
     uint32_t capsOff;        // WF_CAP_* bits this build has but this machine does not
     bool acceleratorOnly;    // never an IOGPU, whatever WF_HOST_IOGPU says
     void (*startDma)() = nullptr; // called at a GFX10 card's HANDOFF, once its page table is in place: bus mastering on. Or null
+    uint64_t soundCpu = 0;   // CPU physical address of the registers of the card's HD Audio function, ready to use, or 0. With
+                             // it the host window's last kSoundBytes are that function's (WF_CAP_HOST_WINDOW)
 };
 
 void publish(const Card &card) noexcept;

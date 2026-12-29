@@ -225,9 +225,10 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
             soundTold = 0;
             break;
         }
-        const uint32_t name = p[16] & 31, size = at<uint32_t>(p, 8);
+        const uint32_t name = p[16] & 31, size = 4 + p[14] * 4u;
+        CHECK(at<uint32_t>(p, 8) == 96 && at<uint32_t>(p, 108) == 3); // all of the ELD, and 48 kHz
         CHECK(!soundTold && display() == sorOf && soundOn & sorOf && !(soundMuted & sorOf) && at<uint32_t>(p, 112) == 3);
-        CHECK(p[12] == 0x10 && size == 4 + p[14] * 4u && size >= 23 + name && size < 23 + name + 4 && (p[17] >> 2 & 3) == (sorOf == 0x200) && p[17] >> 4 == 1);
+        CHECK(p[12] == 0x10 && size >= 23 + name && size < 23 + name + 4 && (p[17] >> 2 & 3) == (sorOf == 0x200) && p[17] >> 4 == 1);
         CHECK(p[12 + 20 + name] == 9 && p[12 + 21 + name] == 7 && p[12 + 22 + name] == 5 && p[19] == 1);
         soundTold = sorOf, sounds++;
         break;

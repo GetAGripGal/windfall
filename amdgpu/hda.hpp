@@ -101,7 +101,9 @@ public:
         }
         bus.clean(bus.ram, kRingBytes + 16 * kParts);
         w8(stream + 3, 0x1c);                   // SDSTS: clear what is left
-        w8(stream + 2, kTag << 4);
+        const uint32_t lines = amd || !(parameter(outputs[output].converter, 9) & 0x20) ? 0 : r16(kGcap) >> 1 & 3; // how many wires carry it, as Linux does
+        w8(stream + 2, kTag << 4 | lines);
+        if (!amd) verb(outputs[output].converter, 0x724, lines); // the converter's end
         w32(stream + 8, kRingBytes);            // SDCBL
         w16(stream + 12, kParts - 1);           // SDLVI
         w16(stream + 18, kFormat);              // SDFMT
@@ -173,11 +175,12 @@ private:
         verb(o.pin, 0x701, o.choice);                          // which converter
         verb(o.converter, 0x2, kFormat);
         verb(o.converter, 0x70d, 1);                           // digital
-        verb(o.converter, 0x706, kTag << 4);
+        if (amd) verb(o.converter, 0x706, kTag << 4);
         if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
         if (!amd) {
             infoframe(o);
             verb(o.pin, 0x707, 0x40);
+            verb(o.converter, 0x706, kTag << 4); // last, as Linux does
             return;
         }
         verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
@@ -190,14 +193,16 @@ private:
         const uint32_t v = verb(pin, 0xf2f, at);
         return v >> 31 ? v & 0xff : 0;
     }
-    void infoframe(const Output &o) { // CTA-861's for sound, which the monitor needs: stereo, front left and right
+    // CTA-861's for sound, which the monitor needs: stereo, front left and right. DisplayPort's header has no sum, but these cards
+    // want one there too, as for HDMI (Linux: nv_dp_workaround)
+    void infoframe(const Output &o) {
         const bool dp = (eld(o.pin, 5) >> 2 & 3) == 1;
-        const uint8_t hdmi[14] = {0x84, 1, 10, 0x70, 1}, port[13] = {0x84, 0x1b, 0x11 << 2, 1}; // 0x70: the sum of all is 0
+        const uint8_t hdmi[14] = {0x84, 1, 10, 0x70, 1}, port[14] = {0x84, 0x1b, 0x11 << 2, 0x1c, 1}; // the fourth: the sum of all is 0
         verb(o.converter, 0x72d, 1);                           // two channels
         verb(o.pin, 0x734, 0x00), verb(o.pin, 0x734, 0x11);    // each in its own place
         verb(o.pin, 0x730, 0);                                 // the first packet, from its first byte on
         verb(o.pin, 0x732, 0);                                 // not sent while it changes
-        for (uint32_t i = 0; i < (dp ? sizeof port : sizeof hdmi); ++i) verb(o.pin, 0x731, dp ? port[i] : hdmi[i]);
+        for (uint32_t i = 0; i < sizeof hdmi; ++i) verb(o.pin, 0x731, dp ? port[i] : hdmi[i]);
         verb(o.pin, 0x730, 0);
         verb(o.pin, 0x732, 0xc0);                              // with every frame
     }

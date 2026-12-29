@@ -102,7 +102,7 @@ Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, or an Nvidia card that shows the desktop on its own port (the RTX A2000's codec plays, but nobody has listened yet), a monitor that
+On a Navi card, or an Nvidia card that shows the desktop on its own port (heard on an RTX A2000), a monitor that
 lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
 passive adapter. Two parts do that, and both start by themselves:
 
