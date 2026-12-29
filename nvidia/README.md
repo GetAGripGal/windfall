@@ -158,5 +158,9 @@ first connector with a monitor (`picture` also takes these). The EDID and what t
 firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
 seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, sound, and a monitor that
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
 is first plugged in while `serve` runs.
+
+Sound has only run in the simulators (December 29, 2026). Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
+plays, through the firmware and in nouveau's order. The samples come from `windfall-amdgpu audio`, on the Pi 5 only: the codec takes
+the HD Audio specification's own verbs, and the program sends the infoframe for sound.

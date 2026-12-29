@@ -25,7 +25,7 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 Not run on a Pi with a real card yet. An RTX 30 series card (or an RTX A2000 or A4000: they have the same chips) should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
 The card can also draw [apps that you name](#apps-drawn-by-the-card), show the desktop on its own ports, and draw it (`sudo windfall desktop on`). None of that has run on a Pi yet.
-Sound and the video encoder stay off. `mirror` is for AMD cards.
+The video encoder stays off. `mirror` is for AMD cards.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
 - launchd's `org.windfall.nvidia` starts the card at boot. The first time it downloads the card's firmware (61 MiB) and tries
@@ -98,8 +98,9 @@ Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, a monitor that lists sound in its EDID shows up as a sound output while it is connected: stereo at
-48 kHz, over HDMI, DisplayPort or a passive adapter. Two parts do that, and both start by themselves:
+On a Navi card, or an Nvidia card that shows the desktop on its own port (not tried on a real one yet), a monitor that
+lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
+passive adapter. Two parts do that, and both start by themselves:
 
 - `/Library/Audio/Plug-Ins/HAL/WindfallSound.driver`, a Core Audio plug-in, hands the samples over
 - `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to

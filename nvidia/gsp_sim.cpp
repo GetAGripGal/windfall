@@ -1336,7 +1336,7 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
         const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
         display.draw_test(picture);
         for (int i = 0; i < 12; i++) display.show(hdmi, mode, picture); // the commands' memory wraps
-        CHECK(card.pictures == 12 && card.picture);
+        CHECK(card.pictures == 12 && card.picture && card.sounds == 12 && card.soundTold == 0x100 && display.sound());
         const uint32_t line = display.line();
         card.delay_us(100);
         CHECK(display.line() != line);
@@ -1394,7 +1394,7 @@ void run_port(const PortCase &k, const Files &files) {
             for (uint32_t i = 1; i < 4; i++) { // a failed attempt mustn't spoil the next
                 try {
                     display.show(port, mode, picture);
-                    CHECK(card.pictures == i && !display.lost(port));
+                    CHECK(card.pictures == i && !display.lost(port) && card.soundTold == 0x200);
                 } catch (const Error &) {
                     CHECK(!card.picture);
                     if (i == 3) throw;

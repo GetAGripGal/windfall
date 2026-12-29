@@ -1361,9 +1361,11 @@ void publish(const Card &card) noexcept {
 #if WF_HOST_CAPS & WF_CAP_HOSTALLOC
     a->hosts = static_cast<Host *>(kpi_IOMallocData(kMaxHosts * sizeof(Host)));
     if (a->hosts) mem_zero(a->hosts, kMaxHosts * sizeof(Host));
+#if !(WF_HOST_CAPS & WF_CAP_HOST_WINDOW) // which has that memory
     // One 16 MiB region (the bundle's default) while RAM is still unfragmented:
     // after a desktop login, contiguous blocks that big were gone (pectin round 44).
     if (a->hosts) (void)a->hosts[0].dma.alloc(16u << 20, 0x10000);
+#endif
 #endif
 #if WF_HOST_CAPS & WF_CAP_IDS
     a->regsCpu = card.regsCpu;

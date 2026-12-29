@@ -37,6 +37,7 @@ bool Screen::set(const Mode &m) {
     host_.shown(m.millihertz());
     printf("the desktop, %ux%u, is on %s at %ux%u, %.2f Hz\n", width_, height_, output_.name().c_str(), m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
     if (const DpLink link = d_.link(); link.lanes) printf("its link: %u lanes at %.2f Gbit/s\n", link.lanes, link.rate * 0.27);
+    printf(d_.sound() ? "the monitor can play sound\n" : "the monitor has no sound\n");
     fflush(stdout);
     return true;
 }

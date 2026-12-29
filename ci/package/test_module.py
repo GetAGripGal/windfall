@@ -542,11 +542,11 @@ def main():
     nub = k.props[find(k, "WindfallPCIDevice")]
     assert (nub["WindfallHostMiB"], nub["WindfallHostPieceMiB"], nub["WindfallState"]) == (152, 16, "the service is next"), nub
     assert not k.card.regs and not k.card.vram, "a card that is not started was written to"
-    assert k.card.cfg[0][4] & 0x407 == 0x406 and k.card.cfg[1][4] & 7 == 2, "bus mastering for the GPU alone, and no INTx"
+    assert k.card.cfg[0][4] & 0x407 == 0x406 and k.card.cfg[1][4] & 7 == 6, "bus mastering for the GPU and its sound, and no INTx"
     assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
     client = k.u64(out)
     r, got = method(0, [], 9)
-    assert r == 0 and got[0] == 0 and got[8] == 0x2229, (hex(r), got)
+    assert r == 0 and got[0] == 0 and got[8] == 0x222D, (hex(r), got)
     r, got = method(11, [], 8) # for windfall-nvidia's copies
     assert r == 0 and got[0] == 1 << 36 | 0x10000000 and got[1] == 1920 | 1080 << 32 and got[7] == 5 | 2 << 32, "SCANOUT"
     r, _ = method(12, [1, 0], 2, shown.ljust(136 + 32 * 24, b"\0"))
@@ -574,9 +574,12 @@ def main():
                       2 | stride << 32, 12000], 0)
     assert r == 0, hex(r)
     r, got = method(0, [], 9)
-    assert r == 0 and got[0] == 0 and got[8] == 0x2229 | 1 << 15 | 1 << 17 and got[2] == 12000, got
+    assert r == 0 and got[0] == 0 and got[8] == 0x222D | 1 << 15 | 1 << 17 and got[2] == 12000, got
     r, got = method(4, [1 << 20, 2], 1)
     assert r == 0 and got[0] == (1 << 48) + (90 << 20), "host memory behind the tool's"
+    r, got = method(9, [72 << 10], 2) # for windfall-amdgpu audio
+    assert r == 0 and got[0] >> 36 == 1 and not got[0] & 0xFFFF and got[1] == 0, ("HOSTALLOC", hex(r), got)
+    assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, 0x10, mem, mem + 8) == 0, "its mapping"
     r, got = method(15, [0], 1, struct.pack("<Q", 8 << 42 | 0x2000000000 + (5 << 20)))
     assert r == 0 and got[0] == 1 and k.card.regs[0xBB0090 // 4] == 7 << 16 | 3, (hex(r), got, k.card.regs)
     r, got = method(1, [(1 << 37) + (6 << 20), 16], 1)

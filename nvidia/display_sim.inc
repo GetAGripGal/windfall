@@ -17,6 +17,7 @@ uint32_t uefiSor = 0; // what UEFI left on: 0x901 on number 1 when it had a pict
 uint32_t streams = 0, repeaters = 0, repeatersTrained = 0; // repeaters: on the way to it
 uint8_t repeaterMode = 0;
 uint32_t dpBusy = 0; // so many trainings are put off
+uint32_t soundOn = 0, soundMuted = 0x300, soundTold = 0, sounds = 0; // displays, as bits
 bool hdmiOn = false, picture = false, flushed = true;
 uint32_t pictures = 0, flips = 0;
 uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
@@ -29,7 +30,7 @@ static Bytes monitor_edid() {
     windfall::one_mode_edid(nullptr, *windfall::cta_mode(4), e.data());
     e[126] = 1;
     e[127] = uint8_t(e[127] - 1);
-    const uint8_t cta[] = {2, 3, 4 + 6, 0, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00}; // HDMI, at 1.0.0.0
+    const uint8_t cta[] = {2, 3, 4 + 10, 0, 0x23, 0x09, 0x07, 0x05, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00}; // stereo at 32 to 48 kHz, 16 and 24 bits; HDMI, at 1.0.0.0
     std::copy(std::begin(cta), std::end(cta), e.begin() + 128);
     uint8_t sum = 0;
     for (size_t i = 128; i < 255; i++) sum = uint8_t(sum + e[i]);
@@ -180,12 +181,38 @@ bool display_control(uint32_t client, uint32_t object, uint32_t command, const B
         break;
     }
     case 0x731152:
-        CHECK(p.size() == 80 && p[8] == 0 && (display() & 0x300) && screenCore.open);
+        CHECK(p.size() == 80 && p[8] == 0 && at<uint32_t>(p, 76) == 1 && (display() & 0x300) && screenCore.open);
         sorOf = display();
         set(b, 24 + 40 + sorNumber * 8, sorOf);
         break;
     case 0x730293: CHECK(p.size() == 12 && display() == sorOf && at<uint32_t>(p, 8) == 0); break;
     case 0x730273: CHECK(p.size() == 12 && display() == sorOf && p[8] == 1); hdmiOn = true; break;
+    case 0x730288:
+        CHECK(p.size() == 60 && display() == 0x100 && picture && at<uint32_t>(p, 8) == 1 && at<uint32_t>(p, 12) == 10 && !at<uint32_t>(p, 16));
+        CHECK(p[21] == 3 && p[24] == 0x10 && !p[20]);
+        soundOn |= 0x100;
+        break;
+    case 0x730275:
+        CHECK(p.size() == 12 && display() == 0x100 && p[8] < 2);
+        soundMuted = (soundMuted & ~0x100u) | (p[8] ? 0x100 : 0);
+        if (p[8]) soundOn &= ~0x100u;
+        break;
+    case 0x731150: CHECK(p.size() == 12 && display() == 0x200 && p[8] < 2); soundOn = (soundOn & ~0x200u) | (p[8] ? 0x200 : 0); break;
+    case 0x731359: CHECK(p.size() == 12 && display() == 0x200 && at<uint32_t>(p, 8) < 2); soundMuted = (soundMuted & ~0x200u) | (p[8] ? 0x200 : 0); break;
+    case 0x731144: {
+        CHECK(p.size() == 120 && at<uint32_t>(p, 116) == 0);
+        if (!at<uint32_t>(p, 112)) { // gone, while the picture is still there
+            CHECK(soundTold == display() && picture && !at<uint32_t>(p, 8));
+            soundTold = 0;
+            break;
+        }
+        const uint32_t name = p[16] & 31, size = at<uint32_t>(p, 8);
+        CHECK(!soundTold && display() == sorOf && soundOn & sorOf && !(soundMuted & sorOf) && at<uint32_t>(p, 112) == 3);
+        CHECK(p[12] == 0x10 && size == 4 + p[14] * 4u && size >= 23 + name && size < 23 + name + 4 && (p[17] >> 2 & 3) == (sorOf == 0x200) && p[17] >> 4 == 1);
+        CHECK(p[12 + 20 + name] == 9 && p[12 + 21 + name] == 7 && p[12 + 22 + name] == 5 && p[19] == 1);
+        soundTold = sorOf, sounds++;
+        break;
+    }
     default: bad("display command 0x%x", command);
     }
     return true;
@@ -222,7 +249,7 @@ bool display_read(uint32_t r, uint32_t &v) {
     else if (r == 0x6d8008) v = pointerOpen ? pointerRoom : 0;
     else if (r >= 0x688300 && r < 0x688380 && !(r & 31)) v = r == 0x688300 + sorNumber * 0x20 ? (uefiSor ? uefiSor : screenCore.used[0x300 + sorNumber * 0x20]) : 0x100;
     else if (r == 0x616330) v = picture ? uint32_t(time / 20 % 750) : 0;
-    else if (r == 0x6f0000) v = infoframe[r];
+    else if (r == 0x6f0000 || r == 0x6f00c0) v = infoframe[r];
     else return false;
     return true;
 }
@@ -236,6 +263,9 @@ bool display_write(uint32_t r, uint32_t v) {
     }
     else if (r >= 0x6f0000 && r < 0x6f001c) {
         CHECK(r == 0x6f0000 || !(infoframe[0x6f0000] & 1)); // changed only while it isn't sent
+        infoframe[r] = v;
+    } else if (r == 0x6f00c0 || r == 0x6f00cc) {
+        CHECK(r == 0x6f00c0 || (v == 0x10 && !(infoframe[0x6f00c0] & 1)));
         infoframe[r] = v;
     } else return false;
     return true;
@@ -313,6 +343,7 @@ void display_check(bool together) {
         return;
     }
     if (!sor) { // taken off
+        CHECK(!soundTold && !(soundOn & sorOf) && soundMuted & sorOf); // its sound first
         CHECK(together && !w[0x240] && !w[0x444] && !s[0x2288] && !(s[0x209c] >> 31) && !s[0x2088]);
         picture = false;
         return;
