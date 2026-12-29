@@ -56,8 +56,12 @@ struct app_handlers { id *b; int n, ran; };
 /* signaled by an app that first waits for the command buffer to be scheduled */
 @interface Event : Thing { @public uint32_t _shared, _until; }
 - (void)raise:(uint64_t)v until:(uint32_t)n;
+- (void)send:(uint64_t)v until:(uint32_t)n;
 @end
+static int sent_only; /* the event's work is in the renderer, its results are not back */
 @implementation Event
+- (BOOL)waitSent:(uint64_t)v ms:(uint64_t)ms { return sent_only || [self wait:v ms:ms]; }
+- (void)send:(uint64_t)v until:(uint32_t)n { note("sent"); }
 - (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return v == 0 || strstr(seen, "scheduled") != NULL; }
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
 - (void)raise:(uint64_t)v until:(uint32_t)n { _until = n, note("signal"); }
@@ -224,13 +228,22 @@ int main(void) {
     check("waits for a past event", 1, 1, 0, 0, "run run scheduled present completed");
     check("waits for an app that waits for it", 1, 1, 0, 1, "run wait scheduled run(scheduled) present completed"); /* wait: nothing of its own queue is on its way any more */
     check("signals an event", 1, 1, 1, 1, "run signal run scheduled present completed");
+    sent_only = 1;
+    check("waits for work that the renderer has", 1, 1, 0, 1, "run run scheduled present completed");
+    uint32_t other = 0;
+    const struct ma_order_use its = {7, 1};
+    struct ma_order theirs;
+    ma_order_add(&theirs, &other, &its, 1), other = 1; /* it draws into the same surface, and is itself waiting */
+    check("the same, with a surface that both use", 1, 1, 0, 1, "run wait scheduled run(scheduled) present(others still wait) completed");
+    ma_order_done(&theirs);
+    sent_only = 0;
     check_event("signaled by an earlier command buffer", 5, 3, 0, 0);
     check_event("signaled by the app or a later command buffer", 5, 9, 0, 1);
     check_event("the same past the numbers' end", 0xfffffffe, 4, 0, 1);
     check_event("an earlier one waited", 5, 3, 1, 1);
-    check_later("results come later, a signal at the end", 16, 0, "run came back signal present completed");
+    check_later("results come later, a signal at the end", 16, 0, "run sent came back signal present completed");
     check_later("results come later, a signal in the middle", 8, 0, "run signal run came back present completed");
-    check_later("results never come", 16, 1, "run came back signal present completed");
+    check_later("results never come", 16, 1, "run sent came back signal present completed");
     /* an app that calls the drawable's own present, as MoltenVK does */
     const int direct = getenv("WINDFALL_DIRECT") != NULL;
     for (int sent = 0; sent < 2; sent++) {

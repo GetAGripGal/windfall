@@ -104,7 +104,15 @@
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower. The RTX PRO 6000 stops at the monitor\'s 60 Hz.' }
+      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower. The RTX PRO 6000 stops at the monitor\'s 60 Hz.' },
+    { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
+    { key: 'hevc_enc', title: '4K HEVC (H.265) Encoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x265 (medium).' },
+    { key: 'h264_dec', title: '4K H.264 Decoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits, pictures copied back to the CPU. The Pi 5 has no H.264 decoder of its own, so its CPU does the work.' },
+    { key: 'hevc_dec', title: '4K HEVC (H.265) Decoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits, pictures copied back to the CPU. The Pi 5\'s "Built-in GPU" is its HEVC decoder, in Raspberry Pi OS.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -118,7 +126,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3060': 'nvidia',
+    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -141,7 +149,8 @@
     { card: 'RX 9070 XT', system: 'altra', geekbench: 161493, gb: 554977,
       llama3b_pp: 2598.04, llama3b_tg: 190.36, llama1b_pp: 7539.11, llama1b_tg: 282.30,
       qwen4iq2_pp: 1431.69, qwen4iq2_tg: 88.89, qwen4q4_pp: 124.63, qwen4q4_tg: 18.41,
-      source: '2026-12-28, Windfall 75aa7a6, macOS on 128 CPUs. llama-bench with -t 8, except -t 24 for Qwen4 UD-Q4_K_M: its default of 128 threads writes up to 30% slower.' },
+      h264_enc: [61, 'other clip'], hevc_enc: [47, 'other clip'], hevc_dec: [80, 'other clip'],
+      source: '2026-12-28, Windfall 75aa7a6, macOS on 128 CPUs. llama-bench with -t 8, except -t 24 for Qwen4 UD-Q4_K_M: its default of 128 threads writes up to 30% slower. Video on 2026-12-25 (Windfall PR 170), before video-bench.sh, with another 4K clip.' },
     { card: 'RX 9070 XT', system: 'pi5', geekbench: 134044, gb: 554714,
       llama3b_pp: 2436.79, llama3b_tg: 159.19, llama1b_pp: 6524.81, llama1b_tg: 217.07,
       qwen4iq2_pp: 706.05, qwen4iq2_tg: 55.32,
@@ -171,14 +180,18 @@
     { card: 'RTX PRO 6000 Max-Q', system: 'altra', geekbench: 262208, gb: 555798,
       llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
       vkquake: [59, '60 Hz limit'],
-      source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench with the clocks held high, llama-bench (-t 8) with them on automatic.' },
+      h264_enc: 75.6, hevc_enc: 81.0, h264_dec: 103.6, hevc_dec: 122.7,
+      source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench with the clocks held high, llama-bench (-t 8) with them on automatic. Video with Windfall PR 315, ffmpeg 8.0.4 and the clocks held high; the card itself could decode about 209 (H.264) and 418 (HEVC) pictures a second.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
       source: '12 GB card, 2026-12-28, Windfall PR 301. Qwen4 on 2026-12-27 (Windfall PR 248).' },
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
-      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 30, vkquake: [86, 'in a window'],
-      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; Godot and vkQuake with PR 309.' },
+      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 91, vkquake: [86, 'in a window'],
+      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 309, Godot on 2026-12-29 with PR 326.' },
+    { card: 'RTX A2000', system: 'pi5', geekbench: 61830, gb: 555409,
+      llama3b_pp: 1185.3, llama3b_tg: 89.1, llama1b_pp: 3070, llama1b_tg: 132.3,
+      source: '2026-12-28, Windfall PR 302 (2c16a37), 12 GB, clocks held high, GGML_METAL_NVIDIA=1.' },
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },
@@ -199,12 +212,14 @@
     { card: 'Built-in GPU', system: 'm4mini', geekbench: 55821, gb: 548253,
       llama3b_pp: 555.12, llama3b_tg: 45.92, llama1b_pp: 1670.58, llama1b_tg: 71.94,
       qwen4iq2_pp: 369.05, qwen4iq2_tg: 31.92, godot: 100, vkquake: 211,
-      source: 'The M4\'s 10-core GPU, 2026-12-27 and 28, stock macOS 27.2.1, 32 GB.' },
-    { card: 'Built-in GPU', system: 'pi5', geekbench: 219,
-      source: 'The Pi\'s V3D, from the "macOS on Pi 5" project.' },
+      h264_enc: 60.5, hevc_enc: 57.9, h264_dec: 150.3, hevc_dec: 157.2,
+      source: 'The M4\'s 10-core GPU, 2026-12-27 and 28, stock macOS 27.2.1, 32 GB. Video on 2026-12-29 with ffmpeg 9.1. With `-prio_speed 1` it encodes HEVC at 101.5 fps, and H.264 no faster.' },
+    { card: 'Built-in GPU', system: 'pi5', geekbench: 219, hevc_dec: 115.3,
+      source: 'The Pi\'s V3D, from the "macOS on Pi 5" project. Video on 2026-12-29 in Debian 13 with ffmpeg 7.1.6; 171 fps without copying the pictures back.' },
     { card: 'Built-in CPU', system: 'altra',
       llama3b_pp: 377.1, llama3b_tg: 29.1, llama1b_pp: 1439.6, llama1b_tg: 42.6, qwen4q4_pp: 5.0, qwen4q4_tg: 8.3,
-      source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts.' },
+      h264_enc: 69.1, hevc_enc: 19.5, h264_dec: 390.1, hevc_dec: 178.9,
+      source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts. Video on 2026-12-29 in Ubuntu 26.04 with all 128 cores, ffmpeg 8.0.1; faster presets reach 104.3 fps (x264 veryfast) and 40.7 fps (x265 superfast).' },
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
       source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card.' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
@@ -452,9 +467,10 @@
 
   function table() {
     var t = document.getElementById('table'), head = t.createTHead().insertRow(), body = t.createTBody();
-    var pair = function (name) { return function (r, td) {
-      if (value(r, name + '_pp') || value(r, name + '_tg'))
-        td.textContent = [name + '_pp', name + '_tg'].map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
+    var pair = function (name, first, second) { return function (r, td) {
+      var keys = [name + (first || '_pp'), name + (second || '_tg')];
+      if (value(r, keys[0]) || value(r, keys[1]))
+        td.textContent = keys.map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
     }; };
     var plain = function (name) { return function (r, td) { if (value(r, name)) td.textContent = fmt(value(r, name)); }; };
     var columns = [
@@ -467,7 +483,8 @@
       }],
       ['Llama 3.2 3B', pair('llama3b')], ['Llama 3.2 1B', pair('llama1b')],
       ['Qwen4 IQ2_XXS', pair('qwen4iq2')], ['Qwen4 Q4_K_M', pair('qwen4q4')],
-      ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')]
+      ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')],
+      ['4K H.264, encode / decode fps', pair('h264', '_enc', '_dec')], ['4K HEVC, encode / decode fps', pair('hevc', '_enc', '_dec')]
     ];
     columns.forEach(function (c) { var th = el('th', null, c[0]); th.scope = 'col'; head.appendChild(th); });
     RESULTS.forEach(function (r) { var tr = body.insertRow(); columns.forEach(function (c) { c[1](r, tr.insertCell()); }); });

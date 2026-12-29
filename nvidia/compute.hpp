@@ -23,6 +23,9 @@ class Compute;
 // Page tables in VRAM (MMU version 2, and 3 on Blackwell), for 48-bit addresses
 class AddressSpace {
 public:
+    // Host memory that clients see has its own address here, so all of it must lie below this: on the Altra that is within
+    // the first 4 GiB, on the Pi 5 in the 16 GiB from 1 << 36.
+    static constexpr uint64_t kPrivate = 5ull << 34;
     explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
     enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
@@ -35,7 +38,7 @@ public:
 private:
     Compute &c_;
     const bool version3_;
-    uint64_t root_ = 0, next_ = 1ull << 36;
+    uint64_t root_ = 0, next_ = kPrivate;
     std::map<std::pair<int, uint64_t>, uint64_t> tables_;
 };
 
