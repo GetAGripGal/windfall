@@ -264,7 +264,8 @@ the readings; whether they are the cause isn't known.
 
 Run on an RTX 3060 in an M4 Mac mini's dock on the same day, with `--clocks max`: 31 W idle, 148 W while Llama 3.2 3B writes and 160 W at the
 highest, with a limit of 170 W. It doesn't tell its memory's temperature either. llama.cpp was as fast as without the readings.
-The RTX PRO 6000 in the same dock, also with `--clocks max`: 66 W idle, and at most 271 W and 63 °C in llama.cpp.
+The RTX PRO 6000 in the same dock, also with `--clocks max`: 66 W idle. Llama 3.1 70B takes it to its 300 W limit and 74 °C
+in 18 seconds of work.
 
 ### Monitors on the card's own outputs
 

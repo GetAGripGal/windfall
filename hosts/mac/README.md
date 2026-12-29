@@ -49,6 +49,7 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - It starts in 1.6 to 1.7 s, passes all 165 checks of `test`, and started again after a `stop`.
 - Metal has 97,254 MiB of its VRAM. The Mac's CPU reaches 254 MiB of that, as macOS maps 256 MiB of the card.
 - For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`.
+- Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
 - Its monitor outputs (DisplayPort only), 3D and video are untested on a Mac.
 
 ## A display on the card
