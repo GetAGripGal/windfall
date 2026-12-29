@@ -7,12 +7,12 @@
 | Card | Chip | PCI ID (10de:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
 |---|---|---|:---:|:---:|:---:|
 | RTX 3060 12GB | GA106 | 2503, 2504 | Untested | ✅ | ✅ |
-| RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | ➖ |
+| RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | Untested |
 | RTX A2000 6GB | GA106 | 2531 | Untested | Untested | ➖ |
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
-| RTX A4000 | GA104 | 24b0 | ✅ | ✅ | ➖ |
+| RTX A4000 | GA104 | 24b0 | ✅ | ✅ | Untested |
 | RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
