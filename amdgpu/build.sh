@@ -23,8 +23,10 @@ macos)
           -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit"
     ;;
 malum)
-    cc="${ZIG:?set ZIG to zig} cc -target aarch64-macos.15.0"
-    cxx="$ZIG c++ -target aarch64-macos.15.0"
+    # The Altra has no stlur and ldapur, which Zig uses for macOS by default
+    cpu="-mcpu=apple_m1-rcpc_immo-sha3"
+    cc="${ZIG:?set ZIG to zig} cc -target aarch64-macos.15.0 $cpu"
+    cxx="$ZIG c++ -target aarch64-macos.15.0 $cpu"
     flags="$flags -DWINDFALL_MALUM"
     libs="$here/IOKit.tbd"
     ;;
