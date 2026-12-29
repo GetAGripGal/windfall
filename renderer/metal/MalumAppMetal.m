@@ -1357,6 +1357,7 @@ static AppLock gOrderLock;
 - (void)open;
 - (void)close;
 @end
+static int app_opengl(void); /* malum_app_gl.h */
 struct app_act { size_t at; int kind; MalumAppEvent *event; uint64_t value; }; /* kind: 0 wait, 1 signal, 2 signal when scheduled */
 struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 16 */
 @interface MalumAppCommands : MalumAppObject {
@@ -1399,6 +1400,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
 - (void)put:(const void *)p size:(size_t)n;
 - (uint32_t)bytes:(const void *)p length:(size_t)n at:(uint64_t *)at;
 - (void)commit;
+- (int)windowOfOpenGL;
+- (void)pixels;
 - (id)renderCommandEncoderWithDescriptor:(id)desc;
 - (unsigned)surfaces;
 @end
@@ -2488,6 +2491,7 @@ static void app_hook_present(void) {
     for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value until:_until];
     _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
+    os_sync_wake_by_address_all(&_status, 4, 0);
     os_unfair_lock_lock(&_handlers);
     const int none = !_scheduled.n;
     if (none) _scheduled.ran = 1;
@@ -2636,6 +2640,7 @@ static void app_hook_present(void) {
     if (_queue->_off) _idle = 1;
     [self busy:1];
     _listed = [self surfaces];
+    const int shows = [self windowOfOpenGL];
     os_unfair_lock_lock(&_queue->_commit); /* listed in the order they run in */
     if (!_queue->_lined) [self start];
     else { /* behind one that was enqueued before it, or this one was enqueued itself */
@@ -2645,6 +2650,23 @@ static void app_hook_present(void) {
         [self advance];
     }
     os_unfair_lock_unlock(&_queue->_commit);
+    if (shows) [self pixels];
+}
+/* The OpenGL layer gives a surface to the window server right after the commit, and leaves the waiting to the kernel, as on
+ * a Mac's own GPU. Here nothing waits: the window would show what the surface had before, a picture from a few frames ago.
+ * Not for a command buffer that waits for an event, which this thread may be about to signal. */
+- (int)windowOfOpenGL {
+    if (!_listed || _idle || !app_opengl()) return 0;
+    for (unsigned i = 0; i < _nacts; i++) if (!_acts[i].kind) return 0;
+    for (int i = 0; i < 3; i++) if (_queue->_on[i] == (void *)pthread_self()) return 0;
+    for (unsigned i = 0; i < _listed; i++) if (_uses[i].wrote) return 1;
+    return 0;
+}
+/* until its surfaces have their pixels: only then is it scheduled (-execute) */
+- (void)pixels {
+    const double end = app_now() + .1;
+    while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2 && app_now() < end)
+        os_sync_wait_on_address_with_timeout(&_status, 2, 4, 0, 32, 5000000);
 }
 /* these four with the queue's _commit held */
 - (void)start {
