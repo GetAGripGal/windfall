@@ -107,7 +107,7 @@ through the Mac's memory, and what each draw reads stays on the card. The driver
 of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_THREADS=0` turns that thread off (Godot: 81 fps).
 
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
-pass, and how much went over the dock for it.
+pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
 ## Files
 

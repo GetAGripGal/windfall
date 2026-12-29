@@ -257,6 +257,7 @@ static struct late {
 static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t late_change = PTHREAD_COND_INITIALIZER;
 static uint32_t late_sent, late_came, late_ended; /* numbers; the last is only this thread's */
+static uint32_t late_why;
 static int late_on = -1, late_may;                /* the command buffer's struct ma_begin allows it */
 static void *late_thread(void *arg) {
     pthread_mutex_lock(&late_lock);
@@ -677,17 +678,31 @@ static int tex_out_all(void) {
 
 /* The same after the answer, for a command buffer that wrote one linear texture, or nothing that the app sees: a game's frame.
  * 0 if this isn't one */
+static struct at_once { const char *why; uint32_t id, times; } at_once[16]; /* for times_report() */
+static int now_for(const char *reason, uint32_t id) {
+    for (unsigned i = 0; i < 16; i++) {
+        struct at_once *a = &at_once[i];
+        if (a->why && (a->why != reason || a->id != id)) continue;
+        a->why = reason, a->id = id, a->times++;
+        break;
+    }
+    return 0;
+}
 static int out_later(void) {
+    static const char *const app[] = {"the app can't take them later", "a part of a command buffer", "it shows a frame", "it wrote memory of the app's own"};
     struct obj *t = NULL;
-    if (!late_may || !pending || late_on <= 0) return 0;
+    if (late_on <= 0) return 0;
+    if (!late_may) return now_for(app[late_why < 4 ? late_why : 0], 0);
+    if (!pending) return 0;
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
-        if (r->kind == K_BUFFER || t || r->blocks || r->keep || r->shape.type != 2) return 0;
+        if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
+        if (t || r->blocks || r->keep || r->shape.type != 2) return now_for(t ? "it wrote a second texture that the app sees" : "a texture that is not plain", i);
         t = r;
     }
     struct obj *b = t ? get(t->memory, K_BUFFER) : NULL;
-    if (b && b->seen) return 0; /* the card has a copy of those bytes, too */
+    if (b && b->seen) return now_for("the card has its texels as a buffer, too", t->memory); /* the card has a copy of those bytes, too */
     if (!late_sent) {
         pthread_t thread;
         for (int i = 0; i < LATES; i++)
@@ -700,7 +715,7 @@ static int out_later(void) {
     if (t) arrive(t);
     const size_t bytes = t ? (size_t)t->stride * t->shape.height : 0;
     if (t && !t->last) t->last = malloc(bytes);
-    if (rwa_picture_begin(l->pic, t ? t->tex : NULL)) return 0;
+    if (rwa_picture_begin(l->pic, t ? t->tex : NULL)) return now_for("no picture of it", 0);
     l->to = t ? t->texels : NULL, l->last = t ? t->last : NULL, l->stride = t ? t->stride : 0, l->bytes = bytes;
     pending = 0;
     pthread_mutex_lock(&late_lock);
@@ -3022,6 +3037,13 @@ static void times_report(void) {
         if (k == kinds) times.at[kinds++] = t;
         else times.at[k].ns += t.ns, times.at[k].draws += t.draws, times.at[k].times++, times.at[k].sent += t.sent;
     }
+    for (unsigned i = 0; i < 16 && at_once[i].why; i++) {
+        const struct obj *o = get(at_once[i].id, K_BUFFER);
+        printf("renderer %d: %u results sent at once: %s", (int)getpid(), at_once[i].times, at_once[i].why);
+        if (o) printf(" (%u of %zu KB, last by %s)", at_once[i].id, o->size >> 10, o->came_from ? o->came_from : "nothing");
+        printf("\n");
+    }
+    memset(at_once, 0, sizeof at_once);
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
@@ -3208,7 +3230,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         const int all = c->len >= sizeof *m;
         cb_commit = all ? m->commit : 0;
         if (all && m->waited) waits++;
-        late_may = all && m->later;
+        late_may = all && m->later, late_why = all ? m->why : 0;
         cb_no++, lent.n = declared.n = 0;
         return count_end();
     }
