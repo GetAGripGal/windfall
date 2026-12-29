@@ -65,13 +65,15 @@ public:
     // Engines beside the graphics engine, each with a channel of its own: open them after start() and before share(). Commands
     // then go in through BAR1 (video.cpp), from any thread, but one at a time.
     enum class Unit { Copy, Decoder, Encoder };
-    static constexpr uint32_t kUnitRing = 0x1000, kUnitSlots = 64, kUnitSlot = 0x400; // the ring, then room for that many pieces of commands
+    static constexpr uint32_t kUnitRing = 0x4000, kUnitSlots = 16, kUnitSlot = 0x400; // the ring, then room for that many pieces of commands
     struct UnitChannel {
-        uint32_t id = 0, cls = 0, engine = 0, doorbell = 0;
+        uint32_t id = 0, handle = 0, cls = 0, engine = 0, doorbell = 0;
+        uint32_t put = 0; // where the ring goes on
         uint64_t ring = 0, userd = 0; // in VRAM
     };
-    std::vector<UnitChannel> open_units(Unit unit, uint32_t most); // none: the card has no such engine
-    std::vector<uint32_t> take_lost_units() { return std::exchange(lostUnits_, {}); } // the ids of those that watch() heard of
+    // `trial`: the video engines' channels come up in several ways, to find out which ones a card takes
+    std::vector<UnitChannel> open_units(Unit unit, uint32_t most, bool trial = false); // none: the card has no such engine
+    std::vector<uint32_t> take_lost_units() { return std::exchange(lostUnits_, {}); } // the handles of those that watch() heard of
 
     struct Buffer {
         uint64_t address = 0, size = 0; // address: for shaders
@@ -109,8 +111,9 @@ private:
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
     void make_client(uint32_t client);
-    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1);
-    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist);
+    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1, bool choose = false);
+    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist, uint32_t way);
+    UnitChannel open_copier();
     void promote(uint32_t client, uint32_t channel, AddressSpace &space, bool golden);
     void query();
     void golden_context();

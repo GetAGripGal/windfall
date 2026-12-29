@@ -29,16 +29,16 @@
     uint32_t coded = 0, decoded = 0, copies = 0;
     Bytes seenInput; // the encoder's: luma, then chroma, width by height
     void video_method(uint32_t m, uint32_t v) {
-        const uint32_t cls = running == 9 ? 0xcab5 : running == 0x13 ? 0xcfb0 : 0xcfb7;
+        const uint32_t cls = running == 1 ? 0xcab5 : running < 0x1b ? 0xcfb0 : 0xcfb7;
         CHECK(m == 0 ? v == cls : now->methods[0] == cls);
         now->methods[m] = v;
-        if (m == 0x304 && running != 9) {
+        if (m == 0x304 && running != 1) {
             CHECK(v == 0);
             release();
         }
         if (m != 0x300) return;
-        if (running == 9) copy_engine(v);
-        else if (running == 0x13) decode();
+        if (running == 1) copy_engine(v);
+        else if (running < 0x1b) decode();
         else encode();
     }
     void release() {
@@ -130,7 +130,7 @@
     uint64_t lastPicture = 0;
     bool failNext = false;
 #else
-void run_video(const Files &files) {
+void run_video(const Files &files, bool trial) {
     using namespace windfall;
     current = "video";
     Card card(NONE, files);
@@ -141,13 +141,15 @@ void run_video(const Files &files) {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(2);
-        VideoEngines engines(compute, card);
-        CHECK(engines.decoders() == 1 && engines.encoders() == 1 && engines.copiers() == 1);
+        VideoEngines engines(compute, card, trial);
+        CHECK(engines.decoders() == 4 && engines.encoders() == 3 && engines.copiers() == 2);
         card.set_vram(card.bar1Root, uint64_t(0x7770012));
         card.windowMemory.resize(8 * M);
         const uint64_t window = 0x90000000;
         card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
         const auto handoff = compute.share(window, card.windowMemory.size(), 0);
+        engines.probe(compute);
+        CHECK(engines.check(compute) == 0);
         VideoArena arena(window, card.windowMemory.data(), card.windowMemory.size(), Compute::kVramBase + handoff[6], handoff[7]);
         for (const bool hevc : {false, true}) {
             vcn::CodedFormat f;
@@ -223,16 +225,16 @@ void run_video(const Files &files) {
             CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
         }
         Bytes b(0x28); // the decoder's channel goes, and only that
-        set(b, 4, 41u), set(b, 16, 31u);
+        set(b, 0, 0x13u), set(b, 4, 42u), set(b, 16, 31u);
         card.answer(0x1004, b);
         compute.watch(1000);
-        CHECK(engines.check(compute) == 1 && !engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16));
+        CHECK(engines.check(compute) == 1 && engines.works() && engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16));
         compute.stop();
         CHECK(card.objects.empty());
     } catch (const Error &e) {
         bad("%s", e.what());
     }
     CHECK(gsp.stop());
-    printf("%-36s %u decoded, %u copies\n", "video engines", card.decoded, card.copies);
+    printf("%-36s %u decoded, %u copies\n", trial ? "video channels in other ways" : "video engines", card.decoded, card.copies);
 }
 #endif

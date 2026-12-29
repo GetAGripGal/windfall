@@ -165,7 +165,7 @@ VideoArena::VideoArena(uint64_t hostAddress, uint8_t *hostCpu, uint64_t hostByte
     allocate = [=, this](uint64_t bytes, bool host, Piece &p) {
         uint64_t &taken = host ? hostTaken_ : vramTaken_;
         bytes = (bytes + 0xffff) & ~0xffffull;
-        if (bytes > (host ? hostBytes : vramBytes) - taken) return false;
+        if (bytes > (host ? hostBytes : vramBytes) - taken) return printf("%llu MiB of %s memory are too much\n", (unsigned long long)bytes >> 20, host ? "host" : "card"), false;
         p = {(host ? hostAddress : vramAddress) + taken, host ? hostCpu + taken : nullptr, 0};
         taken += bytes, ++pieces_;
         return true;
@@ -178,13 +178,16 @@ VideoArena::VideoArena(uint64_t hostAddress, uint8_t *hostCpu, uint64_t hostByte
 uint32_t test_video(Bus &bus, Compute &c, VideoEngines &engines, const VideoMemory &memory, const std::string &out,
                     const std::vector<std::string> &files, const std::function<bool()> &stop) {
     if (!engines.decoders() || !engines.encoders()) return printf("the card has no video engines, or no copy engine for them\n"), 1;
-    uint32_t bad = 0;
+    engines.probe(c);
+    if (!engines.works()) printf("not every kind of engine works\n"), fflush(stdout);
+    uint32_t bad = !engines.works();
     const auto run = [&](const std::string &name, const auto &test) {
-        if (stop() || engines.check(c)) return;
+        if (stop()) return;
+        const size_t before = engines.check(c);
         const std::string error = test();
         if (!error.empty()) printf("%s: FAILED: %s\n", name.c_str(), error.c_str()), fflush(stdout), ++bad;
         c.watch(error.empty() ? 0 : 200000); // what the firmware has to say about it
-        if (engines.check(c)) printf("a channel is off the card, so the tests end here\n"), fflush(stdout), bad += error.empty();
+        if (const size_t n = engines.check(c); n != before) printf("%zu channels are off the card now\n", n), fflush(stdout), bad += error.empty();
     };
     for (const std::string &name : files) run(name, [&] { return decode_file(name, bus, engines, memory); });
     for (const Case &k : kCases) run(k.name, [&] { return round_trip(k, bus, engines, memory, out); });

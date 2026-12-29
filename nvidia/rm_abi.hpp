@@ -21,7 +21,7 @@ enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
     kPerformanceState = 0x20802068, kBoost = 0x20800a9a,
-    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104,
+    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104, kDoorbell = 0xc36f0108,
 };
 constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
 constexpr uint32_t kFirstDecoder = 0x13, kFirstEncoder = 0x1b, kVideoInTable = 10; // the device table counts them from 10 more

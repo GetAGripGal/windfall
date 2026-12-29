@@ -11,14 +11,14 @@ constexpr uint64_t kTimeout = 2000000; // us
 
 } // namespace
 
-VideoEngines::VideoEngines(Compute &c, Bus &bus) : bus_(bus) {
-    const auto open = [&](Compute::Unit unit, Engines &to) {
-        for (const auto &channel : c.open_units(unit, kMostUnits)) {
+VideoEngines::VideoEngines(Compute &c, Bus &bus, bool trial) : bus_(bus) {
+    const auto open = [&](Compute::Unit unit, Engines &to, const char *name, uint32_t most) {
+        for (const auto &channel : c.open_units(unit, most, trial)) {
             to.push_back(std::make_unique<Engine>());
-            to.back()->channel = channel;
+            to.back()->channel = channel, to.back()->name = name;
         }
     };
-    open(Compute::Unit::Copy, copiers_), open(Compute::Unit::Decoder, decoders_), open(Compute::Unit::Encoder, encoders_);
+    open(Compute::Unit::Copy, copiers_, "copy engine", 2), open(Compute::Unit::Decoder, decoders_, "decoder", kMostUnits), open(Compute::Unit::Encoder, encoders_, "encoder", kMostUnits);
     uint32_t n = 0;
     fences_ = c.host_buffer(3 * kMostUnits * kFenceStep);
     for (Engines *all : {&copiers_, &decoders_, &encoders_})
@@ -45,11 +45,12 @@ bool VideoEngines::run(Engine &e, std::vector<uint32_t> commands, uint32_t relea
         commands.push_back(wf_nv_method(video::kVideoUnit, method, uint32_t(values.size())));
         commands.insert(commands.end(), values);
     };
-    if (!e.value) { // the first: which class this is
+    if (!e.begun) { // the first: which class this is
+        e.begun = true;
         put(0, {e.channel.cls});
         std::rotate(commands.begin(), commands.end() - 2, commands.end());
     }
-    const uint32_t value = ++e.value, slot = (value - 1) % Compute::kUnitSlots, index = (value - 1) % WF_NV_RING_ENTRIES;
+    const uint32_t value = ++e.value, slot = (value - 1) % Compute::kUnitSlots, index = (e.channel.put + value - 1) % WF_NV_RING_ENTRIES;
     put(0x240, {uint32_t(e.fenceAddress >> 32), uint32_t(e.fenceAddress), value});
     // Video engines: release, one word. The copy engine: that too, after flushing, without anything to copy
     put(release, {release == 0x304 ? 0 : 1u << 2 | 1u << 3});
@@ -91,12 +92,26 @@ bool VideoEngines::clear(uint32_t which, uint64_t at, uint64_t bytes) {
     return true;
 }
 
+void VideoEngines::probe(Compute &c) {
+    for (Engines *all : {&copiers_, &decoders_, &encoders_})
+        for (size_t i = 0; i < all->size(); ++i) {
+            Engine &e = *(*all)[i];
+            const bool ok = run(e, {}, all == &copiers_ ? 0x300 : 0x304);
+            const uint32_t get = bus_.bar1_rd32(e.channel.userd + WF_NV_GP_GET), put = bus_.bar1_rd32(e.channel.userd + WF_NV_GP_PUT);
+            char text[120];
+            snprintf(text, sizeof text, "%s %zu %s (ring read up to %u of %u)", e.name, i, ok ? "answers" : "DOESN'T ANSWER", get, put);
+            bus_.log(text);
+            c.watch(ok ? 0 : 300000);
+            check(c);
+        }
+}
+
 size_t VideoEngines::check(Compute &c) {
     const auto ids = c.take_lost_units();
     size_t lost = 0;
     for (Engines *all : {&copiers_, &decoders_, &encoders_})
         for (auto &e : *all) {
-            if (std::find(ids.begin(), ids.end(), e->channel.id) != ids.end()) e->lost = true;
+            if (std::find(ids.begin(), ids.end(), e->channel.handle) != ids.end()) e->lost = true;
             lost += e->lost;
         }
     return lost;

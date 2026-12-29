@@ -15,10 +15,12 @@ namespace windfall::nvidia {
 // The engines, and how many of each the card gave us. Make one between Compute::start() and share(); use it from any thread after share().
 class VideoEngines {
 public:
-    VideoEngines(Compute &compute, Bus &bus);
+    VideoEngines(Compute &compute, Bus &bus, bool trial = false); // trial: see Compute::open_units
     size_t decoders() const { return copiers_.empty() ? 0 : decoders_.size(); } // without a copy engine nothing gets out, or cleared
     size_t encoders() const { return copiers_.empty() ? 0 : encoders_.size(); }
     size_t copiers() const { return copiers_.size(); }
+    // Whether each engine's channel does as much as a fence; says so in the log. Those that don't aren't used
+    void probe(Compute &compute);
 
     // Each waits until the engine is done; false: it isn't, or the firmware took the channel off the card. `which`: any number
     bool decode(uint32_t which, std::vector<uint32_t> commands) { return run(pick(decoders_, which), std::move(commands), 0x304); }
@@ -36,8 +38,10 @@ private:
         std::mutex mutex;
         std::atomic<bool> lost{false};
         volatile uint32_t *fence = nullptr;
+        const char *name = "";
         uint64_t fenceAddress = 0;
         uint32_t value = 0;
+        bool begun = false;
     };
     using Engines = std::vector<std::unique_ptr<Engine>>;
     static Engine &pick(const Engines &engines, uint32_t which); // another one if that one is lost: the sessions' state is in memory
