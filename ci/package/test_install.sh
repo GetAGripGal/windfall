@@ -156,6 +156,17 @@ python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' \
 "$inst/windfall" apps off >/dev/null || fail "apps off"
 [ ! -e "$list" ] && [ ! -e "$t/dest/Library/LaunchDaemons/org.windfall.apps.plist" ] || fail "apps off left something"
 "$inst/windfall" serve-apps >/dev/null || fail "serve-apps when off"
+# an Nvidia card: its own renderer, and no description of the card
+rm "$inst/card.txt"
+echo 0 >"$t/nvidia"
+! "$inst/windfall" apps Maps >/dev/null 2>&1 || fail "apps without the renderer for Nvidia cards"
+printf '#!/bin/sh\necho "nvidia renderer $* $RWA_ZINK" >>"%s/calls"\n' "$t" >"$inst/malum_gpud-nvidia"
+chmod +x "$inst/malum_gpud-nvidia"
+"$inst/windfall" apps Maps >/dev/null || fail "apps on an Nvidia card"
+"$inst/windfall" serve-apps >/dev/null || fail "serve-apps on an Nvidia card"
+[ "$(tail -1 "$t/calls")" = "nvidia renderer --apps any" ] || fail "the Nvidia renderer: $(tail -1 "$t/calls")"
+echo 2 >"$t/nvidia"
+echo card >"$inst/card.txt"
 "$inst/windfall" apps Maps >/dev/null || fail "apps again" # for uninstall
 
 "$inst/windfall" mirror on >/dev/null || fail "mirror on"

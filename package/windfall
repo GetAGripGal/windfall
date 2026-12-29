@@ -36,7 +36,7 @@ NVIDIA_FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124
 FILES=(windfall windfall-image windfall-kernel.so windfall-desktop windfall-amdgpu windfall-nvidia windfall-metal-test
     desk-agent.sh desk-auto.sh firmware.sha256 nvidia.sha256 VERSION WindfallMetal.bundle AddonDesktop.bundle
     WindfallSound.driver WindfallVideo.dylib)
-OPTIONAL=(malum_gpud)
+OPTIONAL=(malum_gpud malum_gpud-nvidia)
 self=${BASH_SOURCE[0]}
 [ ! -L "$self" ] || self=$(readlink "$self")
 HERE=$(cd "$(dirname "$self")" && pwd)
@@ -335,8 +335,12 @@ apps() { # NAME...|all|off
         echo "off for apps opened from now on"
         return
     fi
-    [ -x "$ROOT/malum_gpud" ] || die "this package was built without the renderer (malum_gpud)"
-    [ -f "$ROOT/card.rec" ] || [ -f "$ROOT/card.txt" ] || die "this card needs a recording: desktop CARD.REC"
+    if nvidia_card; then
+        [ -x "$ROOT/malum_gpud-nvidia" ] || die "this package was built without the renderer for Nvidia cards"
+    else
+        [ -x "$ROOT/malum_gpud" ] || die "this package was built without the renderer (malum_gpud)"
+        [ -f "$ROOT/card.rec" ] || [ -f "$ROOT/card.txt" ] || die "this card needs a recording: desktop CARD.REC"
+    fi
     mkdir -p "$ROOT/appcache"
     chown nobody "$ROOT/appcache"
     if [ "$*" = all ]; then echo "*"; else printf '%s\n' "$@"; fi >"$APPLIST.new"
@@ -351,7 +355,13 @@ apps() { # NAME...|all|off
 
 serve_apps() { # launchd's job: a renderer for each app, as nobody
     [ -e "$APPLIST" ] || { echo "apps: off"; return; }
-    [ -z "$(nvidia_state)" ] || { echo "apps: not on an Nvidia card yet"; return; } # launchd leaves it at that
+    if nvidia_card; then # serve-nvidia starts it
+        until "$ROOT/windfall-nvidia" ready; do sleep 2; done
+        cd "$ROOT"
+        # Zink and NVK take VRAM as they need it
+        exec /usr/bin/env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$ROOT/appcache" "$ROOT/malum_gpud-nvidia" --apps
+    fi
+    [ -z "$(nvidia_state)" ] || { echo "apps: the kernel can't use the Nvidia card: $(nvidia_state)"; return; } # launchd leaves it at that
     ( start_card ) || { sleep 5; exit 1; }
     cd "$ROOT"
     # The desktop has 160 MiB of the VRAM that the CPU reaches: 1 GiB on Navi cards (card.txt), often only 256 MiB on

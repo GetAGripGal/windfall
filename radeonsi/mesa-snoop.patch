@@ -1,0 +1,102 @@
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2594,26 +2594,15 @@ zink_transfer_copy_bufimage(struct zink_context *ctx,
+    zink_copy_image_buffer(ctx, dst, src, x, 0, 0, trans->base.b.level, &trans->base.b.box, trans->base.b.usage);
+ }
+ 
+-ALWAYS_INLINE static void
+-align_offset_size(const VkDeviceSize alignment, VkDeviceSize *offset, VkDeviceSize *size, VkDeviceSize obj_size)
+-{
+-   VkDeviceSize align = *offset % alignment;
+-   if (alignment - 1 > *offset)
+-      *offset = 0;
+-   else
+-      *offset -= align, *size += align;
+-   align = alignment - (*size % alignment);
+-   if (*offset + *size + align > obj_size)
+-      *size = obj_size - *offset;
+-   else
+-      *size += align;
+-}
+-
+ VkMappedMemoryRange
+ zink_resource_init_mem_range(struct zink_screen *screen, struct zink_resource_object *obj, VkDeviceSize offset, VkDeviceSize size)
+ {
+    assert(obj->size);
+-   align_offset_size(screen->info.props.limits.nonCoherentAtomSize, &offset, &size, obj->size);
++   /* Windfall: offset is in the memory, where obj may be one of many, so obj->size is no limit for it: the size wrapped
++    * around for every buffer but the first. No other buffer shares an atom with this one (alignment in zink_resource_create). */
++   const VkDeviceSize atom = screen->info.props.limits.nonCoherentAtomSize, start = offset - offset % atom;
++   size = DIV_ROUND_UP(offset + size, atom) * atom - start;
++   offset = start;
+    VkMappedMemoryRange range = {
+       VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+       NULL,
+@@ -2815,7 +2804,7 @@ zink_buffer_map(struct pipe_context *pctx,
+          goto success;
+       usage |= PIPE_MAP_UNSYNCHRONIZED;
+    } else if (((usage & PIPE_MAP_READ) && !(usage & PIPE_MAP_PERSISTENT) &&
+-               ((screen->info.mem_props.memoryTypes[res->obj->bo->base.placement].propertyFlags & VK_STAGING_RAM) != VK_STAGING_RAM)) ||
++               !(screen->info.mem_props.memoryTypes[res->obj->bo->base.placement].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) ||
+               !res->obj->host_visible || force_staging) {
+       /* any read, non-HV write, or unmappable that reaches this point needs staging */
+       if ((usage & PIPE_MAP_READ) || !res->obj->host_visible || res->base.b.flags & PIPE_RESOURCE_FLAG_DONT_MAP_DIRECTLY || force_staging) {
+@@ -3010,6 +2999,12 @@ zink_image_map(struct pipe_context *pctx,
+       }
+ 
+       ptr = map_resource(screen, staging_res);
++      /* Windfall: what the card wrote, not the CPU's older lines */
++      if (ptr && usage & PIPE_MAP_READ && !staging_res->obj->coherent) {
++         VkMappedMemoryRange range = zink_resource_init_mem_range(screen, staging_res->obj, staging_res->obj->offset, staging_res->obj->size);
++         if (VKSCR(InvalidateMappedMemoryRanges)(screen->dev, 1, &range) != VK_SUCCESS)
++            mesa_loge("ZINK: vkInvalidateMappedMemoryRanges failed");
++      }
+    } else {
+       assert(res->linear);
+       ptr = map_resource(screen, res);
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -3636,6 +3636,16 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+       }
+    }
+ 
++   /* Windfall: cached memory that isn't coherent does as well: transfers flush and invalidate it (obj->coherent). Without
++    * this, pictures were read back from VRAM where PCIe doesn't snoop. */
++   if (!screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED]) {
++      const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      for (unsigned j = 0; j < screen->info.mem_props.memoryTypeCount; j++) {
++         if ((screen->info.mem_props.memoryTypes[j].propertyFlags & cached) == cached)
++            screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED][screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED]++] = j;
++      }
++   }
++
+    bool maybe_has_rebar = true;
+    /* iterate again to check for missing heaps */
+    for (enum zink_heap i = 0; i < ZINK_HEAP_MAX; i++) {
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -1706,7 +1706,7 @@ nvk_create_drm_physical_device(struct vk_instance *_instance,
+        */
+       pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType) {
+          .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                          (nvkmd->kmd_info.no_snoop ? 0 : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) |
+                           VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+          .heapIndex = sysmem_heap_idx,
+       };
+diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.h
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.h
+@@ -117,6 +117,9 @@ enum nvkmd_bind_op {
+ struct nvkmd_info {
+    bool has_dma_buf;
+    bool has_get_vram_used;
++
++   /* Windfall: PCIe doesn't snoop the CPU's caches, so system memory isn't coherent */
++   bool no_snoop;
+    bool has_alloc_tiled;
+    bool has_map_fixed;
+    bool has_overmap;

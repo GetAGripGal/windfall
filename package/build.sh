@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the Pi 5 package on an Apple silicon Mac: build/windfall-pi5.tar.gz, for any Pectin or Malum with an add-on
 # slot. Needs the Command Line Tools and Homebrew's llvm, lld, meson, ninja and python mako, pyyaml, packaging; no host
-# checkout and no kernel. For Nvidia cards also Homebrew's rust, bindgen and cbindgen. Usage: package/build.sh [--no-desktop]   (without the renderer that draws the desktop)
+# checkout and no kernel. For Nvidia cards also Homebrew's rust, bindgen and cbindgen, and for 3D on them libclc,
+# spirv-llvm-translator, bison and flex. Usage: package/build.sh [--no-desktop]   (without the renderers that draw the desktop and apps)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
 [ "$(uname)" = Darwin ] || { echo "Run it on a Mac" >&2; exit 1; }
-export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/flex/bin:$PATH"
 OUT="$PROJECT/build/windfall-pi5"
 VERSION="$(cd "$PROJECT" && git describe --always --dirty --tags 2>/dev/null || echo unknown)"
 rm -rf "${PROJECT:?}/build/windfall-pi5"
@@ -23,6 +24,12 @@ MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/bu
 if [ "${1:-}" != --no-desktop ]; then
     "$PROJECT/renderer/build.sh" mac
     cp "$PROJECT/build/renderer/malum_gpud" "$OUT/"
+    if command -v rustc bindgen cbindgen >/dev/null && [ -d /opt/homebrew/opt/libclc ] && [ -d /opt/homebrew/opt/spirv-llvm-translator ]; then
+        WINDFALL_NVIDIA=1 "$PROJECT/renderer/build.sh" mac
+        cp "$PROJECT/build/renderer-nvidia/malum_gpud" "$OUT/malum_gpud-nvidia"
+    else
+        echo "without the renderer for Nvidia cards: it needs brew install rust bindgen cbindgen libclc spirv-llvm-translator"
+    fi
 fi
 xcrun clang -arch arm64 -mmacosx-version-min=14.0 -std=gnu11 -O2 -Wall -Wextra -Werror -I"$PROJECT/include" \
     "$HERE/windfall-image.c" -o "$OUT/windfall-image"
