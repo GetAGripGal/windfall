@@ -41,7 +41,7 @@
 @property(nonatomic) unsigned int serialNum;
 @property(nonatomic) unsigned int productID;
 @property(nonatomic) unsigned int vendorID;
-@property(copy, nullable) void (^terminationHandler)(id _Nullable, id _Nullable);
+@property(copy, nullable) void (^terminationHandler)(void); // macOS passes arguments that are not all objects: ARC must not touch them
 @end
 
 @interface CGVirtualDisplayMode : NSObject
@@ -456,7 +456,7 @@ int run(const Target &target, double fps, bool left) {
             desc.sizeInMillimeters = CGSizeMake(target.width * 25.4 / 96.0, target.height * 25.4 / 96.0);
             desc.vendorID = target.vendor;
             desc.productID = target.product;
-            desc.terminationHandler = ^(id, id) {
+            desc.terminationHandler = ^{
               if (g_leaving) return;
               fprintf(stderr, "\nWindowServer removed the virtual display\n");
               leave(1);
