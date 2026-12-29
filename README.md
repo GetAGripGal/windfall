@@ -291,7 +291,7 @@ In [the trial](hosts/mac-desktop), the RTX 3060 draws the whole macOS desktop an
 
 <sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170.
 
-<sup>3</sup> In a window..
+<sup>3</sup> In a window.
 
 ## Install
 
