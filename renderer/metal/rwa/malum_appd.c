@@ -2985,13 +2985,13 @@ static int show(const struct ma_show *m) {
 
 static int arena_open(const struct ma_arena *m, struct shm *mem);
 /* ---- where the card's time goes ----
- * WINDFALL_APP_TIMES=N: every N seconds a clock reading of the card before each pass, dispatch and copy of about 8 frames, and the
- * sums in the log. With WINDFALL_APP_TIMES_DRAWS=1 also before each draw. Reading them waits for the card. */
+ * WINDFALL_APP_TIMES=N: every N seconds a clock reading of the card before each pass, dispatch and copy for half a second, and
+ * the sums in the log. With WINDFALL_APP_TIMES_DRAWS=1 also before each draw. Reading them waits for the card. */
 #define TIMES 8192
 static struct {
-    double every, next;
+    double every, next, began;
     int on, draws;
-    uint32_t n, shows;
+    uint32_t n, buffers;
     struct clocked { char what[88]; uint32_t draws; uint64_t ns; } *at;
 } times;
 static int by_time(const void *a, const void *b) {
@@ -3011,7 +3011,7 @@ static void times_report(void) {
         else times.at[k].ns += t.ns, times.at[k].draws += t.draws;
     }
     qsort(times.at, kinds, sizeof *times.at, by_time);
-    printf("renderer %d: the card took %.2f ms for %u frames, %u steps%s\n", (int)getpid(), (double)all / 1e6, times.shows, times.n,
+    printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
     for (uint32_t k = 0; k < kinds && k < 40; k++)
         printf("  %8.2f ms %6u draws  %s\n", (double)times.at[k].ns / 1e6, times.at[k].draws, times.at[k].what);
@@ -3033,12 +3033,13 @@ static void times_see(const struct ma_cmd *c) {
         if (times.every > 0 && !(times.at = calloc(TIMES, sizeof *times.at))) times.every = -1;
     }
     if (times.every < 0) return;
-    if (c->type == MA_SHOW && times.on && (++times.shows == 8 || times.n >= TIMES - 1)) {
+    const double now = now_ms();
+    if (c->type == MA_BEGIN && times.on && (now > times.began + 500 || times.n >= TIMES - 1)) {
         rwa_clock_mark(dev, times.n++);
         times_report();
         times.on = 0, times.next = now_ms() + times.every;
-    } else if (c->type == MA_SHOW && !times.on && now_ms() > times.next) {
-        times.on = 1, times.n = times.shows = 0;
+    } else if (c->type == MA_BEGIN && !times.on && now > times.next) {
+        times.on = 1, times.n = times.buffers = 0, times.began = now;
         times_step("the rest");
     }
     if (!times.on) return;
@@ -3077,7 +3078,8 @@ static void times_see(const struct ma_cmd *c) {
     case MA_COPY_BT: case MA_COPY_TB: times_step("copies between buffers and textures"); break;
     case MA_COPY_TT: case MA_MIPS: case MA_RESOLVE: times_step("copies between textures"); break;
     case MA_TEX_WRITE: case MA_TEX_READ: times_step("texels from and to the app"); break;
-    case MA_END: case MA_SHOW: times_step("the end of a command buffer"); break;
+    case MA_END: times.buffers++; /* fall through */
+    case MA_SHOW: times_step("the end of a command buffer"); break;
     default: break;
     }
 }
