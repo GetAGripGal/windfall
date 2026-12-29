@@ -1350,6 +1350,7 @@ static AppLock gOrderLock;
     uint32_t _until, _waited; /* of the last command buffer that ran */
     id _back;        /* finishes, in order, command buffers whose results are still on their way (ma_ctl.later) */
     uint32_t _coming; /* how many are in it */
+    uint32_t _ahead; /* ... of them, how many went on before the results behind an event they wait for were back */
     uint32_t _telling; /* rounds of scheduled handlers, and presents behind them, that are in _tell */
     void *_on[3];    /* the threads that _work, _tell and _back run on */
     uint32_t _open;  /* command buffers that have not completed */
@@ -2568,7 +2569,9 @@ static void app_hook_present(void) {
     int first = _nacts && !_acts[0].kind && !_acts[0].at; /* Metal schedules it once what it starts with waiting for has come */
     if (!late && !first) [self scheduleAfter:0];
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
-    if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && ma_order_behind(&_order)) dispatch_sync(_queue->_back, ^{ });
+    /* what an earlier command buffer of this queue waited for, this one may count on: another queue's picture in its surface, too */
+    if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && (ma_order_behind(&_order) ||
+        (__atomic_load_n(&_queue->_ahead, __ATOMIC_ACQUIRE) && ma_order_shared(&_order)))) dispatch_sync(_queue->_back, ^{ });
     size_t at = 0;
     unsigned last = _nacts; /* the signals after all of its work, which wait for the results */
     while (last && _acts[last - 1].kind && _acts[last - 1].at == _n) last--;
@@ -2613,12 +2616,15 @@ static void app_hook_present(void) {
     for (unsigned i = last; i < _nacts; i++)
         if (_acts[i].kind == 1) [_acts[i].event send:_acts[i].value until:_until];
     _thread = 0; /* before another thread sets it: a block of the app's may run on this one next, and wait */
+    const uint32_t early = _early != 0;
+    __atomic_add_fetch(&_queue->_ahead, early, __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     dispatch_async(_queue->_back, ^{
         MalumAppQueue *q = _queue;
         q->_on[2] = pthread_self();
         [self finish:later from:last schedule:late];
         q->_on[2] = 0;
+        __atomic_sub_fetch(&q->_ahead, early, __ATOMIC_ACQ_REL);
         __atomic_sub_fetch(&q->_coming, 1, __ATOMIC_ACQ_REL);
     });
 }

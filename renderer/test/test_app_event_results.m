@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // A command buffer waits for another queue's event: once it is done (completed, its own signal, a presented drawable, a scheduled
-// handler, or a third queue's work behind its signal), the first one's picture must be in its IOSurface. The kernel only takes time.
+// handler, or a third queue's work behind its signal), or its queue's next one reads it, the first one's picture must be in its IOSurface. The kernel only takes time.
 // clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface -framework CoreGraphics test_app_event_results.m -o event_results
 // ./event_results [ITERATIONS [WIDTH HEIGHT]]
 #import <Foundation/Foundation.h>
@@ -81,10 +81,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef) @{(id)kIOSurfaceWidth: @(W), (id)kIOSurfaceHeight: @(H),
         (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
     id<MTLTexture> t = texture(s, W, H), again = texture(s, W, H), other = texture(NULL, 64, 64);
-    static const char *const names[] = {"is completed", "signals its own event", "presents a drawable", "calls its scheduled handler", "lets a third queue read the surface"};
+    static const char *const names[] = {"is completed", "signals its own event", "presents a drawable", "calls its scheduled handler", "lets a third queue read the surface",
+                                        "lets its queue's next command buffer read the surface"};
     int failed = 0;
     uint32_t color = 0xff100000u;
-    for (int draws = 0; draws < 2; draws++) for (int kind = 0; kind < 5; kind++) {
+    for (int draws = 0; draws < 2; draws++) for (int kind = 0; kind < 6; kind++) {
         id<MTLSharedEvent> e1 = [d newSharedEvent], e2 = [d newSharedEvent];
         int bad = 0, unheard = 0;
         for (uint32_t r = 1; r <= TRIES; r++) @autoreleasepool {
@@ -107,11 +108,17 @@ int main(int argc, char **argv) { @autoreleasepool {
                 compute(c, pick, seen, again, 0);
                 [c commit];
             }
-            [b commit], [a commit];
+            [b commit];
+            if (kind == 5) { /* without an event of its own, and committed before the picture's */
+                ((uint32_t *)seen.contents)[0] = ((uint32_t *)seen.contents)[1] = 0;
+                compute(c = [q2 commandBuffer], pick, seen, again, 0);
+                [c commit];
+            }
+            [a commit];
             if (kind == 1) { [e2 waitUntilSignaledValue:r timeoutMS:20000]; look(); }
             [b waitUntilCompleted];
             if (kind == 0) look();
-            if (kind == 4) { [c waitUntilCompleted]; const uint32_t *p = seen.contents; atomic_store(&found, p[0] != want || p[1] != want); }
+            if (kind >= 4) { [c waitUntilCompleted]; const uint32_t *p = seen.contents; atomic_store(&found, p[0] != want || p[1] != want); }
             for (int ms = 0; ms < 5000 && atomic_load(&found) < 0; ms++) usleep(1000);
             unheard += atomic_load(&found) < 0, bad += atomic_load(&found) != 0;
             [a waitUntilCompleted];

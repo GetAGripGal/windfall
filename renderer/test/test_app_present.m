@@ -120,7 +120,7 @@ typedef IMP MalumIMP;
 #define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _telling; id _tell, _back; pthread_t _on[3]; int _slots; }
+@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _ahead, _telling; id _tell, _back; pthread_t _on[3]; int _slots; }
 - (void)close;
 @end
 @implementation MalumAppQueue
