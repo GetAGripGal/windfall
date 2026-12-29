@@ -27,6 +27,16 @@
   .intro { font-size: 17px; margin: 0 0 6px; }
   .intro a { color: var(--link); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; }
+  .contents { margin: 20px 0 0; }
+  .contents ul { columns: 330px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
+  .contents li { padding: 2px 0; break-inside: avoid; }
+  .contents a { color: var(--link); text-decoration: none; }
+  .contents a:hover { text-decoration: underline; }
+  h2, figcaption { position: relative; }
+  [id] { scroll-margin-top: 16px; }
+  .anchor { position: absolute; right: 100%; padding-right: 4px; color: var(--link); font-weight: 400; text-decoration: none; opacity: 0; }
+  :is(h2, figcaption):hover .anchor, .anchor:focus-visible { opacity: 1; }
+  @media (hover: none) { .anchor { opacity: 0.6; } }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
                    color: var(--fg); cursor: pointer; }
@@ -65,7 +75,8 @@
 <main>
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
-<h2 class="section">Benchmarks</h2>
+<nav class="contents" aria-labelledby="contents"><h2 id="contents">Contents</h2><ul id="toc"></ul></nav>
+<h2 class="section" id="benchmarks">Benchmarks</h2>
 <p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
@@ -73,10 +84,10 @@
 </div>
 <ul class="legend" id="legend"></ul>
 <div id="charts"></div>
-<h2>All results</h2>
+<h2 id="results">All results</h2>
 <div class="scroll"><table id="table"></table></div>
 <p class="note">Llama and Qwen4: prompt processing / text generation, in tokens per second. Empty: not measured.</p>
-<h2 style="margin-top:36px">Where the numbers come from</h2>
+<h2 id="where-from" style="margin-top:36px">Where the numbers come from</h2>
 <ul class="sources" id="sources"></ul>
 </main>
 <script>
@@ -286,9 +297,18 @@
     return { m: m, rows: rows, max: s.max, ticks: s.ticks, sub: '(' + m.unit + ', higher is better)' };
   }
 
+  // The "#" that shows beside a heading on hover: a link to that heading.
+  function anchor(heading, id) {
+    var a = el('a', 'anchor', '#');
+    a.href = '#' + id; a.setAttribute('aria-label', 'Link to ' + heading.textContent);
+    heading.prepend(a);
+  }
+  function chartId(m) { return m.key.replace(/_/g, '-'); }
+
   function render(c) {
-    var fig = el('figure');
+    var fig = el('figure'); fig.id = chartId(c.m);
     var cap = el('figcaption', null, c.m.title);
+    anchor(cap, fig.id);
     cap.appendChild(el('span', null, c.sub));
     fig.appendChild(cap);
     var grid = el('div', 'rows');
@@ -498,13 +518,24 @@
     li.appendChild(a); li.appendChild(document.createTextNode('.')); list.appendChild(li);
   }
 
+  // The contents list: every chart, then the sections after them.
+  function contents() {
+    var list = document.getElementById('toc');
+    var add = function (id, name) { var li = el('li'), a = el('a', null, name); a.href = '#' + id; li.appendChild(a); list.appendChild(li); };
+    document.querySelectorAll('h2').forEach(function (h) {
+      if (h.id === 'benchmarks') charts.forEach(function (c) { add(chartId(c.m), c.m.title); });
+      else if (h.id !== 'contents') add(h.id, h.textContent);
+      anchor(h, h.id);
+    });
+  }
+
   var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
   function show() {
     charts = CHARTS.map(function (m) { return build(m, sort.value); }).filter(Boolean);
     root.replaceChildren.apply(root, charts.map(render));
   }
   sort.addEventListener('change', show);
-  legend(); show(); table(); sources();
+  legend(); show(); table(); sources(); contents();
   // One zip, because browsers drop some files when a page starts many downloads at once.
   var all = document.getElementById('all');
   all.addEventListener('click', function () {

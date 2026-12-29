@@ -6,7 +6,7 @@
 
 Do this in the same pull request as any Windfall work that brings a new benchmark result.
 
-1. In `index.html`, find the card and computer in `RESULTS`, or copy an entry for a new one. The charts, the table and the PNGs all follow from it.
+1. In `index.html`, find the card and computer in `RESULTS`, or copy an entry for a new one. The charts, the contents list, the table and the PNGs all follow from it.
 2. Enter only what was measured, and leave out the rest. Replace a number when a newer run is faster or uses a newer Windfall.
 3. `[4682, 'older driver']` shows a remark beside the number. Use it when a result isn't a fair comparison, and remove it after a rerun.
 4. Set `gb` to the number in the Geekbench result's address (`browser.geekbench.com/v7/gpu/NUMBER`). Don't put claim links here.
