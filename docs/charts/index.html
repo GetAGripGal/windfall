@@ -219,7 +219,8 @@
       h264_enc: 69.1, hevc_enc: 19.5, h264_dec: 390.1, hevc_dec: 178.9,
       source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts. Video on 2026-12-29 in Ubuntu 26.04 with all 128 cores, ffmpeg 8.0.1; faster presets reach 104.3 fps (x264 veryfast) and 40.7 fps (x265 superfast).' },
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
-      source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card.' },
+      h264_enc: 7.3, hevc_enc: 3.5, h264_dec: 66.0, hevc_dec: 48.8,
+      source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card. Video on 2026-12-29 in macOS 27.2.1 with ffmpeg 9.1, 2.4 GHz throughout and no overclock; faster presets reach 14.6 fps (x264 veryfast) and 6.7 fps (x265 superfast).' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
     { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'], smaller: 333629,
       source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
