@@ -9,6 +9,8 @@
 #                              and device, and compares it with the Mac's own GPU's. No sudo, no setting, no restart.
 #                              PACKAGE: the folder with windfall-mac and the renderers (package.sh --3d)
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh on PACKAGE
+#                              With --record after PACKAGE, what the window server draws is kept in a file, up to 8 GB, to find
+#                              a fault later. It shows everything on the screen, the login included: `off` gives it to you alone
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh off          the Mac's own GPU draws again, and every setting is put back
 #   ./desktop.sh status
 #   ./desktop.sh log
@@ -28,6 +30,7 @@ BUNDLE=/Library/GPUBundles/AddonDesktop.bundle # these two: include/addon_slot.h
 FLAG=/Library/GPUBundles/windfall-desktop.on
 GLOBAL=/Library/Preferences/.GlobalPreferences
 LOG=/var/log/windfall-desktop-trial.log
+RECORD=/usr/local/windfall-desktop-record
 
 stop_renderer() {
     launchctl bootout "system/$LABEL" 2>/dev/null || true
@@ -137,6 +140,11 @@ on)
     may_restart
     package=$(cd "${2:?the folder with windfall-mac}" && pwd)
     [ ! -e "$ROOT" ] || die "$ROOT is there already: '$0 off' first"
+    case "${3:-}" in
+    "") ;;
+    --record) [ ! -e "$RECORD" ] || die "$RECORD has an earlier recording: move it away first" ;;
+    *) die "unknown option $3" ;;
+    esac
     ! defaults read "$GLOBAL" CAEnableIOSurfaceCompression >/dev/null 2>&1 || die "CAEnableIOSurfaceCompression is set already, and not by this script"
     [ ! -e "$BUNDLE" ] || die "$BUNDLE is there already, and not from this script"
     the_card "$package"
@@ -150,6 +158,10 @@ on)
     chown -R _windowserver "$ROOT/cache"
     cp -R "$HERE/AddonDesktop.bundle" "$BUNDLE"
     chown -R root:wheel "$BUNDLE"
+    if [ "${3:-}" = --record ]; then
+        install -d -o _windowserver -g wheel -m 700 "$RECORD"
+        settings+=(MALUM_GPU_RECORD="$RECORD/requests" MALUM_GPU_RECORD_SMALL=1)
+    fi
     start_renderer
     allow
     defaults write "$GLOBAL" CAEnableIOSurfaceCompression -bool false # apps' windows; the window server's own are the library's
@@ -171,6 +183,10 @@ off)
     back=0
     if [ ! -s "$ROOT/server" ] || [ "$(cat "$ROOT/server")" = "$(server)" ]; then (restart) || back=$?; fi
     clean
+    if [ -d "$RECORD" ]; then
+        chown -R "${SUDO_USER:-root}" "$RECORD"
+        echo "The recording is in $RECORD"
+    fi
     [ "$back" = 0 ] || die "every setting is put back, but the window server doesn't run: sudo shutdown -r now"
     echo "The Mac's own GPU draws the desktop (window server: process $(server)), and library validation is on again"
     ;;
@@ -184,5 +200,5 @@ log)
     log show --last "${2:-10m}" --info --style compact \
         --predicate 'subsystem == "org.windfall.desktop" OR (process == "WindowServer" AND (eventMessage CONTAINS "RAVYN-MTL" OR eventMessage CONTAINS "windfall"))' | tail -n 100
     ;;
-*) sed -n '3,16s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
