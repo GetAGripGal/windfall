@@ -12,7 +12,7 @@
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
-| RTX A4000 | GA104 | 24b0 | Untested | Untested | ➖ |
+| RTX A4000 | GA104 | 24b0 | ✅ | Untested | ➖ |
 | RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
@@ -35,6 +35,9 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
 - **RTX 3060, M4 Mac mini:** Metal compute, a second display and 3D in single programs, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
 - **RTX A2000 12GB, Raspberry Pi 5:** Metal compute, apps' 3D graphics, ray tracing, mesh shaders, video and the desktop, on its own
   DisplayPort at up to 1920x1080 and 60 Hz. [The package](../package/README.md#nvidia-cards) starts it. [Games there](#games-on-the-raspberry-pi-5).
+- **RTX A4000, Raspberry Pi 5:** the same, on 2026-12-29: all 165 checks of `windfall-metal-test`, the desktop over DisplayPort's passive
+  HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
+  140 W limit and 84 to 85 °C. Ray tracing and mesh shaders haven't been tried on it.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
 
@@ -124,6 +127,8 @@ GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and 
 (2026-12-29, 806167d) eight H.264 and HEVC streams, one of them with 10 bits and two in 4K, decode exactly like ffmpeg with `video-test`,
 and encoding works in both up to 4K. The H.264 encoder stops at a reference picture that isn't whole blocks wide, so its size is
 rounded up. ffmpeg through VideoToolbox, the charts' 4K clips:
+
+An RTX A4000 is as fast there (39.3, 43.4, 36.6 and 36.5 in the order of this table):
 
 | 4K, RTX A2000, Pi 5 | Frames per second | On the card, for each frame |
 |---|---|---|
