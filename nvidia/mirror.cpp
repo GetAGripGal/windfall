@@ -125,7 +125,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     if (!picture && !pointer) return s;
 
     auto *const commands = reinterpret_cast<uint32_t *>(commands_.host.cpu);
-    uint32_t dwords = copy_begin(commands);
+    uint32_t dwords = copy_begin(commands, c_.copy_class());
     const uint32_t before = dwords;
     if (pointer) {
         const uint32_t w = std::min(v.pointerWidth, WF_GLYPH_SIDE), h = std::min(v.pointerHeight, WF_GLYPH_SIDE), row = WF_GLYPH_SIDE * 4;

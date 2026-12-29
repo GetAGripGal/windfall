@@ -7,12 +7,12 @@
 | Card | Chip | PCI ID (10de:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
 |---|---|---|:---:|:---:|:---:|
 | RTX 3060 12GB | GA106 | 2503, 2504 | Untested | ✅ | ✅ |
-| RTX A2000 12GB | GA106 | 2571 | ✅ | Untested | ➖ |
+| RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | ➖ |
 | RTX A2000 6GB | GA106 | 2531 | Untested | Untested | ➖ |
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
-| RTX A4000 | GA104 | 24b0 | ✅ | Untested | ➖ |
+| RTX A4000 | GA104 | 24b0 | ✅ | ✅ | ➖ |
 | RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
@@ -39,6 +39,12 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
   140 W limit and 84 to 85 °C. The desktop moved from the adapter to a
   DisplayPort monitor (MSI G241) by itself when the first was unplugged, and sound was heard there.
+- **RTX A2000 12GB, Ampere Altra:** the desktop and apps' windows from boot (1920x1080 at 60 Hz on Mini DisplayPort, through a passive HDMI
+  adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
+  With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
+- **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter, then on the LG at
+  3840x2160 and 60 Hz, with sound.
+  It reached 73 °C at most, and its 140 W limit slows Llama.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
 - **RTX PRO 6000 Blackwell Max-Q, M4 Mac mini:** Metal compute, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
@@ -139,6 +145,9 @@ An RTX A4000 is as fast there (39.3, 43.4, 36.6 and 36.5 in the order of this ta
 | Decode HEVC | 42.8 | 17.9 ms |
 | Encode H.264 | 35.1 (47.6 dB) | 20.8 ms |
 | Encode HEVC | 35.5 (48.3 dB) | 21.0 ms |
+
+On the Ampere Altra the RTX A2000 decodes 89.8 (H.264) and 132.9 (HEVC) and encodes 79.9 and 71.9 frames per second, the RTX A4000 98.2,
+144.7, 79.3 and 71.3 (2026-12-29).
 
 Decoding includes the copy over the Pi's one PCIe lane, 15 ms for a 4K picture. The Pi's CPU decodes 4K faster (66.0 and 48.8).
 
@@ -264,7 +273,8 @@ the readings; whether they are the cause isn't known.
 
 Run on an RTX 3060 in an M4 Mac mini's dock on the same day, with `--clocks max`: 31 W idle, 148 W while Llama 3.2 3B writes and 160 W at the
 highest, with a limit of 170 W. It doesn't tell its memory's temperature either. llama.cpp was as fast as without the readings.
-The RTX PRO 6000 in the same dock, also with `--clocks max`: 66 W idle, and at most 271 W and 63 °C in llama.cpp.
+The RTX PRO 6000 in the same dock, also with `--clocks max`: 66 W idle. Llama 3.1 70B takes it to its 300 W limit and 74 °C
+in 18 seconds of work.
 
 ### Monitors on the card's own outputs
 
@@ -317,7 +327,8 @@ another in about 2 seconds, and then to an HDMI device behind a passive adapter,
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
 
-Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
+Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60.
+An RTX A2000 and an RTX A4000 played there too, on the same day and monitor. On an RTX A2000 in a Pi 5
 it was heard, clean, on the same day, over DisplayPort and over HDMI through a passive adapter. Once a picture is on, `serve` tells the card's HD Audio codec what the
 monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
 use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the

@@ -58,7 +58,7 @@ struct MacScreen {
     }
 };
 
-// The copy engine's commands (clc7b5.h, MIT): rows of `bytes` each, from and to any address of the shaders'
+// The copy engine's commands (clc7b5.h, MIT; the same in Blackwell's 0xcab5): rows of `bytes` each, from and to any address of the shaders'
 constexpr uint32_t kCopyDwords = 11;
 inline uint32_t copy_rows(uint32_t *p, uint64_t from, uint32_t fromPitch, uint64_t to, uint32_t toPitch, uint32_t bytes, uint32_t rows) {
     constexpr auto method = [](uint32_t at, uint32_t count) { return 1u << 29 | count << 16 | 4u << 13 | at >> 2; }; // subchannel 4
@@ -71,8 +71,8 @@ inline uint32_t copy_rows(uint32_t *p, uint64_t from, uint32_t fromPitch, uint64
     return kCopyDwords;
 }
 constexpr uint32_t kCopyBeginDwords = 2;
-inline uint32_t copy_begin(uint32_t *p) {
-    p[0] = 1u << 29 | 1u << 16 | 4u << 13, p[1] = 0xc7b5; // SET_OBJECT
+inline uint32_t copy_begin(uint32_t *p, uint32_t cls) { // cls: the copy engine's class, which must be the card's
+    p[0] = 1u << 29 | 1u << 16 | 4u << 13, p[1] = cls; // SET_OBJECT
     return kCopyBeginDwords;
 }
 

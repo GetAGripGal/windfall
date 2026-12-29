@@ -5,6 +5,7 @@
 #include "direct_frames.hpp"
 #include "mac_screen.hpp"
 #include "malum_iokit.h"
+#include "rm_abi.hpp"
 #include "windfall_nvidia.h"
 #include "windfall_service.h"
 
@@ -26,6 +27,7 @@ struct Desktop {
     volatile uint32_t *pointer = nullptr; // its picture, in VRAM
     uint8_t *host = nullptr; // commands, and one frame's worth of rows behind them
     uint64_t hostAddress = 0, vramAddress = 0, room = 0;
+    uint32_t copyClass = rm::kAmpereCopy;
     uint32_t back = 3, frames = 0, lastCount = 0;
     uint32_t last[kRects][4] = {}; // what the frame before changed, which the hidden buffer lacks
     double gpuMs = 0;
@@ -81,7 +83,7 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
     if (g.frames >= 2 && count <= kRects) add(g.last, g.lastCount), add(rects, count);
     if (!n || bytes > g.room) n = 0, bytes = 0, add(whole, 1); // each buffer needs one whole frame first
     auto *commands = reinterpret_cast<uint32_t *>(g.host);
-    uint32_t dwords = copy_begin(commands);
+    uint32_t dwords = copy_begin(commands, g.copyClass);
     const uint64_t to = g.vramAddress + s.vram + (g.back - 1) * s.step;
     uint64_t used = kCommandBytes;
     for (unsigned i = 0; i < n; i++) {
@@ -128,6 +130,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only) 
     const uint64_t end = s->vram + s->step * s->buffers, glyph = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
     if (end + glyph > info[1] || !map(WF_MAP_VRAM, end + glyph, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
     g.vramAddress = info[3];
+    if (info[8] & WF_CAP_NVIDIA_BLACKWELL) g.copyClass = rm::kBlackwellCopy;
     g.pointer = reinterpret_cast<volatile uint32_t *>(vram + end);
     s->wanted = MacScreen::kBlack, s->pointer = 0;
     __atomic_store_n(&s->client, int32_t(getpid()), __ATOMIC_RELEASE);
