@@ -4763,10 +4763,23 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
             uint8_t *dst = (uint8_t *)tex->_contents;
             size_t pitch = tex->_pitch, off = (size_t)r.x * bpp, n = (size_t)(x1 - r.x) * bpp;
             uint32_t y0 = r.y, rows = y1 - r.y, band = 64u;
+            /* 550/551: alpha is in a plane of its own, which the renderer doesn't send. A display's hardware blends with it: a Mac's
+             * 4K monitor stayed black but for the pointer. A display's picture is opaque, any other's texels where they were drawn */
+            uint8_t *alpha = (tex->_pixelFormat == 550u || tex->_pixelFormat == 551u) && y1 <= tex->_height &&
+                                     (size_t)(y1 - 1) * tex->_alphaPitch + x1 <= tex->_alphaLen ? (uint8_t *)tex->_alphaContents : NULL;
+            const size_t alphaPitch = tex->_alphaPitch;
+            const uint32_t ax0 = r.x, ax1 = x1;
+            const int opaque = alpha && malum_is_framebuffer(tex->_iosurface);
             dispatch_apply((rows + band - 1u) / band, NULL, ^(size_t k) { /* NULL: DISPATCH_APPLY_AUTO */
                 uint32_t a = y0 + (uint32_t)k * band, b = a + band < y1 ? a + band : y1;
                 for (uint32_t y = a; y < b; y++)
                     memcpy(dst + (size_t)y * pitch + off, gGpuFb + (size_t)y * MG_FB_STRIDE + off, n);
+                for (uint32_t y = a; alpha && y < b; y++) {
+                    uint8_t *to = alpha + (size_t)y * alphaPitch;
+                    const uint32_t *px = (const uint32_t *)(gGpuFb + (size_t)y * MG_FB_STRIDE);
+                    if (opaque) memset(to + ax0, 0xff, ax1 - ax0);
+                    else for (uint32_t x = ax0; x < ax1; x++) to[x] = px[x] ? 0xff : 0;
+                }
             });
         }
         uint64_t t2 = malum_gpu_now() / 1000u;
