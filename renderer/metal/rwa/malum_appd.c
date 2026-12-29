@@ -29,7 +29,7 @@
 #include "util/half_float.h"
 #include "util/u_math.h"
 
-#if defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR && !defined WINDFALL_FRAMES_H
+#if (defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR || defined WINDFALL_NVK) && !defined WINDFALL_FRAMES_H
 #define WINDFALL_FRAMES_H "malum_app_frames.h" /* a test has its own */
 #endif
 

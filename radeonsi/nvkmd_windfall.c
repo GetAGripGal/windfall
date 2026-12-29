@@ -77,14 +77,15 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 static struct card {
    io_connect_t conn;
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets.
+                                         * A read before it spoils others for a moment */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
-   uint64_t first;               /* where VRAM starts that the CPU may read: before it, a read spoils others for a moment */
 
    simple_mtx_t lock; /* the heaps */
    struct util_vma_heap heap[3]; /* enum place: offsets in VRAM, and in the host window from WF_HOST_OFFSET */
    uint64_t high;                /* where VRAM starts that only the card reaches, or 0 */
-   uint64_t used;                /* VRAM from the kernel */
+   uint64_t used, used_low;      /* VRAM from the kernel; that which the CPU sees, where it doesn't see all */
    bool coherent;                /* the card's DMA snoops the CPU's caches */
 
    mtx_t sync_lock; /* the rest */
@@ -129,7 +130,8 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
-   card.first = info[4];
+   card.vram_first = info[4];
+   card.vram_end = info[2] << 20;
    card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
    if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW | (card.coherent ? 0 : WF_MAP_CACHED), mach_task_self_, &address, &size, 1))
@@ -173,6 +175,7 @@ static uint64_t card_alloc(enum place where, uint64_t size, uint64_t align)
          if (!call(WF_SEL_ALLOC, in, 2, &block, 1)) {
             util_vma_heap_free(heap, block, bytes);
             card.used += where == HOST ? 0 : bytes;
+            card.used_low += where == VRAM ? bytes : 0;
             at = util_vma_heap_alloc(heap, size, align);
             break;
          }
@@ -506,7 +509,8 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
 fail:
    FREE(mem);
    FREE(va);
-   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
+   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes, flags 0x%x; this program has %" PRIu64 " MiB of VRAM, %" PRIu64
+                    " of them where the CPU sees them", size, flags, card.used >> 20, card.used_low >> 20);
 }
 
 /* Host memory for a second screen's frames (renderer/metal/rwa/malum_vga.h). Buffers have the names that ac_windfall_drm.c
@@ -537,6 +541,49 @@ int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, 
    const int r = call(WF_SEL_VGA, in, 4, &out, 1);
    *held = out ? IMPORT_HOST | (unsigned)((out - WF_HOST_OFFSET) >> 20) : 0;
    return r;
+}
+
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h), as
+ * ac_windfall_drm.c has them for AMD's cards: each at a whole MiB, whose number is its name. 0: none. The kernel takes them back
+ * with the process. All programs see all of VRAM at the same addresses. */
+#define MIB (1ull << 20)
+#define FRAMES 64
+static struct { uint64_t offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!card.vram || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t size = align64(bytes, MIB);
+   uint64_t offset = card_alloc(VRAM_HIGH, size, MIB); /* no CPU reads them */
+   if (!offset)
+      offset = card_alloc(VRAM, size, MIB);
+   if (!offset)
+      return 0;
+   frames[i].offset = offset;
+   frames[i].size = size;
+   *mc = card.vram_address + offset;
+   return (unsigned)(offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      card_free(frames[i].offset, frames[i].size);
+      frames[i].size = 0;
+   }
+}
+/* The name of another process's frame at the address that it told; 0 where no process has VRAM */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   const uint64_t offset = mc - card.vram_address;
+   if (!card.vram || mc < card.vram_address || offset < card.vram_first || offset & (MIB - 1) || offset >= card.vram_end ||
+       bytes > card.vram_end - offset)
+      return 0;
+   return (unsigned)(offset >> 20);
 }
 
 /* The renderer makes its images on one thread. */
@@ -629,7 +676,7 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
 #ifdef __APPLE__
    if (!card.coherent) { /* what the CPU wrote to VRAM is there before the card starts: a read can't pass it */
       __asm__ volatile("dsb sy" ::: "memory");
-      (void)*(volatile uint32_t *)(card.vram + card.first);
+      (void)*(volatile uint32_t *)(card.vram + card.vram_first);
       __asm__ volatile("dsb sy" ::: "memory");
    }
 #endif
