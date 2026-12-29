@@ -121,17 +121,13 @@ typedef IMP MalumIMP;
 @end
 
 struct app_act { size_t at; int kind; Event *event; uint64_t value; };
-static int opengl;
-static int app_opengl(void) { return opengl; }
-#define os_sync_wait_on_address_with_timeout(at, ...) (note("wait"), *(at) = 3) /* its pixels come meanwhile */
 @interface MalumAppCommands : Object {
 @public
     pthread_t _thread;
     double _start, _end, _ran;
-    int _status, _npresent, _done, _freed, _slot, _gone;
+    int _pends, _status, _npresent, _done, _freed, _slot, _gone;
     uint32_t _commitNo, _waited, _until;
-    unsigned _nacts, _listed;
-    int _idle;
+    unsigned _nacts;
     size_t _n;
     struct app_handlers _scheduled, _completed;
     AppLock _handlers;
@@ -155,6 +151,7 @@ static int app_came(uint32_t n, char *err, size_t errlen) {
     if (from != to) note(_status == 2 ? "run" : "run(scheduled)");
     if (from != to && later) *later = on_its_way;
 }
+- (void)pending:(int)by { }
 - (void)copyIn:(int)in { note(in ? "in" : "back"); }
 - (void)busy:(int)by { if (by == -1 && _status >= 4) _freed++; } /* its textures are done only when it is */
 - (void)letGo { if (_status >= 4 && !_completed.n && !_done) _gone++; } /* after the app's handlers, before a wait for it ends */
@@ -224,27 +221,7 @@ static void check_event(const char *name, uint32_t commit, uint32_t until, uint3
     printf("%s %s: waited %u, next signal until %u\n", ok ? "ok  " : "FAIL", name, c->_waited, next->_until);
     failed |= !ok;
 }
-/* whose commit waits until the surface has its pixels */
-static void check_window(const char *name, int gl, int wrote, int kind, int own, const char *want) {
-    MalumAppCommands *c = make("MalumAppCommands");
-    struct ma_order_use use = {7, wrote};
-    c->_uses = &use, c->_listed = 1, c->_status = 2, c->_queue = make("MalumAppQueue");
-    if (kind >= 0) c->_nacts = 1, c->_acts[0] = (struct app_act){0, kind, nil, 1};
-    if (own) c->_queue->_on[1] = pthread_self();
-    opengl = gl, seen[0] = 0;
-    if ([c windowOfOpenGL]) [c pixels];
-    opengl = 0;
-    const int ok = !strcmp(seen, want);
-    printf("%s OpenGL, %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
-    failed |= !ok;
-}
 int main(void) {
-    check_window("a window's frame", 1, 1, -1, 0, "wait");
-    check_window("... that signals an event", 1, 1, 1, 0, "wait");
-    check_window("... that waits for one", 1, 1, 0, 0, "");
-    check_window("... from a handler of its queue", 1, 1, -1, 1, "");
-    check_window("a surface that it only reads", 1, 0, -1, 0, "");
-    check_window("a Metal app", 0, 1, -1, 0, "");
     [make("CAMetalDrawable") texture]; /* GCC's libobjc can only hook a class that has been used */
     check("draws into a surface", 1, 1, -1, 0, "run scheduled present completed");
     check("only reads a surface", 1, 0, -1, 0, "scheduled run(scheduled) present completed");

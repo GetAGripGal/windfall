@@ -1393,15 +1393,15 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     NSUInteger _errorOptions;
     unsigned _listed;    /* of _uses */
     int _lines, _ready;  /* in its queue's _line; and committed */
+    int _pends; /* its surfaces say that their pictures are on their way */
     int _slot, _loose; /* counted in its queue's _open; made with unretained references, which it retains all the same */
 }
 - (void)number;
 - (void)keep:(MalumAppObject *)o wrote:(int)w;
 - (void)put:(const void *)p size:(size_t)n;
 - (uint32_t)bytes:(const void *)p length:(size_t)n at:(uint64_t *)at;
+- (void)pending:(int)by;
 - (void)commit;
-- (int)windowOfOpenGL;
-- (void)pixels;
 - (id)renderCommandEncoderWithDescriptor:(id)desc;
 - (unsigned)surfaces;
 @end
@@ -2491,7 +2491,6 @@ static void app_hook_present(void) {
     for (unsigned i = 0; i < _nacts; i++) if (_acts[i].kind == 2) [_acts[i].event raise:_acts[i].value until:_until];
     _start = app_now();
     __atomic_store_n(&_status, 3, __ATOMIC_RELEASE);
-    os_sync_wake_by_address_all(&_status, 4, 0);
     os_unfair_lock_lock(&_handlers);
     const int none = !_scheduled.n;
     if (none) _scheduled.ran = 1;
@@ -2584,6 +2583,7 @@ static void app_hook_present(void) {
     }
     for (unsigned i = first; i < _nacts; i++)
         if (_acts[i].kind == 1) [_acts[i].event raise:_acts[i].value until:_until];
+    if (_pends) [self pending:-1];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     for (int i = 0; i < _npresent; i++) [_present[i] present];
@@ -2630,6 +2630,29 @@ static void app_hook_present(void) {
     }
     return n;
 }
+/* for the surfaces that it writes, malum_pending.h */
+- (void)pending:(int)by {
+    static struct malum_pendings all;
+    static AppLock lock;
+    static id key, us;
+    os_unfair_lock_lock(&lock);
+    if (!key) {
+        const int32_t pid = getpid();
+        us = [[objc_getClass("NSData") alloc] initWithBytes:&pid length:sizeof pid];
+        key = [app_str(MALUM_PENDING_KEY) retain];
+    }
+    for (unsigned i = 0; i < _nrefs; i++) {
+        if (!(_wrote[i] & 1) || ![_refs[i] respondsToSelector:@selector(iosurfacePlane)]) continue;
+        void *s = ((MalumAppTexture *)_refs[i])->_surface;
+        if (!s || !malum_pending_count(&all, IOSurfaceGetID(s), by)) continue;
+        if (by < 0) IOSurfaceRemoveValue(s, key);
+        else {
+            IOSurfaceSetValue(s, key, us);
+            if (!IOSurfaceLock(s, 0, NULL)) IOSurfaceUnlock(s, 0, NULL); /* a reader looks only at a surface that changed */
+        }
+    }
+    os_unfair_lock_unlock(&lock);
+}
 - (void)commitAndHold { [self commit]; }
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
@@ -2640,7 +2663,7 @@ static void app_hook_present(void) {
     if (_queue->_off) _idle = 1;
     [self busy:1];
     _listed = [self surfaces];
-    const int shows = [self windowOfOpenGL];
+    if (_listed && !_idle && app_opengl()) _pends = 1, [self pending:1];
     os_unfair_lock_lock(&_queue->_commit); /* listed in the order they run in */
     if (!_queue->_lined) [self start];
     else { /* behind one that was enqueued before it, or this one was enqueued itself */
@@ -2650,23 +2673,6 @@ static void app_hook_present(void) {
         [self advance];
     }
     os_unfair_lock_unlock(&_queue->_commit);
-    if (shows) [self pixels];
-}
-/* The OpenGL layer gives a surface to the window server right after the commit, and leaves the waiting to the kernel, as on
- * a Mac's own GPU. Here nothing waits: the window would show what the surface had before, a picture from a few frames ago.
- * Not for a command buffer that waits for an event, which this thread may be about to signal. */
-- (int)windowOfOpenGL {
-    if (!_listed || _idle || !app_opengl()) return 0;
-    for (unsigned i = 0; i < _nacts; i++) if (!_acts[i].kind) return 0;
-    for (int i = 0; i < 3; i++) if ((void *)_queue->_on[i] == (void *)pthread_self()) return 0;
-    for (unsigned i = 0; i < _listed; i++) if (_uses[i].wrote) return 1;
-    return 0;
-}
-/* until its surfaces have their pixels: only then is it scheduled (-execute) */
-- (void)pixels {
-    const double end = app_now() + .1;
-    while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2 && app_now() < end)
-        os_sync_wait_on_address_with_timeout(&_status, 2, 4, 0, 32, 5000000);
 }
 /* these four with the queue's _commit held */
 - (void)start {

@@ -50,6 +50,8 @@ jobs:
         run: sudo apt-get install -y gobjc && renderer/test/test_app_present.sh
       - name: Order between an app's queues over a surface
         run: cc -O2 -Wall -Wextra -Wno-missing-field-initializers -Irenderer/metal renderer/test/test_app_order.c -o /tmp/app-order -lpthread && /tmp/app-order
+      - name: Pictures of OpenGL windows that are on their way
+        run: cc -Wall -Wextra -Werror renderer/test/test_app_pending.c -o /tmp/app-pending && /tmp/app-pending
       - name: An app's texels, compressed formats too
         run: renderer/test/test_app_texels.sh
       - name: What VFX and CoreVideo hear about virtual machines
