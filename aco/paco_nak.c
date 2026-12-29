@@ -572,10 +572,36 @@ set_matmul_flags(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The kernel's constant tables: the last `bytes` of its code */
+static bool
+read_tables(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_constant)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *end = paco_nak_argument(b, 1, 64, nir_imm_int(b, offsetof(struct paco_nv_args, code_end)));
+   nir_def *at = nir_iadd(b, nir_iadd_imm(b, end, (int64_t)nir_intrinsic_base(in) - *(const uint32_t *)data), nir_u2u64(b, in->src[0].ssa));
+   nir_def_replace(&in->def, nir_load_global(b, in->def.num_components, in->def.bit_size, at, .align_mul = nir_intrinsic_align_mul(in),
+                                             .align_offset = nir_intrinsic_align_offset(in),
+                                             .access = ACCESS_CAN_REORDER | ACCESS_NON_WRITEABLE));
+   return true;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
 {
+   const uint32_t tables = align(s->constant_data_size, 16);
+   uint8_t *table = calloc(1, tables + 1);
+   if (!table) {
+      snprintf(err, errlen, "%s: out of memory", kernel);
+      ralloc_free(s);
+      return false;
+   }
+   if (tables) {
+      memcpy(table, s->constant_data, s->constant_data_size);
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, read_tables, nir_metadata_control_flow, (void *)&tables);
+   }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
@@ -612,22 +638,26 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    ralloc_free(s);
    if (!bin) {
       snprintf(err, errlen, "%s: NAK did not compile the kernel", kernel);
+      free(table);
       return false;
    }
    if (disasm && bin->asm_str)
       fputs(bin->asm_str, stdout);
    struct paco_header *h = &out->h;
-   h->code_dw = bin->code_size / 4;
+   h->code_dw = (bin->code_size + tables) / 4;
    h->num_vgprs = bin->info.num_gprs;
    h->rsrc1 = bin->info.num_control_barriers;
    h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
-   out->code = malloc(bin->code_size);
-   if (out->code)
+   out->code = malloc(bin->code_size + tables);
+   if (out->code) {
       memcpy(out->code, bin->code, bin->code_size);
-   else
+      memcpy((uint8_t *)out->code + bin->code_size, table, tables);
+   } else {
       snprintf(err, errlen, "%s: out of memory", kernel);
+   }
+   free(table);
    nak_shader_bin_destroy(bin);
    return out->code != NULL;
 }
