@@ -2347,9 +2347,13 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
     _syncs = (struct app_handlers){0};
     os_unfair_lock_unlock(&_handlers);
     for (int i = 0; i < now.n; i++) {
+#if __has_feature(ptrauth_calls)
+        const BOOL done = ((BOOL (^)(id, const void *))now.b[i])(self, what);
+#else
         struct ravyn_block_literal *b = (struct ravyn_block_literal *)now.b[i];
         const uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
         const BOOL done = !fn || ((BOOL (*)(void *, id, const void *))fn)(b, self, what);
+#endif
         if (!done && step < 2) [self addSynchronizationNotification:now.b[i]]; /* for the next step */
         [now.b[i] release];
     }
