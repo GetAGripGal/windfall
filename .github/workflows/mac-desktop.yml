@@ -53,3 +53,35 @@ jobs:
         with:
           name: windfall-desktop-probe
           path: build/mac-desktop
+  desktop: # the window server itself, with library validation as macOS sets it and switched off
+    runs-on: macos-26
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        validation: ['on', 'off']
+    steps:
+      - uses: actions/checkout@v4
+      - run: hosts/mac-desktop/build.sh build/mac-desktop
+      - name: Switch library validation off
+        if: matrix.validation == 'off'
+        run: |
+          sudo defaults write /Library/Preferences/com.apple.security.libraryvalidation.plist DisableLibraryValidation -bool true
+          for try in 1 2; do
+            echo "try $try, in a program with library validation:"
+            DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib WINDFALL_PROBE_STDERR=1 /usr/bin/atos -help >atos.log 2>&1 </dev/null || true
+            grep probe: atos.log || echo "refused"
+            sudo killall amfid || true # it may have read the setting when it started
+            sleep 2
+          done
+      - name: The window server, once with the library
+        run: cd build/mac-desktop && ./probe.sh check && sudo WINDFALL_NO_SSH=1 ./probe.sh once
+      - name: What it saw
+        if: always()
+        run: sleep 20; cd build/mac-desktop; ./probe.sh log 3m | cut -c1-300 | head -150; ./windfall-displays || true
+      - name: And back
+        if: always()
+        run: |
+          cd build/mac-desktop; sudo ./probe.sh undo; sleep 10; ./windfall-displays
+          echo "window server's libraries of ours:"; sudo vmmap "$(pgrep -x WindowServer)" 2>/dev/null | grep -c windfall-probe || true
+          ls -t /Library/Logs/DiagnosticReports | head
