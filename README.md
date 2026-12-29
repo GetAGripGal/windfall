@@ -36,18 +36,18 @@ Other cards may work but are not yet verified.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Displays** | | | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | N/A |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ➖ |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
-| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ➖ |
+| Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | Sound over HDMI and DisplayPort <sup>2</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ➖ | ➖ |
 | **Graphics and compute** | | | | | | | |
-| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ➖ |
+| Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal textures | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ➖ |
-| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | Untested | ➖ |
-| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | Untested | ➖ |
+| Metal graphics in apps <sup>3</sup> | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Metal ray tracing in apps <sup>4</sup> | Untested | Untested | Untested | Untested | ✅ | Untested | Untested |
+| Metal mesh shaders in apps | N/A | N/A | Untested | ✅ | Untested | Untested | Untested |
 | **Video** | | | | | | | |
 | Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ➖ |
 | Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ➖ |
@@ -116,7 +116,7 @@ In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code sta
 
 App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
 
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). An RTX PRO 6000 Blackwell Max-Q (96 GB) runs Metal compute and llama.cpp on the Ampere Altra since 2026-12-29, with [all of its memory](nvidia/README.md#blackwell). It draws no desktop and shows no picture yet. No other Nvidia card has been tried.
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). An RTX PRO 6000 Blackwell Max-Q (96 GB) runs Metal compute and llama.cpp on the Ampere Altra since 2026-12-29, with [all of its memory](nvidia/README.md#blackwell). It also draws the macOS desktop and apps' windows from boot, on DisplayPort at 4K and 60 Hz. No other Nvidia card has been tried.
 
 See the [Nvidia README](nvidia/README.md) for more details.
 

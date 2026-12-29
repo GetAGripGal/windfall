@@ -11,7 +11,7 @@ Metal compute works in macOS on the Altra (`serve`, below), textures included: o
 
 **Blackwell (GB20x, such as the RTX PRO 6000 Blackwell):** on 2026-12-29 the firmware of an RTX PRO 6000 Blackwell Max-Q
 started in 1.5 s on the Altra, in Linux and in macOS. In macOS `windfall-metal-test` passed all 164 checks in 2 of 2 runs, and llama.cpp runs on it
-([benchmarks](../README.md#benchmark-results)). How it differs from the steps below is in [Blackwell](#blackwell). `picture` also sent a 3840x2160 test picture at 60 Hz over DisplayPort, its only kind of output: the card's line counter ran, nobody looked at the monitor yet. The desktop on it is untested.
+([benchmarks](../README.md#benchmark-results)). How it differs from the steps below is in [Blackwell](#blackwell). The macOS desktop and apps' windows run on it from boot, on DisplayPort (its only kind of output) at 3840x2160 and 60 Hz, checked through the VGA copy and the card's line counter.
 
 These cards carry a processor (GSP) that runs Nvidia's signed firmware, which looks after clocks, power, fans and memory.
 The tool does what a driver does to get that firmware going:
