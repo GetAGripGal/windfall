@@ -394,6 +394,27 @@ static id<MTLFunction> stitched_outer(id<MTLDevice> dev, NSArray *functions, NSE
 }
 
 /* Integers that LLVM narrows to 2 to 7 bits */
+/* llama.cpp waits for its last command buffer only, which may have no work, and then wants the earlier ones completed too. */
+static void empty_last_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    const NSUInteger bytes = 64u << 20;
+    id<MTLBuffer> a = [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> b = [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+    if (!a || !b) return check(NO, @"allocate two 64 MiB private buffers");
+    unsigned early = 0;
+    for (int round = 0; round < 8; ++round) {
+        id<MTLCommandBuffer> work = [q commandBuffer], last = [q commandBuffer];
+        id<MTLBlitCommandEncoder> x = [work blitCommandEncoder];
+        for (int i = 0; i < 16; ++i) [x copyFromBuffer:i & 1 ? b : a sourceOffset:0 toBuffer:i & 1 ? a : b destinationOffset:0 size:bytes];
+        [x endEncoding];
+        [work commit];
+        [last commit];
+        [last waitUntilCompleted];
+        early += work.status != MTLCommandBufferStatusCompleted || last.status != MTLCommandBufferStatusCompleted;
+        [work waitUntilCompleted];
+    }
+    check(!early, [NSString stringWithFormat:@"a command buffer without work is done after the one before it (%u of 8 too early)", early]);
+}
+
 static void odd_integer_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void odd(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
@@ -2549,6 +2570,7 @@ int main(int argc, char **argv) {
 
         @autoreleasepool {
             texture_checks(dev, q);
+            empty_last_checks(dev, q);
             odd_integer_checks(dev, q);
             turned_order_checks(dev, q);
             constant_table_checks(dev, q);
