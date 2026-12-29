@@ -105,8 +105,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and apps drawn by the card | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| The card in every app's list of GPUs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Desktop and apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| The card in every app's list of GPUs | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet, ❌ not possible on stock macOS, as far as we know.
