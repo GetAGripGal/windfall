@@ -3,20 +3,21 @@
 
 The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
 
-State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replays a recording of the desktop beside WindowServer correctly, at about 10 ms a frame (3fc97af, third boot): all 531 shaders build, no draw is refused, and both screens match the CPU renderer's. 25 of 28 textures match; the other three are levels of one small blur texture, with no visible effect. WindowServer itself ran on it for about 20 minutes in the fifth boot (27fc241), with no crash, no refused draw and steady memory (310 MB): Notification Center, Control Center, Spotlight, Finder and System Settings match the CPU renderer's pictures. The first live run had ended with a shader compiler crash, fixed since. macos-on-ampere's startup job (`harness/astra-nvidia`) starts it from boot: 3 of 3 boots on 2026-12-27 came up on the card. App windows are still drawn by the CPU. Metal compute stays right there (136 of 136 checks).
+State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replays a recording of the desktop beside WindowServer correctly, at about 10 ms a frame (3fc97af, third boot): all 531 shaders build, no draw is refused, and both screens match the CPU renderer's. 25 of 28 textures match; the other three are levels of one small blur texture, with no visible effect. WindowServer itself ran on it for about 20 minutes in the fifth boot (27fc241), with no crash, no refused draw and steady memory (310 MB): Notification Center, Control Center, Spotlight, Finder and System Settings match the CPU renderer's pictures. The first live run had ended with a shader compiler crash, fixed since. macos-on-ampere's startup job (`harness/astra-nvidia`) starts it from boot: 3 of 3 boots on 2026-12-27 came up on the card. App windows are still drawn by the CPU. Metal compute stays right there (136 of 136 checks). The RTX PRO 6000 Blackwell came up as WindowServer's renderer on its first start (2026-12-29), at 3840x2160 and 60 Hz: 57 to 58 frames a second while a window is dragged, no draw refused, and System Settings, Safari, Maps and Chess draw on it.
 
 | Kinds of command | Right | Wrong |
 |---|---|---|
 | Zink on lavapipe, Mesa's Vulkan driver for the CPU | 52 of 53 | `slots` |
 | RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
 | RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
+| RTX PRO 6000 Blackwell, NVK over Windfall (2026-12-29, with the fixes since) | 49 | `slots`, `orders`, `imageblock` |
 
 - `slots`, a shader with 64 textures and 64 images, is refused so far. Shaders with up to 128 pairs of a texture and a sampler work (`pairs`).
 - `legacies`, the alpha test of Apple's OpenGL layer: Vulkan has none, so the shader drops the pixel itself, with the draw's reference value from a constant buffer.
 - `chain`, shaders that follow buffer addresses in memory, works on Zink since the merge, not run on a card.
 - `orders` and `imageblock`, Metal's raster order groups and imageblocks in fragment functions, need fragment shader interlock, which NVK doesn't have.
 - `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
-- `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. The shader's buffer table is right now without a card, but the fix hasn't run on one.
+- `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. It is right on the RTX PRO 6000 Blackwell since.
 - Mesa's older driver, nvc0, stopped the card's channel in the first check, a copy into a texture, so Zink stays the plan.
 
 What the runs in macOS found:

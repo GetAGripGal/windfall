@@ -28,14 +28,17 @@ public:
         if (ids[5] < kRegisters) fail("the kernel has 0x%llx bytes of registers, not an Nvidia card's 16 MiB", (unsigned long long)ids[5]);
         regs_ = reinterpret_cast<volatile uint32_t *>(map(WF_MAP_REGS, kRegisters, "registers (as root?)"));
         // The card shows its PCI configuration among its registers.
+        configAt_ = identify(*this).config();
         info.id = config(0);
         if ((info.id & 0xffff) != 0x10de || info.id >> 16 != ids[0]) fail("not an Nvidia card (ID %08x, the kernel has %04llx)", info.id, (unsigned long long)ids[0]);
         vramSize_ = ids[6];
         info.revision = uint8_t(config(8));
         info.subsystem = config(0x2c);
-        info.bar0 = config(0x10) & ~15u;
-        info.bar1 = uint64_t(config(0x18)) << 32 | (config(0x14) & ~15u);
-        info.bar3 = uint64_t(config(0x20)) << 32 | (config(0x1c) & ~15u);
+        const uint32_t wide = (config(0x10) & 6) == 4 ? 4 : 0; // an address of 64 bits, as some Blackwell cards have it
+        const auto address = [&](uint32_t at) { return uint64_t(config(at + 4)) << 32 | (config(at) & ~15u); };
+        info.bar0 = wide ? address(0x10) : config(0x10) & ~15u;
+        info.bar1 = address(0x14 + wide);
+        info.bar3 = address(0x1c + wide);
         // The bus number isn't there. The firmware only prints it.
         unsigned domain, bus = 1, device = 0, function = 0;
         if (const char *pci = getenv("WINDFALL_PCI"); pci && sscanf(pci, "%4x:%2x:%2x.%1u", &domain, &bus, &device, &function) != 4)
@@ -73,6 +76,7 @@ public:
         uint64_t kernel[9] = {};
         n = 9;
         if (IOConnectCallScalarMethod(connection_, WF_SEL_INFO, nullptr, 0, kernel, &n) != KERN_SUCCESS || n < 9) fail("the kernel's Windfall is too old");
+        caps_ = kernel[8];
         coherent_ = kernel[8] & WF_CAP_COHERENT;
         window_ = reinterpret_cast<uint8_t *>(map(WF_MAP_HOST_WINDOW, window[1], "host memory"));
         address_ = window[0];
@@ -162,6 +166,28 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    uint64_t caps() const { return caps_; } // after allow_dma()
+    // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0
+    uint32_t scanout(uint64_t out[8]) {
+        uint32_t n = 8;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, nullptr, 0, out, &n) == KERN_SUCCESS ? n : 0;
+    }
+    // Commands on a channel that this program gets with its first; and whether the one with that number has run
+    uint64_t push(uint64_t entry) {
+        const uint64_t zero = 0;
+        uint64_t sequence = 0;
+        uint32_t n = 1;
+        kern_return_t error;
+        for (int tries = 0; (error = IOConnectCallMethod(connection_, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &sequence, &n, nullptr, nullptr)) != KERN_SUCCESS && tries < 10; tries++) delay_us(1000);
+        if (error != KERN_SUCCESS) fail("the kernel doesn't take the copies (0x%x)", unsigned(error));
+        return sequence;
+    }
+    bool done(uint64_t sequence) {
+        const uint64_t in[2] = {sequence, 0};
+        uint64_t last = 0;
+        uint32_t n = 1;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_WAIT, in, 2, &last, &n) == KERN_SUCCESS;
+    }
     void follow_pointer() { // the host tells the card about its pointer and its framebuffers from here on
         const uint64_t off[4] = {};
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_MIRROR, off, 4, nullptr, nullptr);
@@ -179,7 +205,7 @@ private:
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
     }
-    uint32_t config(uint32_t at) { return rd32(0x88000 + at); }
+    uint32_t config(uint32_t at) { return rd32(configAt_ + at); }
     mach_vm_address_t map(uint32_t type, uint64_t want, const char *what) {
         mach_vm_address_t address = 0;
         mach_vm_size_t size = 0;
@@ -191,8 +217,10 @@ private:
     io_connect_t connection_ = 0;
     volatile uint32_t *regs_ = nullptr, *vram_ = nullptr;
     uint64_t vramSize_ = 0;
+    uint32_t configAt_ = 0;
     uint8_t *window_ = nullptr;
     bool coherent_ = false;
+    uint64_t caps_ = 0;
     uint64_t address_ = 0, size_ = 0, used_ = 0;
     Memory host_;                // the whole window
     std::vector<uint64_t> ends_; // of the pieces it is made of

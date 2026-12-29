@@ -30,7 +30,9 @@ enum {
 /* A texture's memory. Every level is rows of texels; slices (array layers, cube faces, or the
  * planes of a 3D texture) follow each other within their level.
  * A tiled level is made of blocks instead, which follow each other in rows, and those in planes. A block is
- * 2^y_log2 pieces of 512 bytes high and 2^z_log2 deep; a piece holds 8 rows of 64 bytes, in runs of 16. */
+ * 2^y_log2 pieces of 512 bytes high and 2^z_log2 deep; a piece holds 8 rows of 64 bytes, in runs of 16,
+ * in the order that the level names: Blackwell cards have their own for texels of 1 byte (runs of 8 there) and of 2. */
+enum { PACO_ORDER_ANY = 0, PACO_ORDER_2 = 1, PACO_ORDER_1 = 2 };
 struct paco_texture_layout {
    uint32_t format, type;            /* MTLPixelFormat, PACO_TEX_* */
    uint32_t width, height, depth;    /* of level 0; depth 1 unless 3D */
@@ -42,6 +44,7 @@ struct paco_texture_layout {
       uint32_t pitch;                /* bytes from one row to the next; tiled: a row's, with its padding */
       bool tiled;                    /* slice_bytes is then for array layers and cube faces only */
       uint8_t y_log2, z_log2;
+      uint8_t order;                 /* PACO_ORDER_* */
    } level[PACO_TEX_MAX_LEVELS];
 };
 
@@ -49,11 +52,11 @@ struct paco_texture_layout {
 struct paco_plane {
    uint64_t offset;                  /* from the texture's start */
    uint32_t row_bytes;               /* from one row to the next; tiled: from one row of blocks to the next */
-   uint8_t tiled, y_log2, block_log2; /* 2^block_log2 bytes per block */
+   uint8_t tiled, y_log2, block_log2, order; /* 2^block_log2 bytes per block */
 };
 static inline struct paco_plane paco_plane(const struct paco_texture_layout *t, uint32_t level, uint32_t slice) {
    const uint32_t height = t->height >> level ? t->height >> level : 1, y = t->level[level].y_log2, z = t->level[level].z_log2;
-   struct paco_plane p = {t->level[level].offset, t->level[level].pitch, t->level[level].tiled, (uint8_t)y, (uint8_t)(9 + y + z)};
+   struct paco_plane p = {t->level[level].offset, t->level[level].pitch, t->level[level].tiled, (uint8_t)y, (uint8_t)(9 + y + z), t->level[level].order};
    if (!p.tiled || t->type != PACO_TEX_3D)
       p.offset += slice * t->level[level].slice_bytes;
    if (p.tiled) {
@@ -64,11 +67,19 @@ static inline struct paco_plane paco_plane(const struct paco_texture_layout *t, 
    }
    return p;
 }
-/* Byte x of row y in a plane, from the texture's start. Bytes up to the next multiple of 16 follow it. */
+/* Byte x of row y in a plane, from the texture's start. Bytes up to the next multiple of paco_plane_run follow it. */
+static inline uint32_t paco_plane_run(const struct paco_plane *p) { return p->order == PACO_ORDER_1 ? 8 : 16; }
 static inline uint64_t paco_plane_offset(const struct paco_plane *p, uint32_t x, uint32_t y) {
    if (!p->tiled) return p->offset + (uint64_t)y * p->row_bytes + x;
+   const uint32_t in = p->order == PACO_ORDER_1   ? (x & 56) << 3 | (y & 7) << 3 | (x & 7)
+                       : p->order == PACO_ORDER_2 ? (x & 48) << 3 | (y & 7) << 4 | (x & 15)
+                                                  : (x & 32) << 3 | (x & 16) << 2 | (y & 4) << 5 | (y & 3) << 4 | (x & 15);
    return p->offset + (uint64_t)(y >> (3 + p->y_log2)) * p->row_bytes + ((uint64_t)(x >> 6) << p->block_log2) +
-          ((y >> 3 & ((1u << p->y_log2) - 1)) << 9) + ((x & 32) << 3 | (x & 16) << 2 | (y & 4) << 5 | (y & 3) << 4 | (x & 15));
+          ((y >> 3 & ((1u << p->y_log2) - 1)) << 9) + in;
+}
+/* A tiled plane for struct paco_plane_side; 0 stands for memory that isn't tiled */
+static inline uint32_t paco_plane_tiling(const struct paco_plane *p) {
+   return (uint32_t)p->order << 17 | 1u << 16 | (uint32_t)p->block_log2 << 8 | p->y_log2;
 }
 
 /* Bytes per texel of an MTLPixelFormat, 0 if textures don't support it. */

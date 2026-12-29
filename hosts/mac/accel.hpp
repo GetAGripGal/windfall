@@ -112,7 +112,7 @@ inline Result alloc(Accel &a, const void *client, uint64_t bytes, uint64_t flags
 }
 
 inline Result handoff_nvidia(Accel &a, const uint64_t *in, uint32_t inputs) {
-    if (inputs < 14 || in[8] != WF_NV_CARD) return kUnsupported;
+    if (inputs < 14 || (in[8] != WF_NV_CARD && in[8] != WF_NV_CARD_BLACKWELL)) return kUnsupported;
     if (!in[1]) { // windfall-nvidia stops the card, or it failed
         a.ready = false;
         return kSuccess;
@@ -149,7 +149,8 @@ inline Result handoff_nvidia(Accel &a, const uint64_t *in, uint32_t inputs) {
         c.seq = c.base = channel_fence(a, c);
         c.after[c.seq % WF_NV_RING_ENTRIES] = uint16_t(c.put);
     }
-    a.caps = (a.caps & ~WF_CAP_CHANNELS) | WF_CAP_NVIDIA | (count > 1 ? WF_CAP_CHANNELS : 0u);
+    a.caps = (a.caps & ~(WF_CAP_CHANNELS | WF_CAP_NVIDIA_BLACKWELL)) | WF_CAP_NVIDIA | (count > 1 ? WF_CAP_CHANNELS : 0u) |
+             (in[8] == WF_NV_CARD_BLACKWELL ? WF_CAP_NVIDIA_BLACKWELL : 0u);
     a.ready = true; // the card's DMA has been on since the driver opened it: its firmware needs it earlier
     return kSuccess;
 }

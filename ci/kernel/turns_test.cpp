@@ -745,7 +745,13 @@ void own_channels(Client &root) {
     uint32_t lost = 1; // its channel
     while (channels[lost].steps.empty()) ++lost;
     CHECK(!broken.done(first), "the endless one ended");
-    uint32_t &flag = vram[(ringAt + lost * kStride + kNvFence + WF_NV_LOST) / 4];
+    uint32_t &flag = vram[(ringAt + lost * kStride + kNvFence + WF_NV_LOST) / 4], &fence = vram[(ringAt + lost * kStride + kNvFence) / 4];
+    // for a moment the card's memory reads as something else
+    const uint32_t before = fence;
+    flag = fence = 0xbad0ac01;
+    CHECK(!broken.done(first), "a fence that no one wrote");
+    CHECK(!broken.push(1, 1, seq), "PUSH thinks the channel is lost");
+    flag = 0, fence = before;
     flag = 1;
     CHECK(broken.done(first), "a client waits for a channel that is lost");
     CHECK(broken.push(1, 1, seq) == kIOReturnNotReady, "PUSH on a lost channel");
@@ -766,6 +772,7 @@ void nvidia_only(Client &root) {
     root.call(WF_SEL_INFO, {}, info, 9);
     CHECK((info[8] & (WF_CAP_NVIDIA | WF_CAP_GFX10 | WF_CAP_GFX12 | WF_CAP_QUEUES)) == WF_CAP_NVIDIA && info[3] == kNvVram && info[2] == kVram >> 20, "INFO");
     CHECK(!info[0], "clients for AMD's cards would use an Nvidia card");
+    CHECK(!(info[8] & WF_CAP_NVIDIA_BLACKWELL), "a GA10x card is said to be a GB20x");
     Client a;
     CHECK(!a.call(WF_SEL_ALLOC, {1, WF_ALLOC_HOST}, &at, 1) && at == WF_HOST_OFFSET + kHostTaken, "windfall-nvidia's memory was given away: 0x%llx", (unsigned long long)at);
     CHECK(root.call(WF_SEL_MIRROR, {0, 640, 480, 2560}, &none, 0) == kIOReturnBadArgument, "a mirror on a card without display");
@@ -800,6 +807,13 @@ void nvidia_only(Client &root) {
     CHECK(a.call(WF_SEL_WAIT, {t, 5000000}, &none, 1) == kIOReturnNotReady, "a client waits for a card that has stopped");
     CHECK(!a.submit(1), "work for a card that has stopped");
     a.close();
+    // A Blackwell card is the same to the kernel, and clients are told
+    std::vector<uint64_t> blackwell{ringAt, 2 * WF_NV_RING_ENTRIES, 0, ringAt + kNvFence, 0, kNvVram, 32u << 20, 16u << 20, WF_NV_CARD_BLACKWELL,
+                                    kUserdAt, kDoorbell, kHostTaken, 0, kVram >> 20};
+    CHECK(!root.call(WF_SEL_HANDOFF, blackwell, &none, 0), "a Blackwell card was refused");
+    root.call(WF_SEL_INFO, {}, info, 9);
+    CHECK((info[8] & (WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL)) == (WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL) && !info[0], "INFO of a Blackwell card");
+    CHECK(!root.call(WF_SEL_HANDOFF, off, &none, 0), "the end was refused");
 }
 } // namespace
 

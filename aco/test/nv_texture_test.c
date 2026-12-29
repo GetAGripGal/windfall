@@ -22,6 +22,7 @@ static int failures, checks;
       }                                                                                                                \
    } while (0)
 
+static bool blackwell;
 static uint32_t mip(uint32_t size, uint32_t level) { return size >> level ? size >> level : 1; }
 static uint32_t bits(const uint32_t *d, unsigned lo, unsigned n) {
    return d[lo / 32] >> lo % 32 & (n == 32 ? ~0u : (1u << n) - 1);
@@ -42,11 +43,14 @@ static void check_texture(uint32_t format, uint32_t type, uint32_t w, uint32_t h
    uint8_t *want = calloc(1, t.size), *got = calloc(1, t.size), *used = calloc(1, t.size);
    uint32_t seed = 1;
    bool twice = false, outside = false;
+   const enum nil_gob_type gob = !blackwell || t.bpp > 2 ? NIL_GOB_TYPE_TURING_COLOR2_D
+                                 : t.bpp == 2            ? NIL_GOB_TYPE_BLACKWELL16_BIT
+                                                         : NIL_GOB_TYPE_BLACKWELL8_BIT;
    for (uint32_t l = 0; l < levels; l++) {
       const uint32_t row = mip(w, l) * t.bpp, rows = mip(h, l), planes = type == PACO_TEX_3D ? mip(d, l) : 1;
       uint8_t *linear = malloc((size_t)row * rows * planes);
-      const struct nil_tiling tiling = {NIL_GOB_TYPE_TURING_COLOR2_D, 0, t.level[l].y_log2, t.level[l].z_log2};
-      CHECK(t.level[l].tiled, "%s", what);
+      const struct nil_tiling tiling = {gob, 0, t.level[l].y_log2, t.level[l].z_log2};
+      CHECK(t.level[l].tiled && !t.level[l].order == !(blackwell && t.bpp < 4), "%s", what);
       for (uint32_t a = 0; a < layers; a++) {
          for (size_t i = 0; i < (size_t)row * rows * planes; i++) linear[i] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
          nil_copy_linear_to_tiled(want + t.level[l].offset + a * t.level[l].slice_bytes, (struct nil_Extent4D_Bytes){row, rows, planes, 1},
@@ -78,6 +82,16 @@ static void check_texture(uint32_t format, uint32_t type, uint32_t w, uint32_t h
    for (uint32_t i = 0; i <= levels; i++) {
       const uint32_t *e = r[i];
       if (i && !e[0]) continue; /* no access as an image */
+      if (blackwell) { /* clcb97tex.h, TEXHEAD_V2_BL */
+         CHECK((bits(e, 9, 23) << 9 | (uint64_t)bits(e, 32, 25) << 32) == va + (1ull << 37), "%s: address", what);
+         CHECK(bits(e, 124, 4) == 3, "%s: header version %u, not block linear", what, bits(e, 124, 4));
+         CHECK(bits(e, 67, 3) == t.level[0].y_log2 && bits(e, 70, 3) == t.level[0].z_log2, "%s: blocks", what);
+         CHECK(bits(e, 128, 17) == w - 1 && (bits(e, 160, 17)) == h - 1, "%s: size", what);
+         CHECK(bits(e, 177, 15) == (type == PACO_TEX_3D ? d : type >= PACO_TEX_CUBE && !i ? layers / 6 : layers) - 1, "%s: depth", what);
+         CHECK(bits(e, 150, 4) == (i && (type == PACO_TEX_CUBE || type == PACO_TEX_CUBE_ARRAY) ? 5 : hw[type]), "%s: type %u", what, bits(e, 150, 4));
+         CHECK(bits(e, 224, 4) == (i ? i - 1 : 0) && bits(e, 228, 4) == (i ? i - 1 : levels - 1), "%s: levels", what);
+         continue;
+      }
       CHECK((bits(e, 41, 23) << 9 | (uint64_t)bits(e, 64, 16) << 32) == va + (1ull << 37) /* WF_NV_TILED */, "%s: address", what);
       CHECK(bits(e, 85, 3) == 3, "%s: header version %u, not block linear", what, bits(e, 85, 3));
       CHECK(bits(e, 99, 3) == t.level[0].y_log2 && bits(e, 102, 3) == t.level[0].z_log2, "%s: blocks", what);
@@ -88,8 +102,9 @@ static void check_texture(uint32_t format, uint32_t type, uint32_t w, uint32_t h
    }
 }
 
-int main(void) {
-   paco_set_gfx(PACO_SM86);
+int main(int argc, char **argv) {
+   blackwell = argc > 1 && !strcmp(argv[1], "sm120");
+   paco_set_gfx(blackwell ? PACO_SM120 : PACO_SM86);
    for (unsigned i = 0; i < sizeof formats / sizeof *formats; ++i) {
       const uint32_t f = formats[i];
       CHECK(paco_format_bytes(f), "format %u", f);
@@ -113,8 +128,12 @@ int main(void) {
    uint32_t r[PACO_NV_MAX_HEADERS][8];
    CHECK(paco_texture_layout(&t, 4096, err, sizeof err) && t.size == 9 * 4096 + 1600 && !t.level[0].tiled, "%s", err);
    CHECK(paco_nv_texture_headers(&t, &v, 0x2000100300ull, r) == 2, "a texture on a buffer");
-   CHECK((bits(r[0], 37, 27) << 5 | (uint64_t)bits(r[0], 64, 16) << 32) == 0x2000100300ull && bits(r[0], 85, 3) == 2 && bits(r[0], 96, 16) == 4096 / 32,
-         "pitch linear");
+   if (blackwell)
+      CHECK((bits(r[0], 5, 27) << 5 | (uint64_t)bits(r[0], 32, 25) << 32) == 0x2000100300ull && bits(r[0], 124, 4) == 2 && bits(r[0], 64, 17) == 4096 / 32,
+            "pitch linear");
+   else
+      CHECK((bits(r[0], 37, 27) << 5 | (uint64_t)bits(r[0], 64, 16) << 32) == 0x2000100300ull && bits(r[0], 85, 3) == 2 && bits(r[0], 96, 16) == 4096 / 32,
+            "pitch linear");
    struct paco_plane p = paco_plane(&t, 0, 0);
    CHECK(paco_plane_offset(&p, 5, 3) == 3 * 4096 + 5, "rows");
    t.type = PACO_TEX_1D, t.height = 1;

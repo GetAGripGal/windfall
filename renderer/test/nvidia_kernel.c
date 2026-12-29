@@ -45,6 +45,7 @@ static uint64_t visible_bytes;
 
 // --- the real card
 static bool real;
+static bool blackwell; // without a card: WINDFALL_NVIDIA_TEST=blackwell
 static volatile uint8_t *regs;
 static uint64_t handoff[14], put, host_first, host_mine;
 static char card_file[200];
@@ -59,6 +60,9 @@ static void bad(const char *what, uint64_t v) {
 static bool open_card(void) {
     const char *file = getenv("WINDFALL_NVIDIA_CARD");
     if (!file) {
+        const char *kind = getenv("WINDFALL_NVIDIA_TEST");
+        blackwell = kind && !strcmp(kind, "blackwell");
+        if (blackwell) vram_bytes = 97264ull << 20;
         const char *reach = getenv("WINDFALL_NVIDIA_REACH"); // MiB: 256 is a card in a dock
         visible_bytes = reach ? strtoull(reach, NULL, 0) << 20 : vram_bytes;
         const int fd = memfd_create("vram", MFD_CLOEXEC);
@@ -84,7 +88,8 @@ static bool open_card(void) {
         if (mine + 1 == channels) ok = false;
     }
     if (f) fclose(f);
-    if (!ok || handoff[8] != WF_NV_CARD || !handoff[1]) return fprintf(stderr, "NVIDIA KERNEL: %s is not a card's\n", file), false;
+    if (!ok || (handoff[8] != WF_NV_CARD && handoff[8] != WF_NV_CARD_BLACKWELL) || !handoff[1]) return fprintf(stderr, "NVIDIA KERNEL: %s is not a card's\n", file), false;
+    blackwell = handoff[8] == WF_NV_CARD_BLACKWELL;
     vram_bytes = handoff[6] + handoff[7];
     client_bytes = handoff[7] / channels & ~0xffffffull, client_offset = handoff[6] + mine * client_bytes;
     snprintf(path, sizeof path, "%s/resource0", dir);
@@ -246,6 +251,7 @@ int IOServiceOpen(unsigned s, unsigned task, uint32_t type, unsigned *connect) {
 }
 int IOConnectMapMemory64(unsigned c, uint32_t type, unsigned task, uint64_t *addr, uint64_t *size, uint32_t opt) {
     (void)c, (void)task, (void)opt;
+    if (type == (WF_MAP_HOST_WINDOW | WF_MAP_CACHED)) type = WF_MAP_HOST_WINDOW;
     if (type != WF_MAP_VRAM && type != WF_MAP_HOST_WINDOW) return IO_BAD;
     *addr = (uintptr_t)(type == WF_MAP_VRAM ? visible : host), *size = type == WF_MAP_VRAM ? visible_bytes : host_bytes;
     return 0;
@@ -262,11 +268,11 @@ int IOConnectCallMethod(unsigned c, uint32_t sel, const uint64_t *in, uint32_t n
     switch (sel) {
     case WF_SEL_INFO: {
         const uint64_t v[9] = {0, visible_bytes, vram_bytes >> 20, VRAM_BASE, client_offset, client_bytes, seq, WF_ABI_VERSION,
-                               WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS | WF_CAP_NVIDIA | WF_CAP_CHANNELS};
+                               WF_CAP_HOST_WINDOW | (getenv("WINDFALL_NVIDIA_NO_SNOOP") ? 0 : WF_CAP_COHERENT) | WF_CAP_IDS | WF_CAP_NVIDIA | WF_CAP_CHANNELS | (blackwell ? WF_CAP_NVIDIA_BLACKWELL : 0)};
         memcpy(out, v, sizeof v);
         break;
     }
-    case WF_SEL_IDS: memset(out, 0, 56), out[0] = 0x2503, out[1] = 0xa1; break;
+    case WF_SEL_IDS: memset(out, 0, 56), out[0] = blackwell ? 0x2bb4 : 0x2503, out[1] = 0xa1; break;
     case WF_SEL_HOST: out[0] = host_address, out[1] = host_bytes; break;
     case WF_SEL_ALLOC: {
         const bool h = in[1] & WF_ALLOC_HOST, top = !h && !(in[1] & WF_ALLOC_HIGH) && in[1] & WF_ALLOC_TOP;

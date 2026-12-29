@@ -1,0 +1,35 @@
+A barrier for a warp's own threads that names no memory does nothing, and NAK dropped it. Now no instruction moves across it.
+A shader can so ask for all its data before it waits for the first: the scheduler keeps to few registers, and put loads
+right before their use, one round trip to memory after the other.
+
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -852,6 +852,10 @@
+       return false;
+ 
+    mesa_scope exec_scope = nir_intrinsic_execution_scope(barrier);
++   /* Only for the schedulers, see from_nir.rs */
++   if (exec_scope == SCOPE_SUBGROUP &&
++       nir_intrinsic_memory_scope(barrier) == SCOPE_NONE)
++      return false;
+    assert(exec_scope <= SCOPE_WORKGROUP &&
+           "Control barrier with scope > WORKGROUP");
+ 
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -3651,6 +3651,15 @@
+             nir_intrinsic_barrier => {
+                 let modes = intrin.memory_modes();
+                 let semantics = intrin.memory_semantics();
++                // Threads of a warp needn't wait for each other, but no
++                // instruction may move across this one
++                if intrin.execution_scope() == SCOPE_SUBGROUP
++                    && intrin.memory_scope() == SCOPE_NONE
++                {
++                    let label = self.label_alloc.alloc();
++                    b.push_op(OpNop { label: Some(label) });
++                    return;
++                }
+                 // BAR.SYNC alone orders shared and global memory within the
+                 // workgroup (PTX ISA, memory consistency model: a bar.sync
+                 // synchronizes with the other threads' bar.sync).  A MEMBAR

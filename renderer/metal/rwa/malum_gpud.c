@@ -965,7 +965,7 @@ static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len)
 }
 #endif
 
-#if TARGET_ALTRA && defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR)
+#if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
 #define DESK_FRAMES 1
 #include "malum_desk_frames.h"
 #endif
@@ -1791,6 +1791,22 @@ static void dump_textures(void) {
 static struct rwa_texture *scanout[3];
 static int scanout_of[2] = {-1, -1}, scanout_last_fb = -1;
 static unsigned scanout_mib, scanout_step = 8, scanout_w[3], scanout_h[3]; /* the sizes follow the display's mode */
+#if TARGET_ALTRA && defined(WINDFALL_NVK)
+#include "windfall_desktop.h"
+static struct wf_desktop *desktop_file; /* MALUM_GPU_DESKTOP=FILE: where the buffers are, and whose frames are in them */
+static void desktop_open(void) {
+    const char *path = getenv("MALUM_GPU_DESKTOP");
+    const int fd = path ? open(path, O_RDWR | O_NOFOLLOW) : -1;
+    struct stat st;
+    if (fd < 0) return;
+    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)sizeof *desktop_file
+                  ? mmap(NULL, sizeof *desktop_file, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (m == MAP_FAILED) return;
+    desktop_file = m;
+    if (desktop_file->magic != WF_DESKTOP_MAGIC || desktop_file->version != WF_DESKTOP_VERSION) munmap(m, sizeof *desktop_file), desktop_file = NULL;
+}
+#endif
 static int scanout_only; /* MALUM_GPU_SCANOUT_ONLY=1: no copy for WindowServer, so VGA stops changing */
 
 /* Per present, in ms: since the last one, the draws' wait, the scanout blit, the copy to the CPU. Averages are
@@ -1813,6 +1829,10 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
         if (v && strtoul(v, NULL, 0)) scanout_step = (unsigned)strtoul(v, NULL, 0);
         v = getenv("MALUM_GPU_SCANOUT_ONLY");
         scanout_only = scanout_mib && v && v[0] == '1';
+#ifdef WINDFALL_NVK
+        desktop_open();
+        if (desktop_file) scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
+#endif
     }
     if (!scanout_mib || !fb || fb > 2) return 0; /* only WindowServer's display framebuffers */
     const unsigned pitch = (e->w + 63) / 64 * 64 * 4; /* as windfall-amdgpu's modeset sets it */
@@ -1856,6 +1876,9 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
     (void)full, (void)x, (void)y, (void)w, (void)h;
     x = y = 0, w = e->w, h = e->h;
     unsigned o[3] = {x, y, 0}, sz[3] = {w, h, 1};
+#ifdef WINDFALL_NVK
+    if (desktop_file) wf_desktop_begin(desktop_file, slot, getpid());
+#endif
     if (rwa_texture_copy(e->t, 0, 0, o, sz, scanout[slot], 0, 0, o, why, sizeof why)) {
         printf("scanout: %s\n", why);
         return 0;
@@ -2013,6 +2036,9 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     if (!to_cpu && !fence && rwa_finish(dev, why, sizeof why)) printf("scanout finish: %s\n", why);
 #else
     if (!to_cpu && rwa_finish(dev, why, sizeof why)) printf("scanout finish: %s\n", why);
+#endif
+#ifdef WINDFALL_NVK
+    if (shown && desktop_file) wf_desktop_done(desktop_file, shown - 1, m->surface, e->w, e->h);
 #endif
     double t3 = now_ms();
     if (timed) tm_sum[2] += t3 - t2;

@@ -26,12 +26,14 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
 class Screen {
 public:
     static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or what the constructor is told
+    static constexpr uint32_t kGlyphs = 3; // the pointer's picture, and room for mirror.cpp to make one
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
-    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, uint32_t buffers = kBuffers); // after Compute::start(), before share()
+    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, uint32_t buffers = kBuffers, bool far = false); // after Compute::start(), before share(); far: Compute::show_area()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
+    uint64_t glyph() const { return glyph_; } // and the pointer's picture
     uint64_t buffer_bytes() const { return uint64_t(mib_) << 20; }
     uint32_t buffers() const { return count_; }
     uint32_t frames() const { return frames_; }

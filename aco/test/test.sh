@@ -32,10 +32,12 @@ if grep -q /libnak.a "$ROOT/mesa.libs"; then # Nvidia
     # shellcheck disable=SC2046
     c++ -o "$OUT/nv_texture_test" "$OUT/nv_texture_test.o" -Wl,--start-group "$ROOT/libpaco.a" "${LIBS[@]}" -Wl,--end-group \
         -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
-    "$OUT/nv_texture_test"
-    "$ROOT/windfall-aco" --gfx sm86 --air "$OUT/textures.air" --all
     "$BIN/llvm-as" "$HERE/atomics.ll" -o "$OUT/atomics.air"
-    "$ROOT/windfall-aco" --gfx sm86 --air "$OUT/atomics.air" --all
+    for gfx in sm86 sm120; do
+        "$OUT/nv_texture_test" "$gfx"
+        "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/textures.air" --all
+        "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/atomics.air" --all
+    done
 fi
 GFX=8
 # Each kernel's image instructions, in order. "glc" on the reads of accumulate and fenced: they must see its own writes.

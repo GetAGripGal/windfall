@@ -16,7 +16,7 @@
  *   s10..12 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
  *   v0..v2  thread position in the threadgroup (TIDIG_COMP_CNT 2)
  *
- * On an Nvidia card (PACO_SM86) constant buffer 0 starts with a struct paco_nv_args, and the binding table follows it.
+ * On an Nvidia card (PACO_SM86, PACO_SM120) constant buffer 0 starts with a struct paco_nv_args, and the binding table follows it.
  * A launch there has whole threadgroups only, so a grid with partial ones takes up to eight launches of the same code,
  * each with its own threadgroup size and first threadgroup.
  */
@@ -32,6 +32,7 @@
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
 #define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
 #define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
+#define PACO_SM120 120u /* Nvidia GB20x (Blackwell), shader model 12.0 */
 #define PACO_USER_SGPRS 10u
 #define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
@@ -52,8 +53,9 @@ struct paco_nv_args {
 };
 
 /* What the card's constant cache is given to read a buffer at a multiple of 64 bytes, and 64 KiB from there on */
-static inline uint64_t paco_nv_constants(uint64_t address) {
-   return address >> 4 | (uint64_t)((64u << 10) / 16u) << 45;
+static inline uint64_t paco_nv_constants(uint32_t gfx, uint64_t address) {
+   const uint64_t size = (64u << 10) / 16u;
+   return gfx == PACO_SM120 ? address >> 6 | size << 51 : address >> 4 | size << 45;
 }
 
 struct paco_header {
@@ -73,7 +75,7 @@ struct paco_header {
    uint32_t texture_mask;   /* Metal texture slots the kernel uses */
    uint32_t texture_write_mask; /* ... of those, the ones it stores to */
    uint32_t sampler_mask;   /* Metal sampler slots the kernel uses (constexpr samplers are in the code) */
-   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX11, PACO_GFX12 or PACO_SM86 */
+   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120 */
 };
 
 /* The binding table holds only what the kernel uses, since the CPU writes it over PCIe for every

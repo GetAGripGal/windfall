@@ -3436,11 +3436,13 @@ int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 // starts it again only after a failure) on a card whose display code has no sound.
 int play_sound() {
 #if defined(__APPLE__) && !defined(WINDFALL_MALUM)
-    while (!gpu_running()) sleep(2); // before the first look at the card: gfx-init may be posting it
+    const auto nvidia_runs = [] { return bool(kernel_caps() & WF_CAP_NVIDIA); };
+    while (!gpu_running() && !nvidia_runs()) sleep(2); // before the first look at the card: gfx-init may be posting it
+    const bool nvidia = nvidia_runs();
     static Device dev;
-    open_hardware(dev);
+    if (!nvidia) open_hardware(dev);
     const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId), navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
-    if (!navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
+    if (!nvidia && !navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
     dev.soc15 = true;
     io_iterator_t it = 0;
     io_connect_t conn = 0;
@@ -3467,6 +3469,9 @@ int play_sound() {
     uint64_t ram[2] = {};
     uint32_t n = 2;
     if (IOConnectCallScalarMethod(accel, WF_SEL_HOSTALLOC, &bytes, 1, ram, &n) != KERN_SUCCESS) die("no memory for the sound (HOSTALLOC)");
+    if (nvidia) // windfall-nvidia tells the codec which monitor there is
+        run_sound({map(conn, 0, "the HD Audio registers"), map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory"), ram[0],
+                   [](void *, bool &) { return bool(kernel_caps() & WF_CAP_NVIDIA); }, nullptr});
     static windfall::amdgpu::Bus bus = navi_bus(dev);
     run_sound({map(conn, 0, "the HD Audio registers"), map(accel, uint32_t(WF_MAP_HOSTALLOC + ram[1]), "the sound's memory"), ram[0],
                navi22   ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }

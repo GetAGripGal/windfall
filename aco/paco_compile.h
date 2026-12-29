@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/* The GPU family to compile for: PACO_GFX8 (the default), PACO_GFX10, PACO_GFX11, PACO_GFX12 or PACO_SM86. Once per process, before anything else here. */
+/* The GPU family to compile for: PACO_GFX8 (the default), PACO_GFX10, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120. Once per process, before anything else here. */
 void paco_set_gfx(uint32_t gfx);
 
 struct paco_kernel {
@@ -57,7 +57,7 @@ struct paco_plane_copy {
    uint32_t row_bytes, rows, threads, zero; /* threads: the most words that a destination row can touch */
    struct paco_plane_side {
       uint32_t x, y;    /* where the first row starts: x in bytes, y 0 if the memory isn't tiled */
-      uint32_t tiling;  /* 0: not tiled, else 1 << 16 | block_log2 << 8 | y_log2 */
+      uint32_t tiling;  /* paco_plane_tiling */
       uint32_t pitch;   /* paco_plane's row_bytes */
    } dst, src;
 };

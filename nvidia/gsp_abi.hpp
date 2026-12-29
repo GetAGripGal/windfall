@@ -53,6 +53,39 @@ static_assert(sizeof(WprMeta) == 0x100 && offsetof(WprMeta, signature) == 0x48 &
               offsetof(WprMeta, partitionRpc) == 0xd0 && offsetof(WprMeta, verified) == 0xf8);
 constexpr uint64_t kWprMagic = 0xdc3aae21371a60b3;
 
+// Blackwell: the message that gives the card's security processor (FSP) the signed first program for the GSP ("chain of trust")
+#pragma pack(push, 1)
+struct FspBoot {
+    uint32_t transport, type; // MCTP: a single packet. NVDM: Nvidia's, kind 0x14
+    uint16_t version, size;   // size: from version on
+    uint64_t program, frtsHost;
+    uint32_t frtsHostSize;
+    uint64_t frtsFromEnd; // of VRAM
+    uint32_t frtsSize;
+    uint8_t hash[48], publicKey[384], signature[384];
+    uint64_t arguments;
+};
+#pragma pack(pop)
+static_assert(sizeof(FspBoot) == 868 && offsetof(FspBoot, hash) == 44 && offsetof(FspBoot, arguments) == 860);
+constexpr uint32_t kFspPacket = 0xc0000000, kFspVendor = 0x7e | 0x10de << 8, kFspBootType = 0x14, kFspResponseType = 0x15;
+struct FspReply { uint32_t transport, type, task, command, error; };
+
+// What that first program (FMC) reads: where the description of the firmware is, and what the firmware gets as its arguments
+struct FmcArguments {
+    uint32_t registryKeys, padding0;
+    uint32_t metaTarget, metaSize;
+    uint64_t meta, carveout;
+    uint32_t carveoutSize;
+    uint8_t isRm, padding1[3];
+    uint32_t libosTarget, padding2;
+    uint64_t libos;
+    uint32_t payloadTarget, padding3;
+    uint64_t payload;
+    uint32_t payloadSize, padding4;
+};
+static_assert(sizeof(FmcArguments) == 80 && offsetof(FmcArguments, meta) == 16 && offsetof(FmcArguments, libos) == 48);
+constexpr uint32_t kCoherentHost = 1, kPlainHost = 2;
+
 struct LibosRegion { uint64_t id, address, size; uint8_t kind, location, padding[6]; };
 static_assert(sizeof(LibosRegion) == 32);
 

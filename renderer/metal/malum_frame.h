@@ -3,7 +3,9 @@
  *
  * The app's renderer copies a frame into a buffer in VRAM, in plain rows. The app's plug-in writes where that is on the
  * drawable's IOSurface, whose own texels are then old. WindowServer's plug-in tells the desktop's renderer (MG_FRAME),
- * which copies it to its own texture. Every program's work is in one ring of the card's, so a frame is never half there. */
+ * which copies it to its own texture. With AMD's cards every program's work is in one
+ * ring, so a frame is never half there. With Nvidia's each program has a channel of its own, and the app's renderer answers
+ * once the card has finished the frame. */
 #ifndef MALUM_FRAME_H
 #define MALUM_FRAME_H
 #include <stdint.h>

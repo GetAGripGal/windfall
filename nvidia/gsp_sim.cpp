@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: MIT
-// Runs gsp.cpp against a simulated GA106: its flash, the GSP and SEC2 Falcons with their loaders and signature check,
+// Runs gsp.cpp against a simulated GA106, and a simulated GB202 (Blackwell) that its security processor starts: its flash, the GSP and SEC2 Falcons with their loaders and signature check,
 // and a stand-in for the GSP firmware that reads its arguments and answers messages. It checks the order of the steps,
 // the addresses and the layouts in memory. It can't tell whether real hardware agrees, and it checks no real signature.
 // Offsets are written out here, not taken from gsp_abi.hpp, so that a mistake there shows.
 // Then compute.cpp: the stand-in takes channels and page tables, and the card carries out the commands for a compute shader.
 // It doesn't execute the shader's code: it checks that the code arrives and does the same work itself.
 // And display.cpp: the card takes the channels and settings for a picture on HDMI or DisplayPort (display_sim.inc).
-// Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144)
+// Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144; for the GB202 if it has gb202/)
 #include "compute.hpp"
 #include "dp_sim.hpp"
 #include "mac_screen.hpp"
+#include "mirror.hpp"
 #include "screen.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
+#include "shaders/collatz_blackwell.hpp"
 #include "shaders/metal_kernels.hpp"
+#include "shaders/metal_kernels_blackwell.hpp"
 #include "shared_test.hpp"
+#include "windfall_desktop.h"
 
 #include <algorithm>
 #include <cmath>
@@ -108,6 +112,8 @@ void words(Bytes &b, size_t offset, std::initializer_list<uint32_t> list) {
 }
 
 constexpr uint64_t M = 1 << 20;
+bool gb = false; // the card is a GB202
+uint32_t card_id() { return gb ? 0x2bb410de : 0x250310de; }
 struct Model {
     const char *name;
     uint32_t boot0;
@@ -128,6 +134,7 @@ struct Program {
 struct Files {
     Firmware fw;
     Program load, unload;
+    Bytes fmc, hash, key, sign; // what the security processor must get
 };
 
 Bytes pattern(size_t size, uint32_t seed) {
@@ -171,7 +178,7 @@ Program booter_program(const Bytes &file) {
 }
 
 Bytes made_up_elf() {
-    const char names[] = "\0.fwimage\0.fwsignature_ad10x\0.fwsignature_ga10x\0.shstrtab";
+    const char names[] = "\0.fwimage\0.fwsignature_gb20x\0.fwsignature_ga10x\0.shstrtab";
     const Bytes image = pattern(5 * M + 0x3000, 7);
     Bytes f = {0x7f, 'E', 'L', 'F', 2, 1, 1};
     f.resize(64);
@@ -193,6 +200,47 @@ Bytes made_up_elf() {
     return f;
 }
 
+uint32_t crc(const Bytes &b) {
+    uint32_t v = ~0u;
+    for (const uint8_t x : b)
+        for (int i = 0; i < 8; i++) v = v >> 1 ^ ((v ^ x >> i) & 1 ? 0xedb88320 : 0);
+    return ~v;
+}
+// The GB202's first program: a 32-bit ELF file
+Bytes made_up_fmc() {
+    const char names[] = "\0hash\0signature\0publickey\0image\0.shstrtab";
+    const Bytes parts[] = {pattern(48, 21), pattern(384, 22), pattern(384, 23), pattern(0x3123, 24)};
+    const uint32_t at[] = {1, 6, 16, 26};
+    Bytes f = {0x7f, 'E', 'L', 'F', 1, 1, 1};
+    f.resize(52);
+    uint32_t from[4];
+    for (int i = 0; i < 4; i++) from[i] = uint32_t(f.size()), f.insert(f.end(), parts[i].begin(), parts[i].end());
+    const uint32_t strings = uint32_t(f.size());
+    f.insert(f.end(), names, names + sizeof names);
+    f.resize((f.size() + 3) & ~size_t(3));
+    const uint32_t table = uint32_t(f.size());
+    f.resize(table + 6 * 40);
+    for (uint32_t i = 0; i < 4; i++) {
+        words(f, table + (i + 1) * 40, {at[i], 1, 0, 0, from[i], uint32_t(parts[i].size()), 0, crc(parts[i])});
+    }
+    words(f, table + 5 * 40, {32, 3, 0, 0, strings, sizeof names});
+    set(f, 0x20, table);
+    set(f, 0x30, uint16_t(6));
+    set(f, 0x32, uint16_t(5));
+    return f;
+}
+void fmc_parts(Files &s) { // the sections by number: made up and real alike
+    const uint32_t table = at<uint32_t>(s.fw.fmc, 0x20), names = at<uint32_t>(s.fw.fmc, table + at<uint16_t>(s.fw.fmc, 0x32) * 40u + 0x10);
+    for (uint32_t i = 1; i < at<uint16_t>(s.fw.fmc, 0x30); i++) {
+        const uint32_t h = table + i * 40, from = at<uint32_t>(s.fw.fmc, h + 0x10), size = at<uint32_t>(s.fw.fmc, h + 0x14);
+        const std::string name = reinterpret_cast<const char *>(&s.fw.fmc[names + at<uint32_t>(s.fw.fmc, h)]);
+        Bytes *const to = name == "image" ? &s.fmc : name == "hash" ? &s.hash : name == "publickey" ? &s.key : name == "signature" ? &s.sign : nullptr;
+        if (to) to->assign(s.fw.fmc.begin() + from, s.fw.fmc.begin() + from + size);
+    }
+    CHECK(s.hash.size() == 48 && s.fmc.size() > 0x3000);
+    s.key.resize(384), s.sign.resize(384);
+}
+
 Files made_up_files() {
     Files s;
     s.fw.gsp = made_up_elf();
@@ -204,9 +252,10 @@ Files made_up_files() {
     b.insert(b.end(), body.begin(), body.end());
     s.fw.booterLoad = made_up_booter(1, 0x1200, 0x700);
     s.fw.booterUnload = made_up_booter(2, 0xc00, 0x500);
+    s.fw.fmc = made_up_fmc();
     return s;
 }
-Files real_files(const std::string &dir) {
+Files real_files(const std::string &dir, bool blackwell) {
     const auto file = [&](const char *name) {
         const std::string path = dir + "/" + name + "-570.144.bin";
         FILE *f = fopen(path.c_str(), "rb");
@@ -219,7 +268,8 @@ Files real_files(const std::string &dir) {
         return b;
     };
     Files s;
-    s.fw = {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload")};
+    if (blackwell) s.fw = {file("gsp"), file("gb202/bootloader"), {}, {}, file("gb202/fmc")};
+    else s.fw = {file("gsp"), file("bootloader"), file("booter_load"), file("booter_unload"), {}};
     return s;
 }
 
@@ -282,7 +332,8 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS };
+             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
+             /* a GB202 */ FSP_BUSY, FSP_SILENT, FSP_REFUSES, FSP_GARBAGE, FMC_ERROR, FMC_LOCKED };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
     {"a good card", nullptr, true},
@@ -291,7 +342,7 @@ const Case kCases[kFaults] = {
     {"a card that boots late", nullptr, true},
     {"a card that never boots", "own boot firmware", true},
     {"firmware from an earlier start", "still loaded", true},
-    {"another chip", "not a GA10x", true},
+    {"another chip", "neither a GA10x nor a GB20x", true},
     {"a card that is gone", "doesn't answer", true},
     {"a VGA workspace that is too low", nullptr, true},
     {"a VGA workspace in the last MiB", nullptr, true},
@@ -309,6 +360,27 @@ const Case kCases[kFaults] = {
     {"firmware that doesn't stop", nullptr, false},
     {"VRAM that stays protected", nullptr, false},
     {"firmware that already waits for us", nullptr, true},
+};
+
+struct BlackwellCase { Fault fault; const char *name, *error; bool clean; };
+const BlackwellCase kBlackwellCases[] = {
+    {NONE, "a good card", nullptr, true},
+    {LATE, "a card that boots late", nullptr, true},
+    {NEVER_BOOTS, "a card that never boots", "own boot firmware", true},
+    {LOADED, "firmware from an earlier start", "still loaded", true},
+    {GONE, "a card that is gone", "doesn't answer", true},
+    {FSP_BUSY, "an FSP that is busy", "doesn't take messages", true},
+    {FSP_SILENT, "an FSP that says nothing", "the FSP doesn't answer", false},
+    {FSP_REFUSES, "an FSP that refuses", "the FSP refuses to start the GSP: error 0x2a", true},
+    {FSP_GARBAGE, "garbage from the FSP", "answer makes no sense", false},
+    {FMC_ERROR, "a first program that fails", "first program failed with 0x99", false},
+    {FMC_LOCKED, "registers that stay locked", "isn't done after 30 s", false},
+    {CORE_DEAD, "a RISC-V core that stays off", "RISC-V core doesn't run", false},
+    {SILENT, "firmware that says nothing", "no answer 0x1001", false},
+    {INIT_ERROR, "firmware that fails", "answers 0x1001 with error 0x55", true},
+    {GARBAGE, "garbage in the queue", "makes no sense", false},
+    {SILENT_STOP, "firmware that doesn't stop", nullptr, false},
+    {KEEPS_WPR, "VRAM that stays protected", nullptr, false},
 };
 
 struct Falcon {
@@ -353,11 +425,26 @@ public:
         tick(1);
         if (fault == GONE) return 0xffffffff;
         if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : model.boot0;
+        if (gb) CHECK(!(r >= 0x300000 && r < 0x400000) && r != 0x118128 && r != 0x118234 && r != 0x625f04 && !(r >= 0x840000 && r < 0x842000));
+        else CHECK(r != 0xad00bc && r >> 12 != 0x8f2 && r != 0x8a1d5c && r != 0x8a1d58);
         if (r >= 0x300000 && r < 0x400000) return at<uint32_t>(rom, r - 0x300000);
         const bool up = fault == NEVER_BOOTS ? false : fault == LATE ? time > 1000000 : true;
         switch (r) {
         case 0x118128: return time > 500 || fault != LATE;
         case 0x118234: return up ? 0x3ff : 0x112;
+        case 0xad00bc: return up ? 0xff : 0x12;
+        case 0x8a1d58: return uint32_t(flushPage);
+        case 0x8a1d5c: return uint32_t(flushPage >> 32);
+        case 0x8f2c00: return fault == FSP_BUSY ? 4 : fsp[0];
+        case 0x8f2c04: return fsp[1];
+        case 0x8f2c80: return fsp[2];
+        case 0x8f2c84: return fsp[3];
+        case 0x8f2ac4: {
+            CHECK(fspControl == 1u << 25 && fspAt + 4 <= fspMemory.size());
+            const auto v = at<uint32_t>(fspMemory, fspAt);
+            fspAt += 4;
+            return v;
+        }
         case 0x1183a4: CHECK(up); return uint32_t(model.vram >> 20);
         case 0x625f04: return vga;
         case 0x1fa824: return uint32_t(wprLow >> 12) << 4;
@@ -370,7 +457,7 @@ public:
         }
         if (Falcon *f = falcon(r)) return falcon_read(*f, r - f->base);
         if (r >= 0x9000 && r < 0x9100) return other[r];
-        if (r >= 0x700000 && r < 0x800000) return vram<uint32_t>(window + (r & 0xfffff));
+        if (r >= 0x700000 && r < 0x800000) return flushed |= gb, vram<uint32_t>(window + (r & 0xfffff)); // a read waits for the writes
         if (uint32_t v; display_read(r, v)) return v;
         if (r == 0xb830b0) return fault == TLB_HANGS ? 0x80000001 : 1;
         bad("read of register 0x%x", r);
@@ -380,7 +467,13 @@ public:
         tick(1);
         if (Falcon *f = falcon(r)) return falcon_write(*f, r - f->base, v);
         if (r >= 0x9000 && r < 0x9100) { other[r] = v; return; } // the sequencer's
-        if (r == 0x1700) { window = uint64_t(v) << 16; return; }
+        if (r == (gb ? 0x10fd40 : 0x1700)) { window = uint64_t(v) << 16; return; }
+        if (gb && r == 0x8a1d5c) { flushHigh = v; return; }
+        if (gb && r == 0x8a1d58) { flushPage = uint64_t(flushHigh) << 32 | v; return; }
+        if (gb && r == 0x8f2ac0) { fspControl = v, fspAt = 0; CHECK(v == 1u << 24 || v == 1u << 25); return; }
+        if (gb && r == 0x8f2ac4) { CHECK(fspControl == 1u << 24); set(fspMemory, fspAt, v), fspAt += 4; return; }
+        if (gb && (r == 0x8f2c04 || r == 0x8f2c80 || r == 0x8f2c84)) { fsp[r == 0x8f2c04 ? 1 : r == 0x8f2c80 ? 2 : 3] = v; return; }
+        if (gb && r == 0x8f2c00) { fsp[0] = v; return security_processor(); }
         if (r >= 0x700000 && r < 0x800000) {
             const uint64_t a = window + (r & 0xfffff);
             CHECK((a >= M && a < model.usable()) || a >> 3 == bar1Root >> 3);
@@ -477,7 +570,64 @@ public:
             if (r >= f->base && r < f->base + 0x2000) return f;
         return nullptr;
     }
+    // --- the GB202's security processor, which starts the GSP
+    void security_processor() {
+        const uint32_t size = fsp[1] - fsp[0] + 4;
+        CHECK(size == 868 && fspAt == 868 && fsp[2] == fsp[3]);
+        const Bytes m(fspMemory.begin(), fspMemory.begin() + 868);
+        fsp[0] = fsp[1] = 0;
+        if (fault == FSP_SILENT) return;
+        CHECK(at<uint32_t>(m, 0) == 0xc0000000 && at<uint32_t>(m, 4) == 0x1410de7e && at<uint16_t>(m, 8) == 2 && at<uint16_t>(m, 10) == 860);
+        CHECK(host(at<uint64_t>(m, 12), files_.fmc.size()) == files_.fmc && !(at<uint64_t>(m, 12) & 4095));
+        CHECK(at<uint64_t>(m, 20) == 0 && at<uint32_t>(m, 28) == 0 && at<uint64_t>(m, 32) == 0x1c00000 && at<uint32_t>(m, 40) == 0x100000);
+        const auto part = [&](uint32_t from, uint32_t bytes) { return Bytes(m.begin() + from, m.begin() + from + bytes); };
+        CHECK(part(44, 48) == files_.hash && part(92, 384) == files_.key && part(476, 384) == files_.sign);
+        CHECK(flushPage != kOldFlushPage && host(flushPage, 4096) == Bytes(4096));
+        fspMemory.assign(1024, 0xcc);
+        words(fspMemory, 0, {0xc0000000, fault == FSP_GARBAGE ? 0x1310de7eu : 0x1510de7eu, 0, 0x14, fault == FSP_REFUSES ? 0x2au : 0});
+        fsp[2] = 0, fsp[3] = 16;
+        if (fault == FSP_GARBAGE || fault == FSP_REFUSES) return;
+
+        first = at<uint64_t>(m, 860);
+        const Bytes a = host(first, 80);
+        CHECK(at<uint64_t>(a, 0) == 0 && at<uint32_t>(a, 8) == 1 && at<uint32_t>(a, 12) == 256 && at<uint64_t>(a, 24) == 0 && at<uint32_t>(a, 32) == 0);
+        CHECK(at<uint32_t>(a, 36) == 1 && at<uint32_t>(a, 40) == 2 && at<uint32_t>(a, 44) == 0);
+        for (uint32_t i = 56; i < 80; i += 4) CHECK(at<uint32_t>(a, i) == 0);
+        libos = at<uint64_t>(a, 48);
+        const Bytes d = host(at<uint64_t>(a, 16), 256);
+        check_image(d);
+        // It places everything itself: only sizes
+        const auto q = [&](int i) { return at<uint64_t>(d, size_t(i) * 8); };
+        for (const int i : {11, 12, 14, 15, 17, 18, 19, 21, 22, 23, 25}) CHECK(q(i) == 0);
+        CHECK(q(13) == 0x220000 && q(16) == 170 * M && q(20) == 0x100000 && q(24) == 0x20000);
+        CHECK(at<uint32_t>(d, 244) == 0x1820000);
+        order += 'B';
+        unlocked = time + (fault == FMC_LOCKED ? ~0ull >> 1 : 1500000);
+        gsp.riscv = true;
+        if (fault == FMC_ERROR) return;
+        wprHigh = model.vram - 0x1c00000 + M, wprLow = wprHigh - 300 * M;
+        rmState = kStarted;
+        started = unlocked + 3000;
+    }
+    uint32_t gsp_read(uint32_t r) {
+        if (time < unlocked) return 0xbadf4100 | (r >> 2 & 0xff);
+        switch (r) {
+        case 0x040: return fault == FMC_ERROR ? 0x99 : uint32_t(first);
+        case 0x044: return fault == FMC_ERROR ? 0 : uint32_t(first >> 32);
+        case 0x0f4: return 0x80000400 | (time < unlocked + 3000 ? 0x2000 : 0);
+        case 0x1388: return rmState == kStopped ? 0x10 : fault == CORE_DEAD ? 0 : 0x80;
+        default: bad("read of GSP register 0x%x", r); return 0;
+        }
+    }
+    void gsp_write(uint32_t r, uint32_t v) {
+        CHECK(time >= unlocked + 3000 && order[0] == 'B');
+        if (r == 0x080) gsp.reg[r] = v;
+        else if (r == 0xc00) firmware();
+        else bad("write of GSP register 0x%x", r);
+    }
+    void queued(uint32_t r) { CHECK(r == 0xc00); } // messages wait in memory until the firmware runs
     uint32_t falcon_read(Falcon &f, uint32_t r) {
+        if (gb) return gsp_read(r);
         switch (r) {
         case 0x0f4: return (f.scrub > 0 && f.scrub-- ? 0x1000 : 0) | 0x80000400;
         case 0x100: return f.reg[r] & ~2u;
@@ -488,6 +638,7 @@ public:
         }
     }
     void falcon_write(Falcon &f, uint32_t r, uint32_t v) {
+        if (gb) return &f == &gsp && !order.empty() ? gsp_write(r, v) : queued(r);
         CHECK(!f.inReset || r == 0x3c0);
         switch (r) {
         case 0x3c0:
@@ -600,16 +751,35 @@ public:
         if (fault == BOOTER_REFUSES) { sec2.reg[0x40] = 0x31; return; }
         const Bytes m = host(uint64_t(sec2.reg[0x44]) << 32 | sec2.reg[0x40], 256);
         const auto q = [&](int i) { return at<uint64_t>(m, size_t(i) * 8); };
-        CHECK(q(0) == 0xdc3aae21371a60b3 && q(1) == 1 && wprHigh);
+        CHECK(wprHigh);
+        const auto [imageSize, blSize] = check_image(m);
+        // VRAM, from the bottom up: plain heap, WPR2 [description, heap, firmware, bootloader, FRTS], VGA workspace
+        const uint64_t reserved = q(11), plain = q(12), plainSize = q(13), start = q(14), heap = q(15), heapSize = q(16), fw = q(17), boot = q(18),
+                       frts = q(19), frtsSize = q(20), end = q(21);
+        CHECK(reserved == plain && plainSize == M && plain + plainSize == start && !(start & (M - 1)));
+        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 127 * M && heap + heapSize <= fw && !(fw & 0xffff));
+        CHECK(fw + imageSize <= boot && !(boot & 0xfff) && boot + blSize <= frts && frts == wprLow && frts + frtsSize == end && end == wprHigh);
+        CHECK(q(22) == model.vram && q(23) == vgaAt && q(24) == model.vram - vgaAt && q(25) == 0 && q(31) == 0);
+        CHECK(gsp.riscv && gsp.clean);
+        libos = uint64_t(gsp.reg[0x44]) << 32 | gsp.reg[0x40];
+        wprLow = start;
+        sec2.reg[0x40] = 0;
+        rmState = kStarted;
+        started = time;
+    }
+    // The description's part that all cards share: the firmware and its bootloader. Returns their sizes
+    std::pair<uint64_t, uint64_t> check_image(const Bytes &m) {
+        const auto q = [&](int i) { return at<uint64_t>(m, size_t(i) * 8); };
+        CHECK(q(0) == 0xdc3aae21371a60b3 && q(1) == 1);
         const Bytes &elf = files_.fw.gsp;
         const uint64_t table = at<uint64_t>(elf, 0x28);
-        // sections by number: made up 1 and 3, real 1 and 10
+        // sections by number: the image is 1
         const auto section = [&](int i) {
             const auto from = elf.begin() + long(at<uint64_t>(elf, table + uint64_t(i) * 64 + 0x18));
             return Bytes(from, from + long(at<uint64_t>(elf, table + uint64_t(i) * 64 + 0x20)));
         };
         const bool real = at<uint16_t>(elf, 0x3c) != 5;
-        const Bytes image = section(1), signature = section(real ? 10 : 3);
+        const Bytes image = section(1), signature = section(real ? real_signature() : gb ? 2 : 3);
         CHECK(q(3) == image.size() && q(10) == signature.size() && host(q(9), signature.size()) == signature);
         const uint64_t top = host<uint64_t>(q(2));
         for (size_t i = 0; i < image.size(); i += 4096) {
@@ -623,19 +793,15 @@ public:
         const uint32_t blData = at<uint32_t>(bl, 16), blSize = at<uint32_t>(bl, 20), desc = at<uint32_t>(bl, 12);
         CHECK(q(5) == blSize && host(q(4), blSize) == Bytes(bl.begin() + blData, bl.begin() + blData + blSize));
         CHECK(q(6) == at<uint32_t>(bl, desc + 48) && q(7) == at<uint32_t>(bl, desc + 40) && q(8) == at<uint32_t>(bl, desc + 32));
-        // VRAM, from the bottom up: plain heap, WPR2 [description, heap, firmware, bootloader, FRTS], VGA workspace
-        const uint64_t reserved = q(11), plain = q(12), plainSize = q(13), start = q(14), heap = q(15), heapSize = q(16), fw = q(17), boot = q(18),
-                       frts = q(19), frtsSize = q(20), end = q(21);
-        CHECK(reserved == plain && plainSize == M && plain + plainSize == start && !(start & (M - 1)));
-        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 127 * M && heap + heapSize <= fw && !(fw & 0xffff));
-        CHECK(fw + image.size() <= boot && !(boot & 0xfff) && boot + blSize <= frts && frts == wprLow && frts + frtsSize == end && end == wprHigh);
-        CHECK(q(22) == model.vram && q(23) == vgaAt && q(24) == model.vram - vgaAt && q(25) == 0 && q(31) == 0);
-        CHECK(gsp.riscv && gsp.clean);
-        libos = uint64_t(gsp.reg[0x44]) << 32 | gsp.reg[0x40];
-        wprLow = start;
-        sec2.reg[0x40] = 0;
-        rmState = kStarted;
-        started = time;
+        return {image.size(), blSize};
+    }
+    int real_signature() { // the section's number in the real file
+        const Bytes &elf = files_.fw.gsp;
+        const uint64_t table = at<uint64_t>(elf, 0x28), names = at<uint64_t>(elf, table + at<uint16_t>(elf, 0x3e) * 64ull + 0x18);
+        for (int i = 1; i < at<uint16_t>(elf, 0x3c); i++)
+            if (!strcmp(reinterpret_cast<const char *>(&elf[names + at<uint32_t>(elf, table + uint64_t(i) * 64)]), gb ? ".fwsignature_gb20x" : ".fwsignature_ga10x")) return i;
+        bad("no signature for this card");
+        return 1;
     }
 
     // --- the firmware's stand-in
@@ -665,8 +831,8 @@ public:
             // The next message starts in the queue's last page and goes on in its first, where the commands are.
             std::vector<uint32_t> program;
             for (int i = 0; i < 520; i++) program.insert(program.end(), {3, 1});
-            program.insert(program.end(), {0, 0x9000, 0xf0f0, 1, 0x9000, 0xff, 0x5a, 2, 0x9000, 0xffff, 0xf05a, 100, 1, 3, 50,
-                                           4, 0x9000, 7, 5, 6, 7, 8});
+            program.insert(program.end(), {0, 0x9000, 0xf0f0, 1, 0x9000, 0xff, 0x5a, 2, 0x9000, 0xffff, 0xf05a, 100, 1, 3, 50, 4, 0x9000, 7});
+            if (!gb) program.insert(program.end(), {5, 6, 7, 8});
             Bytes run(8 + 32);
             set(run, 0, uint32_t(program.size() + 100));
             set(run, 4, uint32_t(program.size()));
@@ -674,7 +840,7 @@ public:
             run.resize(run.size() + 400, 0xee);
             answer(0x1002, run);
             rmState = kWaiting;
-        } else if (rmState == kResumed) {
+        } else if (rmState == kResumed || (gb && rmState == kWaiting && other[0x9000] == 0xf05a)) {
             CHECK(other[0x9000] == 0xf05a);
             sequencing = false;
             answer(0x1001, {}, fault == INIT_ERROR ? 0x55 : 0);
@@ -736,8 +902,8 @@ public:
         functions.push_back(function);
         if (function == 72) {
             CHECK(p.size() == 0x3a0 && at<uint64_t>(p, 0) == 0x50000000 && at<uint64_t>(p, 8) == 0x280000000000 && at<uint64_t>(p, 16) == 0x280400000000);
-            CHECK(at<uint64_t>(p, 0x20) == 0x300 && at<uint64_t>(p, 0x48) == 0x7ffffffff000 && at<uint32_t>(p, 0x50) == 0x88000 && at<uint32_t>(p, 0x54) == 0x1000);
-            CHECK(at<uint32_t>(p, 0x58) == 0x250310de && at<uint32_t>(p, 0x5c) == 0x12345678 && at<uint32_t>(p, 0x60) == 0xa1);
+            CHECK(at<uint64_t>(p, 0x20) == 0x300 && at<uint64_t>(p, 0x48) == 0x7ffffffff000 && at<uint32_t>(p, 0x50) == (gb ? 0x92000 : 0x88000) && at<uint32_t>(p, 0x54) == 0x1000);
+            CHECK(at<uint32_t>(p, 0x58) == card_id() && at<uint32_t>(p, 0x5c) == 0x12345678 && at<uint32_t>(p, 0x60) == 0xa1);
         } else if (function == 73) {
             CHECK(at<uint32_t>(p, 0) == p.size() && at<uint32_t>(p, 4) == 3);
             std::string names;
@@ -769,6 +935,7 @@ public:
             CHECK(waiting.empty());
             gsp.reg[0x40] = 0x80000000;
             rmState = kStopped;
+            if (gb && fault != KEEPS_WPR) wprLow = wprHigh = 0;
             order += 'X';
         } else if (function == 103) {
             Bytes b = p;
@@ -800,7 +967,7 @@ public:
             if ((from + 63 - to - 1) % 63 < count) return;
             for (uint32_t i = 0; i < count; i++) copy(status + 0x1000 + (to + i) % 63 * 4096ull, &b[i * 4096], 4096, true);
             put_word(status + 16, (to + count) % 63);
-            if (a.function == 0x1002) sequencing = true, handedOver = false;
+            if (a.function == 0x1002 && !gb) sequencing = true, handedOver = false;
             waiting.pop_front();
         }
     }
@@ -828,6 +995,8 @@ public:
         return channels[object & 0xff];
     }
     static constexpr uint32_t kRunlist = 5;
+    static constexpr uint32_t kChannelClass(bool blackwell) { return blackwell ? 0xca6f : 0xc56f; }
+    const uint32_t channelClass = kChannelClass(gb), computeClass = gb ? 0xcec0 : 0xc7c0;
     template <class T> T vram(uint64_t a) {
         T v{};
         const auto page = vramPages.find(a >> 12);
@@ -859,7 +1028,8 @@ public:
             CHECK(above == 0x80 && a.size() == 0x30 && at<uint32_t>(a, 0) == 0 && at<uint32_t>(a, 4) == (golden ? 8u : 0u));
             root = 0;
             break;
-        case 0xc56f: {
+        case kChannelClass(false): case kChannelClass(true): {
+            CHECK(cls == channelClass);
             if (fault == REFUSES) return 0x1a;
             const uint32_t flags = at<uint32_t>(a, 0x14), id = (flags >> 8 & 7) + (flags >> 12 & 0x1ff) * 8;
             CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1 && at<uint32_t>(a, 0x80) == 1);
@@ -879,20 +1049,21 @@ public:
             channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}};
             break;
         }
-        case 0xc797:
+        case 0xc797: case 0xce97:
+            CHECK(cls == (gb ? 0xce97 : 0xc797));
             if (golden) {
-                CHECK(above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on);
+                CHECK(above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on);
                 break;
             }
-            CHECK(above == 0xc56f && a.empty() && promoted == 9);
+            CHECK(above == channelClass && a.empty() && promoted == 9);
             golden = true;
             promoted = 0;
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
-        case 0x902d: case 0xa140: CHECK(golden && above == 0xc56f && a.empty() && channel_of(parent).on); break;
-        case 0xc7b5: CHECK(golden && above == 0xc56f && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
-        case 0xc7c0: CHECK(golden && above == 0xc56f && a.empty() && promoted == 8 && channel_of(parent).on); break;
-        case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
+        case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
+        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
+        case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
+        case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: case 0xca70: case 0xca7a: case 0xca7d: case 0xca7e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
         }
         objects[{client, object}] = {cls, parent};
@@ -934,34 +1105,35 @@ public:
             break;
         case 0x90f10106: {
             CHECK(!golden && cls == 0x90f1 && size == 0xb8 && at<uint32_t>(p, 0) == 0 && at<uint32_t>(p, 4) == 0);
-            CHECK(at<uint64_t>(p, 8) == 0x20000000 && at<uint64_t>(p, 16) == 0x100000000 && at<uint64_t>(p, 24) == 0x11fffffff && at<uint32_t>(p, 32) == 3);
+            CHECK(at<uint64_t>(p, 8) == 0x20000000 && at<uint64_t>(p, 16) == 0x100000000 && at<uint64_t>(p, 24) == 0x11fffffff && at<uint32_t>(p, 32) == (gb ? 4 : 3));
             root = at<uint64_t>(p, 0x28);
             uint64_t table = root;
-            const uint32_t shift[] = {47, 38, 29}, bytes[] = {0x20, 0x1000, 0x1000};
-            for (size_t i = 0; i < 3; i++) {
-                CHECK(at<uint64_t>(p, 0x28 + i * 24) == table && at<uint64_t>(p, 0x30 + i * 24) == bytes[i] && at<uint32_t>(p, 0x38 + i * 24) == 1 && p[0x3c + i * 24] == shift[i]);
+            const std::vector<uint32_t> shift = gb ? std::vector<uint32_t>{56, 47, 38, 29} : std::vector<uint32_t>{47, 38, 29};
+            for (size_t i = 0; i < shift.size(); i++) {
+                const uint32_t bytes = i ? 0x1000 : gb ? 0x10 : 0x20;
+                CHECK(at<uint64_t>(p, 0x28 + i * 24) == table && at<uint64_t>(p, 0x30 + i * 24) == bytes && at<uint32_t>(p, 0x38 + i * 24) == 1 && p[0x3c + i * 24] == shift[i]);
                 const uint64_t entry = table + (0x100000000 >> shift[i]) % 512 * 8;
-                if (i < 2) table = next_table(vram<uint64_t>(entry));
+                if (i + 1 < shift.size()) table = next_table(vram<uint64_t>(entry));
                 else CHECK(vram<uint64_t>(entry) == 0);
             }
-            set_vram(table + (0x100000000 >> 29) % 512 * 8, uint64_t(0x7770002)); // the firmware's own tables
+            set_vram(table + (0x100000000 >> 29) % 512 * 8, uint64_t(gb ? 0x7770012 : 0x7770002)); // the firmware's own tables
             break;
         }
         case 0x801813:
-            CHECK(golden && cls == 0x80 && size == 0x20 && at<uint32_t>(p, 8) == 4 && at<uint32_t>(p, 12) == 0 && class_of(client, at<uint32_t>(p, 16)) == 0x90f1);
+            CHECK(golden && cls == 0x80 && size == 0x20 && at<uint32_t>(p, 8) == (gb ? 2 : 4) && at<uint32_t>(p, 12) == 0 && class_of(client, at<uint32_t>(p, 16)) == 0x90f1);
             CHECK(at<uint32_t>(p, 20) == 0 && at<uint32_t>(p, 24) == 0 && at<uint32_t>(p, 28) == 0);
             root = at<uint64_t>(p, 0);
             break;
         case 0x801814: CHECK(cls == 0x80 && size == 8 && class_of(client, at<uint32_t>(p, 0)) == 0x90f1 && root); root = 0; break;
-        case 0xa06f0104: CHECK(cls == 0xc56f && size == 4 && at<uint32_t>(p, 0) == 1); channel_of(object).bound = true; break;
-        case 0xa06f0103: CHECK(cls == 0xc56f && size == 2 && p[0] == 1 && p[1] == 0 && channel_of(object).bound); channel_of(object).on = true; break;
+        case 0xa06f0104: CHECK(cls == channelClass && size == 4 && at<uint32_t>(p, 0) == 1); channel_of(object).bound = true; break;
+        case 0xa06f0103: CHECK(cls == channelClass && size == 2 && p[0] == 1 && p[1] == 0 && channel_of(object).bound); channel_of(object).on = true; break;
         case 0x2080012b: promote(client, cls, p); break;
         default: bad("command 0x%x", command);
         }
     }
     void promote(uint32_t client, uint32_t cls, const Bytes &p) {
         CHECK(cls == 0x2080 && p.size() == 0x230 && at<uint32_t>(p, 0) == 1 && at<uint32_t>(p, 4) == 0 && at<uint32_t>(p, 8) == 0);
-        CHECK(at<uint32_t>(p, 12) == client && class_of(client, at<uint32_t>(p, 16)) == 0xc56f);
+        CHECK(at<uint32_t>(p, 12) == client && class_of(client, at<uint32_t>(p, 16)) == channelClass);
         // By number: size, whether all contexts share it, whether it must be zero and named by its physical address
         struct Want { uint64_t size; bool global, zero; };
         const std::map<uint32_t, Want> want = {{0, {0x55000, false, true}}, {2, {0x2000, false, true}}, {3, {0x3000, true, false}}, {4, {0x20000, true, false}},
@@ -1001,24 +1173,33 @@ public:
 
     // --- the card's side of a channel
     uint64_t next_table(uint64_t entry) {
-        CHECK((entry & 0xff) == 2 && entry >> 8); // in VRAM
-        const uint64_t table = (entry & ~0xffull) << 4;
+        CHECK(gb ? (entry & 0xfff) == 0x12 && entry >> 12 : (entry & 0xff) == 2 && entry >> 8); // in VRAM
+        const uint64_t table = gb ? entry & ~0xfffull : (entry & ~0xffull) << 4;
         tables.insert(table >> 12);
         return table;
     }
     // The page behind an address: its physical address, with the low bits of its entry (valid, aperture, volatile, privileged, read-only). 0: none
     uint64_t walk(uint64_t a) { return walk(a, root); }
     uint64_t walk(uint64_t a, uint64_t from) {
-        if (!from || a >> 49) return 0;
+        if (!from || a >> (gb ? 57 : 49)) return 0;
         tables.insert(from >> 12);
         uint64_t table = from;
-        for (const uint32_t shift : {47, 38, 29}) {
-            const uint64_t entry = vram<uint64_t>(table + (a >> shift) % (shift == 47 ? 4 : 512) * 8);
+        for (const uint32_t shift : {56, 47, 38, 29}) {
+            if (shift == 56 && !gb) continue;
+            const uint64_t entry = vram<uint64_t>(table + (a >> shift) % (shift == 56 ? 2 : shift == 47 && !gb ? 4 : 512) * 8);
             if (!entry) return 0;
             table = next_table(entry);
         }
         const uint64_t slot = table + (a >> 21) % 256 * 16, large = vram<uint64_t>(slot), small = vram<uint64_t>(slot + 8);
         CHECK(!large || !small);
+        if (gb) {
+            const uint64_t entry = large ? large : small ? vram<uint64_t>(next_table(small) + (a >> 12) % 512 * 8) : 0;
+            if (!(entry & 1)) return 0;
+            const uint64_t page = entry >> 12 << 12, access = entry >> 3 & 31;
+            if (large) CHECK(!(page & (2 * M - 1)) && (entry >> 8 & 15) == (from == root ? kind_of(a) : 0));
+            CHECK((access & 0x18) == 0x10 && !(entry >> 52));
+            return page + (large ? a & (2 * M - 1) & ~4095ull : 0) + (entry & 7) + (access & 1) * 8 + (access >> 1 & 1) * 0x20 + (access >> 2 & 1) * 0x40;
+        }
         if (large) {
             const uint64_t place = large & ~0xffull & ~(0xffull << 56);
             CHECK(large & 1 && !(place << 4 & (2 * M - 1)));
@@ -1074,7 +1255,7 @@ public:
         return v;
     }
     void doorbell(uint32_t v) {
-        CHECK(v >> 16 == kRunlist && objects.size() >= 5);
+        CHECK(v >> 16 == (gb ? 0x4000 | kRunlist : kRunlist) && objects.size() >= 5);
         Channel &channel = channel_of(v & 0xffff);
         CHECK(channel.id == (v & 0xffff) && channel.on);
         now = &channel.engine;
@@ -1117,10 +1298,10 @@ public:
             gpu(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c], &value, 4, true);
             return;
         }
-        CHECK(m == 0 || now->methods[0] == 0xc7c0);
+        CHECK(m == 0 || now->methods[0] == computeClass);
         now->methods[m] = v;
         switch (m) {
-        case 0: CHECK(v == 0xc7c0); break;
+        case 0: CHECK(v == computeClass); break;
         case 0x2a0: case 0x2a4: case 0x7b0: case 0x7b4: break;
         case 0x21c: CHECK((v & ~1u) == 0x1010 && now->idle); now->fresh = true, now->idle = false; now->unseen.clear(); break;
         case 0x1338: CHECK(v == 0 && now->fresh); now->unsampled.clear(); break;
@@ -1130,24 +1311,46 @@ public:
         case 0x298: CHECK(v == 0 && now->fresh); now->known.clear(); break;
         case 0x2b4: break;
         case 0x2c0:
-            CHECK(v == 3 && now->fresh && now->methods.count(0x298) && pair(0x2a0) == 0xfe000000 && pair(0x7b0) == 0xff000000);
+            CHECK(v == 3 && now->fresh && now->methods.count(0x298) && pair(0x2a0) == (gb ? 1ull << 32 : 0xfe000000) && pair(0x7b0) == 0xff000000);
             CHECK(now->known.insert(now->methods[0x2b4]).second); // or it could use an old one
             launch(uint64_t(now->methods[0x2b4]) << 8);
             break;
         default: bad("compute method 0x%x", m);
         }
     }
-    void launch(uint64_t qmd) {
-        namespace shader = windfall::nvidia::collatz;
-        uint32_t q[64];
-        gpu(qmd, q, sizeof q);
-        const uint32_t groups = q[12];
-        const uint64_t code = q[48] | uint64_t(q[49] & 0x1ffff) << 32, constants = q[32] | uint64_t(q[33] & 0xff) << 32;
-        CHECK((q[11] >> 16 & 3) == 1 && !(constants & 0xff) && q[20] >> 0 & 1);
-        if (gpu<uint32_t>(code) != shader::kCode[0] || gpu<uint32_t>(code + 16) != shader::kCode[4]) return metal_launch(q, code, constants);
-        CHECK(q[13] == 1 && q[14] == 1 && q[33] >> 19 == 0x100 / 16);
-        for (uint32_t i = 0; i < std::size(shader::kCode); i++) CHECK(gpu<uint32_t>(code + i * 4) == shader::kCode[i]);
-        gpu<uint64_t>(code + sizeof shader::kCode + 0x800); // reads ahead
+    struct Launch { // what a description says
+        uint64_t code, constants;
+        uint32_t constantBytes, groups[3], local[3], registers, barriers, shared, least, most, wanted;
+    };
+    Launch describe(uint64_t qmd) {
+        uint32_t q[96];
+        gpu(qmd, q, gb ? sizeof q : 256);
+        const auto field = [&](uint32_t bit, uint32_t n) {
+            uint64_t v = 0;
+            for (uint32_t i = 0; i < n; i++) v |= uint64_t(q[(bit + i) / 32] >> (bit + i) % 32 & 1) << i;
+            return v;
+        };
+        const auto f = [&](uint32_t bit, uint32_t n) { return uint32_t(field(bit, n)); };
+        if (gb) { // clcec0qmd.h, version 5.0
+            CHECK(f(468, 4) == 5 && f(464, 4) == 0 && f(151, 3) == 2 && f(456, 1) == 1 && f(624, 2) == 1 && f(1856, 1) == 1);
+            return {field(1024, 53) << 4, field(1344, 51) << 6, f(1395, 13) * 16, {f(1248, 32), f(1280, 16), f(1312, 16)}, {f(1088, 16), f(1104, 16), f(1120, 8)},
+                    f(1128, 9), f(1137, 5), f(1152, 11) << 7, f(1163, 6), f(1169, 6), f(1175, 6)};
+        }
+        CHECK((q[11] >> 16 & 3) == 1 && q[20] & 1);
+        const Launch l{field(1536, 49), field(1024, 40), f(1075, 13) * 16, {q[12], q[13], q[14]}, {f(592, 16), f(608, 16), f(624, 16)},
+                       f(648, 9), f(763, 5), f(544, 18), f(562, 6), f(569, 6), f(657, 6)};
+        CHECK(!(l.constants & 0xff));
+        return l;
+    }
+    void launch(uint64_t qmd) { return gb ? launch_with(describe(qmd), windfall::nvidia::collatz_blackwell::kCode) : launch_with(describe(qmd), windfall::nvidia::collatz::kCode); }
+    template <size_t N> void launch_with(const Launch &l, const uint32_t (&shader)[N]) {
+        const uint32_t groups = l.groups[0];
+        const uint64_t code = l.code, constants = l.constants;
+        CHECK(!(code & 127));
+        if (gpu<uint32_t>(code) != shader[0] || gpu<uint32_t>(code + 16) != shader[4]) return metal_launch(l, code, constants);
+        CHECK(l.groups[1] == 1 && l.groups[2] == 1 && l.constantBytes == 0x100 && l.local[0] == 64 && l.local[1] == 1 && l.local[2] == 1);
+        for (uint32_t i = 0; i < N; i++) CHECK(gpu<uint32_t>(code + i * 4) == shader[i]);
+        gpu<uint64_t>(code + sizeof shader + 0x800); // reads ahead
         const uint64_t from = gpu<uint64_t>(constants), to = gpu<uint64_t>(constants + 8);
         std::vector<uint32_t> values(groups * 64);
         gpu(from, values.data(), values.size() * 4);
@@ -1162,26 +1365,27 @@ public:
     }
 
     // The kernels of metal_kernels.hpp, done by the CPU from what the launch and its constants say
-    void metal_launch(const uint32_t *q, uint64_t code, uint64_t constants) {
+    void metal_launch(const Launch &l, uint64_t code, uint64_t constants) {
         namespace metal = windfall::nvidia::metal;
-        const auto is = [&](const auto &file) {
+        namespace blackwell = windfall::nvidia::metal_blackwell;
+        const auto matches = [&](const auto &file) {
             paco_header h;
             memcpy(&h, file, sizeof h);
             std::vector<uint32_t> there(h.code_dw);
             gpu(code, there.data(), there.size() * 4);
             if (memcmp(there.data(), file + sizeof h / 4, there.size() * 4)) return false;
-            CHECK((q[20] >> 8 & 0x1ff) == h.num_vgprs && q[23] >> 27 == h.rsrc1 && (q[17] & 0x3ffff) == ((h.lds_bytes + 255) & ~255u));
+            CHECK(h.gfx == (gb ? 120 : 86) && l.registers == h.num_vgprs && l.barriers == h.rsrc1 && l.shared == ((h.lds_bytes + 255) & ~255u));
             return true;
         };
-        const auto field = [&](uint32_t bit, uint32_t n) { return q[bit / 32] >> bit % 32 & ((1u << n) - 1); };
-        const uint32_t groups[] = {q[12], q[13], q[14]}, local[] = {field(592, 16), field(608, 16), field(624, 16)};
+        const auto is = [&](const auto &ampere, const auto &other) { return gb ? matches(other) : matches(ampere); };
+        const uint32_t *const groups = l.groups, *const local = l.local;
         CHECK(groups[0] && groups[1] && groups[2] && groups[1] < 65536 && groups[2] < 65536);
         const auto args = gpu<paco_nv_args>(constants);
         const auto buffer = [&](uint32_t slot) { return gpu<uint64_t>(constants + sizeof args + slot * 16); };
-        CHECK((q[33] >> 19) * 16 >= sizeof args + 16);
+        CHECK(l.constantBytes >= sizeof args + 16);
         launches++;
-        if (is(metal::kPositions)) {
-            CHECK(field(562, 6) == 3 && field(569, 6) == 26 && field(657, 6) >= 3 && field(657, 6) <= 26);
+        if (is(metal::kPositions, blackwell::kPositions)) {
+            CHECK(l.least == 3 && l.most == 26 && l.wanted >= 3 && l.wanted <= 26);
             for (uint32_t gz = 0; gz < groups[2]; gz++) for (uint32_t gy = 0; gy < groups[1]; gy++) for (uint32_t gx = 0; gx < groups[0]; gx++) {
                 const uint32_t g[] = {args.first[0] + gx, args.first[1] + gy, args.first[2] + gz};
                 const auto pack = [](uint32_t x, uint32_t y, uint32_t z) { return x | y << 12 | z << 22; };
@@ -1195,11 +1399,11 @@ public:
             }
             return;
         }
-        if (is(metal::kPlane)) return plane_copy(groups, local, buffer(0), buffer(1), gpu<std::array<uint32_t, 12>>(buffer(2)));
+        if (is(metal::kPlane, blackwell::kPlane)) return plane_copy(groups, local, buffer(0), buffer(1), gpu<std::array<uint32_t, 12>>(buffer(2)));
         for (const bool sample : {false, true})
-            if (sample ? is(metal::kSample) : is(metal::kReadWrite)) return texels(groups, local, args, constants + sizeof args + (sample ? 32 : 0), sample);
-        const bool fill = is(metal::kFill);
-        CHECK(fill || is(metal::kCopy));
+            if (sample ? is(metal::kSample, blackwell::kSample) : is(metal::kReadWrite, blackwell::kReadWrite)) return texels(groups, local, args, constants + sizeof args + (sample ? 32 : 0), sample);
+        const bool fill = is(metal::kFill, blackwell::kFill);
+        CHECK(fill || is(metal::kCopy, blackwell::kCopy));
         const uint64_t threads = uint64_t(groups[0]) * local[0];
         CHECK(local[1] == 1 && local[2] == 1 && args.first[0] == 0 && args.grid[0] == threads && args.grid[1] == groups[1]);
         const auto p = gpu<std::array<uint32_t, 8>>(buffer(fill ? 1 : 2));
@@ -1247,6 +1451,12 @@ public:
         const auto header = [&](uint32_t place) {
             CHECK(place && place <= now->methods[0x157c]);
             auto h = gpu<std::array<uint32_t, 8>>(pair(0x1574) + place * 32);
+            if (gb) { // the address comes first, 57 bits of it
+                const auto &want = windfall::nvidia::metal_blackwell::kTextureHeaders[0];
+                const uint64_t base = (uint64_t(h[1]) << 32 | h[0]) & 0x1ffffffffffffff, was = (uint64_t(want[1]) << 32 | want[0]) & 0x1ffffffffffffff;
+                CHECK(!memcmp(&h[3], &want[3], 12) && base > was && !(base & 511) && base >= Compute::kVramBase + WF_NV_TILED);
+                return base;
+            }
             uint64_t base = 0, was = 0, bits;
             memcpy(&bits, &h[1], 8);
             memcpy(&was, &metal::kTextureHeaders[0][1], 8);
@@ -1300,6 +1510,10 @@ public:
     std::map<uint32_t, uint32_t> other;
     std::map<uint64_t, std::pair<uint8_t *, size_t>> pieces;
     std::vector<std::unique_ptr<Bytes>> store_;
+    static constexpr uint64_t kOldFlushPage = 0x1234567000;
+    uint64_t flushPage = kOldFlushPage, first = 0, unlocked = 0;
+    uint32_t flushHigh = 0, fsp[4] = {}, fspControl = 0, fspAt = 0;
+    Bytes fspMemory = Bytes(1024, 0xcc);
     struct Cached { Bytes cpu, memory, clean; }; // clean: both, when they were last the same
     std::vector<Cached> cached_;
     uint64_t next_ = 0x90000000000, time = 0, started = 0;
@@ -1319,8 +1533,8 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
     Card card(fault, files);
     card.load = files.load;
     card.unload = files.unload;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     std::string error;
     try {
         gsp.start();
@@ -1336,7 +1550,7 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
         const auto picture = display.make_picture(mode.hdisplay, mode.vdisplay);
         display.draw_test(picture);
         for (int i = 0; i < 12; i++) display.show(hdmi, mode, picture); // the commands' memory wraps
-        CHECK(card.pictures == 12 && card.picture);
+        CHECK(card.pictures == 12 && card.picture && card.sounds == 12 && card.soundTold == 0x100 && display.sound());
         const uint32_t line = display.line();
         card.delay_us(100);
         CHECK(display.line() != line);
@@ -1369,8 +1583,8 @@ void run_port(const PortCase &k, const Files &files) {
     card.dp.goodRate = k.goodRate, card.dp.goodLanes = k.goodLanes, card.dp.deaf = k.deaf;
     card.repeaters = k.repeaters, card.dpBusy = k.busy;
     if (k.adapterAlone) card.dp.dpcd[5] = 1, card.dp.dpcd[0x80] = 3, card.dp.dpcd[0x200] = 0;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     std::string error;
     try {
         gsp.start();
@@ -1394,7 +1608,7 @@ void run_port(const PortCase &k, const Files &files) {
             for (uint32_t i = 1; i < 4; i++) { // a failed attempt mustn't spoil the next
                 try {
                     display.show(port, mode, picture);
-                    CHECK(card.pictures == i && !display.lost(port));
+                    CHECK(card.pictures == i && !display.lost(port) && card.soundTold == 0x200);
                 } catch (const Error &) {
                     CHECK(!card.picture);
                     if (i == 3) throw;
@@ -1427,8 +1641,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     card.testPicture = false;
     card.dp.plugged = port == Screen::DisplayPort, card.uefiSor = port == Screen::DisplayPort ? 0x901 : 0x101;
     card.dp.edid = Card::monitor_edid();
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     uint32_t offered = 0, held = 0, rate = 0;
     ScreenHost::Pick pick{1, 0, 1280, 720};
     ScreenHost::State state{};
@@ -1522,6 +1736,182 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
+void run_mirror(const Files &files) {
+    current = "the host's display";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, read_rom(card));
+    constexpr uint64_t kBus = 0x1234560000; // of the host's RAM that the card may read
+    Bytes ram(16 * M);
+    const auto paint = [&](uint64_t at, uint32_t w, uint32_t h, uint32_t pitch, uint32_t seed) {
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint32_t v = seed ^ y << 12 ^ x;
+                memcpy(&ram[at + uint64_t(y) * pitch + x * 4], &v, 4);
+            }
+    };
+    Mirror::View view{.picture = kBus + 0x10100, .width = 1280, .height = 720, .pitch = 5376, .flips = 1, .swaps = true};
+    uint32_t offered = 0, pushes = 0, copied = 0;
+    uint64_t waiting = 0;
+    const auto run = [&] { // the copies, only when the card gets to them
+        const uint64_t entry = waiting, at = entry & ((1ull << 40) - 1);
+        waiting = 0;
+        const uint32_t dwords = uint32_t(entry >> 42);
+        std::vector<uint32_t> c(dwords);
+        card.gpu(at, c.data(), dwords * 4);
+        CHECK(dwords > kCopyBeginDwords && (dwords - kCopyBeginDwords) % kCopyDwords == 0 && c[1] == 0xc7b5);
+        for (uint32_t i = kCopyBeginDwords; i < dwords; i += kCopyDwords) {
+            const uint64_t from = uint64_t(c[i + 1]) << 32 | c[i + 2], to = uint64_t(c[i + 3]) << 32 | c[i + 4];
+            Bytes row(c[i + 7]);
+            for (uint32_t y = 0; y < c[i + 8]; y++) {
+                card.gpu(from + uint64_t(y) * c[i + 5], row.data(), row.size());
+                card.gpu(to + uint64_t(y) * c[i + 6], row.data(), row.size(), true);
+            }
+        }
+        copied++;
+    };
+    Mirror::Host host;
+    host.look = [&](Mirror::View &v) { return v = view, true; };
+    std::function<Mirror::Drawn(uint32_t)> host_drawn;
+    host.drawn = [&](uint32_t surface) { return host_drawn ? host_drawn(surface) : Mirror::Drawn{}; };
+    host.push = [&](uint64_t entry) { CHECK(!waiting); waiting = entry; return uint64_t(++pushes); };
+    host.done = [&](uint64_t n) { CHECK(n == pushes); return !waiting; };
+    host.modes = [&](const wf_display &d) {
+        offered++;
+        windfall::Mode m{};
+        CHECK(windfall::edid_block_ok(d.edid) && windfall::detailed_timing(d.edid + 54, m) && m.hdisplay == 1280 && m.vdisplay == 720);
+    };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        Screen screen(compute, display, Screen::kBufferMiB, true);
+        display.start();
+        Mirror mirror(compute, card, host);
+        const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = screen.glyph();
+        const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        // The pictures are where the CPU doesn't look, and not the clients' either; the pointer's is in front of the clients' memory
+        CHECK(base >= handoff[6] + handoff[7] && base >= (handoff[13] - 16) * M && glyph < handoff[6] && handoff[6] - glyph <= 2 * M);
+        for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        paint(0x10100, 1280, 720, 5376, 0x11000000);
+        CHECK(screen.begin(mirror.screen_host(screen)));
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) { screen.tick(); if (waiting) run(); } };
+        const auto shows = [&](uint32_t seed, uint32_t w, uint32_t h) {
+            for (const uint32_t y : {0u, 1u, h - 1})
+                for (const uint32_t x : {0u, w / 2, w - 1})
+                    if (card.vram<uint32_t>(card.pictureAt + uint64_t(y) * screen.pitch() + x * 4) != (seed ^ y << 12 ^ x)) return false;
+            return true;
+        };
+        ticks(6);
+        CHECK(shows(0x11000000, 1280, 720) && card.flips);
+        for (uint32_t i = 0; i < 12; i++) { // seven framebuffers, more than stay mapped
+            view.picture = kBus + 0x10100 + i % 7 * 0x4000, view.flips++;
+            paint(view.picture - kBus, 1280, 720, 5376, i << 24);
+            const uint64_t before = card.pictureAt;
+            screen.tick();
+            CHECK(waiting && card.pictureAt == before); // the old one until the copy is done
+            screen.tick();
+            CHECK(card.pictureAt == before);
+            run();
+            ticks(4);
+            CHECK(card.pictureAt != before && shows(i << 24, 1280, 720));
+        }
+        const uint64_t copies = mirror.copies();
+        ticks(50);
+        CHECK(mirror.copies() == copies && offered == 1); // nothing new
+        card.delay_us(1100000);
+        ticks(3);
+        CHECK(mirror.copies() == copies + 1);
+
+        view.pointer = kBus + 0xf00040, view.pointerWidth = view.pointerHeight = 64, view.pointerPitch = 256, view.x = 100, view.y = 50;
+        paint(0xf00040, 64, 64, 256, 0x77000000);
+        ticks(4);
+        const auto glyph_is = [&](uint32_t side, uint32_t seed) {
+            for (uint32_t y = 0; y < 128; y += 7)
+                for (uint32_t x = 0; x < 128; x += 7)
+                    if (card.vram<uint32_t>(glyph + (y * 128 + x) * 4) != (x < side && y < side ? seed ^ y << 12 ^ x : 0)) return false;
+            return true;
+        };
+        CHECK(glyph_is(64, 0x77000000) && card.pointerAt == (50u << 16 | 100));
+        paint(0xf00040, 64, 64, 256, 0x78000000); // another at the same address, and a smaller one
+        view.pointerWidth = view.pointerHeight = 32, view.x = 101;
+        ticks(4);
+        CHECK(glyph_is(32, 0x78000000) && card.pointerAt == (50u << 16 | 101));
+        view.pointer = 0;
+        ticks(4);
+        CHECK((card.pointerAt & 0xffff) >= 4096);
+
+        // The card draws the desktop itself: its frames are shown when their surface is swapped in, and nothing is copied
+        wf_desktop frames{};
+        bool runs = true;
+        host_drawn = [&](uint32_t surface) {
+            Mirror::Drawn d{runs};
+            if (runs) d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+            return d;
+        };
+        const uint64_t before = mirror.copies(), first = card.pictureAt;
+        const auto frame = [&](uint32_t buffer, uint32_t surface, uint32_t w, uint32_t h = 720) { wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, w, h); };
+        view.surface = 7, view.flips++;
+        ticks(4);
+        CHECK(card.pictureAt == first); // no frame yet
+        frame(0, 7, 1280);
+        ticks(4);
+        CHECK(card.pictureAt == base);
+        frame(1, 8, 1280);
+        ticks(4);
+        CHECK(card.pictureAt == base); // finished, but not swapped in
+        view.surface = 8;
+        ticks(4);
+        CHECK(card.pictureAt == base + step);
+        frame(2, 7, 1280); // the first surface's next frame, in the third buffer
+        view.surface = 7;
+        ticks(4);
+        CHECK(card.pictureAt == base + 2 * step);
+        card.pictureWidth = 800, card.pictureHeight = 600; // another size, which the host's own display doesn't know
+        frame(0, 9, 800, 600), view.surface = 9;
+        ticks(40);
+        CHECK(card.pictureAt == base && screen.width() == 800 && mirror.copies() == before);
+        view.pointer = kBus + 0xf00000, view.x = 160 + 480, view.y = 360, view.pointerWidth = view.pointerHeight = 32, view.pointerPitch = 128;
+        ticks(4);
+        CHECK(card.pointerAt == (300u << 16 | 400));
+        view.pointer = 0;
+        card.pictureWidth = 1280, card.pictureHeight = 720;
+        frame(1, 7, 1280), view.surface = 7;
+        ticks(40);
+        CHECK(card.pictureAt == base + step && screen.width() == 1280 && mirror.copies() == before);
+        runs = false; // the renderer has ended
+        paint(view.picture - kBus, 1280, 720, 5376, 0x33000000);
+        ticks(8);
+        CHECK(mirror.copies() > before && shows(0x33000000, 1280, 720));
+
+        // A smaller size picked on the host, whose display enlarges it: so does the card's
+        card.pictureWidth = 800, card.pictureHeight = 600;
+        view = {.picture = kBus, .width = 800, .height = 600, .pitch = 3200, .flips = view.flips + 1, .swaps = true,
+                .pointer = kBus + 0xf00000, .x = 160 + 480, .y = 360, .pointerWidth = 32, .pointerHeight = 32, .pointerPitch = 128};
+        paint(0, 800, 600, 3200, 0x22000000);
+        ticks(40);
+        CHECK(shows(0x22000000, 800, 600) && card.pointerAt == (300u << 16 | 400));
+        display.stop();
+        compute.stop();
+        CHECK(card.objects.empty() && !card.picture);
+        CHECK(copied == pushes);
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    } catch (const Card::PageFault &f) {
+        bad("the copy engine finds nothing at 0x%llx", (unsigned long long)f.address);
+    }
+    card.pieces.erase(kBus);
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 // A stock Mac's display on it: `serve` and `desktop` talk through a file
 void run_mac_screen(const Files &files) {
     current = "a stock Mac's display";
@@ -1532,8 +1922,8 @@ void run_mac_screen(const Files &files) {
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     ScreenHost host;
     host.hold = [] {};
     host.shown = [&](uint32_t r) { mine->millihertz = r; };
@@ -1589,17 +1979,16 @@ void run_mac_screen(const Files &files) {
     printf("%-36s %s\n", current, "as it should be");
 }
 
-void run_case(Fault fault, const Files &files) {
-    const Case &c = kCases[fault];
+void run_case(Fault fault, const Case &c, const Files &files) {
     current = c.name;
     Card card(fault, files);
     card.load = files.load;
     card.unload = files.unload;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
     std::string error;
     Bytes rom;
     try {
-        if (fault != GONE) rom = read_rom(card);
+        if (fault != GONE && !gb) rom = read_rom(card);
     } catch (const Error &e) {
         error = e.what();
     }
@@ -1626,15 +2015,16 @@ void run_case(Fault fault, const Files &files) {
         bad("stop() throws: %s", e.what());
     }
     CHECK(clean == c.clean);
-    if (clean && fault != LOADED) CHECK(!card.wprHigh && (card.rmState == Card::kOff || fault == GONE));
-    if (!c.error && c.clean) CHECK(card.order == "FLXSU");
+    if (clean && fault != LOADED) CHECK(!card.wprHigh && (card.rmState == Card::kOff || (gb && card.rmState == Card::kStopped) || fault == GONE));
+    if (clean) CHECK(card.flushPage == Card::kOldFlushPage);
+    if (!c.error && c.clean) CHECK(card.order == (gb ? "BX" : "FLXSU"));
     printf("%-36s %s%s\n", c.name, error.empty() ? "started" : error.c_str(), clean ? "" : " (not clean)");
 }
 
 struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
-    {REFUSES, "a refused channel", "refuses an object of class 0xc56f with 0x1a"},
+    {REFUSES, "a refused channel", "refuses an object of class 0xc"},
     {NO_GRAPHICS, "no graphics engine", "no graphics engine among 4"},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
@@ -1677,8 +2067,8 @@ void run_compute(const ComputeCase &c, const Files &files) {
     Card card(c.fault, files);
     card.load = files.load;
     card.unload = files.unload;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     std::string error;
     try {
         gsp.start();
@@ -1691,7 +2081,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         for (const bool vram : {false, true}) test_collatz(compute, 1024, vram);
         CHECK(card.launches == 3);
         {
-            const uint64_t before = 0x7770002; // the firmware's
+            const uint64_t before = gb ? 0x7770012 : 0x7770002; // the firmware's
             card.set_vram(card.bar1Root, before);
             const auto host = compute.host_buffer(1 << 20);
             const uint64_t window = Card::snoops ? 0x90000000 : 0x1300000000, taken = 3 * M; // the Altra's, and a Pi 5's with 16 GB
@@ -1730,7 +2120,8 @@ void run_compute(const ComputeCase &c, const Files &files) {
         broken.start();
         std::string fault;
         try {
-            broken.run({collatz::kCode, std::size(collatz::kCode), collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, {0x5000001000, 0}, 1);
+            if (gb) broken.run({collatz_blackwell::kCode, std::size(collatz_blackwell::kCode), collatz_blackwell::kRegisters, collatz_blackwell::kBarriers, 64}, {0x5000001000, 0}, 1);
+            else broken.run({collatz::kCode, std::size(collatz::kCode), collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, {0x5000001000, 0}, 1);
         } catch (const Error &e) {
             fault = e.what();
         }
@@ -1761,6 +2152,7 @@ public:
 void check_macos(const Files &files) {
     current = "macOS";
     kernel.registers.assign(4 << 20, 0);
+    kernel.registers[0] = 0x176000a1;
     kernel.window.assign(128 * M, 0xee);
     uint32_t *const config = &kernel.registers[0x88000 / 4];
     const uint32_t values[] = {0x250310de, 0x100006, 0x030000a1, 0, 0x20000000, 0xc, 0x2800, 0xc, 0x2804, 1, 0, 0x12345678};
@@ -1830,11 +2222,25 @@ void check_macos(const Files &files) {
 // Ours against the one Mesa's own code made for the same launch
 void check_qmd() {
     current = "launch description";
-    auto q = make_qmd({nullptr, 0, collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77);
-    CHECK((q[11] >> 16 & 3) == 1);
-    q[11] &= ~(3u << 16); // Mesa makes results visible to the host in another way
-    for (uint32_t i = 0; i < 64; i++)
-        if (q[i] != collatz::kMesaQmd[i]) bad("word %u is 0x%08x, Mesa has 0x%08x", i, q[i], collatz::kMesaQmd[i]);
+    const auto compare = [](std::vector<uint32_t> q, const auto &mesa, uint32_t word, uint32_t bit) {
+        CHECK(q.size() == std::size(mesa) && (q[word] >> bit & 3) == 1);
+        q[word] &= ~(3u << bit); // Mesa makes results visible to the host in another way
+        for (uint32_t i = 0; i < q.size(); i++)
+            if (q[i] != mesa[i]) bad("word %u is 0x%08x, Mesa has 0x%08x", i, q[i], mesa[i]);
+    };
+    compare(make_qmd(Generation::Ampere, {nullptr, 0, collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), collatz::kMesaQmd, 11, 16);
+    namespace blackwell = collatz_blackwell;
+    compare(make_qmd(Generation::Blackwell, {nullptr, 0, blackwell::kRegisters, blackwell::kBarriers, blackwell::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), blackwell::kMesaQmd, 19, 16);
+    // A constant buffer's handle, as Mesa's nvk_nir_lower_descriptors.c packs it
+    CHECK(paco_nv_constants(PACO_SM86, 0x37be900b80) == (0x37be900b80 >> 4 | 0x1000ull << 45));
+    CHECK(paco_nv_constants(PACO_SM120, 0x37be900b80) == (0x37be900b80 >> 6 | 0x1000ull << 51));
+    // Scratch memory per thread: SHADER_LOCAL_MEMORY_LOW_SIZE, in bytes (clc6c0qmd.h) or in 16 bytes (clcec0qmd.h)
+    const wf_nv_dispatch d{0, 0, 0, 1, 0, 0, 0x1230, {1, 1, 1}, {1, 1, 1}};
+    uint32_t q[WF_NV_QMD_MAX_DWORDS];
+    wf_nv_qmd(WF_NV_CARD, q, &d);
+    CHECK((q[23] & 0xffffff) == 0x1230);
+    wf_nv_qmd(WF_NV_CARD_BLACKWELL, q, &d);
+    CHECK((q[37] & 0xffff) == 0x123);
 }
 
 void check_broken_files(const Files &files) {
@@ -1862,6 +2268,12 @@ void check_broken_files(const Files &files) {
         attempt([&] { fwsec_from_rom(r, Fwsec::Frts, {}); });
         attempt([&] { booter_from_file(b, "booter"); });
     }
+    for (int i = 0; i < 1000; i++) {
+        Bytes f = files.fw.fmc;
+        for (int n = 0; n < 3; n++) f[i & 1 ? random(52) : f.size() - 1 - random(6 * 40)] = uint8_t(random(256));
+        if (i % 3 == 0) f.resize(random(f.size()));
+        attempt([&] { fmc_from_file(f); });
+    }
     Bytes head(files.fw.gsp.begin(), files.fw.gsp.begin() + 64);
     attempt([&] { elf_section(head, ".fwimage"); });
     CHECK(refused > tried / 10 && refused < tried);
@@ -1872,43 +2284,70 @@ void check_broken_files(const Files &files) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
-    Files files = argc > 1 ? real_files(argv[1]) : made_up_files();
-    files.load = booter_program(files.fw.booterLoad);
-    files.unload = booter_program(files.fw.booterUnload);
-    if (argc > 1) {
-        run_case(NONE, files);
-    } else {
-        for (int f = 0; f < kFaults; f++) run_case(Fault(f), files);
-        check_broken_files(files);
-        check_qmd();
-        for (const ComputeCase &c : kComputeCases) run_compute(c, files);
-        Card::snoops = false;
-        printf("without snooping:\n");
-        run_case(NONE, files);
-        run_compute(kComputeCases[0], files);
-        for (const Model &m : kModels) {
-            if (m.vram == model.vram) continue;
-            model = m;
-            printf("%s:\n", m.name);
-            run_case(NONE, files);
-            run_compute(kComputeCases[0], files);
+    const auto blackwell = [](const Files &files) { // the GB202, with as much VRAM as an RTX Pro 6000
+        printf("-- GB202\n");
+        gb = true, model = {"RTX PRO 6000 Max-Q", 0x1b2000a1, 97887 * M};
+        return files;
+    };
+    const std::string only = argc > 1 ? argv[1] : ""; // --ga106 or --gb202: one of the two cards, with made-up files
+    if (argc > 1 && only.substr(0, 2) != "--") {
+        const std::string dir = argv[1];
+        Files files = real_files(dir, false);
+        files.load = booter_program(files.fw.booterLoad);
+        files.unload = booter_program(files.fw.booterUnload);
+        run_case(NONE, kCases[NONE], files);
+        if (FILE *f = fopen((dir + "/gb202/fmc-570.144.bin").c_str(), "rb")) {
+            fclose(f);
+            files = blackwell(real_files(dir, true));
+            fmc_parts(files);
+            run_case(NONE, kCases[NONE], files);
         }
-        model = kModels[0];
-        Card::snoops = true;
-        run_display("picture on HDMI", NONE, nullptr, files);
-        run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
-        run_screen("desktop on HDMI", NONE, files);
-        run_screen("desktop without a monitor", NO_MONITOR, files);
-        for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
-                                  {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
-                                  {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
-                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
-                                  {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
-            run_port(k, files);
-        run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
-        run_mac_screen(files);
-        run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
-        check_macos(files);
+    } else {
+        Files files = made_up_files();
+        files.load = booter_program(files.fw.booterLoad);
+        files.unload = booter_program(files.fw.booterUnload);
+        fmc_parts(files);
+        for (int f = 0; f < kFaults && only != "--gb202"; f++) run_case(Fault(f), kCases[f], files);
+        if (only != "--gb202") check_broken_files(files);
+        check_qmd();
+        if (only != "--gb202")
+            for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        const auto displays = [&] {
+            run_display("picture on HDMI", NONE, nullptr, files);
+            run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
+            run_screen("desktop on HDMI", NONE, files);
+            run_screen("desktop without a monitor", NO_MONITOR, files);
+            for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
+                                      {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
+                                      {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
+                                      {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
+                                      {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
+                run_port(k, files);
+            run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
+            run_mac_screen(files);
+            run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
+        };
+        if (only != "--gb202") {
+            Card::snoops = false;
+            printf("without snooping:\n");
+            run_case(NONE, kCases[NONE], files);
+            run_compute(kComputeCases[0], files);
+            for (const Model &m : kModels) {
+                if (m.vram == model.vram) continue;
+                model = m;
+                printf("%s:\n", m.name);
+                run_case(NONE, kCases[NONE], files);
+                run_compute(kComputeCases[0], files);
+            }
+            model = kModels[0];
+            Card::snoops = true;
+            displays(), run_mirror(files), check_macos(files);
+        }
+        if (only == "--ga106") return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
+        blackwell(files);
+        for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
+        for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        displays();
     }
     printf(problems ? "%d problems\n" : "all good\n", problems);
     return problems ? 1 : 0;

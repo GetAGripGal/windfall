@@ -16,11 +16,11 @@ struct Shader {
     size_t words = 0;
     uint32_t registers = 0, barriers = 0, localSize = 0; // no scratch memory yet
 };
-// The description of a launch that the card reads (QMD version 3)
-std::array<uint32_t, 64> make_qmd(const Shader &shader, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups);
+// The description of a launch: 64 words, or 96 for Blackwell
+std::vector<uint32_t> make_qmd(Generation generation, const Shader &shader, uint64_t code, uint64_t constants, uint32_t constantBytes, uint32_t groups);
 
 class Compute;
-// Page tables in VRAM (MMU version 2), for 48-bit addresses
+// Page tables in VRAM (MMU version 2, and 3 on Blackwell), for 48-bit addresses
 class AddressSpace {
 public:
     // Host memory that clients see has its own address here, so all of it must lie below this: on the Altra that is within
@@ -30,11 +30,14 @@ public:
     enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
     uint64_t reserve(uint64_t size, uint64_t alignment);                      // an address range that is still free
-    uint64_t table(int level, uint64_t address); // VRAM address of a table, made if it is missing. 0: the root
+    // VRAM address of the table whose entries each stand for 2^shift bytes (47, 38, 29, 21 or 12), made if it is missing
+    uint64_t table(int shift, uint64_t address);
+    int top() const { return version3_ ? 56 : 47; } // the root's shift
     uint64_t root() const { return root_; }
 
 private:
     Compute &c_;
+    const bool version3_;
     uint64_t root_ = 0, next_ = kPrivate;
     std::map<std::pair<int, uint64_t>, uint64_t> tables_;
 };
@@ -49,12 +52,19 @@ public:
     // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
-    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
-    uint64_t show_area(uint64_t size, uint64_t more);
+    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: other bytes, zero at first,
+    // which the CPU reaches. far: it doesn't need to reach the pictures, so they don't take any of what it reaches
+    struct ShowArea { uint64_t pictures = 0, rest = 0; };
+    ShowArea show_area(uint64_t size, uint64_t more, bool far = false);
+    // Addresses that show the card other host memory than its own, which it can only read: range() before share(), point() at any
+    // time. physical: on the bus. was: how many bytes the last point() there had
+    uint64_t range(uint64_t size);
+    void point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was);
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the first channel has failed. Another
                              // one's client hears of it from the kernel (WF_NV_LOST), and the rest goes on
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
 
+    Generation generation() const { return gsp_.generation(); }
     void start(uint32_t channels = 1); // 1 to 32, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
     void stop();  // before Gsp::stop(), if all went well
     int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
@@ -81,6 +91,11 @@ private:
         bool global, initialize, readOnly;
         uint64_t vram = 0;
     };
+    struct Classes { uint32_t channel, graphics, compute, copy, inlined; };
+    const Classes &classes() const;
+    bool blackwell() const { return gsp_.generation() == Generation::Blackwell; }
+    uint32_t doorbell(uint32_t channel) const;
+    void move_window(uint64_t address);
     uint32_t vram_rd32(uint64_t address);
     void vram_wr32(uint64_t address, uint32_t value);
     void vram_wr64(uint64_t address, uint64_t value);
@@ -110,7 +125,7 @@ private:
     Bus &bus_;
     Gsp &gsp_;
     const StaticInfo info_;
-    uint64_t showArea_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t showArea_ = 0, far_ = 0, farSize_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;

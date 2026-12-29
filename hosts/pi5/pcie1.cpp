@@ -585,7 +585,7 @@ void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
                     .hostPieces = pieces,
                     .hostPieceCount = count,
                     .hostCtx = state->host,
-                    .capsOff = 0,
+                    .capsOff = (host::has_display(state->host) ? 0 : WF_CAP_SCANOUT) | (host::has_monitor(state->host) ? 0 : WF_CAP_DISPLAY),
                     .acceleratorOnly = acceleratorOnly});
 }
 
@@ -711,11 +711,11 @@ void start(const addon_host *host) noexcept {
     for (unsigned i = 0; i < state->count; ++i) {
         auto &f = state->functions[i];
         // Memory decode. Bus mastering only for an AMD GPU, whose accelerator gives it host
-        // memory through its GART (WindfallAccelerator HOSTALLOC), and for its HD Audio
+        // memory through its GART (WindfallAccelerator HOSTALLOC), and for the card's HD Audio
         // function, which reads the samples from there. probe_nvidia() turns it on for an Nvidia GPU.
         const uint32_t classCode = f.classRevision >> 16;
-        const bool amdGpu = (f.id & 0xFFFFu) == 0x1002u && (classCode >> 8 == 0x03 || classCode == 0x0403);
-        if (end) cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xFFFFu & ~0x7u) | (amdGpu ? 0x6u : 0x2u));
+        const bool master = classCode == 0x0403 || ((f.id & 0xFFFFu) == 0x1002u && classCode >> 8 == 0x03);
+        if (end) cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xFFFFu & ~0x7u) | (master ? 0x6u : 0x2u));
         for (unsigned b = 0; b < state->barCount; ++b) {
             const auto &bar = state->bars[b];
             if (bar.function == f.fn && bar.address)

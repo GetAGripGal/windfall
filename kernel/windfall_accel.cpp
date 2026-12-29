@@ -248,11 +248,14 @@ constexpr uint32_t kFenceBytes = 4;
 #if WF_NVIDIA
 // The firmware took it off the card after a fault. The first channel's loss ends everything instead.
 bool channel_lost(Accel *a, const Channel &c) {
-    return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride + WF_NV_LOST);
+    return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride + WF_NV_LOST) == 1; // and nothing else: channel_seen()
 }
-uint32_t channel_fence(Accel *a, const Channel &c) {
-    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
+uint32_t channel_word(Accel *a, const Channel &c) {
     return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride);
+}
+uint32_t channel_fence(Accel *a, Channel &c) {
+    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
+    return channel_seen(c, channel_word(a, c));
 }
 #endif
 
@@ -427,7 +430,7 @@ void begin_channels(Accel *a) {
     for (uint32_t i = 1; i < a->channels->count; ++i) {
         Channel &c = a->channels->channel[i];
         c.put = a->userd.rd32(i * a->channels->stride + WF_NV_GP_PUT) % WF_NV_RING_ENTRIES;
-        c.seq = c.base = channel_fence(a, c);
+        c.seq = c.base = c.seen = channel_word(a, c);
         c.after[c.seq % WF_NV_RING_ENTRIES] = uint16_t(c.put);
     }
 }
@@ -437,7 +440,7 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     const uint64_t dwords = in[1];
     uint64_t ringBytes = dwords * 4;
 #if WF_NVIDIA
-    const bool nv = inputs >= 14 && in[8] == WF_NV_CARD;
+    const bool nv = inputs >= 14 && (in[8] == WF_NV_CARD || in[8] == WF_NV_CARD_BLACKWELL);
     if (nv && !dwords) { // windfall-nvidia stops the card, or it failed
         a->ready = false;
         a->stopped = true;
@@ -493,12 +496,13 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
 #endif
     a->gfx10 = gfx10;
 #if WF_NVIDIA
-    a->caps = (a->caps & ~(WF_CAP_NVIDIA | WF_CAP_CHANNELS)) | (nv ? WF_CAP_NVIDIA : 0u);
+    a->caps = (a->caps & ~(WF_CAP_NVIDIA | WF_CAP_NVIDIA_BLACKWELL | WF_CAP_CHANNELS)) | (nv ? WF_CAP_NVIDIA : 0u);
     if (!nv) a->channels->count = 0;
     a->hostTaken = nv ? in[11] : 0;
     a->stopped = false;
     if (nv) { // the firmware set up everything else
         a->caps &= ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12);
+        if (in[8] == WF_NV_CARD_BLACKWELL) a->caps |= WF_CAP_NVIDIA_BLACKWELL;
         a->ringMask = WF_NV_RING_ENTRIES - 1;
         a->doorbell = uint32_t(in[10]);
         a->hdpFlushReg = a->hdpInvalidateReg = 0;
@@ -720,7 +724,7 @@ IOReturn emit_compute(Accel *a, ComputeQueue &q, const void *client, uint64_t ib
 // The newest submission up to which all of this client's are done.
 uint32_t client_done(Accel *a, void *client) {
 #if WF_NVIDIA
-    if (const Channel *c = channel_of(*a->channels, client)) return channel_fence(a, *c) - c->base;
+    if (Channel *c = channel_of(*a->channels, client)) return channel_fence(a, *c) - c->base;
 #endif
     const ComputeQueue *q = compute_queue(a, client);
     return q ? queue_done(*q, client, a->seq) : turn_done(*a->turns, client, a->seq);
@@ -736,7 +740,7 @@ bool ticket_done(Accel *a, void *client, uint32_t ticket, uint64_t *last) {
 #else
     const void *who = client;
 #endif
-    if (const Channel *c = channel_of(*a->channels, who)) { // PUSH counts for itself
+    if (Channel *c = channel_of(*a->channels, who)) { // PUSH counts for itself
         const uint32_t reached = channel_fence(a, *c) - c->base;
         *last = reached;
         kpi_IOLockUnlock(a->lock);
@@ -1126,6 +1130,7 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
         if (device == 0x24b0) suffix = "RTX A4000";
     }
+    if (device == 0x2bb4) prefix = "NVIDIA RTX PRO ", suffix = "6000 Blackwell Max-Q";
 #endif
     while (*prefix) *out++ = *prefix++;
     while ((*out++ = *suffix++)) {}
@@ -1361,9 +1366,11 @@ void publish(const Card &card) noexcept {
 #if WF_HOST_CAPS & WF_CAP_HOSTALLOC
     a->hosts = static_cast<Host *>(kpi_IOMallocData(kMaxHosts * sizeof(Host)));
     if (a->hosts) mem_zero(a->hosts, kMaxHosts * sizeof(Host));
+#if !(WF_HOST_CAPS & WF_CAP_HOST_WINDOW) // which has that memory
     // One 16 MiB region (the bundle's default) while RAM is still unfragmented:
     // after a desktop login, contiguous blocks that big were gone (pectin round 44).
     if (a->hosts) (void)a->hosts[0].dma.alloc(16u << 20, 0x10000);
+#endif
 #endif
 #if WF_HOST_CAPS & WF_CAP_IDS
     a->regsCpu = card.regsCpu;

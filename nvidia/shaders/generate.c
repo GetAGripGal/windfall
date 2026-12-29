@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Compiles the test shader for GA10x with NAK, Mesa's compiler for Nvidia cards, and prints it as a header.
+// Compiles the test shader for GA10x, or with "blackwell" for GB20x, with NAK, Mesa's compiler for Nvidia cards, and prints it as a header.
 // It is run by hand (generate.sh), the result is in the repository: nothing else here needs Mesa.
 #include "compiler/nir/nir_builder.h"
 #include "compiler/glsl_types.h"
 #include "nak.h"
 #include "nv_device_info.h"
 #include <stdio.h>
+#include <string.h>
 
 // NAK wants these from its driver, for fragment shaders only.
 const struct nak_constant_offset_info nak_const_offsets_base, nak_const_offsets_turing_graphics;
@@ -56,25 +57,33 @@ int main(int argc, char **argv) {
     struct nv_device_info dev = {.type = NV_DEVICE_TYPE_DIS, .device_id = 0x2503, .chipset = 0x176, .sm = 86,
                                  .gpc_count = 3, .tpc_count = 14, .mp_per_tpc = 2, .max_warps_per_mp = 16, .cls_compute = 0xc7c0,
                                  .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100}, .sm_smem_size_count = 6, .max_smem_per_wg_kB = 100};
+    const bool blackwell = argc > 1 && !strcmp(argv[1], "blackwell");
+    if (blackwell) { // an RTX Pro 6000
+        dev.device_id = 0x2bb4, dev.chipset = 0x1b2, dev.sm = 120, dev.gpc_count = 12, dev.tpc_count = 94;
+        dev.cls_eng3d = 0xce97, dev.cls_compute = 0xcec0;
+    }
+    const bool text = argc > 1 + blackwell;
+    const char *space = blackwell ? "collatz_blackwell" : "collatz";
     struct nak_compiler *nak = nak_compiler_create(&dev);
     nir_shader *nir = collatz(nak_nir_options(nak));
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
     nak_preprocess_nir(nir, nak);
-    struct nak_shader_bin *bin = nak_compile_shader(nir, argc > 1, nak, 0, NULL, NULL);
-    if (argc > 1) {
+    struct nak_shader_bin *bin = nak_compile_shader(nir, text, nak, 0, NULL, NULL);
+    if (text) {
         puts(bin->asm_str);
         return 0;
     }
     printf("// SPDX-License-Identifier: MIT\n// Made by generate.sh with NAK from Mesa. Do not edit.\n#pragma once\n#include <cstdint>\n\n"
-           "namespace windfall::nvidia::collatz {\n\n");
+           "namespace windfall::nvidia::%s {\n\n", space);
     printf("constexpr uint32_t kRegisters = %u, kScratch = %u, kBarriers = %u, kLocalSize = %u;\n", bin->info.num_gprs,
            bin->info.slm_size, bin->info.num_control_barriers, bin->info.cs.local_size[0]);
     words("kCode", bin->code, bin->code_size / 4);
     // What Mesa hands the card to start it, for made-up addresses: gsp_sim.cpp compares ours with it.
     struct nak_qmd_info q = {.addr = 0x123456700, .global_size = {77, 1, 1}, .num_cbufs = 1, .cbufs = {{0, 0x100, 0x2345678900}}};
-    uint32_t qmd[64] = {0};
-    nak_fill_qmd(&dev, &bin->info, &q, qmd, sizeof qmd);
-    words("kMesaQmd", qmd, 64);
-    printf("\n} // namespace windfall::nvidia::collatz\n");
+    uint32_t qmd[96] = {0};
+    const uint32_t dwords = blackwell ? 96 : 64;
+    nak_fill_qmd(&dev, &bin->info, &q, qmd, 4 * dwords);
+    words("kMesaQmd", qmd, dwords);
+    printf("\n} // namespace windfall::nvidia::%s\n", space);
     return 0;
 }

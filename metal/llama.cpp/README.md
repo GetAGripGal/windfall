@@ -2,7 +2,7 @@
 
 llama.cpp's Metal backend opens the system default GPU (V3D on Pectin) and
 enables its SIMD-group kernels only for Apple7 or Metal 3 family devices.
-`ggml-metal-device.patch` (against llama.cpp master, December 2026) adds seven
+`ggml-metal-device.patch` (against llama.cpp master, December 2026) adds these
 environment variables:
 
 - `GGML_METAL_DEVICE_NAME=<text>`: use the first Metal device whose name
@@ -29,6 +29,9 @@ environment variables:
   kernels for the experts. Other cards refuse these kernels. On a PRO W7700, Llama 3.2 3B
   Q4_K_M reads a prompt of 512 tokens at 2154 tokens per second (1384 with `GGML_METAL_MUL_MM_GCN=1`) and one of 4096
   tokens at 1989 (927).
+- `GGML_METAL_CHUNK=<nodes>`: how many nodes of the graph go to the card at a time, 256 without it. Fewer keep a fast card
+  busier while the CPU describes the rest: Llama 3.2 3B Q4_K_M on an RTX PRO 6000 writes 326 to 328 tokens per second with 48,
+  297 without. `GGML_METAL_CHUNK_GROW=<percent>` makes each chunk larger than the one before, up to 256 nodes, which was slower there.
 - `GGML_METAL_NVIDIA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, use `nvidia.metal`: matrix products of every quantized type with
   the matrix instruction of Nvidia's cards (weights and activations are rounded to 16-bit floats), and matrix-vector
   kernels for Q4_K, Q6_K and Q8_0. Flash attention with 16-bit keys and values uses the matrix instruction too, for heads of 64
@@ -39,6 +42,12 @@ environment variables:
   On an RTX 3060 with its clocks held high, Llama 3.2 3B Q4_K_M reads a prompt of 512 tokens at 1706 tokens per second and
   writes 113, and Llama 3.2 1B Q8_0 4460 and 171. Before these kernels, and the compiler changes that came with them, it was
   656 and 59, and 1649 and 128.
+- `GGML_METAL_NVIDIA_AHEAD=<n>`: with `GGML_METAL_NVIDIA=1`, Q8_0's matrix-vector kernel asks for the weights of 2 or 4 steps
+  before it waits for the first. With 4, Llama 3.2 1B Q8_0 on an RTX PRO 6000 writes 434 tokens per second instead of 414. The
+  same made Q4_K and Q6_K slower there.
+- `GGML_METAL_ADD_NORM=1`: a layer's sum and the RMS norm after it in one dispatch, 56 fewer per token for Llama 3.2 3B. On an
+  RTX PRO 6000, with `GGML_METAL_CHUNK=44`, that model (Q4_K_M) writes 346 tokens per second instead of 329, with the same
+  answers. Llama 3.2 1B Q8_0 writes 451 with `GGML_METAL_NVIDIA_AHEAD=4` as well. Not measured on other cards.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
