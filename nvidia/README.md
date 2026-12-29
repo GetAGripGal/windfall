@@ -251,6 +251,9 @@ seconds `serve` looks whether the monitor still has its link, and sets it up aga
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
 is first plugged in while `serve` runs.
 
-Sound ran on an RTX A2000 in a Pi 5 on December 28, 2026: macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
-plays, through the firmware and in nouveau's order. The samples come from `windfall-amdgpu audio`, on the Pi 5 only: the codec takes
-the HD Audio specification's own verbs, and the program sends the infoframe for sound.
+Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60. On an RTX A2000 in a Pi 5
+macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the
+monitor plays, through the firmware and in nouveau's order. The firmware wants all 96 bytes of that description (the ELD), not only the ones in
+use. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes the HD Audio specification's own verbs, and the
+program sends the infoframe for sound, with a checksum on DisplayPort too. On the Altra the kernel driver gives it the controller's registers and
+4 MiB at the end of the host window (`HOST` with 4 outputs, `WF_MAP_SOUND`), which no `HANDOFF` gives to anyone else.

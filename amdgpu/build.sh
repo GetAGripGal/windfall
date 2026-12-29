@@ -23,8 +23,10 @@ macos)
           -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit"
     ;;
 malum)
-    cc="${ZIG:?set ZIG to zig} cc -target aarch64-macos.15.0"
-    cxx="$ZIG c++ -target aarch64-macos.15.0"
+    # The Altra has no stlur and ldapur, which Zig uses for macOS by default
+    cpu="-mcpu=apple_m1-rcpc_immo-sha3"
+    cc="${ZIG:?set ZIG to zig} cc -target aarch64-macos.15.0 $cpu"
+    cxx="$ZIG c++ -target aarch64-macos.15.0 $cpu"
     flags="$flags -DWINDFALL_MALUM"
     libs="$here/IOKit.tbd"
     ;;
@@ -53,7 +55,7 @@ for src in gfx10 gfx11 gfx12; do
     $cxx -std=c++20 $flags -isystem "$amd/include" -isystem "$amd" -c "$here/$src.cpp" -o "$obj/$src.o"
 done
 case $mode in mac*) $cxx -std=c++20 -fobjc-arc $flags -c "$here/desktop_mac.mm" -o "$obj/desktop.o" ;; esac
-if [ "$mode" = macos ]; then
+if [ "$mode" != linux ]; then
     $cxx -std=c++20 $flags -c "$here/sound_mac.cpp" -o "$obj/sound.o"
 fi
 # Power management

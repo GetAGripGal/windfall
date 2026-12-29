@@ -282,8 +282,9 @@ void Display::start_sound(const Output &o) {
     memcpy(e + 20, m.name, name);
     e[20 + name] = 1 << 3 | 1, e[21 + name] = m.pcm, e[22 + name] = uint8_t(m.pcmBits | 1); // linear PCM, two channels
     e[2] = uint8_t((16 + name + 3 + 3) / 4); // words from e[4] on
-    caps.size = 4 + e[2] * 4u;
+    caps.size = sizeof caps.eld; // all of it, or the codec gives an error for what is behind: Linux reads on
     caps.present = 3; // the monitor, and its ELD
+    caps.maxRate = 3; // 48 kHz
     ask(rm::kSoundCaps, caps);
 }
 void Display::end_sound() {

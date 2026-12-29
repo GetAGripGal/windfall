@@ -40,7 +40,7 @@ Other cards may work but are not yet verified.
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A |
 | Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| Sound over HDMI and DisplayPort <sup>2</sup> | ➖ | ➖ | Untested | ✅ | ✅ | Untested | ➖ |
+| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | Untested | ✅ |
 | **Graphics and compute** | | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -61,7 +61,8 @@ Other cards may work but are not yet verified.
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
-<sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg.
+<sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg.<br>
+<sup>7</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort.
 
 ## Benchmark results
 
@@ -134,7 +135,7 @@ In progress. On the Ampere Altra, in Linux and in macOS, Windfall's own code sta
 
 App windows are drawn by the card as well: 12 of 12 apps were right on 2026-12-27. The desktop also shows on the card's own HDMI port, up to 1920x1080 at 60 Hz so far.
 
-llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). An RTX PRO 6000 Blackwell Max-Q (96 GB) runs Metal compute and llama.cpp on the Ampere Altra since 2026-12-29, with [all of its memory](nvidia/README.md#blackwell). It also draws the macOS desktop and apps' windows from boot, on DisplayPort at 4K and 60 Hz.
+llama.cpp runs on it as well ([benchmarks](#benchmark-results)). DisplayPort works too, tested with one monitor at 4K and 60 Hz. What is left is in macos-on-ampere's [ROADMAP](https://github.com/geerlingguy/macos-on-ampere/blob/master/ROADMAP.md). On an M4 Mac mini with the card in a USB4 dock, [Metal compute works](#apple-silicon-macs). An RTX PRO 6000 Blackwell Max-Q (96 GB) runs Metal compute and llama.cpp on the Ampere Altra since 2026-12-29, with [all of its memory](nvidia/README.md#blackwell). It also draws the macOS desktop and apps' windows from boot, on DisplayPort at 4K and 60 Hz, and macOS's sound plays on that monitor.
 
 On the Raspberry Pi 5, an RTX A2000 12GB runs Metal compute, apps' 3D graphics, ray tracing and mesh shaders, and draws the desktop, on its own DisplayPort at up to 1920x1080 and 60 Hz (2026-12-29), started by [the package](package/README.md#nvidia-cards). Sound plays there without errors, but nobody has listened to it yet. Games there, with the CPU as the limit in most:
 

@@ -95,6 +95,7 @@ struct Accel {
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     uint64_t hostPa, hostBytes;
+    uint64_t soundCpu; // its memory is kSoundBytes behind the host window
 #if WF_HOST_PIECES
     const IOAddressRange *hostPieces;
     uint32_t hostPieceCount;
@@ -333,7 +334,7 @@ constexpr IOOptionBits kMapWriteCombine = 0x400u; // IOTypes.h
 #if WF_HOST_CAPS & (WF_CAP_HOST_WINDOW | WF_CAP_HOSTALLOC)
 constexpr IOOptionBits kMapDefault = 0;
 #endif
-#if WF_HOST_CAPS & WF_CAP_IDS
+#if WF_HOST_CAPS & (WF_CAP_IDS | WF_CAP_HOST_WINDOW)
 constexpr IOOptionBits kMapInhibit = 0x100u;
 #endif
 IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemoryDescriptor **memory) {
@@ -366,6 +367,16 @@ IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemor
         phys = a->hostPa, bytes = a->hostBytes;
         // Altra: write-back, from pmap-io-ranges; the GPU's DMA snoops (macos-on-ampere boot 23).
         cache = (cached || (WF_HOST_CAPS & WF_CAP_COHERENT)) ? kMapDefault : kMapWriteCombine;
+    } else if (type == WF_MAP_SOUND || type == WF_MAP_SOUND_MEMORY) {
+        if (!is_root(self)) return kIOReturnNotPrivileged;
+        if (!a->soundCpu) return kIOReturnNotReady;
+        if (type == WF_MAP_SOUND) {
+            if (cached) return kIOReturnBadArgument;
+            phys = a->soundCpu, bytes = kSoundRegs, cache = kMapInhibit;
+        } else {
+            phys = a->hostPa + a->hostBytes, bytes = kSoundBytes;
+            cache = (cached || (WF_HOST_CAPS & WF_CAP_COHERENT)) ? kMapDefault : kMapWriteCombine;
+        }
 #endif
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOSTALLOC
@@ -970,6 +981,11 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
                 break;
             }
 #endif
+        if (outCapacity >= 4) {
+            out[2] = a->soundCpu ? host::bus_addr(a->hostPa) + a->hostBytes : 0;
+            out[3] = a->soundCpu ? kSoundBytes : 0;
+            args->scalarOutputCount = 4;
+        }
         return kIOReturnSuccess;
     }
 #endif
@@ -1384,6 +1400,7 @@ void publish(const Card &card) noexcept {
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     a->hostPa = card.hostPa;
     a->hostBytes = card.hostBytes;
+    if (card.soundCpu && a->hostBytes > kSoundBytes) a->soundCpu = card.soundCpu, a->hostBytes -= kSoundBytes;
 #if WF_HOST_PIECES
     a->hostPieces = card.hostPieces;
     a->hostPieceCount = card.hostPieceCount;
