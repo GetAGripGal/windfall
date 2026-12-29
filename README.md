@@ -52,7 +52,7 @@ Other cards may work but are not yet verified.
 | Hardware video encoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ➖ |
 | Hardware video decoder <sup>5</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ➖ | ➖ |
 | **Power** | | | | | | | |
-| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Clock, power and fan control | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ✅ works, ➖ not working yet, N/A not on this card.
 
