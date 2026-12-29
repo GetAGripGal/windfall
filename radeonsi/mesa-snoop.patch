@@ -125,11 +125,20 @@ diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
     /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
 -   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE)
 +   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE ||
-+            (screen->coherent_in_vram && templ->usage == PIPE_USAGE_DEFAULT &&
++            (screen->coherent_in_vram && templ->usage == PIPE_USAGE_DEFAULT && !(templ->bind & ZINK_BIND_DESCRIPTOR) &&
 +             !(templ->flags & (PIPE_RESOURCE_FLAG_MAP_COHERENT | PIPE_RESOURCE_FLAG_MAP_PERSISTENT))))
        alloc_info->flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     else
        alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+@@ -2809,6 +2811,8 @@
+       /* any read, non-HV write, or unmappable that reaches this point needs staging */
+       if ((usage & PIPE_MAP_READ) || !res->obj->host_visible || res->base.b.flags & PIPE_RESOURCE_FLAG_DONT_MAP_DIRECTLY || force_staging) {
+ overwrite:
++         if (usage & PIPE_MAP_PERSISTENT) /* Windfall: writes would never arrive */
++            mesa_loge("ZINK: a lasting map of %u bytes that the CPU doesn't reach", pres->width0);
+          trans->offset = box->x % MAX2(screen->info.props.limits.minMemoryMapAlignment, 1 << MIN_SLAB_ORDER);
+          trans->staging_res = pipe_buffer_create_clientptr(&screen->base, PIPE_BIND_LINEAR, PIPE_USAGE_STAGING, box->width + trans->offset,
+             (usage & PIPE_MAP_CLIENT_POINTER) ? &clientptr_heap->b.b : NULL);
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -2718,6 +2718,8 @@
