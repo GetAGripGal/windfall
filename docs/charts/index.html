@@ -102,9 +102,9 @@
     { key: 'qwen4q4_tg', title: 'Qwen4 35B A3B (Q4_K_M), Text Generation', unit: 'tokens/s',
       note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
-      note: '1280x720 window, no vsync. On these cards one CPU core is the limit, not the card.' },
+      note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync.' }
+      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -176,8 +176,8 @@
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
       source: '12 GB card, 2026-12-28, Windfall PR 301. Qwen4 on 2026-12-27 (Windfall PR 248).' },
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
-      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2,
-      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high.' },
+      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 30, vkquake: [86, 'in a window'],
+      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; Godot and vkQuake with PR 309.' },
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },

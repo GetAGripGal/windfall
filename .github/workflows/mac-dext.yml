@@ -4,10 +4,10 @@
 name: Mac extension
 on:
   pull_request:
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
   push:
     branches: [master]
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,23 +49,30 @@ jobs:
       - name: Install tools
         run: |
           brew install llvm lld meson ninja bindgen cbindgen # the last two, and the runner's Rust: for Nvidia cards
+          brew install libclc spirv-llvm-translator spirv-tools bison flex pkgconf ccache # for the renderers
           python3 -m pip install --user --break-system-packages mako pyyaml packaging
       - uses: actions/cache@v4
         with:
-          path: build/windfall-aco/inputs/mesa-26.3.2.tar.xz
-          key: mesa-26.3.2
+          path: |
+            build/windfall-aco/inputs/mesa-26.3.3.tar.xz
+            build/windfall-aco/inputs/libdrm-*.tar.gz
+            build/windfall-aco/inputs/air-*
+          key: mac-renderer-mesa-26.3.3-libdrm-cb4669af-air-14c2b489
       - uses: actions/cache@v4
         with:
           path: build/linux-pm-v6.18
           key: linux-pm-v6.18-${{ hashFiles('amdgpu/pm/linux-v6.18.sha256') }}
           restore-keys: linux-pm-v6.18- # after a change to the list, fetch only the new files
+      - uses: actions/cache@v4 # compiling Mesa three times is nearly all of the package's time
+        with:
+          path: .ccache
+          key: mac-ccache-${{ github.run_id }}
+          restore-keys: mac-ccache-
       - name: The package
-        run: hosts/mac/package.sh
-      - name: The 3D tests compile
-        run: |
-          for t in test_3d test_window; do
-            xcrun clang -arch arm64 -mmacosx-version-min=26.0 -Wall -Wextra -Werror -fobjc-arc -fsyntax-only "hosts/mac/$t.m"
-          done
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 1G
+        run: PATH="$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin:$PATH" hosts/mac/package.sh --3d && ccache -s
       - uses: actions/upload-artifact@v4
         with:
           name: windfall-mac
