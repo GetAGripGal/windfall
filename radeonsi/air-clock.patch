@@ -1,0 +1,47 @@
+diff --git a/air_metal.c b/air_metal.c
+index 89c71f8..59832cf 100644
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -9823,6 +9823,26 @@ rwa_flush(struct rwa_device *device)
+    device->pipe->flush(device->pipe, NULL, PIPE_FLUSH_ASYNC);
+ }
+ 
++static struct pipe_query *clock_marks[8192];
++
++void
++rwa_clock_mark(struct rwa_device *device, unsigned i)
++{
++   struct pipe_context *pipe = device->pipe;
++   if (i >= ARRAY_SIZE(clock_marks) || (!clock_marks[i] && !(clock_marks[i] = pipe->create_query(pipe, PIPE_QUERY_TIMESTAMP, 0))))
++      return;
++   pipe->end_query(pipe, clock_marks[i]);
++}
++
++uint64_t
++rwa_clock_read(struct rwa_device *device, unsigned i)
++{
++   union pipe_query_result result = { 0 };
++   if (i < ARRAY_SIZE(clock_marks) && clock_marks[i])
++      device->pipe->get_query_result(device->pipe, clock_marks[i], true, &result);
++   return result.u64;
++}
++
+ struct rwa_visibility *
+ rwa_visibility_begin(struct rwa_device *device, char *why, size_t why_size)
+ {
+diff --git a/air_metal.h b/air_metal.h
+index f1770a9..e16a53e 100644
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -848,6 +848,11 @@ int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
+ struct rwa_picture;
+ struct rwa_picture *rwa_picture_create(struct rwa_device *device);
+ int rwa_picture_begin(struct rwa_picture *picture, struct rwa_texture *texture);
++
++/* The card's clock in nanoseconds, once the work so far is done: number i, below 8192, noted among the commands. rwa_clock_read
++ * waits for it; 0 without such a clock. */
++void rwa_clock_mark(struct rwa_device *device, unsigned i);
++uint64_t rwa_clock_read(struct rwa_device *device, unsigned i);
+ int rwa_picture_wait(struct rwa_picture *picture, void *bytes, size_t stride, char *why, size_t why_size);
+ void rwa_picture_end(struct rwa_picture *picture);
+ void rwa_picture_destroy(struct rwa_picture *picture);

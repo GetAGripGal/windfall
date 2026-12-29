@@ -14,9 +14,10 @@
 # Output: build/radeonsi/si_probe (WINDFALL_RADEONSI_BUILD to move it)
 # WINDFALL_AIR=1 (renderer/build.sh sets it): also the AIR front end (DarwinTV's, with radeonsi/air.patch) and the
 # desktop renderer, build/renderer/malum_gpud
-# WINDFALL_NVIDIA=1 with zig: that renderer for Nvidia cards instead, on Mesa's Zink and NVK. It needs rustc with the
+# WINDFALL_NVIDIA=1 with mac or zig: that renderer for Nvidia cards instead, on Mesa's Zink and NVK. It needs rustc with the
 # aarch64-apple-darwin target, bindgen and cbindgen, and in the PATH Mesa's own mesa_clc and vtn_bindgen2 for the machine
-# that builds (renderer/test/test_nvidia.sh leaves them in WORKDIR/mesa-build/src/compiler/{clc,spirv}).
+# that builds (renderer/test/test_nvidia.sh leaves them in WORKDIR/mesa-build/src/compiler/{clc,spirv}). A Mac builds those
+# two itself, with Homebrew's llvm, libclc and spirv-llvm-translator.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
@@ -40,8 +41,8 @@ MESA="$ROOT/mesa"
 AIR_COMMIT=14c2b4894156ecd74c9a6cb4854db53e2a293688
 AIR_FILES="air2nir.c air_bitcode.c air_bitcode.h air_intrinsics.c air_layout.c air_metal.c air_metal.h air_metallib.c
 air_module.c air_module.h air_print.c air_private.h air_to_nir.c meson.build nir_air.h"
-revision=$( (cat "$HERE/mesa-26.patch" "$HERE/mesa-fbfetch.patch" "$HERE/mesa-ib.patch" "$HERE/mesa-raster-order.patch" "$HERE/mesa-samples.patch" "$HERE/mesa-handles.patch" "$HERE/mesa-depth.patch" "$HERE/mesa-scratch.patch" "$HERE/mesa-memory.patch" "$HERE/mesa-quads.patch" "$HERE/mesa-image-count.patch" "$HERE/../mesa/patches/loop-entries.patch" "$HERE/mesa-zink.patch" "$HERE/mesa-nvkmd.patch" "$PROJECT/mesa/patches/nak-unordered.patch" "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h; echo clear-state-3 barrier-1 blit-depth-1
-             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-conformance.patch" "$HERE/air-apps.patch" "$HERE/air-nvidia.patch" "$HERE/air-views.patch" "$HERE/air-passes.patch" "$HERE/air-lookups.patch" "$HERE/air-threads.patch" "$HERE/air-reach.patch" "$HERE/air-uploads.patch" "$HERE/air-memory.patch" "$HERE/air-image-count.patch" "$HERE/air-draws.patch" "$HERE/air-frames.patch" "$HERE/air-names.patch" "$HERE/air-image-arrays.patch" "$HERE/air-left-out.patch"; }) | sha256 | cut -d' ' -f1)
+revision=$( (cat "$HERE/mesa-26.patch" "$HERE/mesa-fbfetch.patch" "$HERE/mesa-ib.patch" "$HERE/mesa-raster-order.patch" "$HERE/mesa-samples.patch" "$HERE/mesa-handles.patch" "$HERE/mesa-depth.patch" "$HERE/mesa-scratch.patch" "$HERE/mesa-memory.patch" "$HERE/mesa-quads.patch" "$HERE/mesa-image-count.patch" "$HERE/../mesa/patches/loop-entries.patch" "$HERE/mesa-zink.patch" "$HERE/mesa-nvkmd.patch" "$HERE/mesa-units.patch" "$HERE/mesa-placement.patch" "$PROJECT/mesa/patches/nak-unordered.patch" "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h; echo clear-state-3 barrier-1 blit-depth-1
+             [ -z "${WINDFALL_AIR:-}" ] || { echo "air $AIR_COMMIT 2"; cat "$HERE/air.patch" "$HERE/air-gfx8.patch" "$HERE/air-textures.patch" "$HERE/air-submit.patch" "$HERE/air-index.patch" "$HERE/air-outputs.patch" "$HERE/air-linked-args.patch" "$HERE/air-samples.patch" "$HERE/air-compare.patch" "$HERE/air-levels.patch" "$HERE/air-depth.patch" "$HERE/air-swizzle.patch" "$HERE/air-copies.patch" "$HERE/air-results.patch" "$HERE/air-aspects.patch" "$HERE/air-provoking.patch" "$HERE/air-clip.patch" "$HERE/air-functions.patch" "$HERE/air-constants.patch" "$HERE/air-raster-order.patch" "$HERE/air-bicubic.patch" "$HERE/air-texture-buffers.patch" "$HERE/air-tiles.patch" "$HERE/air-thread-order.patch" "$HERE/air-tensors.patch" "$HERE/air-streams.patch" "$HERE/air-rays.patch" "$HERE/air-reflection.patch" "$HERE/air-features.patch" "$HERE/air-antialiasing.patch" "$HERE/air-imageblocks.patch" "$HERE/air-tessellation.patch" "$HERE/air-commands.patch" "$HERE/air-mesh.patch" "$HERE/air-layers.patch" "$HERE/air-handles.patch" "$HERE/air-numbers.patch" "$HERE/air-tables.patch" "$HERE/air-corners.patch" "$HERE/air-slots.patch" "$HERE/air-games.patch" "$HERE/air-grids.patch" "$HERE/air-conformance.patch" "$HERE/air-apps.patch" "$HERE/air-nvidia.patch" "$HERE/air-views.patch" "$HERE/air-passes.patch" "$HERE/air-lookups.patch" "$HERE/air-threads.patch" "$HERE/air-reach.patch" "$HERE/air-uploads.patch" "$HERE/air-memory.patch" "$HERE/air-image-count.patch" "$HERE/air-draws.patch" "$HERE/air-frames.patch" "$HERE/air-names.patch" "$HERE/air-image-arrays.patch" "$HERE/air-left-out.patch" "$HERE/air-units.patch" "$HERE/air-clock.patch"; }) | sha256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
     tar -xf "$ARCHIVE" -C "$tmp" --strip-components 1
@@ -74,6 +75,10 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-zink.patch")
     # NVK, Mesa's Vulkan driver for Nvidia cards, on Windfall's kernel part, and on macOS linked to Zink
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-nvkmd.patch")
+    # Zink with as many textures per shader as PIPE_MAX_SAMPLERS says, up to 128
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-units.patch")
+    # Zink: what a draw reads stays in VRAM, also when the CPU reaches only a little of it (a USB4 dock)
+    (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-placement.patch")
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$PROJECT/mesa/patches/nak-unordered.patch")
     cp "$HERE"/nvkmd_windfall.[ch] "$PROJECT"/include/windfall_{abi,nvidia}.h "$tmp/src/nouveau/vulkan/nvkmd/"
     # radeonsi writes the context defaults itself instead of trusting CLEAR_STATE, whose table gfx-init doesn't load:
@@ -220,6 +225,10 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-image-arrays.patch")
         # Work left out for want of memory is its own command buffer's error, not an earlier one's that is still waited for
         (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-left-out.patch")
+        # On Zink, 128 pairs of a texture and a sampler for a shader: Godot's have more than 64
+        (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-units.patch")
+        # Where the card's time goes (WINDFALL_APP_TIMES)
+        (cd "$tmp/src/compiler/air" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/air-clock.patch")
         # Mesa 26.3.3 marks a function's output parameter with is_return, not main's nir_parameter_out
         perl -pi -e 's/\.mode = nir_parameter_out,/.is_return = true,/' "$tmp/src/compiler/air/air_to_nir.c"
         perl -0pi -e "s/^(subdir\('spirv'\)\n)/\$1subdir('air')\n/m or die \"src/compiler/meson.build: no spirv\\n\"" \
@@ -232,7 +241,22 @@ fi
 [ "$mode" != source ] || exit 0
 NVIDIA="${WINDFALL_NVIDIA:-}"
 if [ -n "$NVIDIA" ]; then
-    [ "$mode" = zig ] && [ -n "${WINDFALL_AIR:-}" ] || { echo "WINDFALL_NVIDIA is for renderer/build.sh zig" >&2; exit 2; }
+    [ "$mode" != linux ] && [ -n "${WINDFALL_AIR:-}" ] || { echo "WINDFALL_NVIDIA is for renderer/build.sh, mac or zig" >&2; exit 2; }
+    TOOLS="$ROOT/mesa-tools"
+    if [ "$mode" = mac ] && ! command -v mesa_clc > /dev/null; then
+        brew="$(brew --prefix)"
+        printf "[binaries]\nllvm-config = '%s'\n" "${LLVM_CONFIG:-$brew/opt/llvm/bin/llvm-config}" > "$ROOT/tools.ini"
+        [ -f "$TOOLS/build.ninja" ] ||
+            PKG_CONFIG_PATH="$brew/opt/libclc/share/pkgconfig:$brew/opt/spirv-llvm-translator/lib/pkgconfig:$brew/opt/spirv-tools/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+            meson setup "$TOOLS" "$MESA" --native-file "$ROOT/tools.ini" -Dbuildtype=release -Dgallium-drivers= -Dvulkan-drivers= \
+                -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dllvm=enabled -Dshared-llvm=enabled -Dplatforms= -Dglx=disabled \
+                -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= -Dzstd=disabled \
+                -Dexpat=disabled -Dxmlconfig=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dtools= \
+                > "$ROOT/tools-setup.log" || { tail -30 "$ROOT/tools-setup.log"; rm -rf "$TOOLS"; exit 1; }
+        ninja -C "$TOOLS" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 > "$ROOT/tools.log" ||
+            { grep -m20 -A3 -E "error:|FAILED" "$ROOT/tools.log"; exit 1; }
+        export PATH="$TOOLS/src/compiler/clc:$TOOLS/src/compiler/spirv:$PATH"
+    fi
     for tool in rustc bindgen cbindgen mesa_clc vtn_bindgen2; do
         command -v "$tool" > /dev/null || { echo "Nvidia support needs $tool" >&2; exit 1; }
     done
@@ -285,6 +309,10 @@ mac)
     # no libelf on macOS: radeonsi needs its declarations only (mac_stubs.c)
     cp "$HERE/compat/"{libelf.h,gelf.h,elf.h} "$ELF/"
     MACHINE=""
+    if [ -n "$NVIDIA" ]; then
+        RUST="rust = ['rustc', '--target', 'aarch64-apple-darwin']"
+        export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos15 -isysroot $SDK"
+    fi
     ;;
 zig)
     : "${ZIG:?set ZIG to zig}"
@@ -326,10 +354,13 @@ linux)
 esac
 flags=""
 for f in ${FLAGS[@]+"${FLAGS[@]}"}; do flags+="'$f', "; done
+[ -z "$NVIDIA" ] || ARGS+=", '-DPIPE_MAX_SAMPLERS=128'" # textures of a shader with Zink
+CACHE="" # Meson finds ccache by itself only without a cross file
+if [ "$mode" != zig ] && command -v ccache > /dev/null; then CACHE="'ccache', "; fi
 cat > "$ROOT/cross.ini" <<EOF
 [binaries]
-c = '$CC'
-cpp = '$CXX'
+c = [$CACHE'$CC']
+cpp = [$CACHE'$CXX']
 objc = '$CC'
 ar = '$AR'
 $RUST
@@ -398,7 +429,7 @@ CARD=(ac_windfall_drm "$FIXUP" mac_stubs)
 RENDERER=(-DGALLIUM_RADEONSI -DWINDFALL_MIRROR=1)
 if [ -n "$NVIDIA" ]; then # NVK reaches the kernel module itself (nvkmd_windfall.c)
     CARD=("$FIXUP" mac_stubs)
-    RENDERER=(-DWINDFALL_ZINK -DWINDFALL_NVK)
+    RENDERER=(-DWINDFALL_ZINK -DWINDFALL_NVK -DPIPE_MAX_SAMPLERS=128)
     # NVK's tables name every Vulkan function there is, as weak symbols: those that nobody has must become null
     TBDS+=("-Wl,-undefined,dynamic_lookup")
 fi
