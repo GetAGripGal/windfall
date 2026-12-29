@@ -498,14 +498,15 @@ static void heap_free(uint64_t offset, uint64_t size) {
 }
 
 /* --- submission ---
- * Two slots of indirect buffer + arena: while the GPU runs one command
+ * Slots of indirect buffer + arena, two or more: while the GPU runs one command
  * buffer's submission (not waited for, see commit), the next one is recorded
- * into the other slot. A slot is reused only after its last submission's
+ * into the next slot. A slot is reused only after its last submission's
  * fence. */
 static double now_s(void);
-static uint64_t gSlotIb[2], gSlotArena[2];
-static uint32_t gSlotFence[2];
-static int gSlot, gAsyncSlots; /* gAsyncSlots: the second slot exists */
+enum { kMaxSlots = 8 };
+static uint64_t gSlotIb[kMaxSlots], gSlotArena[kMaxSlots];
+static uint32_t gSlotFence[kMaxSlots];
+static int gSlot, gSlots = 1, gAsyncSlots; /* gSlots: how many there are; gAsyncSlots: more than one */
 static double gWaitAll; /* every fence wait, stats */
 static volatile uint32_t gSubmitted, gCompleted; /* last fence submitted / known complete */
 /* On a coherent host every submission ends by writing its own number to host memory, and waiting for it reads that
@@ -516,7 +517,7 @@ static int gHostFenceOn;
 static uint32_t gHostFenceSeq, gHostFenceIb; /* last number given out; the one in the batch being submitted, or 0 */
 static struct {
     volatile uint32_t fence, seq;
-} gHostFence[2]; /* per slot */
+} gHostFence[kMaxSlots];
 /* On a coherent host the indirect buffer and the arena are built in host memory: the CP reads the first from there,
  * and starts with a copy of the arena's used part into VRAM, where the shaders read it. Per slot kIbBytes + kArenaBytes,
  * after the page with the markers. Writing them over PCIe took a tenth of llama.cpp's time per token.
@@ -544,7 +545,7 @@ static struct {
         char name[48];
         uint32_t at, groups[3], local[3], registers, first;
     } launch[kCheckLaunches];
-} gCheck[2];
+} gCheck[kMaxSlots];
 static int nv_check_on(void) {
     static int on = -1;
     if (on < 0) on = gPol.nvidia && getenv("WINDFALL_NV_CHECK") && atoi(getenv("WINDFALL_NV_CHECK"));
@@ -692,7 +693,7 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
     }
     gSlotFence[gSlot] = (uint32_t)fence;
     gSubmitted = (uint32_t)fence;
-    if (gAsyncSlots) gSlot ^= 1;
+    gSlot = (gSlot + 1) % gSlots;
     return (uint32_t)fence;
 }
 static int gpu_fence_done(uint32_t fence) { return (int32_t)(gCompleted - fence) >= 0; }
@@ -707,7 +708,7 @@ static int gpu_wait(uint32_t fence) {
 }
 /* 1: the submission is done. 0: not known here (no host fence, or `seconds` passed), ask the kernel. */
 static int host_fence_wait(uint32_t fence, double seconds) {
-    for (int i = 0; i < 2 && gHostFenceOn; ++i) {
+    for (int i = 0; i < gSlots && gHostFenceOn; ++i) {
         const uint32_t seq = __atomic_load_n(&gHostFence[i].seq, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) != fence ||
             __atomic_load_n(&gHostFence[i].seq, __ATOMIC_SEQ_CST) != seq)
@@ -725,7 +726,7 @@ static int host_fence_wait(uint32_t fence, double seconds) {
 }
 /* Whether a submission that the kernel says is done never wrote its number to host memory */
 static int host_fence_missing(uint32_t fence) {
-    for (int i = 0; i < 2 && gHostFenceOn; ++i)
+    for (int i = 0; i < gSlots && gHostFenceOn; ++i)
         if (__atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence)
             return !host_fence_wait(fence, 0.1) && __atomic_load_n(&gHostFence[i].fence, __ATOMIC_SEQ_CST) == fence;
     return 0;
@@ -792,11 +793,11 @@ static int gpu_wait_inner(uint32_t fence) {
     if (gPol.nvidia && host_fence_missing(fence)) { /* WAIT ends for a channel that was lost too */
         fprintf(stderr, "[WindfallMetal] the card stopped at submission %u: a kernel of this program's failed\n", fence);
         static int once;
-        if (nv_check_on() && !once++) { /* whoever waits; the slots hold this submission and the one before or after it */
-            fprintf(stderr, "[WindfallMetal] CHECK slots: submissions %u and %u, arenas 0x%llx and 0x%llx\n", gSlotFence[0], gSlotFence[1],
-                    (unsigned long long)vram_mc(gSlotArena[0]), (unsigned long long)vram_mc(gSlotArena[1]));
-            nv_check(0, 1);
-            nv_check(1, 1);
+        if (nv_check_on() && !once++) { /* whoever waits; the slots hold this submission and those around it */
+            for (int i = 0; i < gSlots; ++i) {
+                fprintf(stderr, "[WindfallMetal] CHECK slot %d: submission %u, arena 0x%llx\n", i, gSlotFence[i], (unsigned long long)vram_mc(gSlotArena[i]));
+                nv_check(i, 1);
+            }
         }
         return 0;
     }
@@ -1050,7 +1051,7 @@ struct submit_log {
 };
 static struct submit_log *gLog;
 static uint32_t gLogCount;
-static int gLogOf[2] = {-1, -1}; /* the submission in each slot, not read yet */
+static int gLogOf[kMaxSlots] = {-1, -1, -1, -1, -1, -1, -1, -1}; /* the submission in each slot, not read yet */
 static double gCommitAt;
 static void print_log(void);
 static int log_mode(void) {
@@ -1063,7 +1064,7 @@ static int log_mode(void) {
         on = gLog != NULL;
         if (on) {
             const uint64_t zero[2] = {0, 0}; /* the last process's clocks may still be there */
-            for (int i = 0; i < 2; ++i) host_write(gHost.bytes + kLogAt + 64u * i, zero, sizeof zero);
+            for (int i = 0; i < kMaxSlots; ++i) host_write(gHost.bytes + kLogAt + 64u * i, zero, sizeof zero);
             atexit(print_log);
         }
     }
@@ -1094,8 +1095,7 @@ static void log_submit(void) { /* right before gpu_submit */
 }
 static void print_log(void) {
     gpu_wait_idle();
-    log_read(0);
-    log_read(1);
+    for (int i = 0; i < gSlots; ++i) log_read(i);
     const uint32_t n = gLogCount < kLogMax ? gLogCount : kLogMax, from = gLogCount - n;
     double lag = 1e300, busy = 0, idle = 0;
     for (uint32_t i = from; i < gLogCount; ++i) { /* the clocks' offset: no submission starts before it was made */
@@ -1187,7 +1187,7 @@ static uint32_t batch_flush_async(int *ok) {
 }
 /* Copies the commands to the slot's host memory, and lists what the ring gets: the arena's used part, then the commands. */
 static uint32_t nv_host_list(const uint32_t *ib, uint32_t dwords, uint64_t *entries) {
-    const uint64_t at = (uint64_t)gSlot * (kIbBytes + kArenaBytes), heads = 2ull * (kIbBytes + kArenaBytes) + (uint64_t)gSlot * kInlineHeads;
+    const uint64_t at = (uint64_t)gSlot * (kIbBytes + kArenaBytes), heads = (uint64_t)gSlots * (kIbBytes + kArenaBytes) + (uint64_t)gSlot * kInlineHeads;
     uint32_t n = 0;
     for (uint64_t i = 0; i < gBatch.arena; i += kInlinePart) {
         const uint32_t part = (uint32_t)((gBatch.arena - i < kInlinePart ? gBatch.arena - i : kInlinePart) / 4);
@@ -1970,8 +1970,8 @@ static void host_open(void) {
         return; /* a kernel without host memory (or before ABI 1) */
     }
     mib = in >> 20;
-    const uint64_t lists = 2ull * (kIbBytes + kArenaBytes) + (gPol.nvidia ? 2 * kInlineHeads : 0);
-    const int hostLists = gHost.coherent && in >= 4 * lists && !nv_check_on() && (!gPol.nvidia || gPol.caps & WF_CAP_CHANNELS) &&
+    const uint64_t lists = (uint64_t)gSlots * (kIbBytes + kArenaBytes + (gPol.nvidia ? kInlineHeads : 0));
+    const int hostLists = gHost.coherent && in >= lists + 6ull * (kIbBytes + kArenaBytes) && !nv_check_on() && (!gPol.nvidia || gPol.caps & WF_CAP_CHANNELS) &&
                           (!getenv("WINDFALL_HOST_LISTS") || atoi(getenv("WINDFALL_HOST_LISTS")));
     gHost.bytes = in - 4096 - (hostLists ? lists : 0); /* then a page with the completion marker, and the lists */
     /* the kernel keeps host regions between clients: a marker left by an
@@ -2111,14 +2111,16 @@ static int wf_open(io_service_t service) {
     gSlotIb[0] = gPol.priv + kIbOffset;
     gSlotArena[0] = gPol.priv + kArenaOffset;
     {
-        /* the second slot (WINDFALL_ASYNC=0: one slot, every command buffer waited for) */
-        const char *e = getenv("WINDFALL_ASYNC");
-        uint64_t second = 0;
-        if ((!e || atoi(e)) && heap_alloc(kIbBytes + kArenaBytes, &second)) {
-            gSlotIb[1] = second;
-            gSlotArena[1] = second + kIbBytes;
-            gAsyncSlots = 1;
+        /* The other slots (WINDFALL_ASYNC=0: one slot, every command buffer waited for). A fast card finishes small command
+         * buffers before the CPU has the next one ready, so an Nvidia card gets four. WINDFALL_SLOTS=2 to 8 (A/B) */
+        const char *e = getenv("WINDFALL_ASYNC"), *c = getenv("WINDFALL_SLOTS");
+        const int want = c && atoi(c) >= 2 && atoi(c) <= kMaxSlots ? atoi(c) : gPol.nvidia ? 4 : 2;
+        uint64_t more = 0;
+        while ((!e || atoi(e)) && gSlots < want && heap_alloc(kIbBytes + kArenaBytes, &more)) {
+            gSlotIb[gSlots] = more;
+            gSlotArena[gSlots++] = more + kIbBytes;
         }
+        gAsyncSlots = gSlots > 1;
     }
     uint64_t code = gPol.priv + kCodeOffset;
     if (gPol.blackwell ? !load_kernel(&gPol.fill, kBlackwellFillPaco, sizeof kBlackwellFillPaco / 4, &code) ||
