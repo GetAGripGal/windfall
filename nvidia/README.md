@@ -175,7 +175,7 @@ seconds `serve` looks whether the monitor still has its link, and sets it up aga
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
 is first plugged in while `serve` runs.
 
-Sound has only run in the simulators (December 29, 2026). Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
+On the RTX PRO 6000 in the Altra, macOS plays 30 s of silence over DisplayPort to its end; nobody has heard sound from an Nvidia card yet (December 29, 2026). Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
 plays, through the firmware and in nouveau's order. The samples come from `windfall-amdgpu audio`, on the Pi 5 and the Altra: the codec takes
 the HD Audio specification's own verbs, and the program sends the infoframe for sound. On the Altra the kernel driver gives it the controller's
 registers and 4 MiB at the end of the host window (`HOST` with 4 outputs, `WF_MAP_SOUND`), which no `HANDOFF` gives to anyone else.
