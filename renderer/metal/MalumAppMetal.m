@@ -1342,7 +1342,8 @@ static AppLock gOrderLock;
 
 @interface MalumAppQueue : MalumAppObject {
 @public
-    id _work, _tell;
+    id _work, _tell; /* _tell: completed handlers */
+    id _hear;        /* scheduled handlers, and presents behind them. A completed handler may wait for one of a later command buffer */
     NSUInteger _max, _priority, _behind; /* _behind: its priority in the background */
     uint32_t _stalled;
     AppLock _commit;
@@ -1351,8 +1352,8 @@ static AppLock gOrderLock;
     id _back;        /* finishes, in order, command buffers whose results are still on their way (ma_ctl.later) */
     uint32_t _coming; /* how many are in it */
     uint32_t _ahead; /* ... of them, how many went on before the results behind an event they wait for were back */
-    uint32_t _telling; /* rounds of scheduled handlers, and presents behind them, that are in _tell */
-    void *_on[3];    /* the threads that _work, _tell and _back run on */
+    uint32_t _telling; /* rounds of scheduled handlers, and presents behind them, that are in _hear */
+    void *_on[4];    /* the threads that _work, _tell, _back and _hear run on */
     uint32_t _open;  /* command buffers that have not completed */
     MalumAppCommands **_line; /* enqueued and not started: they run in this order. One not committed yet is not kept */
     unsigned _lined, _lineRoom;
@@ -2517,11 +2518,11 @@ static void app_hook_present(void) {
     if (none) return;
     __atomic_add_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
     /* not here: a handler may wait for what this queue does next */
-    dispatch_async(_queue->_tell, ^{
-        _queue->_on[1] = pthread_self();
+    dispatch_async(_queue->_hear, ^{
+        _queue->_on[3] = pthread_self();
         app_tell(self, &_scheduled);
         __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
-        _queue->_on[1] = 0;
+        _queue->_on[3] = 0;
     });
 }
 /* the results behind the events that the first n of _acts wait for: whoever hears of this command buffer may count on them */
@@ -2645,8 +2646,8 @@ static void app_hook_present(void) {
     if (_pends) [self pending:-1];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
-    /* Metal presents once the scheduled handlers have returned, its own and the earlier ones' */
-    const int behind = _npresent && __atomic_load_n(&_queue->_telling, __ATOMIC_ACQUIRE);
+    /* Metal presents once the scheduled handlers have returned, its own and the earlier ones', and calls the completed ones then */
+    const int behind = __atomic_load_n(&_queue->_telling, __ATOMIC_ACQUIRE);
     if (behind) __atomic_add_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
     for (int i = 0; i < _npresent && !behind; i++) [_present[i] present];
     _end = app_now();
@@ -2655,10 +2656,21 @@ static void app_hook_present(void) {
     [self busy:-1];
     if (_slot) _slot = 0, [_queue close];
     _thread = 0; /* as in -execute */
+    if (!behind) {
+        [self complete];
+        return;
+    }
+    dispatch_async(_queue->_hear, ^{
+        _queue->_on[3] = pthread_self();
+        for (int i = 0; i < _npresent; i++) [_present[i] present];
+        [self complete];
+        __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
+        _queue->_on[3] = 0;
+    });
+}
+- (void)complete {
     dispatch_async(_queue->_tell, ^{
         _queue->_on[1] = pthread_self();
-        for (int i = 0; i < _npresent && behind; i++) [_present[i] present];
-        if (behind) __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
         app_tell(self, &_completed);
         _queue->_on[1] = 0;
         [self letGo];
@@ -2768,7 +2780,7 @@ static void app_hook_present(void) {
 - (void)waitUntilScheduled { while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2) os_sync_wait_on_address_with_timeout(&_status, 2, 4, 0, 32, 2000000); }
 - (void)waitUntilCompleted {
     if (_thread == pthread_self()) return; /* from a block of the app's that its own work called */
-    if (_queue->_on[1] == pthread_self()) { /* in a handler of its queue: _done comes only after that */
+    if (_queue->_on[1] == pthread_self() || _queue->_on[3] == pthread_self()) { /* in a handler of its queue: _done comes only after that */
         for (uint32_t s; (s = __atomic_load_n(&_status, __ATOMIC_ACQUIRE)) < 4;) os_sync_wait_on_address_with_timeout(&_status, s, 4, 0, 32, 2000000);
         return;
     }
@@ -2797,11 +2809,11 @@ static void app_hook_present(void) {
 
 @implementation MalumAppQueue
 - (const char *)protocols { return "MTLCommandQueue"; }
-- (void)dealloc { [_work release]; [_back release]; [_tell release]; free(_line); [super dealloc]; }
+- (void)dealloc { [_work release]; [_back release]; [_hear release]; [_tell release]; free(_line); [super dealloc]; }
 /* waits while as many as the queue may have are not finished; not in a handler, which would wait for itself */
 - (void)open {
     void *const me = pthread_self();
-    const int own = _on[0] == me || _on[1] == me || _on[2] == me;
+    const int own = _on[0] == me || _on[1] == me || _on[2] == me || _on[3] == me;
     const uint32_t most = _max ? (uint32_t)_max : 64;
     const uint64_t end = clock_gettime_nsec_np(8) + 30000000000ull;
     uint32_t n = __atomic_load_n(&_open, __ATOMIC_ACQUIRE);
@@ -2842,9 +2854,10 @@ static void app_hook_present(void) {
 }
 - (void)insertDebugCaptureBoundary { }
 - (void)finish { /* every command buffer so far, with its handlers; not from one of them */
-    if (_on[0] == pthread_self() || _on[1] == pthread_self() || _on[2] == pthread_self()) return;
+    if (_on[0] == pthread_self() || _on[1] == pthread_self() || _on[2] == pthread_self() || _on[3] == pthread_self()) return;
     dispatch_sync(_work, ^{ });
     dispatch_sync(_back, ^{ });
+    dispatch_sync(_hear, ^{ });
     dispatch_sync(_tell, ^{ });
 }
 - (BOOL)executionEnabled { return !_off; }
@@ -3474,6 +3487,7 @@ static void app_hook_layer(void) {
     q->_work = dispatch_queue_create("org.malum.gpu.queue", nil);
     /* completion handlers on their own queue: one may wait for a later command buffer, as on a GPU */
     q->_back = dispatch_queue_create("org.malum.gpu.back", nil);
+    q->_hear = dispatch_queue_create("org.malum.gpu.scheduled", nil);
     q->_tell = dispatch_queue_create("org.malum.gpu.done", nil);
     return q;
 }

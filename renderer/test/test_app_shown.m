@@ -2,7 +2,8 @@
 // When is a drawable presented that a command buffer was given with -presentDrawable:? With Metal, as if that were one more scheduled
 // handler: once those added before it and those of the queue's earlier command buffers have returned, and before its completed handlers.
 // (With Metal's validation layer an M1 presents before the command buffer's own handler, and still after the earlier one's.)
-// The queue's scheduled handlers are called in its order. The drawable is a stand-in that notes when it is presented, so there is no window.
+// The queue's scheduled handlers are called in its order, also while a completed handler has not returned.
+// The drawable is a stand-in that notes when it is presented, so there is no window.
 // clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface -framework CoreGraphics test_app_shown.m -o test_app_shown
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
@@ -62,12 +63,13 @@ int main(void) {
         IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef) @{(id)kIOSurfaceWidth: @(W), (id)kIOSurfaceHeight: @(H),
             (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
         id<MTLTexture> into[2] = {plain, [d newTextureWithDescriptor:td iosurface:s plane:0]};
-        enum { OWN, EARLIER, NONE, ORDER };
+        enum { OWN, EARLIER, NONE, ORDER, HEARS };
         static const struct { const char *name, *want; } cases[] = {
             [OWN] = {"its own scheduled handler takes 50 ms", "scheduled presented completed"},
             [EARLIER] = {"the earlier command buffer's takes 50 ms", "scheduled presented"},
             [NONE] = {"no scheduled handler", "presented completed"},
             [ORDER] = {"both have one, and only the first uses the texture", "first second"},
+            [HEARS] = {"the first's completed handler waits for the second's scheduled handler", "scheduled completed"},
         };
         int failed = 0;
         for (unsigned k = 0; k < 2 * sizeof cases / sizeof *cases; k++) {
@@ -81,9 +83,16 @@ int main(void) {
                 if (kind == ORDER) {
                     [a addScheduledHandler:^(id<MTLCommandBuffer> c) { (void)c; note("first"); }];
                     [b addScheduledHandler:^(id<MTLCommandBuffer> c) { (void)c; note("second"); }];
+                } else if (kind == HEARS) {
+                    dispatch_semaphore_t told = dispatch_semaphore_create(0);
+                    [b addScheduledHandler:^(id<MTLCommandBuffer> c) { (void)c; note("scheduled"), dispatch_semaphore_signal(told); }];
+                    [a addCompletedHandler:^(id<MTLCommandBuffer> c) {
+                        (void)c;
+                        note(dispatch_semaphore_wait(told, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ? "stuck" : "completed");
+                    }];
                 } else [kind == EARLIER ? b : a presentDrawable:[Shown new]];
-                if (kind != EARLIER && kind != ORDER) [a addCompletedHandler:^(id<MTLCommandBuffer> c) { (void)c; note("completed"); }];
-                draw(a, into[k & 1]), draw(b, kind == ORDER ? plain : into[k & 1]);
+                if (kind < ORDER && kind != EARLIER) [a addCompletedHandler:^(id<MTLCommandBuffer> c) { (void)c; note("completed"); }];
+                draw(a, into[k & 1]), draw(b, kind >= ORDER ? plain : into[k & 1]);
                 [a commit], [b commit];
                 [a waitUntilCompleted], [b waitUntilCompleted];
                 for (int ms = 0; ms < 2000 && notes() < words(cases[kind].want); ms++) usleep(1000);

@@ -14,12 +14,12 @@ static void note(const char *what) { strcat(strcat(seen, seen[0] ? " " : ""), wh
 static double app_now(void) { return 0; }
 #define app_log(...) note("gave-up")
 #define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : running && !telling ? "in-the-way" : ((Handler *)(block))->_name), [((Handler *)(block))->_drawable present])
-static int held; /* another handler has not returned: no drawable may be presented but on _tell, behind it */
+static int held; /* another handler has not returned: no drawable may be presented but on _hear, behind it */
 static int turns; /* what goes to _back is noted, too */
 static int running, telling; /* a handler may wait for the queue's next work, so none is called on _work or _back */
 #define dispatch_async(queue, ...) do { \
     const int was = telling; \
-    telling = strstr(#queue, "_tell") != NULL; \
+    telling = strstr(#queue, "_tell") || strstr(#queue, "_hear"); \
     if (turns && !telling) note("behind:"); \
     (__VA_ARGS__)(); \
     telling = was; \
@@ -120,7 +120,7 @@ typedef IMP MalumIMP;
 #define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _ahead, _telling; id _tell, _back; pthread_t _on[3]; int _slots; }
+@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _ahead, _telling; id _tell, _hear, _back; pthread_t _on[4]; int _slots; }
 - (void)close;
 @end
 @implementation MalumAppQueue
