@@ -9,7 +9,7 @@
     void *mem_ctx;
  
     struct air_shader_info finfo;
-@@ -14252,9 +14254,31 @@
+@@ -14252,9 +14254,37 @@
  }
  
  int
@@ -19,6 +19,12 @@
 +   if (!buffer || !buffer->res || offset % 4 || render->device->software || render->generated_vertex || render->si_fbfetch ||
 +       rwa_draws_waited)
 +      return 0;
++#ifdef WINDFALL_ZINK
++   /* An RTX A2000 in the Pi 5 did nothing until such a frame was complete: vkQuake at 57 fps, and 72 with the waits, which
++    * send it what there is. Sending without a wait took more of the VRAM that the CPU reaches than there is */
++   if (is_zink(render->device->screen) && zink_coherent_in_vram(render->device->screen))
++      return 0;
++#endif
 +   render->draw_from = buffer->res;
 +   render->draw_offset = (unsigned)offset;
 +   return 1;
@@ -41,7 +47,7 @@
     struct rwa_device *device = render->device;
     struct pipe_context *pipe = device->pipe;
     const char *fname = render->finfo.entry_point ? render->finfo.entry_point
-@@ -14858,9 +14882,9 @@
+@@ -14858,9 +14888,9 @@
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
         */
        struct pipe_draw_info info = {
@@ -53,7 +59,7 @@
           .instance_count = instances,
           .start_instance = draw->base_instance,
        };
-@@ -14886,7 +14910,12 @@
+@@ -14886,7 +14916,12 @@
           pipe->begin_query(pipe, probe_q);
        if (probe_p)
           pipe->begin_query(pipe, probe_p);
