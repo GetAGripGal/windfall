@@ -70,6 +70,8 @@ Its DisplayPort outputs are untested on a Mac.
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
 
+The Mac's own GPU draws all of that. In a trial, an RTX 3060 draws the whole desktop itself: [../mac-desktop](../mac-desktop/README.md).
+
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
 the monitor stayed black. `desktop` says so when that happens; log out and in again, or restart the Mac.
