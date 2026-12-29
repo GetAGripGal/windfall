@@ -10,6 +10,7 @@ namespace windfall::nvidia {
 namespace {
 
 constexpr uint32_t kClient = 0xc1d00003, kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kCommonHandle = 0x00730000;
+constexpr uint32_t kHotplugHandle = 0x007e0000, kInterruptHandle = 0x007e0001;
 constexpr uint32_t kNotifierMemory = 0xf0000000, kAllMemory = 0xf0000001, kPictureMemory = 0xfb000000; // names that commands use
 constexpr uint32_t kInstanceSize = 0x10000, kTableSize = 0x2000, kTableBits = 10; // the names' hash table comes first
 constexpr uint32_t kCommandWords = 1024, kWindowNotifier = 0x100;
@@ -80,6 +81,17 @@ void Display::start() {
     moreWatermark_ = ask(rm::kDisplayPortCaps, caps).moreWatermark;
     heads_ = ask(rm::kHeadCount, rm::HeadCount{}).heads;
     headMask_ = ask(rm::kHeadMask, rm::HeadMask{}).mask;
+    try {
+        for (const auto &[handle, index] : {std::pair{kHotplugHandle, rm::kHotplug}, {kInterruptHandle, rm::kPortInterrupt}}) {
+            const rm::EventParams event{kClient, 0, rm::kEvent, rm::kEventForHost | index, 0};
+            c_.alloc(kClient, kSubdeviceHandle, handle, rm::kEvent, &event, sizeof event);
+            const rm::SetNotification repeat{index, rm::kRepeat, 0, {}, 0, 0, 0};
+            c_.control(kClient, kSubdeviceHandle, rm::kSetNotification, &repeat, sizeof repeat);
+        }
+        tells_ = true;
+    } catch (const Error &e) {
+        c_.bus_.log(std::string("the firmware won't tell of monitors that come and go: ") + e.what());
+    }
 }
 
 std::vector<Display::Output> Display::outputs() {
@@ -111,6 +123,39 @@ std::vector<Display::Output> Display::outputs() {
         all.push_back(o);
         if (o.connected && o.display_port()) portsInUse_ |= id;
         else portsInUse_ &= ~id;
+    }
+    return all;
+}
+bool Display::connected(const Output &o) {
+    const uint64_t since = c_.bus_.now_us();
+    const bool is = ask(rm::kConnected, rm::Connected{0, 0, o.id, 0}).mask & o.id;
+    if (const uint64_t took = c_.bus_.now_us() - since; took > slowest_ && took > 2000) { // no frame is shown meanwhile
+        slowest_ = took;
+        c_.bus_.log("asking for the monitor took " + std::to_string(took) + " us");
+    }
+    return is;
+}
+bool Display::same_monitor(const Output &o) {
+    if (o.display_port()) {
+        uint8_t block[128];
+        return dp_read_edid(aux(o.id), 0, block) && !memcmp(block, o.edid, sizeof block);
+    }
+    rm::Edid edid{};
+    edid.display = o.id;
+    if (c_.try_control(kClient, kCommonHandle, rm::kEdid, &edid, sizeof edid)) return false;
+    return edid.size >= sizeof o.edid && !memcmp(edid.bytes, o.edid, sizeof o.edid);
+}
+uint32_t Display::changed() {
+    uint32_t all = 0;
+    for (const auto &e : c_.gsp_.take_events()) {
+        uint32_t words[2] = {}; // the displays that came and went, or the one that asks
+        if (e.client != kClient) continue;
+        memcpy(words, e.data.data(), std::min(e.data.size(), sizeof words));
+        all |= words[0] | words[1];
+        char text[96];
+        if (e.object == kHotplugHandle) snprintf(text, sizeof text, "displays 0x%x have a monitor now, 0x%x have none", words[0], words[1]);
+        else snprintf(text, sizeof text, "display 0x%x asks for attention", words[0]);
+        c_.bus_.log(text);
     }
     return all;
 }
@@ -634,6 +679,8 @@ void Display::stop() {
     if (pointerOpen_) c_.free(kClient, cls(rm::kDisplayPointer) << 16);
     if (opened_)
         for (const uint32_t object : {window_.cls << 16, core_.cls << 16, root()}) c_.free(kClient, object);
+    if (tells_) c_.free(kClient, kInterruptHandle), c_.free(kClient, kHotplugHandle);
+    tells_ = false;
     for (const uint32_t object : {kCommonHandle, kSubdeviceHandle, kDeviceHandle, kClient}) c_.free(kClient, object);
     started_ = opened_ = prepared_ = pointerOpen_ = false;
 }

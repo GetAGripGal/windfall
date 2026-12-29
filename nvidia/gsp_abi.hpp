@@ -130,7 +130,7 @@ constexpr size_t kClient = 0x640, kDevice = 0x644, kSubdevice = 0x648;
 
 enum Function : uint32_t {
     kUnloading = 47, kGetStaticInfo = 65, kSetSystemInfo = 72, kSetRegistry = 73,
-    kInitDone = 0x1001, kSequencer = 0x1002, kRcTriggered = 0x1004, kMmuFault = 0x1005, kErrorLog = 0x1006,
+    kInitDone = 0x1001, kSequencer = 0x1002, kPostEvent = 0x1003, kRcTriggered = 0x1004, kMmuFault = 0x1005, kErrorLog = 0x1006,
 };
 
 } // namespace windfall::nvidia::abi
