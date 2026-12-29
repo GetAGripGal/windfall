@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: NOT RUN YET.
+# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: `try` works on an RTX 3060,
+# `on` and `off` have NOT RUN YET.
 # Needs SIP off, a card that is started (windfall-mac start) and no monitor on the Mac's own ports. An Nvidia card only, so far.
 # Run it over SSH from another computer: `on` and `off` log the user out, and unsaved work in open apps is lost.
 #   ./desktop.sh try PACKAGE   first: Core Animation draws a small desktop off screen, in an ordinary program, with the same renderer
@@ -96,8 +97,10 @@ try)
     sleep 1 # it removes an older renderer's files first
     ready "$out/renderer.log"
     "$package/windfall-3d-layers" --out "$out/mac.ppm"
-    WINDFALL_DESKTOP_TEST="$HERE/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" \
-        "$package/windfall-3d-layers" --out "$out/card.ppm"
+    for _ in 1 2; do # the first time includes compiling shaders: this device doesn't wait in waitUntilCompleted
+        WINDFALL_DESKTOP_TEST="$HERE/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" \
+            DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" "$package/windfall-3d-layers" --out "$out/card.ppm"
+    done
     "$package/windfall-3d-layers" --compare "$out/mac.ppm" "$out/card.ppm"
     grep -iE 'refus|fail|error|unknown' "$out/renderer.log" | sort | uniq -c | head -20 || true
     ;;
@@ -144,5 +147,5 @@ log)
     log show --last "${2:-10m}" --info --style compact \
         --predicate 'subsystem == "org.windfall.desktop" OR (process == "WindowServer" AND (eventMessage CONTAINS "RAVYN-MTL" OR eventMessage CONTAINS "windfall"))' | tail -n 100
     ;;
-*) sed -n '3,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,16s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
