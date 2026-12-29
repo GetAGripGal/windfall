@@ -121,7 +121,7 @@ on)
     needs "$package" malum_gpud-nvidia
     trap 'echo "failed: putting everything back" >&2; clean' EXIT
     mkdir -p "$ROOT/cache" /Library/GPUBundles
-    install -o root -g wheel -m 755 "$package/malum_gpud-nvidia" "$ROOT/malum_gpud"
+    install -p -o root -g wheel -m 755 "$package/malum_gpud-nvidia" "$ROOT/malum_gpud"
     install -o root -g wheel -m 755 "$HERE/windfall-desktop.dylib" "$LIB"
     [ ! -d "$HERE/cache" ] || cp -R "$HERE/cache/." "$ROOT/cache/"
     chown -R _windowserver "$ROOT/cache"
@@ -145,9 +145,11 @@ off)
     [ -e "$ROOT" ] || die "it isn't on"
     rm -f "$FLAG"
     # another one than `on` started: the Mac's own GPU draws already
-    if [ ! -s "$ROOT/server" ] || [ "$(cat "$ROOT/server")" = "$(server)" ]; then (restart) || true; fi
+    back=0
+    if [ ! -s "$ROOT/server" ] || [ "$(cat "$ROOT/server")" = "$(server)" ]; then (restart) || back=$?; fi
     clean
-    echo "The Mac's own GPU draws the desktop, and library validation is on again"
+    [ "$back" = 0 ] || die "every setting is put back, but the window server doesn't run: sudo shutdown -r now"
+    echo "The Mac's own GPU draws the desktop (window server: process $(server)), and library validation is on again"
     ;;
 status)
     echo "window server: process $(server)"
