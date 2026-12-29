@@ -118,7 +118,7 @@ struct Pointer {
         CGContextRef c = CGBitmapContextCreate(now, kSide, kSide, 8, kSide * 4, space, uint32_t(kCGImageAlphaPremultipliedFirst) | uint32_t(kCGBitmapByteOrder32Little));
         CGColorSpaceRelease(space);
         if (!c) return false;
-        id cursor = appkit ? [NSClassFromString(@"NSCursor") performSelector:NSSelectorFromString(@"currentSystemCursor")] : nil;
+        id cursor = appkit ? [NSClassFromString(@"NSCursor") valueForKey:@"currentSystemCursor"] : nil;
         id image = [cursor valueForKey:@"image"];
         const CGSize size = image ? [[image valueForKey:@"size"] sizeValue] : CGSizeZero;
         using Get = CGImageRef (*)(id, SEL, CGRect *, id, id);
