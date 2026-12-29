@@ -25,3 +25,5 @@ A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red
 | Godot | The third-person shooter demo in a 1280x720 window, without vsync |
 | vkQuake | 1920x1080, full screen, without vsync |
 | 4K H.264 and HEVC | [`video-bench.sh`](video-bench.sh), with its two clips from Big Buck Bunny, which `video-bench.sh fetch DIR` downloads from [this release](https://github.com/geerlingguy/windfall/releases/tag/video-clips-1). With a card, set `WRAP="windfall video"`. The charts show the CPUs' `medium` presets |
+
+For a stock Mac's own GPU, [`mac-bench.sh`](mac-bench.sh) runs all of these except the games over SSH. It keeps everything in one folder.
