@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace windfall::nvidia {
 namespace {
@@ -38,6 +39,7 @@ bool Display::Output::can_send(const Mode &m) const {
 std::string Display::Output::name() const {
     if (connector == rm::kHdmi) return "HDMI";
     if (connector == rm::kDisplayPort) return "DisplayPort";
+    if (connector == rm::kMiniDisplayPort) return "Mini DisplayPort";
     char text[32];
     snprintf(text, sizeof text, "connector 0x%x", connector);
     return text;
@@ -244,6 +246,63 @@ bool Display::lost(const Output &o) {
 }
 
 // ---------------------------------------------------------------------------
+// Sound. The card's HD Audio function plays it (amdgpu/hda.hpp); here it learns which monitor there is, as nouveau tells it
+// ---------------------------------------------------------------------------
+void Display::start_sound(const Output &o) {
+    const Monitor &m = o.monitor;
+    if (!m.pcm || (!o.display_port() && !m.hdmi)) return;
+    soundDisplay_ = o.id, soundOnPort_ = o.display_port();
+    if (soundOnPort_) {
+        ask(rm::kSoundEnable, rm::SoundEnable{0, o.id, 1, {}});
+        ask(rm::kPortSoundMute, rm::PortSoundMute{0, o.id, 0});
+    } else {
+        rm::Packet p{};
+        p.display = o.id;
+        p.control = 1;
+        p.size = 10;
+        p.bytes[0] = 3, p.bytes[3] = 0x10; // a general control packet: not muted
+        ask(rm::kSendPacket, p);
+        rm::HdmiSoundMute mute{};
+        mute.display = o.id;
+        ask(rm::kHdmiSoundMute, mute);
+        Bus &bus = c_.bus_;
+        bus.wr32(0x6f00c0, bus.rd32(0x6f00c0) & ~1u); // the same packet in the display engine
+        bus.wr32(0x6f00cc, 0x10);
+        bus.wr32(0x6f00c0, bus.rd32(0x6f00c0) | 1);
+    }
+    rm::SoundCaps caps{};
+    caps.display = o.id;
+    const uint32_t name = uint32_t(strlen(m.name));
+    uint8_t *const e = caps.eld;
+    e[0] = 2 << 3; // CEA-861-D
+    e[4] = uint8_t(3 << 5 | name);
+    e[5] = uint8_t(1 << 4 | (soundOnPort_ ? 1 << 2 : 0)); // one format
+    e[7] = m.speakers;
+    e[16] = uint8_t(m.maker), e[17] = uint8_t(m.maker >> 8), e[18] = uint8_t(m.product), e[19] = uint8_t(m.product >> 8);
+    memcpy(e + 20, m.name, name);
+    e[20 + name] = 1 << 3 | 1, e[21 + name] = m.pcm, e[22 + name] = uint8_t(m.pcmBits | 1); // linear PCM, two channels
+    e[2] = uint8_t((16 + name + 3 + 3) / 4); // words from e[4] on
+    caps.size = 4 + e[2] * 4u;
+    caps.present = 3; // the monitor, and its ELD
+    ask(rm::kSoundCaps, caps);
+}
+void Display::end_sound() {
+    if (!soundDisplay_) return;
+    rm::SoundCaps none{};
+    none.display = std::exchange(soundDisplay_, 0);
+    ask(rm::kSoundCaps, none);
+    if (soundOnPort_) {
+        ask(rm::kPortSoundMute, rm::PortSoundMute{0, none.display, 1});
+        ask(rm::kSoundEnable, rm::SoundEnable{0, none.display, 0, {}});
+    } else {
+        rm::HdmiSoundMute mute{};
+        mute.display = none.display;
+        mute.mute = 1;
+        ask(rm::kHdmiSoundMute, mute);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Channels
 // ---------------------------------------------------------------------------
 void Display::open(Channel &c, uint32_t cls, uint32_t instance, uint32_t id, uint32_t user) {
@@ -407,6 +466,7 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
 
     rm::AssignSor assign{};
     assign.display = o.id;
+    assign.flags = o.monitor.pcm ? 1 : 0; // one that can send sound
     assign = ask(rm::kAssignSor, assign);
     for (int i = 0; i < 4 && sor_ < 0; i++)
         if (assign.sor[i].displays & o.id) sor_ = i;
@@ -515,6 +575,12 @@ void Display::show(const Output &o, const Mode &m, const Picture &p) {
     update(true);
     width_ = p.width, height_ = p.height;
     pointer(false, 0, 0);
+    try {
+        start_sound(o);
+    } catch (const Error &e) { // the picture is what counts
+        soundDisplay_ = 0;
+        c_.bus_.log(std::string("no sound on the monitor: ") + e.what());
+    }
 }
 bool Display::settled() { return c_.bus_.rd32(window_.user + 4) == window_.put * 4; }
 bool Display::flip(const Picture &p) {
@@ -536,6 +602,10 @@ bool Display::pointer(bool on, int32_t x, int32_t y) {
 }
 void Display::hide() {
     if (sor_ < 0) return;
+    try {
+        end_sound();
+    } catch (const Error &) { // the picture still has to go
+    }
     Commands c;
     set(c, 0x308, {0});
     static constexpr uint32_t kPlaces[2][3] = {{0x240, 0x444, 0x21c}, {0x670, 0x68c, 0x654}}; // of the picture, the LUT, the notifier

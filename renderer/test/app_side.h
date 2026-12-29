@@ -64,7 +64,7 @@ static void start(struct side *s, const char *gpud, int id, int copies) {
         /* the one with copies can run on a card (test_nvidia.sh) */
         if (!copies || !(getenv("RWA_ZINK") || getenv("RWA_NVC0"))) setenv("RWA_SOFTWARE", "1", 1);
         setenv("MALUM_APP_WARM", "0", 1);
-        if (copies) setenv("MALUM_APP_COPIES", "1", 1);
+        if (copies) setenv("MALUM_APP_COPIES", "1", 1), setenv("WINDFALL_APP_LATER", "1", 1);
         execl(gpud, gpud, "--serve", name, NULL);
         _exit(1);
     }
