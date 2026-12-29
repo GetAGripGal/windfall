@@ -9,6 +9,9 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
+//   video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]
+//                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own (Blackwell);
+//                         --logs also keeps what it encoded
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
@@ -23,6 +26,7 @@
 #include "gsp.hpp"
 #include "screen.hpp"
 #include "shared_test.hpp"
+#include "video_test.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -341,6 +345,29 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("channels freed", [&] { c.stop(); });
 }
 
+// The video engines, on their own: what comes out of the encoder goes through the decoder again. Then streams from files
+void video(CardBus &bus, Gsp &gsp, const StaticInfo &info, const std::string &out, const std::vector<std::string> &files) {
+    Compute c(bus, gsp, info);
+    c.start(1);
+    c.fence();
+    VideoEngines engines(c, bus);
+    printf("%zu decoders, %zu encoders and %zu copy engines\n", engines.decoders(), engines.encoders(), engines.copiers());
+    fflush(stdout);
+#ifdef __linux__
+    constexpr uint64_t kWindow = 0xb0000000, kWindowSize = 96 << 20;
+    const Memory host = bus.alloc(kWindowSize);
+    const auto handoff = c.share(kWindow, kWindowSize, 0, &host);
+    VideoArena arena(kWindow, host.cpu, kWindowSize, Compute::kVramBase + handoff[6], handoff[7]);
+#else
+    const uint64_t used = (bus.window_used() + 0xffff) & ~0xffffull;
+    const auto handoff = c.share(bus.window(), bus.window_size(), used);
+    VideoArena arena(bus.window() + used, bus.window_cpu() + used, bus.window_size() - used, Compute::kVramBase + handoff[6], handoff[7]);
+#endif
+    const uint32_t bad = test_video(bus, c, engines, arena, out, files, [] { return interrupted != 0; });
+    c.stop();
+    if (bad) fail("%u video tests failed", bad);
+}
+
 void list(const std::vector<Display::Output> &outputs) {
     for (const auto &o : outputs) {
         printf("display 0x%x, %s: %s", o.id, o.name().c_str(), o.connected ? "connected" : "nothing connected");
@@ -564,7 +591,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
     CardBus bus;
     if (print_identity(bus)) return 1;
     const Generation generation = identify(bus).generation;
@@ -588,6 +615,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
+        if (what == "video-test") video(bus, gsp, i, logs ? logs : "", files);
 #ifdef WINDFALL_MALUM
         if (what == "serve") serve(bus, gsp, i, fast, port, wantMode);
 #else
@@ -616,7 +644,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -652,12 +680,15 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
+    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture" || command == "video-test") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         bool fast = false;
         std::optional<Screen::Port> port;
         windfall::Mode mode{}; // of --mode: its size, and in the place of the clock its rate in Hz
+        std::vector<std::string> files;
+        if (command == "video-test")
+            while (argc > 3 && argv[argc - 1][0] != '-' && (argc == 4 || strncmp(argv[argc - 2], "--", 2))) files.insert(files.begin(), argv[--argc]);
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
@@ -671,7 +702,7 @@ int main(int argc, char **argv) try {
                 mode.hdisplay = uint16_t(w), mode.vdisplay = uint16_t(h), mode.clock = hz;
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast, port, mode);
+        return start(argv[2], hold, logs, command, files, fast, port, mode);
     }
 #endif
     return usage();

@@ -18,6 +18,7 @@
 #include "shaders/metal_kernels.hpp"
 #include "shaders/metal_kernels_blackwell.hpp"
 #include "shared_test.hpp"
+#include "video_test.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -948,6 +949,7 @@ public:
         uint32_t entries = 0, id = 0, get = 0;
         bool bound = false, on = false, dead = false;
         Engine engine;
+        uint32_t unit = 1; // the number of its engine, as channels are asked for
     };
     Channel &channel_of(uint32_t object) {
         const auto c = channels.find(object & 0xff);
@@ -956,6 +958,7 @@ public:
         return channels[object & 0xff];
     }
     static constexpr uint32_t kRunlist = 5;
+    static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit == 9 ? 0 : unit == 0x13 ? 2 : 4; }
     static constexpr uint32_t kChannelClass(bool blackwell) { return blackwell ? 0xca6f : 0xc56f; }
     const uint32_t channelClass = kChannelClass(gb), computeClass = gb ? 0xcec0 : 0xc7c0;
     template <class T> T vram(uint64_t a) {
@@ -993,7 +996,9 @@ public:
             CHECK(cls == channelClass);
             if (fault == REFUSES) return 0x1a;
             const uint32_t flags = at<uint32_t>(a, 0x14), id = (flags >> 8 & 7) + (flags >> 12 & 0x1ff) * 8;
-            CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1 && at<uint32_t>(a, 0x80) == 1);
+            CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1);
+            const uint32_t unit = at<uint32_t>(a, 0x80);
+            CHECK(unit == 1 || (gb && golden && id >= 34 && (unit == 9 || unit == 0x13 || unit == 0x1b)));
             CHECK((flags & ~0x1ff700u) == (golden ? 0x200000u : 0x200020u)); // privileged only for the golden context
             CHECK(at<uint32_t>(a, 0xf4) == (golden ? 0x14u : 0x15u));
             const uint64_t instance = at<uint64_t>(a, 0x90), method = at<uint64_t>(a, 0xd8);
@@ -1007,7 +1012,7 @@ public:
             CHECK(host(method, 0x6000) == Bytes(0x6000));
             CHECK((object & 0xff) == id && at<uint32_t>(a, 0x10) == 512);
             for (const auto &[other, c] : channels) CHECK(golden ? other != id && (other == 1 || c.instance != instance) : false);
-            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}};
+            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}, unit};
             break;
         }
         case 0xc797: case 0xce97:
@@ -1022,7 +1027,8 @@ public:
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
         case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
-        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
+        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(channel_of(parent).unit == 9 ? at<uint32_t>(a, 4) == 9 : at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
+        case 0xcfb0: case 0xcfb7: CHECK(above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && !at<uint32_t>(a, 8) && channel_of(parent).unit == (cls == 0xcfb0 ? 0x13 : 0x1b)); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
         case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
@@ -1048,9 +1054,9 @@ public:
         }
         case 0x20801112:
             CHECK(size == 12 + 32 * 0x64);
-            set(b, 24 + 4, uint32_t(4));
-            for (uint32_t i = 0; i < 4; i++) { // copy engine, graphics, video, and the copy engine that belongs to graphics
-                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x13, 10};
+            set(b, 24 + 4, uint32_t(5));
+            for (uint32_t i = 0; i < 5; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
+                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25};
                 set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 12, i & 1 ? kRunlist : i);
             }
@@ -1086,13 +1092,23 @@ public:
             root = at<uint64_t>(p, 0);
             break;
         case 0x801814: CHECK(cls == 0x80 && size == 8 && class_of(client, at<uint32_t>(p, 0)) == 0x90f1 && root); root = 0; break;
-        case 0xa06f0104: CHECK(cls == channelClass && size == 4 && at<uint32_t>(p, 0) == 1); channel_of(object).bound = true; break;
+        case 0xa06f0104: CHECK(cls == channelClass && size == 4 && at<uint32_t>(p, 0) == channel_of(object).unit); channel_of(object).bound = true; break;
         case 0xa06f0103: CHECK(cls == channelClass && size == 2 && p[0] == 1 && p[1] == 0 && channel_of(object).bound); channel_of(object).on = true; break;
         case 0x2080012b: promote(client, cls, p); break;
         default: bad("command 0x%x", command);
         }
     }
     void promote(uint32_t client, uint32_t cls, const Bytes &p) {
+        if (at<uint32_t>(p, 0) != 1) { // a video engine's one buffer: where it is, then where the channel sees it
+            const Channel &c = channel_of(at<uint32_t>(p, 16));
+            CHECK(cls == 0x2080 && p.size() == 0x230 && at<uint32_t>(p, 0) == c.unit && !c.bound && at<uint32_t>(p, 12) == client && at<uint32_t>(p, 0x28) == 1);
+            const uint64_t physical = at<uint64_t>(p, 0x30), address = at<uint64_t>(p, 0x38);
+            CHECK(!at<uint16_t>(p, 0x4c) && at<uint64_t>(p, 0x40) == (physical ? 0x1000 : 0) && at<uint32_t>(p, 0x48) == (physical ? 4 : 0) && p[0x4e] == (physical != 0) && p[0x4f] == (physical != 0));
+            if (physical) videoState = physical;
+            else CHECK((walk(address) & ~0xfffull) == videoState && walk(address) & 0x20);
+            CHECK(!physical || !address);
+            return;
+        }
         CHECK(cls == 0x2080 && p.size() == 0x230 && at<uint32_t>(p, 0) == 1 && at<uint32_t>(p, 4) == 0 && at<uint32_t>(p, 8) == 0);
         CHECK(at<uint32_t>(p, 12) == client && class_of(client, at<uint32_t>(p, 16)) == channelClass);
         // By number: size, whether all contexts share it, whether it must be zero and named by its physical address
@@ -1216,8 +1232,9 @@ public:
         return v;
     }
     void doorbell(uint32_t v) {
-        CHECK(v >> 16 == (gb ? 0x4000 | kRunlist : kRunlist) && objects.size() >= 5);
         Channel &channel = channel_of(v & 0xffff);
+        CHECK(v >> 16 == ((gb ? 0x4000 : 0) | runlist_of(channel.unit)) && objects.size() >= 5);
+        running = channel.unit;
         CHECK(channel.id == (v & 0xffff) && channel.on);
         now = &channel.engine;
         if (fault == CHANNEL_HANGS || channel.dead) return;
@@ -1244,12 +1261,13 @@ public:
     void run_commands(const Bytes &c) {
         for (size_t i = 0; i + 4 <= c.size();) {
             const uint32_t header = at<uint32_t>(c, i), count = header >> 16 & 0x1fff, unit = header >> 13 & 7;
-            CHECK(header >> 29 == 1 && unit < 2 && i + 4 + count * 4 <= c.size());
+            CHECK(header >> 29 == 1 && (running == 1 ? unit < 2 : unit == 4) && i + 4 + count * 4 <= c.size());
             i += 4;
             for (uint32_t n = 0; n < count; n++, i += 4) method(unit, (header & 0xfff) * 4 + n * 4, at<uint32_t>(c, i));
         }
     }
     void method(uint32_t unit, uint32_t m, uint32_t v) {
+        if (unit == 4) return video_method(m, v);
         if (unit == 0) { // the host
             CHECK(m >= 0x5c && m <= 0x6c);
             now->methods[m] = v;
@@ -1279,6 +1297,9 @@ public:
         default: bad("compute method 0x%x", m);
         }
     }
+#define CARD_PART
+#include "video_sim.inc"
+#undef CARD_PART
     struct Launch { // what a description says
         uint64_t code, constants;
         uint32_t constantBytes, groups[3], local[3], registers, barriers, shared, least, most, wanted;
@@ -1463,6 +1484,8 @@ public:
     Engine *now = nullptr; // of the channel whose commands run
     uint64_t window = 0, root = 0;
     uint32_t promoted = 0, launches = 0;
+    uint32_t running = 1; // the engine of the channel whose commands run
+    uint64_t videoState = 0;
     bool golden = false, stale = false, bar1Stale = true;
     const uint64_t bar1Root = kVram - 100 * M;
     Program fwsec, load, unload;
@@ -1800,7 +1823,7 @@ struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc"},
-    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 4"},
+    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 5"},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
@@ -1836,6 +1859,8 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
         CHECK(run(client + 1, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry) == kSuccess && out == i && run(client + 1, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
     }
 }
+
+#include "video_sim.inc"
 
 void run_compute(const ComputeCase &c, const Files &files) {
     current = c.name;
@@ -2098,6 +2123,7 @@ int main(int argc, char **argv) {
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        run_video(files);
     }
     printf(problems ? "%d problems\n" : "all good\n", problems);
     return problems ? 1 : 0;

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+// The card's video engines at work: NVDEC and NVENC, and a copy engine that brings decoded pictures out of VRAM. nvdec.hpp and
+// nvenc.hpp say what the engines are told; the channels come from compute.hpp.
+#include "compute.hpp"
+#include "nvdec.hpp"
+#include "nvenc.hpp"
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+
+namespace windfall::nvidia {
+
+// The engines, and how many of each the card gave us. Make one between Compute::start() and share(); use it from any thread after share().
+class VideoEngines {
+public:
+    VideoEngines(Compute &compute, Bus &bus);
+    size_t decoders() const { return copiers_.empty() ? 0 : decoders_.size(); } // without a copy engine nothing gets out, or cleared
+    size_t encoders() const { return copiers_.empty() ? 0 : encoders_.size(); }
+    size_t copiers() const { return copiers_.size(); }
+
+    // Each waits until the engine is done; false: it isn't, or the firmware took the channel off the card. `which`: any number
+    bool decode(uint32_t which, std::vector<uint32_t> commands) { return run(*decoders_[which % decoders_.size()], std::move(commands), 0x304); }
+    bool encode(uint32_t which, std::vector<uint32_t> commands) { return run(*encoders_[which % encoders_.size()], std::move(commands), 0x304); }
+    bool copy(uint32_t which, uint64_t to, uint64_t from, uint32_t bytes);
+    bool clear(uint32_t which, uint64_t at, uint64_t bytes); // multiples of 4
+
+    // After Compute::watch(), on its thread: takes note of channels that are off the card. How many are, of all
+    size_t check(Compute &compute);
+
+private:
+    struct Engine {
+        Compute::UnitChannel channel;
+        std::mutex mutex;
+        std::atomic<bool> lost{false};
+        volatile uint32_t *fence = nullptr;
+        uint64_t fenceAddress = 0;
+        uint32_t value = 0;
+    };
+    using Engines = std::vector<std::unique_ptr<Engine>>;
+    bool run(Engine &engine, std::vector<uint32_t> commands, uint32_t release);
+
+    Bus &bus_;
+    Compute::Buffer fences_;
+    Engines decoders_, encoders_, copiers_;
+};
+
+// Where sessions get their memory from
+struct VideoMemory {
+    struct Piece {
+        uint64_t address = 0; // for the card; a multiple of 4 KiB
+        uint8_t *cpu = nullptr; // host memory: for the CPU, coherent
+        uint64_t handle = 0;
+    };
+    std::function<bool(uint64_t bytes, bool host, Piece &)> allocate;
+    std::function<void(const Piece &)> release;
+};
+
+class VideoSession {
+public:
+    VideoSession(const VideoSession &) = delete;
+    virtual ~VideoSession();
+
+protected:
+    VideoSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which) : engines_(engines), memory_(memory), which_(which) {}
+    bool take(uint64_t host, uint64_t vram); // and clears the VRAM
+    VideoEngines &engines_;
+    const VideoMemory &memory_;
+    const uint32_t which_;
+    VideoMemory::Piece host_, vram_;
+};
+
+class DecodeSession final : VideoSession {
+public:
+    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format);
+    bool open();
+    // The slices as video/stream.hpp makes them; the picture comes as vcn::CodedLayout has it
+    bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);
+    const std::string &problem() const { return problem_; } // of the last picture; it can be there although one came out
+    const vcn::CodedLayout &layout() const { return out_; }
+
+private:
+    const vcn::CodedFormat f_;
+    video::Nvdec decoder_;
+    const vcn::CodedLayout out_;
+    uint64_t statusAt_, bitstreamAt_, pictureAt_, hostBytes_; // in the host memory, behind the setup
+    std::string problem_;
+};
+
+class EncodeSession final : VideoSession {
+public:
+    EncodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::Format &format);
+    bool open();
+    // `picture`: NV12 as vcn::Layout has it. The slices land in `out`, which has room for vcn::Layout::bitstream bytes; 0: no picture
+    uint32_t encode(const uint8_t *picture, bool key, uint8_t *out, bool &isKey);
+    const std::string &problem() const { return problem_; }
+    const vcn::Layout &layout() const { return in_; }
+
+private:
+    const vcn::Format f_;
+    video::Nvenc encoder_;
+    const vcn::Layout in_;
+    uint64_t statusAt_, rateAt_, inputAt_, bitstreamAt_, hostBytes_;
+    std::string problem_;
+};
+
+} // namespace windfall::nvidia

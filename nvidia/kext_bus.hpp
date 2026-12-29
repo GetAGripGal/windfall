@@ -102,6 +102,7 @@ public:
     void bar1_wr32(uint64_t at, uint32_t value) override { vram_[at / 4] = value; }
 
     uint64_t window() const { return address_; }
+    uint8_t *window_cpu() const { return window_; }
     uint64_t window_size() const { return size_; }
     uint64_t window_used() const { return used_; }
     void hand_off(const uint64_t *in, uint32_t count) { // the channel, to the kernel; no memory is left for alloc() then
