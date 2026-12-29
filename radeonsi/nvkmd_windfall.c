@@ -474,6 +474,13 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
       said = true;
       mem->offset = card_alloc(HOST, size, align);
    }
+   if (!mem->offset && host) { /* the window is small, and for every program: slow is better than nothing */
+      static bool said;
+      if (!said)
+         mesa_logw("the host window is full (0x%" PRIx64 " bytes)", size);
+      said = true;
+      mem->offset = card_alloc(VRAM, size, align);
+   }
    if (!mem->offset)
       goto fail;
    nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags | NVKMD_MEM_COHERENT, size, PAGE);
