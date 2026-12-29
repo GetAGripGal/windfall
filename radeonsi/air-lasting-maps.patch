@@ -1,0 +1,31 @@
+Buffers that stay mapped for as long as they live are in memory that needs no cache cleaning (Zink on the Pi 5).
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3238,10 +3238,14 @@
+     * GPU does, which is what a Metal buffer is, and it is what air_run asks for the
+     * buffers it fills and reads back.
+     */
+-   buffer->res = pipe_buffer_create(device->screen,
+-                                    PIPE_BIND_SHADER_BUFFER | PIPE_BIND_CONSTANT_BUFFER |
+-                                    PIPE_BIND_INDEX_BUFFER,
+-                                    PIPE_USAGE_STAGING, (unsigned)MIN2(ALIGN_POT((uint64_t)size, 4), UINT32_MAX));
++   /* Zink cleans the CPU's caches when a map ends, where PCIe doesn't snoop them, and this map never does. So it asks for
++    * memory that needs no cleaning. */
++   const bool lasting = is_zink(device->screen);
++   buffer->res = device->screen->resource_create(device->screen, &(struct pipe_resource){
++      .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM, .usage = PIPE_USAGE_STAGING,
++      .bind = PIPE_BIND_SHADER_BUFFER | PIPE_BIND_CONSTANT_BUFFER | PIPE_BIND_INDEX_BUFFER,
++      .flags = lasting ? PIPE_RESOURCE_FLAG_MAP_PERSISTENT | PIPE_RESOURCE_FLAG_MAP_COHERENT : 0,
++      .width0 = (unsigned)MIN2(ALIGN_POT((uint64_t)size, 4), UINT32_MAX), .height0 = 1, .depth0 = 1, .array_size = 1});
+    if (!buffer->res) {
+       say(why, why_size, "the GPU driver would not allocate %zu bytes. After a few dozen "
+                          "allocations in one boot this driver starts refusing outright "
+@@ -3263,7 +3267,7 @@
+    if (device->threaded)
+       tc_buffer_disable_cpu_storage(buffer->res); /* Zink: memory of the thread's that is sent when it is unmapped, so never */
+    buffer->map = pipe_buffer_map(device->pipe, buffer->res,
+-                                 PIPE_MAP_READ | PIPE_MAP_WRITE, &buffer->xfer);
++                                 PIPE_MAP_READ | PIPE_MAP_WRITE | (lasting ? PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT : 0), &buffer->xfer);
+    if (!buffer->map) {
+       say(why, why_size, "%zu bytes were allocated but could not be mapped for the "
+                          "processor", size);

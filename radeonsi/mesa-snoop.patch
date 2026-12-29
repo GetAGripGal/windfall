@@ -170,3 +170,28 @@ diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
     bool vis_vram_full;
  
     uint64_t total_video_mem;
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1337,9 +1337,11 @@
+    assert(!modifiers_count);
+    VKSCR(GetBufferMemoryRequirements)(screen->dev, obj->buffer, &reqs);
+ 
+-   if (templ->usage == PIPE_USAGE_STAGING)
++   /* Windfall: where only VRAM is coherent, cached memory isn't, so not for what stays mapped */
++   const bool lasting = screen->coherent_in_vram && templ->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT;
++   if (templ->usage == PIPE_USAGE_STAGING && !lasting)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+-   else if (templ->usage == PIPE_USAGE_STREAM)
++   else if (templ->usage == PIPE_USAGE_STREAM || templ->usage == PIPE_USAGE_STAGING)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
+    else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE ||
+@@ -2890,6 +2892,8 @@
+        || screen->instance_info->have_MVK_moltenvk
+ #endif
+       ) {
++      if (usage & PIPE_MAP_COHERENT && !res->obj->coherent) /* Windfall: the CPU's caches would keep the writes */
++         mesa_loge("ZINK: a lasting map of %u bytes in memory that isn't coherent", pres->width0);
+       VkDeviceSize size = box->width;
+       VkDeviceSize offset = res->obj->offset + trans->offset;
+       VkMappedMemoryRange range = zink_resource_init_mem_range(screen, res->obj, offset, size);
