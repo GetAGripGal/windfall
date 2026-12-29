@@ -257,13 +257,13 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, card.kext ? timeout_us : 0}, end = os_time_get() + timeout_us;
+   const uint64_t in[2] = {seq, card.kext ? timeout_us : 0}, begin = os_time_get(), end = begin + timeout_us;
    uint64_t last = 0;
    int r;
    /* On a stock Mac the time passes here: its driver takes one call of a process at a time, and a wait there held up the next
     * commands. A kext wakes this thread sooner than macOS does after a short sleep. */
-   for (unsigned asked = 0; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (uint64_t)os_time_get() < end; asked++)
-      os_time_sleep(asked < 40 ? 50 : 1000);
+   for (uint64_t now; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
+      os_time_sleep(CLAMP((now - begin) / 32, 50, 1000)); /* late by a small part of the wait at most, not by 1 ms after 5 */
    mtx_lock(&card.sync_lock);
    if (r && r != (int)IO_TIMEOUT)
       card.lost = true;

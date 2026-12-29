@@ -1,0 +1,82 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -11573,6 +11573,8 @@
+  */
+ struct rwa_render {
+    struct rwa_device *device;
++   struct pipe_resource *draw_from; /* rwa_draw_from, for one draw */
++   unsigned draw_offset;
+    void *mem_ctx;
+ 
+    struct air_shader_info finfo;
+@@ -14252,9 +14254,31 @@
+ }
+ 
+ int
++rwa_draw_from(struct rwa_render *render, struct rwa_buffer *buffer, size_t offset)
++{
++   render->draw_from = NULL;
++   if (!buffer || !buffer->res || offset % 4 || render->device->software || render->generated_vertex || render->si_fbfetch ||
++       rwa_draws_waited)
++      return 0;
++   render->draw_from = buffer->res;
++   render->draw_offset = (unsigned)offset;
++   return 1;
++}
++
++int
+ rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+                 char *why, size_t why_size)
+ {
++   struct pipe_resource *draw_from = render->draw_from;
++   render->draw_from = NULL;
++   struct rwa_draw known; /* what the card knows, as if it were the least */
++   if (draw && draw_from) {
++      known = *draw;
++      known.vertex_count = known.instance_count = 1;
++      known.vertex_start = known.base_instance = 0;
++      known.base_vertex = 0;
++      draw = &known;
++   }
+    struct rwa_device *device = render->device;
+    struct pipe_context *pipe = device->pipe;
+    const char *fname = render->finfo.entry_point ? render->finfo.entry_point
+@@ -14858,9 +14882,9 @@
+        * caller's rwa_buffer, which outlives this draw and may be drawn with again.
+        */
+       struct pipe_draw_info info = {
+-         .mode = prim, .index_bounds_valid = !index_size || (render->generated_vertex && !draw->index_unread),
++         .mode = prim, .index_bounds_valid = !draw_from && (!index_size || (render->generated_vertex && !draw->index_unread)),
+          .index_size = (uint16_t)index_size,
+-         .min_index = min_index, .max_index = index_size && (!render->generated_vertex || draw->index_unread) ? ~0u : max_index,
++         .min_index = min_index, .max_index = draw_from || (index_size && (!render->generated_vertex || draw->index_unread)) ? ~0u : max_index,
+          .instance_count = instances,
+          .start_instance = draw->base_instance,
+       };
+@@ -14886,7 +14910,12 @@
+          pipe->begin_query(pipe, probe_q);
+       if (probe_p)
+          pipe->begin_query(pipe, probe_p);
+-      if (!render->si_fbfetch)
++      if (draw_from) {
++         const struct pipe_draw_indirect_info from = {
++            .buffer = draw_from, .offset = render->draw_offset, .stride = index_size ? 20 : 16, .draw_count = 1,
++         };
++         pipe->draw_vbo(pipe, &info, 0, &from, &sc, 1);
++      } else if (!render->si_fbfetch)
+          pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
+       else {
+          /* One instance, and one triangle of an outline, at a time: they overlap, and each reads what the last one drew */
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -1686,6 +1686,10 @@
+ struct rwa_render *rwa_render_sibling(struct rwa_device *sibling, const struct rwa_render *render,
+                                       char *why, size_t why_size);
+ void rwa_render_sibling_destroy(struct rwa_render *sibling);
++/* The next draw's counts and starts are Metal's MTLDraw(Indexed)PrimitivesIndirectArguments, which the card has at `offset` of
++ * this buffer; those given with it are ignored, but not index_buffer_offset. 0: this draw needs them, so read them first.
++ * NULL: never mind */
++int rwa_draw_from(struct rwa_render *render, struct rwa_buffer *buffer, size_t offset);
+ int rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+ 		    char *why, size_t why_size);
+ 
