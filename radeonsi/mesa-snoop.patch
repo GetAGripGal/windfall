@@ -117,3 +117,47 @@ diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
  }
  
  static uint32_t
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1342,7 +1342,9 @@
+    else if (templ->usage == PIPE_USAGE_STREAM)
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    /* Windfall: what only copies reach stays out of the part of VRAM the CPU sees: 204 MiB in a USB4 dock */
+-   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE)
++   else if (templ->usage == PIPE_USAGE_IMMUTABLE || templ->flags & PIPE_RESOURCE_FLAG_UNMAPPABLE ||
++            (screen->coherent_in_vram && templ->usage == PIPE_USAGE_DEFAULT &&
++             !(templ->flags & (PIPE_RESOURCE_FLAG_MAP_COHERENT | PIPE_RESOURCE_FLAG_MAP_PERSISTENT))))
+       alloc_info->flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    else
+       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -2718,6 +2718,8 @@
+             info->avail_staging_memory += (mem.memoryProperties.memoryHeaps[i].size - budget.heapUsage[i]) / 1024;
+          }
+       }
++      if (screen->coherent_in_vram) /* Windfall: uploads go through that instead, and everything else that is coherent */
++         info->total_staging_memory = mem.memoryProperties.memoryHeaps[screen->info.mem_props.memoryTypes[screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT][0]].heapIndex].size / 1024 / 4;
+       /* evictions not yet supported in vulkan */
+    } else {
+       for (unsigned i = 0; i < screen->info.mem_props.memoryHeapCount; i++) {
+@@ -3649,6 +3651,9 @@
+       }
+    }
+ 
++   screen->coherent_in_vram = screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT] &&
++      screen->info.mem_props.memoryTypes[screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT][0]].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++
+    bool maybe_has_rebar = true;
+    /* iterate again to check for missing heaps */
+    for (enum zink_heap i = 0; i < ZINK_HEAP_MAX; i++) {
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1523,6 +1523,7 @@
+    uint8_t heap_map[ZINK_HEAP_MAX][VK_MAX_MEMORY_TYPES];  // mapping from zink heaps to memory type indices
+    uint8_t heap_count[ZINK_HEAP_MAX];  // number of memory types per zink heap
+    bool resizable_bar;
++   bool coherent_in_vram; /* Windfall: no coherent memory but the little VRAM that the CPU sees */
+    bool vis_vram_full;
+ 
+    uint64_t total_video_mem;
