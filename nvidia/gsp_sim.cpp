@@ -1110,14 +1110,14 @@ public:
             const Channel &c = channel_of(at<uint32_t>(p, 16));
             CHECK(cls == 0x2080 && p.size() == 0x230 && at<uint32_t>(p, 0) == c.unit && at<uint32_t>(p, 12) == client);
             if (!at<uint32_t>(p, 0x28)) {
-                CHECK(at<uint64_t>(p, 0x20) == 0x1000 && walk(at<uint64_t>(p, 0x18)) & 0x20);
+                CHECK(at<uint64_t>(p, 0x20) == 0x1000 && walk(at<uint64_t>(p, 0x18)) && !(walk(at<uint64_t>(p, 0x18)) & 0x60));
                 return;
             }
             CHECK(at<uint32_t>(p, 0x28) == 1);
             const uint64_t physical = at<uint64_t>(p, 0x30), address = at<uint64_t>(p, 0x38);
             CHECK(!at<uint16_t>(p, 0x4c) && at<uint64_t>(p, 0x40) == (physical ? 0x1000 : 0) && at<uint32_t>(p, 0x48) == (physical ? 4 : 0) && p[0x4e] == (physical != 0) && p[0x4f] == (physical != 0));
             if (physical) videoState = physical;
-            else CHECK((walk(address) & ~0xfffull) == videoState && walk(address) & 0x20);
+            else CHECK((walk(address) & ~0xfffull) == videoState && !(walk(address) & 0x60));
             CHECK(!physical || !address);
             return;
         }

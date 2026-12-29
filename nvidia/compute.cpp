@@ -483,7 +483,7 @@ Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t ins
     u.userd = block + kUserd;
     for (uint64_t i = 0; i < size; i += kPage) space_->map(kVramBase + u.ring + i, u.ring + i, false, 0);
     const uint64_t state = vram_alloc(kPage, kPage, true), address = space_->reserve(kPage, kPage); // where the engine's processor leaves its state
-    space_->map(address, state, false, AddressSpace::kPrivileged);
+    space_->map(address, state, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
     flush_tlb();
     const uint32_t channel = kChannelHandle | u.handle, object = kUnitHandle | u.handle;
     make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine, way == 1);
