@@ -1246,9 +1246,7 @@ static void app_until(uint32_t *at, uint32_t n) {
 }
 /* a shared event listener's block (id event, uint64_t value), through its arm64e invoke pointer */
 static void app_invoke_listener(id blk, id ev, uint64_t v) {
-    struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
-    uintptr_t fn = b ? (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL : 0;
-    if (fn) ((void (*)(void *, id, uint64_t))fn)(b, ev, v);
+    if (blk) ((void (^)(id, uint64_t))blk)(ev, v);
 }
 @implementation MalumAppEvent
 - (const char *)protocols { return _shared ? "MTLSharedEvent MTLEvent" : "MTLEvent"; }
@@ -3669,9 +3667,7 @@ static void app_drawing(MalumAppPipeline *p, id d, const struct ma_render_pipe *
 }
 /* Apple's blocks are arm64e: their invoke pointer carries a signature that a call from arm64 code does not strip */
 static void app_invoke3(id blk, id a1, id a2, id a3) {
-    struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
-    uintptr_t fn = b ? (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL : 0;
-    if (fn) ((void (*)(void *, id, id, id))fn)(b, a1, a2, a3);
+    if (blk) ((void (^)(id, id, id))blk)(a1, a2, a3);
 }
 /* the handler may be a block on the caller's stack, which capturing as an object does not copy */
 #define APP_LATER2(decl, make) decl { id hc = [h copy]; [self later:^{ NSError *e = nil; id p = make; ravyn_invoke_block2(hc, p, e); [p release]; [hc release]; }]; }
