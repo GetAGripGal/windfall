@@ -1100,7 +1100,7 @@ public:
         case 0x801814: CHECK(cls == 0x80 && size == 8 && class_of(client, at<uint32_t>(p, 0)) == 0x90f1 && root); root = 0; break;
         case 0xa06f0104: CHECK(cls == channelClass && size == 4 && at<uint32_t>(p, 0) == channel_of(object).unit); channel_of(object).bound = true; break;
         case 0xa06f0103: CHECK(cls == channelClass && size == 2 && p[0] == 1 && p[1] == 0 && channel_of(object).bound); channel_of(object).on = true; break;
-        case 0xc36f0108: CHECK(cls == channelClass && size == 4); set(b, 24, runlist_of(channel_of(object).unit) << 16 | channel_of(object).id); break;
+        case 0xc36f0108: CHECK(cls == channelClass && size == 4); set(b, 24, channel_of(object).id); break;
         case 0x2080012b: promote(client, cls, p); break;
         default: bad("command 0x%x", command);
         }

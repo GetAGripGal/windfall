@@ -511,16 +511,17 @@ Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t ins
     };
     if (way == 2) schedule(), promote_state(), make_object();
     else make_object(), promote_state(), schedule();
-    // What the doorbell wants: the firmware knows best
-    const uint32_t expected = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
-    uint32_t token = ~0u;
-    const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &token, sizeof token);
-    u.doorbell = status ? expected : token | WF_NV_DOORBELL_LOCAL;
-    u.id = u.doorbell & 0xffff;
-    char text[160];
-    snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, way %u, doorbell 0x%x (status 0x%x), expected 0x%x", unit == Unit::Decoder ? "decoder" : "encoder",
-             instance, u.cls, engine, runlist, way, token, status, expected);
-    if (way || status || token != (expected & ~WF_NV_DOORBELL_LOCAL)) bus_.log(text);
+    // The firmware says the channel's number, without the runlist that the doorbell also wants
+    uint32_t number = ~0u;
+    const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number);
+    if (!status) u.id = number & 0xffff;
+    u.doorbell = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
+    if (way || status || number != u.handle) {
+        char text[160];
+        snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, way %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",
+                 unit == Unit::Decoder ? "decoder" : "encoder", instance, u.cls, engine, runlist, way, u.id, u.handle, number, status, u.doorbell);
+        bus_.log(text);
+    }
     units_.push_back(u);
     return u;
 }
