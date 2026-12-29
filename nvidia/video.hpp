@@ -30,6 +30,8 @@ public:
 
     // After Compute::watch(), on its thread: takes note of channels that are off the card. How many are, of all
     size_t check(Compute &compute);
+    uint64_t now_us() { return bus_.now_us(); }
+    uint64_t busy_us() const { return busy_; } // how long callers have waited for the engines, all together
     bool works() const; // a stream needs one of each kind that is still there
 
 private:
@@ -48,8 +50,29 @@ private:
     bool run(Engine &engine, std::vector<uint32_t> commands, uint32_t release);
 
     Bus &bus_;
+    std::atomic<uint64_t> busy_{0};
     Compute::Buffer fences_;
     Engines decoders_, encoders_, copiers_;
+};
+
+// Whether video asks for the card's fastest state. The firmware doesn't count the video engines' work for much, so decoding alone ran
+// at half speed. A stream in its own time needs little of the engines and leaves the clocks alone.
+class VideoClocks {
+public:
+    bool fast(uint64_t now, uint64_t busy) { // both in us; call it a few times a second
+        if (now - since_ < 250000) return fast_;
+        const uint64_t part = (busy - busy_) * 100 / (now - since_);
+        since_ = now, busy_ = busy;
+        if (part >= 35) fast_ = true, idle_ = 0;
+        else if (part >= 15) idle_ = 0;
+        else if (++idle_ >= 8) fast_ = false; // two seconds or more
+        return fast_;
+    }
+
+private:
+    uint64_t since_ = 0, busy_ = 0;
+    uint32_t idle_ = 0;
+    bool fast_ = false;
 };
 
 // Where sessions get their memory from
@@ -68,16 +91,25 @@ public:
     VideoSession(const VideoSession &) = delete;
     virtual ~VideoSession();
 
+    uint64_t card_us() const { return card_; } // how much of its time went to the engines
+
 protected:
     VideoSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which) : engines_(engines), memory_(memory), which_(which) {}
     bool take(uint64_t host, uint64_t vram); // and clears the VRAM
+    template <class F> bool timed(F &&work) {
+        const uint64_t begin = engines_.now_us();
+        const bool ok = work();
+        card_ += engines_.now_us() - begin;
+        return ok;
+    }
     VideoEngines &engines_;
     const VideoMemory &memory_;
     const uint32_t which_;
     VideoMemory::Piece host_, vram_;
+    uint64_t card_ = 0;
 };
 
-class DecodeSession final : VideoSession {
+class DecodeSession final : public VideoSession {
 public:
     DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format, const video::Nvdec::Extension &extension = video::Nvdec::kExtension);
     bool open();
@@ -94,7 +126,7 @@ private:
     std::string problem_;
 };
 
-class EncodeSession final : VideoSession {
+class EncodeSession final : public VideoSession {
 public:
     EncodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::Format &format);
     bool open();

@@ -64,8 +64,10 @@ bool VideoEngines::run(Engine &e, std::vector<uint32_t> commands, uint32_t relea
     bus_.bar1_wr32(e.channel.userd + kUserdGpPut, (index + 1) % WF_NV_RING_ENTRIES);
     bus_.bar1_rd32(e.channel.userd + kUserdGpPut); // it has arrived
     bus_.wr32(WF_NV_DOORBELL, e.channel.doorbell);
-    for (const uint64_t end = bus_.now_us() + kTimeout; __atomic_load_n(e.fence, __ATOMIC_ACQUIRE) != value; bus_.delay_us(20))
+    const uint64_t begin = bus_.now_us();
+    for (const uint64_t end = begin + kTimeout; __atomic_load_n(e.fence, __ATOMIC_ACQUIRE) != value; bus_.delay_us(20))
         if (e.lost || bus_.now_us() > end) return e.lost = true, false; // whatever it still does, nothing more goes in
+    busy_ += bus_.now_us() - begin;
     bus_.barrier();
     return true;
 }
@@ -146,7 +148,7 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     memset(h + statusAt_, 0, 0x1000);
     auto commands = decoder_.frame({host_.address, host_.address + bitstreamAt_, host_.address + statusAt_, vram_.address}, p, h + bitstreamAt_, h);
     if (commands.empty()) return problem_ = "the picture doesn't fit the stream", false;
-    if (!engines_.decode(which_, std::move(commands))) return problem_ = "the decoder doesn't answer", false;
+    if (!timed([&] { return engines_.decode(which_, std::move(commands)); })) return problem_ = "the decoder doesn't answer", false;
     video::DecodeStatus s;
     memcpy(&s, h + statusAt_, sizeof s);
     if (s.error || s.bad) {
@@ -158,7 +160,7 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     }
     const video::DecodeLayout &l = decoder_.layout();
     const uint64_t from = decoder_.surface(vram_.address, p.slot), to = host_.address + pictureAt_;
-    if (!engines_.copy(which_, to, from, l.lumaTiles) || !engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles))
+    if (!timed([&] { return engines_.copy(which_, to, from, l.lumaTiles) && engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles); }))
         return problem_ = "the copy engine doesn't answer", false;
     const uint32_t width = f_.width * out_.sample, height = vcn::align(f_.height, 16);
     for (const uint32_t plane : {0u, 1u}) {
@@ -203,7 +205,7 @@ uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, b
     isKey = encoder_.next_is_key();
     memset(h + statusAt_, 0, 256);
     const uint64_t a = host_.address;
-    if (!engines_.encode(which_, encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h)))
+    if (!timed([&] { return engines_.encode(which_, encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h)); }))
         return problem_ = "the encoder doesn't answer", 0;
     video::nvenc_pic_stat_s s;
     memcpy(&s, h + statusAt_, sizeof s);

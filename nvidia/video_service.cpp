@@ -125,7 +125,7 @@ void VideoService::encode(int fd, const vcn::Format &f) {
         busy += now_us() - begin, frames += r.ok, bytes += r.bytes;
         if (!wire::send_all(fd, &r, sizeof r)) break;
     }
-    if (frames) printf("Video: %u frames, %.2f ms each to encode, %llu KiB\n", frames, double(busy) / 1e3 / frames, static_cast<unsigned long long>(bytes >> 10));
+    if (frames) printf("Video: %u frames, %.2f ms each to encode, %.2f of them on the card, %llu KiB\n", frames, double(busy) / 1e3 / frames, double(session.card_us()) / 1e3 / frames, static_cast<unsigned long long>(bytes >> 10));
 }
 
 void VideoService::decode(int fd, const vcn::CodedFormat &f) {
@@ -151,7 +151,7 @@ void VideoService::decode(int fd, const vcn::CodedFormat &f) {
         busy += now_us() - begin, frames += r.ok;
         if (!wire::send_all(fd, &r, sizeof r)) break;
     }
-    if (frames) printf("Video: %u frames, %.2f ms each to decode, %u damaged\n", frames, double(busy) / 1e3 / frames, damaged);
+    if (frames) printf("Video: %u frames, %.2f ms each to decode, %.2f of them on the card, %u damaged\n", frames, double(busy) / 1e3 / frames, double(session.card_us()) / 1e3 / frames, damaged);
 }
 
 } // namespace windfall::nvidia

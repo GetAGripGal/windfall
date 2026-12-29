@@ -141,6 +141,13 @@
     bool failNext = false;
 #else
 void run_video(const Files &files) {
+    {
+        windfall::nvidia::VideoClocks c; // us, busy us: flat out, then in its own time, then nothing
+        uint64_t now = 1000000, busy = 0;
+        CHECK(!c.fast(now, busy));
+        const auto pass = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = c.fast(now, busy); return fast; };
+        CHECK(!pass(20, 25) && pass(1, 60) && pass(20, 25) && pass(7, 0) && !pass(1, 0) && !pass(20, 25));
+    }
     using namespace windfall;
     current = "video";
     Card card(NONE, files);

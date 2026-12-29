@@ -600,12 +600,19 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         const uint64_t since = bus.now_us();
         uint64_t asked = since;
         int state = c.performance_state();
+        VideoClocks clocks;
+        bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
             if (const size_t n = service ? engines->check(c) : lost; n != lost) {
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
                 if (!engines->works()) service.reset(); // programs use macOS's own from here on
             }
+            if (service && !fast)
+                if (const bool want = clocks.fast(bus.now_us(), engines->busy_us()); want != boosted) {
+                    const bool taken = c.boost(boosted = want);
+                    printf("video: %s%s\n", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
@@ -613,6 +620,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
+        if (boosted) c.boost(false);
         if (screen) printf("%u frames on the card's monitor\n", screen->frames());
         display.stop();
     } catch (const Error &e) {
