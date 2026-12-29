@@ -57,7 +57,7 @@ jobs:
           sudo ./probe.sh allow; ./probe.sh check | tee allowed.log; grep -q 'take the library' allowed.log
           sudo ./probe.sh forbid; ./probe.sh check | tee after.log; grep -q 'refuse the library' after.log
           [ ! -e /Library/Preferences/com.apple.security.libraryvalidation.plist ]
-      - name: The renderer's device in an arm64e program that calls itself WindowServer, without a card
+      - name: The renderer's device in an arm64e program that goes by WindowServer's name, without a card
         run: |
           brew install lld
           PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH" MALUM_ARM64E=apple MALUM_OUT_DIR=$PWD/build/addon-desktop \
@@ -65,7 +65,7 @@ jobs:
           export WINDFALL_DESKTOP_TEST=$PWD/build/addon-desktop/AddonDesktop.bundle/Contents/MacOS/AddonDesktop
           lipo -info "$WINDFALL_DESKTOP_TEST"
           lib=$PWD/build/mac-desktop/windfall-desktop.dylib
-          try() { (export DYLD_INSERT_LIBRARIES=$lib; exec -a WindowServer /bin/ls -d /) 2>&1 | tee "$1" || true; }
+          try() { DYLD_INSERT_LIBRARIES=$lib /bin/ls -d / 2>&1 | tee "$1" || true; }
           echo "== no renderer"; try none.log; grep -q "the Mac's own GPU draws" none.log
           sudo mkdir -p /Library/GPUBundles; sudo touch /Library/GPUBundles/windfall-desktop.on # and something that reads the requests
           mkfifo /private/tmp/malum-gpu.req /private/tmp/malum-gpu.rep; touch /private/tmp/malum-gpu.ready

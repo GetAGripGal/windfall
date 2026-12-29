@@ -147,9 +147,10 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
     {(const void *)app_boolean, (const void *)CFPreferencesGetAppBooleanValue},
 };
 
-/* WINDFALL_DESKTOP_TEST=PATH/AddonDesktop: a program of Apple's that calls itself WindowServer makes the device and uses it a little.
+/* WINDFALL_DESKTOP_TEST=PATH/AddonDesktop: any program of Apple's then goes by WindowServer's name, makes the device and uses it a little.
  * What this shows: the bundle's arm64e code gets on with macOS's, whose processors check signed pointers (the Altra's and the Pi's don't). */
 __attribute__((constructor)) static void loaded(void) {
+    if (getenv("WINDFALL_DESKTOP_TEST")) setprogname("WindowServer"); /* the bundle looks at the name, too */
     say("loaded into %s, process %d", getprogname(), getpid());
     if (!getenv("WINDFALL_DESKTOP_TEST") || !window_server()) return;
     @autoreleasepool {
