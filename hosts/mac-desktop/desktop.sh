@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: `try` works on an RTX 3060.
-# There `on` drew the login screen, and the window server crashed at the login; that is fixed for `try` only, so far. `off` works.
-# Needs SIP off, a card that is started (windfall-mac start) and no monitor on the Mac's own ports. AMD cards have NOT RUN YET.
+# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: it works on an RTX 3060, with
+# apps, Screen Sharing and the card's own monitor. AMD cards have NOT RUN YET.
+# Needs SIP off and a card that is started (windfall-mac start). A monitor on the Mac's own ports works, but each frame goes back
+# through the dock for it. It must have another size than the card's.
 # Run it over SSH from another computer: `on` and `off` log the user out, and unsaved work in open apps is lost.
 #   ./desktop.sh try PACKAGE   first: Core Animation draws a small desktop off screen, in an ordinary program, with the same renderer
 #                              and device, and compares it with the Mac's own GPU's. No sudo, no setting, no restart.
