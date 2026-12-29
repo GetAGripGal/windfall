@@ -81,6 +81,17 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 - **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
 - **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
+### Video
+
+4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
+
+| | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder |
+|---|---:|---:|---:|---:|
+| Encode H.264 | 75.6 | 69.1 | 60.5 | |
+| Encode HEVC | 81.0 | 19.5 | 57.9 | |
+| Decode H.264 | 103.6 | 390.1 | 150.3 | |
+| Decode HEVC | 122.7 | 178.9 | 157.2 | 115.3 |
+
 ### Apple silicon Macs
 
 macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT and an RTX 3060.
