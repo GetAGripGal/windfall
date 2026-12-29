@@ -4701,13 +4701,13 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         ok = 1;
         if (((++gGpuStat[2]) % 20) == 1) {
 #if TARGET_ALTRA
-            char b[360];
+            char b[420];
             /* wait: the renderer finishing the frame; copy: into the drawable; gap: WindowServer between presents */
-            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u; avg us wait %llu copy %llu gap %llu; texture checks %u, %llu KiB, %llu us, largest %ux%u format %u",
+            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u; avg us wait %llu copy %llu gap %llu; texture checks %u, %llu KiB, %llu us, largest %ux%u format %u; surface %u, %ux%u format %lu",
                      gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0],
                      (unsigned long long)tWait / 20u, (unsigned long long)tCopy / 20u, (unsigned long long)tGap / 20u,
                      gHashN / 20u, (unsigned long long)gHashBytes / 20480u, (unsigned long long)gHashNs / 20000u, gHashBig[0],
-                     gHashBig[1], gHashBig[2]);
+                     gHashBig[1], gHashBig[2], p.surface, p.w, p.h, (unsigned long)tex->_pixelFormat);
             tWait = tCopy = tGap = 0;
             gHashN = 0, gHashBytes = gHashNs = 0, gHashBig[0] = gHashBig[1] = 0;
 #else

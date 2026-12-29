@@ -79,7 +79,7 @@ Newest g_newest; // it stays there during a program's own frames: macOS may send
 
 // ARC may release a local after its last use, even before dispatch_main(); a released
 // timer source stops firing. Keep every long-lived object here.
-id g_keep[8];
+id g_keep[9];
 
 uint64_t now_ms() {
     timespec ts;
@@ -99,7 +99,7 @@ void clear_screen() {
 
 // Target::only: the Mac's other displays, off while this runs. The function is private; display tools use it to "disconnect" one.
 // kCGConfigureForAppOnly: macOS takes it back itself if this process dies
-uint32_t g_off_count = 0;
+std::atomic<uint32_t> g_off_count{0};
 CGDirectDisplayID g_off[16];
 bool switch_displays(const CGDirectDisplayID *displays, uint32_t count, bool on) {
     using Set = CGError (*)(CGDisplayConfigRef, CGDirectDisplayID, bool);
@@ -113,23 +113,30 @@ bool switch_displays(const CGDirectDisplayID *displays, uint32_t count, bool on)
 void others_off() {
     CGDirectDisplayID online[16];
     uint32_t count = 0;
+    if (!CGDisplayIsOnline(g_display) || !CGDisplayIsActive(g_display)) { // never without any
+        fprintf(stderr, "macOS doesn't show this display yet, so the others stay on\n");
+        return;
+    }
     CGGetOnlineDisplayList(16, online, &count);
+    uint32_t others = 0;
     for (uint32_t i = 0; i < count; ++i)
-        if (online[i] != g_display) g_off[g_off_count++] = online[i];
-    if (g_off_count && !switch_displays(g_off, g_off_count, false)) {
+        if (online[i] != g_display) g_off[others++] = online[i];
+    g_off_count = others; // before the call: leave() may come meanwhile
+    if (others && !switch_displays(g_off, others, false)) {
         g_off_count = 0;
         fprintf(stderr, "macOS didn't turn the other displays off\n");
     }
-    for (int attempt = 0; g_off_count && attempt < 50; ++attempt) { // it takes a moment, and ends a capture that has begun
+    bool off = false;
+    for (int attempt = 0; g_off_count && !off && attempt < 50; ++attempt) { // it takes a moment, and ends a capture that has begun
         CGGetOnlineDisplayList(16, online, &count);
-        if (count == 1 && online[0] == g_display) break;
-        usleep(100000);
+        off = count == 1 && online[0] == g_display;
+        if (!off) usleep(100000);
     }
-    if (g_off_count) printf("%u other display%s off until this ends\n", g_off_count, g_off_count == 1 ? " is" : "s are");
+    for (uint32_t i = 0; i < others && g_off_count; ++i) printf("Display %u is %s until this ends\n", g_off[i], off ? "off" : "asked to go off, and still there,");
+    fflush(stdout);
 }
 void others_on() {
-    const uint32_t count = g_off_count;
-    g_off_count = 0;
+    const uint32_t count = g_off_count.exchange(0);
     if (!count || switch_displays(g_off, count, true)) return;
     for (uint32_t i = 0; i < count; ++i) // one may have been unplugged meanwhile
         if (!switch_displays(&g_off[i], 1, true)) fprintf(stderr, "display %u doesn't come back: plug it in again, or log out\n", g_off[i]);
@@ -138,7 +145,7 @@ void others_on() {
 // Ends the capture and lets go of the virtual display before the process ends.
 std::atomic<bool> g_leaving{false};
 [[noreturn]] void leave(int status) {
-    g_leaving = true;
+    while (g_leaving.exchange(true)) pause(); // another thread does it
     clear_screen();
     others_on(); // while there is still this display
     if (SCStream *stream = g_keep[2]) {
@@ -514,20 +521,22 @@ int run(const Target &target, double fps, bool left) {
         g_display = displayID;
         g_arrivals = arrivals;
         g_keep[1] = [[WindfallFrameSink alloc] init];
-        if (target.only && !target.capture_main) others_off();
-        if (!(g_keep[2] = open_capture(50))) return others_on(), 1;
-        printf("Mirroring display %u to the card at up to %g fps. Arrange it in System Settings > Displays.\n"
-               "Ctrl-C to stop.\n",
-               displayID, fps);
-
+        g_start_ms = now_ms();
         signal(SIGINT, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
+        signal(SIGHUP, SIG_IGN); // the Terminal window is closed
         dispatch_source_t sigterm = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, queue);
         dispatch_source_set_event_handler(sigterm, ^{
           leave(0);
         });
         g_keep[5] = sigterm;
         dispatch_resume(sigterm);
+        dispatch_source_t sighup = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGHUP, 0, queue);
+        dispatch_source_set_event_handler(sighup, ^{
+          leave(0);
+        });
+        g_keep[8] = sighup;
+        dispatch_resume(sighup);
         dispatch_source_t sigint = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, queue);
         dispatch_source_set_event_handler(sigint, ^{
           const double secs = double(now_ms() - g_start_ms) / 1000.0;
@@ -537,6 +546,11 @@ int run(const Target &target, double fps, bool left) {
         });
         g_keep[3] = sigint;
         dispatch_resume(sigint);
+        if (target.only && !target.capture_main) others_off();
+        if (!(g_keep[2] = open_capture(50))) return others_on(), 1;
+        printf("Mirroring display %u to the card at up to %g fps. Arrange it in System Settings > Displays.\n"
+               "Ctrl-C to stop.\n",
+               displayID, fps);
 
         if (target.direct) { // looks for a program's frames: twenty times a second, and every millisecond while they come. Nothing here waits for macOS
             dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
