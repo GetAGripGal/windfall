@@ -74,6 +74,7 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 static struct card {
    io_connect_t conn;
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
 
@@ -121,6 +122,8 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
+   card.vram_first = info[4];
+   card.vram_end = info[2] << 20;
    card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
    if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW, mach_task_self_, &address, &size, 1))
@@ -523,6 +526,49 @@ int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, 
    const int r = call(WF_SEL_VGA, in, 4, &out, 1);
    *held = out ? IMPORT_HOST | (unsigned)((out - WF_HOST_OFFSET) >> 20) : 0;
    return r;
+}
+
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h), as
+ * ac_windfall_drm.c has them for AMD's cards: each at a whole MiB, whose number is its name. 0: none. The kernel takes them back
+ * with the process. All programs see all of VRAM at the same addresses. */
+#define MIB (1ull << 20)
+#define FRAMES 64
+static struct { uint64_t offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!card.vram || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t size = align64(bytes, MIB);
+   uint64_t offset = card_alloc(VRAM_HIGH, size, MIB); /* no CPU reads them */
+   if (!offset)
+      offset = card_alloc(VRAM, size, MIB);
+   if (!offset)
+      return 0;
+   frames[i].offset = offset;
+   frames[i].size = size;
+   *mc = card.vram_address + offset;
+   return (unsigned)(offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      card_free(frames[i].offset, frames[i].size);
+      frames[i].size = 0;
+   }
+}
+/* The name of another process's frame at the address that it told; 0 where no process has VRAM */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   const uint64_t offset = mc - card.vram_address;
+   if (!card.vram || mc < card.vram_address || offset < card.vram_first || offset & (MIB - 1) || offset >= card.vram_end ||
+       bytes > card.vram_end - offset)
+      return 0;
+   return (unsigned)(offset >> 20);
 }
 
 /* The renderer makes its images on one thread. */

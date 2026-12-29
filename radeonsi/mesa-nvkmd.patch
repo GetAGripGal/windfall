@@ -223,6 +223,18 @@ diff --git a/src/nouveau/vulkan/nvk_cmd_meta.c b/src/nouveau/vulkan/nvk_cmd_meta
         nvk_meta_image_copy_gfx_supported(dst)) {
        nvk_cmd_copy_memory_to_image_meta(cmd, pCopyMemoryInfo,
                                          VK_PIPELINE_BIND_POINT_GRAPHICS);
+@@ -519,7 +531,10 @@ nvk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+    bool is_depth_to_color = !vk_format_is_depth_or_stencil(dst->vk.format) &&
+                             vk_format_is_depth_or_stencil(src->vk.format);
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
++   if (use_copy_engine() && src->vk.tiling == VK_IMAGE_TILING_LINEAR) {
++      /* Another program's frame (nvkmd_windfall.c): the shaders' texture cache may still have the last one there */
++      nvk_cmd_copy_image_ce(cmd, pCopyImageInfo);
++   } else if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
+        nvk_meta_image_copy_gfx_supported(src) &&
+        nvk_meta_image_copy_gfx_supported(dst) && !is_depth_to_color) {
+       nvk_cmd_copy_image_meta(cmd, pCopyImageInfo,
 diff --git a/src/nouveau/vulkan/nvk_descriptor_set.c b/src/nouveau/vulkan/nvk_descriptor_set.c
 --- a/src/nouveau/vulkan/nvk_descriptor_set.c
 +++ b/src/nouveau/vulkan/nvk_descriptor_set.c
