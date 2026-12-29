@@ -17,6 +17,6 @@ xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOKit 
 xcrun clang -arch arm64 "${FLAGS[@]}" -framework CoreGraphics "$HERE/displays.m" -o "$OUT/windfall-displays"
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -fobjc-arc -framework AppKit -framework CoreVideo -framework IOSurface -framework Metal \
     -framework QuartzCore -framework VideoToolbox "$HERE/../mac/test_layers.m" -o "$OUT/windfall-3d-layers"
-cp "$HERE"/{common,probe,desktop}.sh "$OUT/"
+cp "$HERE"/{common,probe,desktop}.sh "$HERE/../mac/card.sh" "$OUT/"
 codesign --force --sign - --timestamp=none "$OUT/windfall-probe.dylib" "$OUT/windfall-desktop.dylib" "$OUT/windfall-displays" "$OUT/windfall-3d-layers"
 lipo -info "$OUT/windfall-probe.dylib"

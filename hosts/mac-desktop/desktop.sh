@@ -1,12 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: `try` works on an RTX 3060,
-# `on` and `off` have NOT RUN YET.
-# Needs SIP off, a card that is started (windfall-mac start) and no monitor on the Mac's own ports. An Nvidia card only, so far.
+# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: `try` works on an RTX 3060.
+# There `on` drew the login screen, and the window server crashed at the login; that is fixed for `try` only, so far. `off` works.
+# Needs SIP off, a card that is started (windfall-mac start) and no monitor on the Mac's own ports. AMD cards have NOT RUN YET.
 # Run it over SSH from another computer: `on` and `off` log the user out, and unsaved work in open apps is lost.
 #   ./desktop.sh try PACKAGE   first: Core Animation draws a small desktop off screen, in an ordinary program, with the same renderer
 #                              and device, and compares it with the Mac's own GPU's. No sudo, no setting, no restart.
-#                              PACKAGE: the folder with windfall-mac and malum_gpud-nvidia
+#                              PACKAGE: the folder with windfall-mac and the renderers (package.sh --3d)
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh on PACKAGE
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh off          the Mac's own GPU draws again, and every setting is put back
 #   ./desktop.sh status
@@ -17,6 +17,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=common.sh
 source "$HERE/common.sh"
+if [ -f "$HERE/card.sh" ]; then CARD_SH=$HERE/card.sh; else CARD_SH=$HERE/../mac/card.sh; fi
+# shellcheck source=../mac/card.sh
+source "$CARD_SH"
 ROOT=/usr/local/windfall-desktop
 LABEL=org.windfall.desktop-trial
 LIB=$ROOT/windfall-desktop.dylib
@@ -28,7 +31,7 @@ LOG=/var/log/windfall-desktop-trial.log
 stop_renderer() {
     launchctl bootout "system/$LABEL" 2>/dev/null || true
     for _ in $(seq 10); do launchctl print "system/$LABEL" >/dev/null 2>&1 || break; sleep 1; done
-    rm -f /private/tmp/malum-gpu.*
+    rm -f /private/tmp/malum-gpu.* /private/tmp/windfall_direct
 }
 
 readable() { chmod 644 "$GLOBAL.plist"; } # `defaults` leaves it to root alone, and every program reads it
@@ -60,13 +63,28 @@ needs() { # PACKAGE FILES...
     for f in "$QUARTZ" "$SKYLIGHT" "$IMAGE"; do [ -f "$f" ] || die "$f isn't there: this macOS keeps its shaders elsewhere"; done
     for f in "${@:2}"; do [ -x "$1/$f" ] || die "$1/$f is missing"; done
     for f in windfall-desktop.dylib AddonDesktop.bundle; do [ -e "$HERE/$f" ] || die "$HERE/$f is missing"; done
-    pgrep -f 'windfall-nvidia serve' >/dev/null || die "the card isn't running: $1/windfall-mac start"
+}
+
+the_card() { # PACKAGE: which renderer draws on it, and is it running?
+    the_renderer "$1/gpu.card"
+    needs "$1" "$renderer_name"
+    if nvidia_card; then
+        pgrep -f 'windfall-nvidia serve' >/dev/null || die "the card isn't running: $1/windfall-mac start"
+    else
+        needs "$1" windfall-amdgpu
+        "$1/windfall-amdgpu" gfx-ready >/dev/null || die "the card isn't running: $1/windfall-mac start VBIOS"
+        [ -f "$1/gpu.card" ] || die "$1/gpu.card is missing: $1/windfall-mac start VBIOS writes it"
+    fi
 }
 
 start_renderer() { # as the window server's own account: it needs no root, and both write the shared files
-    rm -f /private/tmp/malum-gpu.*
+    rm -f /private/tmp/malum-gpu.* /private/tmp/windfall_direct
     : >"$LOG"
     chown _windowserver "$LOG"
+    local s variables=
+    for s in "${settings[@]}" HOME="$ROOT/cache" MESA_SHADER_CACHE_DIR="$ROOT/cache"; do
+        variables+="<key>${s%%=*}</key><string>${s#*=}</string>"
+    done
     cat >"$ROOT/renderer.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -74,7 +92,7 @@ start_renderer() { # as the window server's own account: it needs no root, and b
 <key>Label</key><string>$LABEL</string>
 <key>UserName</key><string>_windowserver</string>
 <key>EnvironmentVariables</key><dict>
-<key>RWA_ZINK</key><string>any</string><key>HOME</key><string>$ROOT/cache</string><key>MESA_SHADER_CACHE_DIR</key><string>$ROOT/cache</string>
+$variables
 </dict>
 <key>ProgramArguments</key><array><string>$ROOT/malum_gpud</string>
 <string>$QUARTZ</string><string>$ROOT/cache/pipelines.bin</string><string>$SKYLIGHT</string><string>$IMAGE</string></array>
@@ -92,22 +110,24 @@ case "${1:-}" in
 try)
     package=$(cd "${2:?the folder with windfall-mac}" && pwd)
     [ ! -e "$ROOT" ] || die "the desktop itself uses the renderer: '$0 off' first"
-    needs "$package" malum_gpud-nvidia
+    the_card "$package"
     out=$(mktemp -d)
     mkdir -p "$HERE/cache" # compiled shaders, which `on` starts with
-    env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$HERE/cache" "$package/malum_gpud-nvidia" "$QUARTZ" "$HERE/cache/pipelines.bin" "$SKYLIGHT" "$IMAGE" >"$out/renderer.log" 2>&1 &
+    env "${settings[@]}" MESA_SHADER_CACHE_DIR="$HERE/cache" "$package/$renderer_name" "$QUARTZ" "$HERE/cache/pipelines.bin" "$SKYLIGHT" "$IMAGE" >"$out/renderer.log" 2>&1 &
     renderer=$!
     trap 'kill "$renderer" 2>/dev/null; rm -f /private/tmp/malum-gpu.*; echo "pictures and log: $out"' EXIT
     sleep 1 # it removes an older renderer's files first
     ready "$out/renderer.log"
-    layers() { "$HERE/windfall-3d-layers" --screen "$@"; }
-    layers --out "$out/mac.ppm"
-    for _ in 1 2; do # the first time includes compiling shaders
-        WINDFALL_DESKTOP_TEST="$HERE/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" \
-            DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" layers --out "$out/card.ppm"
-    done
+    # `env`, not a function: bash 3.2 would keep the library for the trap's own programs if the script ends here
     layers_differ=0
-    "$HERE/windfall-3d-layers" --compare "$out/mac.ppm" "$out/card.ppm" || layers_differ=$?
+    for movie in "" --movie; do # the second: a 4K video behind it, with a new picture in every frame
+        "$HERE/windfall-3d-layers" --screen $movie --out "$out/mac$movie.ppm"
+        for _ in 1 2; do # the first time includes compiling shaders
+            env WINDFALL_DESKTOP_TEST="$HERE/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" \
+                "$HERE/windfall-3d-layers" --screen $movie --out "$out/card$movie.ppm"
+        done
+        "$HERE/windfall-3d-layers" --compare "$out/mac$movie.ppm" "$out/card$movie.ppm" || layers_differ=$?
+    done
     grep -E 'present times|gaps over|requests a frame|slow' "$out/renderer.log" || true
     grep -iE 'refus|fail|error|unknown' "$out/renderer.log" | sort | uniq -c | head -20 || true
     exit "$layers_differ"
@@ -118,10 +138,12 @@ on)
     [ ! -e "$ROOT" ] || die "$ROOT is there already: '$0 off' first"
     ! defaults read "$GLOBAL" CAEnableIOSurfaceCompression >/dev/null 2>&1 || die "CAEnableIOSurfaceCompression is set already, and not by this script"
     [ ! -e "$BUNDLE" ] || die "$BUNDLE is there already, and not from this script"
-    needs "$package" malum_gpud-nvidia
+    the_card "$package"
+    the_renderer "$ROOT/gpu.card" # the window server's account may not read the package
     trap 'echo "failed: putting everything back" >&2; clean' EXIT
     mkdir -p "$ROOT/cache" /Library/GPUBundles
-    install -p -o root -g wheel -m 755 "$package/malum_gpud-nvidia" "$ROOT/malum_gpud"
+    install -p -o root -g wheel -m 755 "$package/$renderer_name" "$ROOT/malum_gpud"
+    [ ! -f "$package/gpu.card" ] || install -o root -g wheel -m 644 "$package/gpu.card" "$ROOT/gpu.card"
     install -o root -g wheel -m 755 "$HERE/windfall-desktop.dylib" "$LIB"
     [ ! -d "$HERE/cache" ] || cp -R "$HERE/cache/." "$ROOT/cache/"
     chown -R _windowserver "$ROOT/cache"

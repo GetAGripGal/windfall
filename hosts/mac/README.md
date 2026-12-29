@@ -115,6 +115,7 @@ pass, and how much went over the dock for it. It also says why a command buffer'
   [test.sh](test.sh) runs it against a made-up card on any computer.
 - [dext/](dext/): the driver around it: BARs, host window, bus mastering (off until `gfx-init` hands over the ring; an Nvidia card
   has it from the start, because its firmware works from the host window).
+- [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
