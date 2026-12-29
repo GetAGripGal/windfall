@@ -1459,7 +1459,7 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         entries[4 * s + 2] = table[s].size;
         entries[4 * s + 3] = 0;
         if (gPol.nvidia && h->rsrc2 & (1u << s))
-            memcpy(&entries[4 * s + 2], &(uint64_t){paco_nv_constants(table[s].addr)}, 8);
+            memcpy(&entries[4 * s + 2], &(uint64_t){paco_nv_constants(h->gfx, table[s].addr)}, 8);
     }
     for (uint32_t s = 0; images && s < PACO_TEXTURE_SLOTS; ++s)
         if (h->texture_mask & (1u << s))

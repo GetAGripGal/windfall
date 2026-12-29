@@ -2002,6 +2002,9 @@ void check_qmd() {
     compare(make_qmd(Generation::Ampere, {nullptr, 0, collatz::kRegisters, collatz::kBarriers, collatz::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), collatz::kMesaQmd, 11, 16);
     namespace blackwell = collatz_blackwell;
     compare(make_qmd(Generation::Blackwell, {nullptr, 0, blackwell::kRegisters, blackwell::kBarriers, blackwell::kLocalSize}, 0x123456700, 0x2345678900, 0x100, 77), blackwell::kMesaQmd, 19, 16);
+    // A constant buffer's handle, as Mesa's nvk_nir_lower_descriptors.c packs it
+    CHECK(paco_nv_constants(PACO_SM86, 0x37be900b80) == (0x37be900b80 >> 4 | 0x1000ull << 45));
+    CHECK(paco_nv_constants(PACO_SM120, 0x37be900b80) == (0x37be900b80 >> 6 | 0x1000ull << 51));
     // Scratch memory per thread: SHADER_LOCAL_MEMORY_LOW_SIZE, in bytes (clc6c0qmd.h) or in 16 bytes (clcec0qmd.h)
     const wf_nv_dispatch d{0, 0, 0, 1, 0, 0, 0x1230, {1, 1, 1}, {1, 1, 1}};
     uint32_t q[WF_NV_QMD_MAX_DWORDS];

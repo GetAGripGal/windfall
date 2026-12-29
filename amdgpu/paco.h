@@ -52,8 +52,9 @@ struct paco_nv_args {
 };
 
 /* What the card's constant cache is given to read a buffer at a multiple of 64 bytes, and 64 KiB from there on */
-static inline uint64_t paco_nv_constants(uint64_t address) {
-   return address >> 4 | (uint64_t)((64u << 10) / 16u) << 45;
+static inline uint64_t paco_nv_constants(uint32_t gfx, uint64_t address) {
+   const uint64_t size = (64u << 10) / 16u;
+   return gfx == PACO_SM120 ? address >> 6 | size << 51 : address >> 4 | size << 45;
 }
 
 struct paco_header {
