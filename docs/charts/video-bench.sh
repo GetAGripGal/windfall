@@ -15,11 +15,19 @@ RATE="-b:v 20M -g 120"
 RAW_FRAMES=120 # 1.5 GB: has to stay in the file cache, or the disk is measured
 CLIP_FRAMES=600
 CLIPS=https://github.com/geerlingguy/windfall/releases/download/video-clips-1
-SUMS="93a3f03d4141e71f98f7dc1e455f8f5a596f3a58a9b3437f3a08380a6a9dd8c6  clip-libx264.mp4
-d5006e7acc65b0d6258b3543ee41da0e13feeaee92639cd165198e0753966b7f  clip-libx265.mp4"
+# Checksums of the video itself, not of the files, which can carry other metadata.
+H264_SUM=8ccf56c554d1804f3656dc4417b2d143f169a1ec584eee3fefe8e4744445a36f
+HEVC_SUM=0edc374124065b76b42a402e428c3d8ef79ca79262a84240466c9999bcd11a96
 
 # check DIR: whether both clips are there and are the charts' own
-check() { (cd "$1" 2>/dev/null && echo "$SUMS" | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) >/dev/null 2>&1; }
+check() {
+  local sums
+  sums=$(for codec in libx264 libx265; do
+    "$FFMPEG" -v error -nostdin -i "$1/clip-$codec.mp4" -map 0:v -c copy -f streamhash -hash sha256 - 2>/dev/null | sed 's/.*=//'
+  done)
+  [ "$sums" = "$H264_SUM
+$HEVC_SUM" ]
+}
 
 run() { $WRAP "$FFMPEG" -hide_banner -nostdin -y "$@"; }
 
@@ -54,7 +62,7 @@ case $what in
 fetch)
   mkdir -p "$2"
   for codec in libx264 libx265; do curl -fL --progress-bar -o "$2/clip-$codec.mp4" "$CLIPS/clip-$codec.mp4"; done
-  check "$2" || { echo "The clips' checksums are wrong." >&2; exit 1; }
+  check "$2" || { echo "These aren't the charts' clips, or ffmpeg can't read them." >&2; exit 1; }
   echo "Both clips are in $2."; exit ;;
 prepare)
   mkdir -p "$3"
