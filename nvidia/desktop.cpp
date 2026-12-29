@@ -102,7 +102,9 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
     const uint64_t wait[2] = {seq, 1000000};
     outs = 1;
     if (IOConnectCallScalarMethod(g.connection, WF_SEL_WAIT, wait, 2, &done, &outs) != KERN_SUCCESS) return MacScreen::put(s.wanted, MacScreen::kBlack), 0;
-    g.gpuMs += double(now_us() - start) / 1e3, g.submits++;
+    const uint64_t took = now_us() - start;
+    g.gpuMs += double(took) / 1e3, g.submits++;
+    __atomic_fetch_add(&s.busy, took, __ATOMIC_RELEASE);
     MacScreen::put(s.wanted, g.back);
     g.back = g.back == 2 ? 3 : 2;
     g.lastCount = std::min(count, kRects);
@@ -175,7 +177,8 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy, bool only) 
     t.vendor = 0x10de, t.product = s->product;
     if (s->serial) t.serial = s->serial;
     t.seconds = seconds, t.only = only;
-    return windfall_desktop::run(t, fps, left);
+    t.hz = std::max(60u, (s->millihertz + 500) / 1000); // a slower monitor leaves pictures out
+    return windfall_desktop::run(t, fps > 0 ? fps : t.hz, left);
 }
 
 } // namespace windfall::nvidia

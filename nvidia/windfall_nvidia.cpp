@@ -15,7 +15,8 @@
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
-//                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
+//                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware,
+//                         except while video or the frames of `desktop` keep the card's engines busy
 //                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
 //                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
 //   desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]
@@ -640,6 +641,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     }
+    const uint64_t *copies = nullptr; // of a stock Mac's frames: how long they took
     bool waits = false; // for a first monitor: one may still be asleep, and the desktop can be copied to it whenever it comes
     const auto first_picture = [&] {
         waits = false;
@@ -671,6 +673,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
         file->version = MacScreen::kVersion, file->server = getpid();
         MacScreen::put(file->magic, MacScreen::kMagic);
+        copies = &file->busy;
         printf("the monitor is black until 'windfall-mac desktop' runs\n");
         return true;
 #endif
@@ -722,7 +725,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         const uint64_t since = bus.now_us();
         uint64_t asked = since, looked = since;
         int state = c.performance_state();
-        VideoClocks clocks;
+        VideoClocks clocks, copyClocks(20, 5); // copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state
         bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
@@ -731,11 +734,14 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
                 if (!engines->works()) service.reset(); // programs use macOS's own from here on
             }
-            if (service && !fast)
-                if (const bool want = clocks.fast(bus.now_us(), engines->busy_us()); want != boosted) {
+            if ((service || copies) && !fast) {
+                const bool video = service && clocks.fast(bus.now_us(), engines->busy_us());
+                const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(copies, __ATOMIC_ACQUIRE));
+                if (const bool want = video || copying; want != boosted) {
                     const bool taken = c.boost(boosted = want);
-                    printf("video: %s%s\n", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                    printf("%s: %s%s\n", copies ? "video or the Mac's frames" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
                 }
+            }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
@@ -872,7 +878,7 @@ int main(int argc, char **argv) try {
     const std::string command = argc > 1 ? argv[1] : "";
 #ifdef WINDFALL_MAC
     if (command == "desktop" && argc % 2 == 0) {
-        double fps = 60, seconds = 0;
+        double fps = 0, seconds = 0; // 0: as the monitor
         bool left = false, cpu = false, only = false;
         for (int i = 2; i < argc; i += 2) {
             if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
@@ -882,7 +888,7 @@ int main(int argc, char **argv) try {
             else if (!strcmp(argv[i], "--copy")) cpu = !strcmp(argv[i + 1], "cpu");
             else return usage();
         }
-        if (!(fps >= 1 && fps <= 240)) return usage();
+        if (fps && !(fps >= 1 && fps <= 240)) return usage();
         return run_desktop(fps, seconds, left, cpu, only);
     }
 #endif

@@ -283,12 +283,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Encode H.264 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 35.1 | 69.1 | 60.5 | | 7.3 |
-| Encode HEVC | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.5 | 19.5 | 57.9 | | 3.5 |
-| Decode H.264 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 |
-| Decode HEVC | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 |
+| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU | M5 Ultra Mac Studio's VideoToolbox |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Encode H.264 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 35.1 | 69.1 | 60.5 | | 7.3 | 266.8 |
+| Encode HEVC | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.5 | 19.5 | 57.9 | | 3.5 | 256.1 |
+| Decode H.264 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 | 236.3 |
+| Decode HEVC | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 |
 
 ### Apple silicon Macs
 
@@ -303,21 +303,21 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | Untested |
+| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
 | [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
 
-In [the trial](hosts/mac-desktop), the RTX 3060 draws the whole macOS desktop and all apps' windows, on its own HDMI port: at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
+In [the trial](hosts/mac-desktop), the RTX 3060 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
-| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
-| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 8164 | 555.1 |
-| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 327.5 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 269 <sup>3</sup> | 211 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 136 | 100 |
+| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) |
+| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 8164 | 555.1 | 10170.2 |
+| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 327.5 | 45.9 | 284.9 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 269 <sup>3</sup> | 211 | Untested |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 136 | 100 | Untested |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 

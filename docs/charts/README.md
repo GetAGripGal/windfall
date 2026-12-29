@@ -1,6 +1,6 @@
 # Benchmark charts
 
-[index.html](index.html) compares every card and computer tested with Windfall, one chart per benchmark. It is online at https://windfall.jeffgeerling.com/, updated by each push to master that changes this folder. To check a change first, open the file in a browser: there is no build step. "Download PNG" saves a chart as a 3840×2160 image, in the order chosen under "Sort".
+[index.html](index.html) compares every card and computer tested with Windfall, one chart per benchmark. It is online at https://windfall.jeffgeerling.com/, updated by each push to master that changes this folder. To check a change first, open the file in a browser: there is no build step. "Download PNG" saves a chart as a 3840×2160 image, with the bars and order chosen under "Show" and "Sort". By default each chart shows only a card's fastest result, whichever computer it came from, and every built-in CPU and GPU.
 
 ## Add or update a result
 
@@ -11,7 +11,7 @@ Do this in the same pull request as any Windfall work that brings a new benchmar
 3. `[4682, 'older driver']` shows a remark beside the number. Use it when a result isn't a fair comparison, and remove it after a rerun.
 4. Set `gb` to the number in the Geekbench result's address (`browser.geekbench.com/v7/gpu/NUMBER`). Don't put claim links here.
 5. Put the date, the Windfall version and anything unusual in `source`.
-6. Open the page and check the charts. Then update the tables under "Benchmark results" in the [main README](../../README.md#benchmark-results).
+6. Open the page and check the charts, with "Show" set to "All results" to see slower ones too. Then update the tables under "Benchmark results" in the [main README](../../README.md#benchmark-results).
 
 A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red, Nvidia green, Intel blue, built-in gray. A new computer needs a name in `SYSTEMS`. A new benchmark needs a line in `CHARTS`, under its section (Compute, AI / LLM, 3D / Gaming or Video Acceleration), and a column in `table()`.
 
@@ -25,3 +25,5 @@ A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red
 | Godot | The third-person shooter demo in a 1280x720 window, without vsync |
 | vkQuake | 1920x1080, full screen, without vsync |
 | 4K H.264 and HEVC | [`video-bench.sh`](video-bench.sh), with its two clips from Big Buck Bunny, which `video-bench.sh fetch DIR` downloads from [this release](https://github.com/geerlingguy/windfall/releases/tag/video-clips-1). With a card, set `WRAP="windfall video"`. The charts show the CPUs' `medium` presets |
+
+For a stock Mac's own GPU, [`mac-bench.sh`](mac-bench.sh) runs all of these except the games over SSH. It keeps everything in one folder.

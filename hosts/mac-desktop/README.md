@@ -1,7 +1,7 @@
 # macOS's whole desktop, drawn by a card in a dock
 
 A trial for an Apple silicon Mac: the window server, which draws the desktop and puts all apps' windows together, uses the card in place
-of the Mac's own GPU until its next start. Works on an M4 Mac mini (macOS 27.2.1) with an RTX 3060, for minutes at a time. **No AMD
+of the Mac's own GPU until its next start. Works on an M4 Mac mini (macOS 27.2.1) with an RTX 3060 and an RTX PRO 6000 Blackwell Max-Q, for minutes at a time. **No AMD
 card has run it yet.** Results and what is left: [issue 319](https://github.com/geerlingguy/windfall/issues/319).
 
 **Needs:** System Integrity Protection off, a card that is started ([hosts/mac](../mac/README.md)) and shows a picture on its own port,
@@ -43,10 +43,14 @@ On the RTX 3060's HDMI port at 1280x720 and 60 Hz:
 | Video on the card's monitor, the Mac's monitor off (`--only`) | 33 to 50 |
 | Video on the Mac's own 4K monitor | About 10 |
 
+On the RTX PRO 6000's DisplayPort at 1920x1080 and 60 Hz, with the Mac's monitor off, a video in Safari got about 33 new pictures a second, and
+17 while Screen Sharing was connected.
+
 - The card's monitor shows its pictures from the card's memory. A monitor on the Mac's own port gets each one through the dock and the CPU:
   16 ms for a 4K picture. It must have another size than the card's monitor. HDR highlights are cut off there.
 - The password field on the first login screen is solid white. It works: type, or press Escape and choose your user again. Known cause,
   not fixed yet ([issue 319](https://github.com/geerlingguy/windfall/issues/319)).
+- On the RTX PRO 6000, the clock was a black rectangle after the login until the desktop had loaded. The cause isn't known.
 - For about a minute after `desktop` starts, macOS rebuilds its color profiles, and pictures stutter.
 - Screen Sharing can hang at "Connecting" if it was open during `on` or `off`. `sudo killall screensharingd` on the Mac frees it.
 

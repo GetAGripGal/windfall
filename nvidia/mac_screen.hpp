@@ -15,7 +15,7 @@
 namespace windfall::nvidia {
 
 struct MacScreen {
-    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 2; // "WFNM"
+    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 3; // "WFNM"
     static constexpr const char *kPath = "/tmp/windfall-nvidia.screen";
     static constexpr uint32_t kBlack = 1; // slots count from 1
     uint32_t magic, version;
@@ -28,6 +28,7 @@ struct MacScreen {
     uint64_t pointer;                  // by the client: pointer_at(), or 0: hidden. Its picture is behind the last buffer
     uint32_t wanted;                   // by the client: the slot to show
     uint32_t taken;                    // by the server: the slot that is on the monitor, and no other one is
+    uint64_t busy;                     // by the client: how long the card has copied frames, in us
 
     static bool runs(int32_t pid) { return pid > 0 && (!kill(pid, 0) || errno == EPERM); }
     static uint32_t get(const uint32_t &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
