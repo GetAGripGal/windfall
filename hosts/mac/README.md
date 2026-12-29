@@ -56,7 +56,8 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
   and the picture was right. At 144 Hz, vkQuake put 142.7 new pictures a second on it.
 - [The whole desktop](../mac-desktop/README.md) drawn by it works, too, as a trial.
 - `serve` takes the first monitor it finds on the card's DisplayPort connectors, also an HDMI one behind an adapter.
-- Without `--clocks max` it idles at 16 to 19 W and 36 to 47 °C, with it at 88 W and 64 °C.
+- Without `--clocks max` it idles at 16 to 19 W and 36 to 47 °C, with it at 88 W and 64 °C. Large changes on the
+  second display raise its clocks by themselves, for as long as they last: a full-screen copy then takes 2.5 ms instead of up to 11.7.
 - Video is untested on a Mac.
 
 ## A display on the card
