@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2 };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2 };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1948,6 +1948,35 @@ static int arrays(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
+/* a constant buffer in an argument buffer, read at a place the shader takes from memory: past the 64 KiB that some GPUs' reach */
+static int wide(struct side *s, const uint8_t *air, uint32_t n) {
+    enum { SET = 256, OUT = 512 };
+    static const uint32_t there[] = {16, 65520, 65536, 1 << 20};
+    uint32_t *b = (void *)(s->mem + at[BIG]), *o = (void *)(s->mem + at[SMALL] + OUT);
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = WIDE;
+    code(&k->code, "wide", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    if (post(s)) return 1;
+    const uint64_t set[2] = {(uint64_t)(BUF0 + BIG) << 32, (uint64_t)(BUF0 + SMALL) << 32 | OUT};
+    memcpy(s->mem + at[SMALL] + SET, set, sizeof set);
+    for (uint32_t i = 0; i < 4; i++) {
+        uint32_t *x = b + there[i] / 4;
+        x[0] = 0x100 + i, x[3] = 0x200 + i;
+        const uint32_t want = x[0] + b[0], last = x[3] + b[3];
+        o[0] = there[i];
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = WIDE, d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, SET};
+        for (int a = 0; a < 3; a++) d->size[a] = d->groups[a] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        if (o[0] != want || o[3] != last) return printf("constants at byte %u: %x %x, not %x %x\n", there[i], o[0], o[3], want, last), 1;
+    }
+    return 0;
+}
 /* a linked function that is declared otherwise: a float for its two halves, an argument and the result left out */
 static int calls(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     const uint32_t at0 = (n[0] + 7) & ~7u;
@@ -2365,16 +2394,19 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])
     CHECK(arrays, air[54], n[54])
+    if (alone) { /* llvmpipe by itself has the same limit, and its renderer no way around it */
+        CHECK(wide, air[55], n[55])
+    }
 #undef CHECK
     return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays"};
-    static uint8_t air[55][65536];
-    uint32_t n[55];
-    for (int i = 0; i < 55; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide"};
+    static uint8_t air[56][65536];
+    uint32_t n[56];
+    for (int i = 0; i < 56; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

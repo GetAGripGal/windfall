@@ -1931,3 +1931,27 @@ done:
 !16 = !{i32 1, !"air.texture", !"air.location_index", i32 4, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<uint, sample>", !"air.arg_name", !"one"}
 !17 = !{i32 2, !"air.texture", !"air.location_index", i32 5, i32 4, !"air.sample", !"air.arg_type_name", !"array<texture2d<uint, sample>, 4>", !"air.arg_name", !"from"}
 !18 = !{i32 3, !"air.buffer", !"air.location_index", i32 9, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"n"}
+;;; wide
+%struct.Set = type { ptr addrspace(2), ptr addrspace(1) }
+define void @wide(ptr addrspace(2) %s) {
+  %p0 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 0
+  %b = load ptr addrspace(2), ptr addrspace(2) %p0, align 8
+  %p1 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 1
+  %o = load ptr addrspace(1), ptr addrspace(2) %p1, align 8
+  %n = load i32, ptr addrspace(1) %o, align 4
+  %w = zext i32 %n to i64
+  %at = getelementptr inbounds i8, ptr addrspace(2) %b, i64 %w
+  %x = load <4 x i32>, ptr addrspace(2) %at, align 16
+  %y = load <4 x i32>, ptr addrspace(2) %b, align 16
+  %z = add <4 x i32> %x, %y
+  store <4 x i32> %z, ptr addrspace(1) %o, align 16
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @wide, !11, !12}
+!11 = !{}
+!12 = !{!13}
+!13 = !{i32 0, !"air.indirect_buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !14, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Set", !"air.arg_name", !"s"}
+!14 = !{i32 0, i32 8, i32 0, !"uint4", !"b", !"air.indirect_argument", !15, i32 8, i32 8, i32 0, !"uint", !"o", !"air.indirect_argument", !16}
+!15 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"b"}
+!16 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
