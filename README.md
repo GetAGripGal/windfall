@@ -24,11 +24,11 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Displays** | | | | | | | | |
 | HDMI | ✅ | ✅ | ✅ | ✅ <sup>1</sup> | ✅ | ✅ | ✅ <sup>1</sup> | N/A |
-| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| DisplayPort | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DVI | Untested | Untested | N/A | N/A | N/A | N/A | N/A | N/A |
 | Changing resolution in macOS | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Same picture on several monitors <sup>2</sup> | Untested | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | Untested | ✅ |
+| Sound over HDMI and DisplayPort <sup>7</sup> | ➖ | ➖ | Untested | ✅ | ✅ | ✅ <sup>6</sup> | ✅ | ✅ |
 | **Graphics and compute** | | | | | | | | |
 | Desktop drawn by the card | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

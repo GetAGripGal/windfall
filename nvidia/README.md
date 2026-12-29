@@ -37,7 +37,8 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   DisplayPort at up to 1920x1080 and 60 Hz. [The package](../package/README.md#nvidia-cards) starts it. [Games there](#games-on-the-raspberry-pi-5).
 - **RTX A4000, Raspberry Pi 5:** the same, on 2026-12-29: all 165 checks of `windfall-metal-test`, the desktop over DisplayPort's passive
   HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
-  140 W limit and 84 to 85 °C. Not tried on it yet: sound, and a monitor without an adapter.
+  140 W limit and 84 to 85 °C. The desktop moved from the adapter to a
+  DisplayPort monitor (MSI G241) by itself when the first was unplugged, and sound was heard there.
 - **RTX PRO 6000 Blackwell Max-Q, Ampere Altra:** draws the desktop and apps' windows from boot, on DisplayPort at 3840x2160 and 60 Hz, with
   sound. See [Blackwell](#blackwell).
 
