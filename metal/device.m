@@ -5027,7 +5027,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     if (asyncHandlers < 0) asyncHandlers = !getenv("WINDFALL_ASYNC_HANDLERS") || atoi(getenv("WINDFALL_ASYNC_HANDLERS"));
     BOOL deferred = NO;
     static int quickOk = -1; /* see gLate. WINDFALL_QUICK=0: off (A/B) */
-    if (quickOk < 0) quickOk = !gPol.nvidia && (!getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK")));
+    if (quickOk < 0) quickOk = !getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK"));
     const BOOL quick = quickOk && quick_ops(_ops, _opCount);
     if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (quick || asyncHandlers || !_completedHandlers.count)) {
         int needFinish = 0;
