@@ -104,7 +104,6 @@ draw)
     if nvidia_card; then
         renderer="$HERE/malum_gpud-nvidia"
         [ -x "$renderer" ] || die "this package was built without the renderer for Nvidia cards"
-        [ -z "${WINDFALL_DIRECT:-}" ] || die "--direct doesn't work with Nvidia cards yet"
         nvidia_tool >/dev/null || die "The card isn't running: $0 start"
         settings=(RWA_ZINK=any)
     else

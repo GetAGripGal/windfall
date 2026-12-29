@@ -2965,11 +2965,21 @@ static int stitch(const struct ma_stitch *m, const uint8_t *end) {
     return rc;
 }
 
-#if defined WINDFALL_MIRROR && !defined WINDFALL_DIRECT_H
-#define WINDFALL_DIRECT_H "malum_direct.h" /* a test has its own */
-#endif
-#ifdef WINDFALL_DIRECT_H
-#include WINDFALL_DIRECT_H
+#if (defined WINDFALL_MIRROR || defined WINDFALL_NVK) && !defined WINDFALL_DIRECT_H
+#include "malum_direct.h"
+#define DIRECT_BACK_MS 500 /* how often each drawable's texels also go back: macOS has an old picture of the window, not none */
+/* 1: the monitor gets this texture. *back: its texels are to go to the app's memory all the same. */
+static int direct_show(struct obj *t, int *back) {
+    if ((t->shape.pixel_format != 80 && t->shape.pixel_format != 81) || t->shape.sample_count > 1) return 0;
+    if (!direct_texture(t->tex, t->shape.width, t->shape.height, 0)) return 0;
+    pending = 0; /* it has waited for the card */
+    *back = now_ms() - t->back_at >= DIRECT_BACK_MS;
+    if (*back) t->back_at = now_ms();
+    return 1;
+}
+#define WINDFALL_DIRECT_H
+#elif defined WINDFALL_DIRECT_H
+#include WINDFALL_DIRECT_H /* a test has its own */
 #endif
 #ifdef WINDFALL_FRAMES_H
 #include WINDFALL_FRAMES_H

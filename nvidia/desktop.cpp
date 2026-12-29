@@ -2,6 +2,7 @@
 // `windfall-nvidia desktop`: the Mac's second display on an Nvidia card's monitor (mac_screen.hpp, amdgpu/desktop_mac.mm).
 // Frames go through host memory, and the card's copy engine fetches them, on a channel of this program's own.
 #include "desktop_mac.hpp"
+#include "direct_frames.hpp"
 #include "mac_screen.hpp"
 #include "malum_iokit.h"
 #include "windfall_nvidia.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mach/mach_time.h>
 #include <vector>
 
 namespace windfall::nvidia {
@@ -122,7 +124,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     uint32_t n = 9;
     mach_vm_address_t vram = 0;
     if (IOConnectCallScalarMethod(g.connection, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !(info[8] & WF_CAP_NVIDIA)) return fprintf(stderr, "The card isn't running\n"), 1;
-    if (s->vram + s->step * 3 > info[1] || !map(WF_MAP_VRAM, s->vram + s->step * 3, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
+    if (s->vram + s->step * s->buffers > info[1] || !map(WF_MAP_VRAM, s->vram + s->step * s->buffers, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
     g.vramAddress = info[3];
     s->wanted = MacScreen::kBlack;
     __atomic_store_n(&s->client, int32_t(getpid()), __ATOMIC_RELEASE);
@@ -138,10 +140,21 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
         printf("The CPU copies the frames\n");
     }
     t.home = [](void *) { MacScreen::put(g.screen->wanted, MacScreen::kBlack); };
-    t.direct = [](void *, uint64_t *) { // twenty times a second
-        if (MacScreen::runs(g.screen->server)) return false;
-        fprintf(stderr, "\nThe card was stopped\n");
-        _exit(1); // its memory is gone, so nothing is left to clean up there
+    t.direct = [](void *, uint64_t *shown) { // twenty times a second, or every millisecond while a program's own frames are shown
+        if (!MacScreen::runs(g.screen->server)) {
+            fprintf(stderr, "\nThe card was stopped\n");
+            _exit(1); // its memory is gone, so nothing is left to clean up there
+        }
+        static windfall_desktop::DirectFrames direct;
+        static windfall_desktop::DirectScreen screen;
+        MacScreen &s = *g.screen;
+        if (!screen.width)
+            screen = {s.width, s.height, s.pitch, RV_RXD_LENT((s.vram + s.step) >> 20, s.step >> 20, s.buffers - 1),
+                      [&s] { return MacScreen::get(s.taken) == MacScreen::get(s.wanted); },
+                      [&s](uint32_t index, uint64_t) { MacScreen::put(s.wanted, 2 + index); }, [&s] { MacScreen::put(s.wanted, MacScreen::kBlack), g.frames = 0; }};
+        const bool on = direct.step(screen, mach_absolute_time());
+        *shown = direct.shown;
+        return on;
     };
     static char name[sizeof s->name + 1];
     memcpy(name, s->name, sizeof s->name);

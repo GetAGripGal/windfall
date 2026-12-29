@@ -30,9 +30,19 @@
 #define RV_RXS_ACK_PATH "/private/tmp/windfall_rx_scanout_ack"
 /* The same between an app's renderer (renderer/metal/rwa/malum_direct.h) and `desktop` on a stock Mac: one app that fills
  * the card's monitor, shown from VRAM. The buffers must have the size in the ack's reserved[0] (width, height << 32); 'pi',
- * 'fence', 'promised', 'other', rect[] and surface[] stay 0. */
+ * 'fence', 'promised', 'other', rect[] and surface[] stay 0.
+ * The desktop renderer uses it as well, for macOS's whole desktop (hosts/mac-desktop): reserved[0] of its file is 1, which
+ * says that the last frame stays right for as long as the program lives, however long ago it came.
+ * The ack's reserved[1]: 0, or the memory that the display lends for the buffers, because it can show no other (Nvidia, whose
+ * display belongs to `windfall-nvidia serve`): RV_RXD_LENT(where in VRAM, how far apart, how many), the first two in MiB. */
+#define RV_RXD_LENT(at, step, count) ((uint64_t)(at) | (uint64_t)(step) << 32 | (uint64_t)(count) << 48)
+#define RV_RXD_LENT_AT(lent) ((uint32_t)(lent))
+#define RV_RXD_LENT_STEP(lent) ((uint32_t)((lent) >> 32 & 0xffff))
+#define RV_RXD_LENT_COUNT(lent) ((uint32_t)((lent) >> 48))
+#ifndef RV_RXD_PATH /* a test has its own */
 #define RV_RXD_PATH "/private/tmp/windfall_direct"
 #define RV_RXD_ACK_PATH "/private/tmp/windfall_direct_ack"
+#endif
 #define RV_RXS_MAGIC 0x53585250u     /* "PRXS" */
 #define RV_RXS_ACK_MAGIC 0x4b585250u /* "PRXK" */
 #define RV_RXS_VERSION 2u

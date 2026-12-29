@@ -14,9 +14,9 @@ uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as t
 bool Screen::fits(uint32_t width, uint32_t height) const { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(mib_) << 20; }
 uint32_t Screen::pitch() const { return pitch_of(width_); }
 
-Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB) : c_(compute), d_(display), mib_(bufferMiB) {
-    buffers_ = c_.show_area(uint64_t(kBuffers) * mib_ << 20, WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
-    glyph_ = buffers_ + (uint64_t(kBuffers) * mib_ << 20);
+Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, uint32_t buffers) : c_(compute), d_(display), mib_(bufferMiB), count_(buffers) {
+    buffers_ = c_.show_area(uint64_t(count_) * mib_ << 20, WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
+    glyph_ = buffers_ + (uint64_t(count_) * mib_ << 20);
 }
 Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint64_t(slot) * mib_ << 20), width_, height_, pitch_of(width_)}; }
 
@@ -77,7 +77,7 @@ bool Screen::begin(ScreenHost host, Port port) {
 void Screen::tick() {
     if (!now_.clock) return;
     const ScreenHost::State s = host_.state(glyph_);
-    if (s.slot && s.slot <= kBuffers && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
+    if (s.slot && s.slot <= count_ && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
     if (++ticks_ % 2048 == 0 && d_.lost(output_)) { // about every 2 s: a monitor that was off has forgotten its link
         if (!dark_) printf("the monitor has lost its link\n");

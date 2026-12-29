@@ -2,6 +2,7 @@
 // A second display of a stock Mac on an Nvidia card's monitor. `windfall-nvidia serve --monitor` looks after the monitor, because
 // the firmware answers only to it. `windfall-nvidia desktop` has the Mac's frames and puts them into the buffers. They talk
 // through this small file, which `serve` makes. Buffer 1 stays black: it is shown while no `desktop` runs.
+// `desktop` lends the others to a program that draws the whole monitor itself (include/rx_scanout.h, RV_RXD_LENT).
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -14,7 +15,7 @@
 namespace windfall::nvidia {
 
 struct MacScreen {
-    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 1; // "WFNM"
+    static constexpr uint32_t kMagic = 0x4d4e4657, kVersion = 2; // "WFNM"
     static constexpr const char *kPath = "/tmp/windfall-nvidia.screen";
     static constexpr uint32_t kBlack = 1; // slots count from 1
     uint32_t magic, version;
@@ -22,6 +23,7 @@ struct MacScreen {
     uint64_t vram, step;               // where the buffers start in VRAM, and how far they are apart; both in bytes
     uint32_t width, height, pitch, millihertz; // pitch in bytes
     uint32_t serial, product;          // the monitor's, and the card's
+    uint32_t buffers;                  // how many there are
     char name[16];                     // the monitor's
     uint32_t wanted;                   // by the client: the slot to show
     uint32_t taken;                    // by the server: the slot that is on the monitor, and no other one is

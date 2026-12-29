@@ -1844,6 +1844,12 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
 #if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) || defined(WINDFALL_NVK))
 #include "malum_vga.h"
 #endif
+#if TARGET_ALTRA && (defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
+/* A stock Mac's desktop that the card draws: straight on the card's monitor, if a display has its size and `desktop` runs. */
+#define DESK_DIRECT
+#include "malum_direct.h"
+#define DESK_BACK_MS 100 /* a large change goes back to macOS this often at most, for Screen Sharing and screenshots */
+#endif
 
 /* shown_ahead: set when the mirror got the frame before the GPU finished it */
 static void on_present(const struct mg_present *m, struct mg_reply *rep, int *shown_ahead) {
@@ -1939,6 +1945,21 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     const unsigned shown = m->dw ? 0 : scanout_copy(e, m->slot, x, y, w, h);
     rep->slot = shown;
     int to_cpu = m->dw || !scanout_only; /* else WindowServer keeps its old pixels: the screen is the card's */
+#ifdef DESK_DIRECT
+    static unsigned behind;   /* WindowServer's framebuffers (by slot) that lack pixels which the monitor got */
+    static double back_at;
+    if (!m->dw && m->slot && to_cpu) {
+        const unsigned bit = 1u << (m->slot & 31);
+        if (direct_texture(e->t, e->w, e->h, 1) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
+            to_cpu = 0;
+            behind |= bit;
+        } else {
+            if (behind & bit) x = y = 0, w = e->w, h = e->h;
+            behind &= ~bit;
+            if ((uint64_t)w * h * 8 > (uint64_t)e->w * e->h) back_at = now_ms();
+        }
+    }
+#endif
 #if defined(GALLIUM_RADEONSI) || defined(WINDFALL_NVK)
     if (shown && to_cpu && vga_setup(e)) { /* the VGA gets the frame from the card, after the reply */
         to_cpu = 0;

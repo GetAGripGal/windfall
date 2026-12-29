@@ -21,6 +21,7 @@
 
 #include "atom_bios.hpp"
 #include "desktop_mac.hpp"
+#include "direct_frames.hpp"
 #include "dp_link.hpp"
 #include "gfx10.hpp"
 #include "gfx11.hpp"
@@ -1194,88 +1195,16 @@ int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint
     return navi_flip(d, !d.second);
 }
 
-// The frames of one program that fills the monitor, straight from its VRAM (include/rx_scanout.h, the RV_RXD paths; the
-// other side is renderer/metal/rwa/malum_direct.h). The desktop is back when the program ends or shows nothing for a second.
-struct NaviDirect {
-    const RvRxsFile *f = nullptr;
-    RvRxsAck *ack = nullptr;
-    uint64_t gen = 0, taken = 0, pending = 0, head = 0, shown = 0;
-    double newest = -1; // when the last frame came
-    bool on = false;
-
-    static void *map(const char *path, bool write) {
-        const int fd = ::open(path, write ? O_RDWR | O_CREAT | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW, 0644);
-        struct stat st{};
-        void *p = MAP_FAILED;
-        if (fd >= 0 && (!write || !ftruncate(fd, RV_RXS_FILE_BYTES)) && !fstat(fd, &st) && st.st_size >= RV_RXS_FILE_BYTES)
-            p = mmap(nullptr, RV_RXS_FILE_BYTES, write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-        if (fd >= 0) ::close(fd);
-        return p == MAP_FAILED ? nullptr : p;
-    }
-    void say(uint64_t &field, uint64_t v) { __atomic_store_n(&field, v, __ATOMIC_SEQ_CST); }
-    bool live(const windfall::amdgpu::Gfx10Screen &s, double now) {
-        if (!f || f->magic != RV_RXS_MAGIC || f->version != RV_RXS_VERSION || !__atomic_load_n(&f->active, __ATOMIC_ACQUIRE)) return false;
-        if (f->width != s.width || f->height != s.height || f->pitch != s.pitch * 4 || f->format) return false;
-        const uint64_t h = __atomic_load_n(&f->head, __ATOMIC_ACQUIRE);
-        if (h != head) head = h, newest = now;
-        return newest >= 0 && now - newest < 1 && f->pid > 0 && !kill(f->pid, 0);
-    }
-    bool step(NaviDesktop &d) {
-        timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        const double now = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9;
-        if (!ack) {
-            if (!(ack = static_cast<RvRxsAck *>(map(RV_RXD_ACK_PATH, true)))) return false;
-            memset(ack, 0, sizeof *ack);
-            ack->reserved[0] = d.screen.width | uint64_t(d.screen.height) << 32;
-            ack->version = RV_RXS_VERSION, ack->magic = RV_RXS_ACK_MAGIC;
-        }
-        __atomic_store_n(&ack->beat, mach_absolute_time(), __ATOMIC_RELEASE);
-        if (!f) {
-            if (!(f = static_cast<const RvRxsFile *>(map(RV_RXD_PATH, false)))) return false;
-            head = f->head; // an earlier program's
-        }
-        const bool latched = !d.calls->flip_pending(d.bus, d.screen);
-        if (!live(d.screen, now)) {
-            if (on) { // the next frame of the desktop fills both of its surfaces
-                navi_home(&d);
-                d.frames = 0, on = false;
-            } else if (gen && latched) { // nothing of the program's is on screen any more
-                gen = taken = pending = 0;
-                say(ack->pending, 0), say(ack->taken, 0), say(ack->generation, 0);
-            }
-            return false;
-        }
-        const uint64_t g0 = __atomic_load_n(&f->generation, __ATOMIC_ACQUIRE);
-        if (g0 != gen) {
-            taken = pending = 0;
-            say(ack->pending, 0), say(ack->taken, 0), say(ack->generation, g0);
-            gen = g0;
-            return on;
-        }
-        if (pending && latched) {
-            taken = pending, pending = 0, ++shown;
-            say(ack->taken, taken), say(ack->pending, 0);
-        }
-        if (pending || !latched || head <= taken) return on;
-        const RvRxsFrame &r = f->ring[head % RV_RXS_RING];
-        const uint32_t index = r.index;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&r.seq, __ATOMIC_ACQUIRE) != head || index >= RV_RXS_BUFFERS) return on;
-        say(ack->pending, head);
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&f->owner[index], __ATOMIC_SEQ_CST) != head) { // it is being written again
-            say(ack->pending, 0);
-            return on;
-        }
-        d.calls->flip(d.bus, d.screen, f->mc[index]);
-        pending = head;
-        return on = true;
-    }
-} g_direct;
 bool navi_direct(void *cookie, uint64_t *shown) {
-    const bool on = g_direct.step(*static_cast<NaviDesktop *>(cookie));
-    *shown = g_direct.shown;
+    static windfall_desktop::DirectFrames direct;
+    static windfall_desktop::DirectScreen screen;
+    NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
+    if (!screen.width) {
+        screen = {d.screen.width, d.screen.height, d.screen.pitch * 4, 0, [&d] { return !d.calls->flip_pending(d.bus, d.screen); },
+                  [&d](uint32_t, uint64_t mc) { d.calls->flip(d.bus, d.screen, mc); }, [&d] { navi_home(&d), d.frames = 0; }};
+    }
+    const bool on = direct.step(screen, mach_absolute_time());
+    *shown = direct.shown;
     return on;
 }
 #endif

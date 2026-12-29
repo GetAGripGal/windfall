@@ -25,14 +25,15 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
 
 class Screen {
 public:
-    static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or less, if the constructor is told so
+    static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or what the constructor is told
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
-    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB); // after Compute::start(), before share()
+    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, uint32_t buffers = kBuffers); // after Compute::start(), before share()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
     uint64_t buffer_bytes() const { return uint64_t(mib_) << 20; }
+    uint32_t buffers() const { return count_; }
     uint32_t frames() const { return frames_; }
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
@@ -50,7 +51,7 @@ private:
     Display::Output output_;
     std::vector<Mode> modes_;
     Mode now_{};
-    uint32_t mib_; // of each buffer
+    uint32_t mib_, count_; // of each buffer, and how many
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
     uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;

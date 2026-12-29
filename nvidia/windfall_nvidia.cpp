@@ -457,9 +457,10 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         screen.reset();
     };
     if (port) {
-        // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600
+        // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600. One more of them
+        // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
-        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
     }
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
@@ -477,7 +478,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (!file) fail("%s: %s", MacScreen::kPath, strerror(errno));
         host.hold = [] {};
         host.shown = [file](uint32_t rate) { file->millihertz = rate; };
-        host.state = [file](uint64_t) { return ScreenHost::State{file->slot(Screen::kBuffers), 0, 0, false}; };
+        host.state = [file, &screen](uint64_t) { return ScreenHost::State{file->slot(screen->buffers()), 0, 0, false}; };
         host.taken = [file](uint32_t slot) { MacScreen::put(file->taken, slot); };
         host.choose = [&](const std::vector<windfall::Mode> &modes) {
             const auto fit = [&](const windfall::Mode &m) {
@@ -489,6 +490,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         };
         if (!screen->begin(host, *port)) return false;
         file->vram = uint64_t(screen->vram_mib()) << 20, file->step = screen->buffer_bytes();
+        file->buffers = screen->buffers();
         file->width = screen->width(), file->height = screen->height(), file->pitch = screen->pitch();
         file->serial = uint32_t(screen->monitor().maker) << 16 | screen->monitor().product, file->product = bus.info.id >> 16;
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
