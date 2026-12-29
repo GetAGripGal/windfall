@@ -245,8 +245,9 @@ the same change (1920x1080 at 60 Hz, run `nvidia-hdmi-1228-113604`), also while 
 That monitor is then told to sleep and its link goes off: before, an LG flashed "no input" every 15 to 30 seconds. With this it stays dark.
 Slower links and repeaters have only run in the simulator. `--monitor dp` puts the desktop there, and `--monitor any` on the
 first connector with a monitor (`picture` also takes these). The EDID and what the monitor can do are read over the AUX channel. The
-firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
-seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
+firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. When
+the firmware reports a change on the port, and otherwise every 32 seconds, `serve` looks whether the monitor still has its link, and
+sets it up again after the monitor was off.
 
 Without a monitor, or when it is pulled out, `serve` looks for the next one, on every port that `--monitor` allows, and gives macOS its
 name, modes and sound. This has only run in the simulator so far (2026-12-29).
