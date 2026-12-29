@@ -95,7 +95,13 @@ case $command in
     "$tool" identify | tee "$out/identify.txt"
     if grep -q "^GSP firmware is loaded" "$out/identify.txt" || compgen -G "$huge/windfall-nvidia.*" >/dev/null; then
       reset_card
-      "$tool" identify
+      for ((i = 0; i < 60; i++)); do # an RTX PRO 6000 had not finished after 1 s
+        if "$tool" identify >"$out/identify.txt"; then break; fi
+        sleep 1
+      done
+      say "after the reset, $i tries"
+      cat "$out/identify.txt"
+      grep -q "boot firmware has finished" "$out/identify.txt" || exit 1
     fi
     say "VBIOS and firmware files"
     if grep -q "^chip .*(GB2" "$out/identify.txt"; then # Blackwell starts without its VBIOS
