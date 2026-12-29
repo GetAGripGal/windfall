@@ -71,8 +71,15 @@ jobs:
           mkfifo /private/tmp/malum-gpu.req /private/tmp/malum-gpu.rep; touch /private/tmp/malum-gpu.ready
           (exec 3<>/private/tmp/malum-gpu.req; sleep 60) & sleep 1
           echo "== a renderer"; try card.log
-          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -3
-          for f in ~/Library/Logs/DiagnosticReports/ls*; do if [ -f "$f" ]; then tail -n +2 "$f" | head -c 6000; fi; done
+          for _ in $(seq 10); do if ls ~/Library/Logs/DiagnosticReports/ls* >/dev/null 2>&1; then break; fi; sleep 1; done
+          for f in ~/Library/Logs/DiagnosticReports/ls*; do
+            if [ -f "$f" ]; then tail -n +2 "$f" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin); im = d["usedImages"]
+          print(d.get("exception"), d.get("termination"), d.get("asi"), d.get("vmRegionInfo"))
+          for x in d["threads"][d["faultingThread"]]["frames"][:25]:
+              print(im[x["imageIndex"]].get("name"), x.get("symbol"), x.get("symbolLocation"), hex(x["imageOffset"]))'; fi
+          done
           grep -q 'the card draws the desktop' card.log; grep -q 'command buffer finished' card.log
           rm -f /private/tmp/malum-gpu.*
       - uses: actions/upload-artifact@v4
