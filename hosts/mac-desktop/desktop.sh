@@ -6,7 +6,7 @@
 # Run it over SSH from another computer: `on` and `off` log the user out, and unsaved work in open apps is lost.
 #   ./desktop.sh try PACKAGE   first: Core Animation draws a small desktop off screen, in an ordinary program, with the same renderer
 #                              and device, and compares it with the Mac's own GPU's. No sudo, no setting, no restart.
-#                              PACKAGE: the folder with windfall-mac, malum_gpud-nvidia and windfall-3d-layers
+#                              PACKAGE: the folder with windfall-mac and malum_gpud-nvidia
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh on PACKAGE
 #   sudo --preserve-env=SSH_CONNECTION ./desktop.sh off          the Mac's own GPU draws again, and every setting is put back
 #   ./desktop.sh status
@@ -89,20 +89,24 @@ case "${1:-}" in
 try)
     package=$(cd "${2:?the folder with windfall-mac}" && pwd)
     [ ! -e "$ROOT" ] || die "the desktop itself uses the renderer: '$0 off' first"
-    needs "$package" malum_gpud-nvidia windfall-3d-layers
+    needs "$package" malum_gpud-nvidia
     out=$(mktemp -d)
     env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$out" "$package/malum_gpud-nvidia" "$QUARTZ" "$out/pipelines.bin" "$SKYLIGHT" "$IMAGE" >"$out/renderer.log" 2>&1 &
     renderer=$!
     trap 'kill "$renderer" 2>/dev/null; rm -f /private/tmp/malum-gpu.*; echo "pictures and log: $out"' EXIT
     sleep 1 # it removes an older renderer's files first
     ready "$out/renderer.log"
-    "$package/windfall-3d-layers" --out "$out/mac.ppm"
-    for _ in 1 2; do # the first time includes compiling shaders: this device doesn't wait in waitUntilCompleted
+    layers() { "$HERE/windfall-3d-layers" --screen "$@"; }
+    layers --out "$out/mac.ppm"
+    for _ in 1 2; do # the first time includes compiling shaders
         WINDFALL_DESKTOP_TEST="$HERE/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" \
-            DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" "$package/windfall-3d-layers" --out "$out/card.ppm"
+            DYLD_INSERT_LIBRARIES="$HERE/windfall-desktop.dylib" layers --out "$out/card.ppm"
     done
-    "$package/windfall-3d-layers" --compare "$out/mac.ppm" "$out/card.ppm"
+    layers_differ=0
+    "$HERE/windfall-3d-layers" --compare "$out/mac.ppm" "$out/card.ppm" || layers_differ=$?
+    grep -E 'present times|gaps over|requests a frame|slow' "$out/renderer.log" || true
     grep -iE 'refus|fail|error|unknown' "$out/renderer.log" | sort | uniq -c | head -20 || true
+    exit "$layers_differ"
     ;;
 on)
     may_restart

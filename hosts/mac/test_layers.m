@@ -4,9 +4,11 @@
  * gradient, windows with rounded corners, shadows and text, and a see-through one. Then times it.
  *   ./windfall-3d-layers --out mac.ppm                                                on the Mac's own GPU
  *   WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm    on the card
+ * --screen, first: as the window server does it. The target is an IOSurface that every frame has to arrive in, and a window moves.
  * --compare A.ppm B.ppm says how much two pictures differ.
  */
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -71,15 +73,25 @@ static int compare(const char *one, const char *other) {
     return far > a.length / 1000;
 }
 
+static int by_size(const void *a, const void *b) {
+    const double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        const BOOL screen = argc > 1 && !strcmp(argv[1], "--screen");
+        if (screen) --argc, ++argv;
         if (argc == 4 && !strcmp(argv[1], "--compare")) return compare(argv[2], argv[3]);
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> queue = [dev newCommandQueue];
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:kWidth height:kHeight mipmapped:NO];
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        d.storageMode = MTLStorageModePrivate;
-        id<MTLTexture> target = [dev newTextureWithDescriptor:d];
+        d.storageMode = screen ? MTLStorageModeShared : MTLStorageModePrivate;
+        IOSurfaceRef surface = !screen ? NULL : IOSurfaceCreate((__bridge CFDictionaryRef)@{
+            (id)kIOSurfaceWidth : @(kWidth), (id)kIOSurfaceHeight : @(kHeight), (id)kIOSurfaceBytesPerElement : @4,
+            (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA') });
+        id<MTLTexture> target = surface ? [dev newTextureWithDescriptor:d iosurface:surface plane:0] : [dev newTextureWithDescriptor:d];
         id<MTLBuffer> back = [dev newBufferWithLength:kWidth * kHeight * 4 options:MTLResourceStorageModeShared];
         if (!queue || !target || !back) return printf("FAIL no Metal device\n"), 1;
         printf("%s\n", dev.name.UTF8String);
@@ -94,10 +106,20 @@ int main(int argc, char **argv) {
         [CATransaction commit];
         [CATransaction flush];
 
-        enum { kFrames = 200 };
-        double began = 0;
+        const int kFrames = screen ? 640 : 200; /* over 300 at a time: the desktop's renderer then logs where the time went */
+        double began = 0, took[640];
+        CALayer *moving = root.sublayers[1];
+        const CGPoint home = moving.position;
         for (int i = 0; i <= kFrames; ++i) {
             @autoreleasepool {
+                const double start = CACurrentMediaTime();
+                if (screen) {
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    moving.position = CGPointMake(home.x - (kFrames - i) % 160, home.y);
+                    [CATransaction commit];
+                    [CATransaction flush];
+                }
                 [renderer beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL];
                 [renderer addUpdateRect:renderer.bounds];
                 [renderer render];
@@ -114,15 +136,25 @@ int main(int argc, char **argv) {
                 [cb waitUntilCompleted];
                 if (cb.status == MTLCommandBufferStatusError) return printf("FAIL %s\n", cb.error.localizedDescription.UTF8String), 1;
                 if (!i) began = CACurrentMediaTime(); /* the first one compiles shaders */
+                if (i < kFrames) took[i] = (CACurrentMediaTime() - start) * 1000;
             }
         }
         printf("%d frames of %dx%d in %.2f ms each\n", kFrames, kWidth, kHeight, (CACurrentMediaTime() - began) * 1000 / kFrames);
 
-        const uint8_t *p = back.contents;
+        if (screen) {
+            const int first = 40, n = kFrames - first;
+            qsort(took + first, n, sizeof *took, by_size);
+            printf("after %d frames: half within %.2f ms, 99 of 100 within %.2f ms, longest %.2f ms\n", first, took[first + n / 2],
+                   took[first + n * 99 / 100], took[kFrames - 1]);
+        }
+
+        const uint8_t *p = surface ? IOSurfaceGetBaseAddress(surface) : back.contents;
+        const size_t row = surface ? IOSurfaceGetBytesPerRow(surface) : kWidth * 4;
+        if (surface) IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
         NSMutableData *out = [NSMutableData dataWithData:[[NSString stringWithFormat:@"P6\n%d %d\n255\n", kWidth, kHeight] dataUsingEncoding:NSASCIIStringEncoding]];
         size_t drawn = 0;
         for (size_t i = 0; i < kWidth * kHeight; ++i) {
-            const uint8_t rgb[3] = { p[i * 4 + 2], p[i * 4 + 1], p[i * 4] };
+            const uint8_t *px = p + i / kWidth * row + i % kWidth * 4, rgb[3] = { px[2], px[1], px[0] };
             drawn += rgb[0] || rgb[1] || rgb[2];
             [out appendBytes:rgb length:3];
         }
