@@ -31,7 +31,7 @@ speed() {
     if ! run -v info -benchmark "$@" -f null - >"$log" 2>&1; then echo "$name: failed"; tail -5 "$log"; rm -f "$log"; return; fi
     if ! tr '\r' '\n' <"$log" | grep -q "frame= *$frames "; then echo "$name: not $frames pictures"; tail -5 "$log"; rm -f "$log"; return; fi
     seconds=$(sed -n 's/.*rtime=\([0-9.]*\)s.*/\1/p' "$log" | tail -1)
-    best=$(awk -v a="$seconds" -v b="${best:-1e9}" 'BEGIN { print a < b ? a : b }')
+    best=$(awk -v a="$seconds" -v b="${best:-1e9}" 'BEGIN { print (a < b ? a : b) }')
   done
   rm -f "$log"
   awk -v n="$name" -v f="$frames" -v s="$best" 'BEGIN { printf "%-34s %8.1f fps  (%d pictures in %.2f s)\n", n, f / s, f, s }'
