@@ -144,7 +144,7 @@ void mf_air_global_size(bool on);
 void mf_air_barrier_flags(bool on);
 
 /* Read constant tables at run-time indices with load_constant from the shader's constant_data, for backends that support
- * it (ACO). Off: selects between the words. */
+ * it (ACO, NAK). Off: selects between the words. */
 void mf_air_constant_tables(bool on);
 /* Private arrays of more words than this that are indexed at run time stay arrays; smaller ones become branches over SSA
  * values. Default: all do. */

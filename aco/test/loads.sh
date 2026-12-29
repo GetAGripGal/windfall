@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
 # other come in whole words at any alignment, vectors element by element, plain loads may use the processor's cache, volatile ones may not, and
-# a barrier empties that cache. And small integers become floats without the unit for that. No GPU needed.
+# a barrier empties that cache. Large constant tables are read from behind the code. And small integers become floats without the unit for that. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -80,7 +80,25 @@ FAILED=0
     echo '  ret void'
     echo '}'
     done
-    echo '!air.kernel = !{!1, !2, !3, !5, !9, !10}'
+    # a byte of a table of 2048 x 8, like llama.cpp's iq1s_grid
+    echo "@grid = internal unnamed_addr addrspace(2) constant [2048 x i64] [$(seq 2048 | sed 's/.*/i64 72340172838076673&/' | paste -sd,)], align 8"
+    echo 'define void @table(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
+    echo '  %n = zext i32 %i to i64'
+    echo '  %p = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %n'
+    echo '  %x = load i32, ptr addrspace(1) %p, align 4'
+    echo '  %y = and i32 %x, 2047'
+    echo '  %m = zext i32 %y to i64'
+    echo '  %b = and i64 %n, 7'
+    echo '  %t = getelementptr inbounds [2048 x i64], ptr addrspace(2) @grid, i64 0, i64 %m'
+    echo '  %u = getelementptr inbounds i8, ptr addrspace(2) %t, i64 %b'
+    echo '  %v = load i8, ptr addrspace(2) %u, align 1'
+    echo '  %w = zext i8 %v to i32'
+    echo '  %q = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n'
+    echo '  store i32 %w, ptr addrspace(1) %q, align 4'
+    echo '  ret void'
+    echo '}'
+    echo '!air.kernel = !{!1, !2, !3, !5, !9, !10, !11}'
+    echo '!11 = !{ptr @table, !0, !4}'
     echo '!10 = !{ptr @vectors_windfall, !0, !4}'
     echo '!9 = !{ptr @vectors, !0, !4}'
     echo '!0 = !{}'
@@ -119,4 +137,14 @@ expect vectors 'ld\.global.*weak\.b32 ' 4
 expect vectors 'ld\.global.*weak\.b64 ' 2 # that hold the halves
 expect vectors_windfall '(ld|st)\.global.*\.b128 ' 2
 expect vectors_windfall '(ld|st)\.global.*\.b64 ' 2
+expect table 'ld\.global.*weak\.b32 ' 1 # the index
+expect table 'ld\.global.*constant\.b32 ' 1 # the word with the byte
+python3 - "$OUT/k.paco" <<'EOF' || FAILED=1
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+table = struct.pack("<2048Q", *(int(f"72340172838076673{i}") % 2**64 for i in range(1, 2049)))
+assert data.endswith(table), "table: FAIL, not behind the code"
+assert len(data) < len(table) + 2048, f"table: FAIL, {len(data)} bytes"
+print("table, behind the code: PASS")
+EOF
 exit $FAILED

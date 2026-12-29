@@ -27,6 +27,7 @@ public:
         if (next_ > in_[6] + in_[7]) fail("the test needs more VRAM than the CPU can see");
         return at;
     }
+    void sync(const Compute::Buffer &host) { bus_.sync(host.host.cpu, host.size); }
     uint64_t address(uint64_t vram) const { return in_[5] + vram; }
     uint64_t last_vram() const { return (in_[13] - 16) << 20; } // the end of what clients get
     void write(uint64_t vram, const void *data, size_t size) {
@@ -251,6 +252,7 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
     const uint64_t raw = c.alloc(kPitch * kHeight + 4), end = c.address(raw) + kPitch * kHeight + 4;
     c.write(raw, texels.data(), texels.size());
     memset(host.host.cpu, 0x11, host.size);
+    c.sync(host);
     copy_plane(c, plane, plane_at(texture[0], metal::kTexturePlanes[0], 0, 0), rows_at(c.address(raw), end, kPitch), kRow, kHeight);
     std::vector<uint32_t> table;
     texture_entry(table, first[0]), texture_entry(table, first[1]);
@@ -258,6 +260,7 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
     copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
     c.submit();
     c.wait();
+    c.sync(host);
     for (uint32_t y = 0; y < kHeight; y++) std::copy_n(texels.begin() + y * kPitch, kRow, want.begin() + y * kPitch);
     const auto tiled = c.read(texture[0] - c.address(0), metal::kTextureBytes / 4);
     for (uint32_t y = 0; y < kHeight; y++)
@@ -277,6 +280,7 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
     copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[1], metal::kTexturePlanes[0], 0, 0), kRow, kHeight);
     c.submit();
     c.wait();
+    c.sync(host);
     for (uint32_t y = 0; y < kHeight; y++)
         for (uint32_t x = 0; x < kRow; x++) {
             const uint32_t left = x < 4 ? x : x - 4, up = y ? y - 1 : 0;
@@ -291,10 +295,12 @@ void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Ker
     copy_plane(c, plane, plane_at(texture[0], small, 5 * 4, 9), rows_at(c.address(raw) + 1, end, 600), kPart, kPartRows);
     copy_plane(c, plane, plane_at(texture[1], metal::kTexturePlanes[2], 3 * 4, 1), plane_at(texture[0], small, 4 * 4, 8), 40 * 4, 15);
     memset(host.host.cpu, 0x11, host.size);
+    c.sync(host);
     copy_plane(c, plane, rows_at(host.address, host.address + host.size, kPitch), plane_at(texture[0], small, 0, 0), kRow / 2, kHeight / 2);
     copy_plane(c, plane, rows_at(host.address + (128 << 10) + 3, host.address + host.size, 161), plane_at(texture[1], metal::kTexturePlanes[2], 3 * 4, 1), 40 * 4, 15);
     c.submit();
     c.wait();
+    c.sync(host);
     std::vector<uint8_t> part(128 << 10, 0x11), odd(8192, 0x11);
     for (uint32_t y = 0; y < kHeight / 2; y++) std::copy_n(texels.begin() + y * kPitch, kRow / 2, part.begin() + y * kPitch);
     for (uint32_t y = 0; y < kPartRows; y++) std::copy_n(texels.begin() + 1 + y * 600, kPart, part.begin() + (9 + y) * kPitch + 5 * 4);
@@ -330,10 +336,12 @@ void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &hand
     std::copy(part.begin(), part.end(), want.begin() + 150001);
     // Rows of 101 bytes, from 256 apart to 103 apart, into host memory
     memset(host.host.cpu, 0x11, 2 * kSize);
+    c.sync(host);
     copy(c, copyKernel, host.address, host.address + kSize, 0, c.address(vram), c.address(vram) + kSize, 0, kSize, 1);
     copy(c, copyKernel, host.address + kSize + 5, host.address + 2 * kSize, 103, c.address(vram) + 2, c.address(vram) + kSize, 256, 101, 900);
     c.submit();
     c.wait();
+    c.sync(host);
     compare("a copy into host memory", host.host.cpu, want);
     std::vector<uint8_t> rows(kSize, 0x11);
     for (uint32_t r = 0; r < 900; r++) std::copy_n(want.begin() + 2 + r * 256, 101, rows.begin() + 5 + r * 103);
@@ -342,6 +350,7 @@ void test_metal_kernels(Bus &bus, Compute &compute, const Compute::Handoff &hand
 
     // More submissions than the ring holds, each adding to the one before: they must run in order.
     memset(host.host.cpu, 0, 4096);
+    c.sync(host);
     const uint64_t start = c.address(vram);
     fill(c, fillKernel, start, start + kSize, 4096, 0);
     fill(c, fillKernel, start, start + kSize, 1, 0x5a);
@@ -412,6 +421,7 @@ void test_two_channels(Bus &bus, Compute &compute, const std::array<Compute::Han
     }
     for (int round = 0; round < 3; round++) {
         memset(host.host.cpu, 0x11, host.size);
+        sides[0].c.sync(host);
         for (Side &s : sides) {
             std::vector<uint32_t> table;
             texture_entry(table, s.t.first[0]), texture_entry(table, s.t.first[1]);
@@ -422,6 +432,7 @@ void test_two_channels(Bus &bus, Compute &compute, const std::array<Compute::Han
         }
         for (Side &s : sides) {
             s.c.wait();
+            s.c.sync(host);
             std::vector<uint8_t> want(kPitch * kHeight, 0x11);
             for (uint32_t y = 0; y < kHeight; y++) std::copy_n(s.texels.begin() + y * kPitch, kRow, want.begin() + y * kPitch);
             compare(&s == &sides[0] ? "the first channel's texture" : "the second channel's texture", host.host.cpu + (&s - sides.data()) * (host.size / 2), want);

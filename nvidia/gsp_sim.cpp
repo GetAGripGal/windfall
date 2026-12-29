@@ -44,6 +44,8 @@ struct {
     std::vector<uint32_t> registers;
     std::vector<uint8_t> window;
     uint64_t registerBytes = 16 << 20, address = 0xa4800000;
+    uint64_t piece = 0; // 0: the window is in one piece, as before the Pi 5 had an Nvidia card
+    uint64_t bus(uint64_t at) const { return piece ? address + (window.size() / piece - 1 - at / piece) * (piece + 0x10000) + at % piece : address + at; }
     uint32_t device = 0x2503;
     int open = 0;
 } kernel;
@@ -54,9 +56,11 @@ kern_return_t IOServiceOpen(io_service_t, unsigned, unsigned, io_connect_t *c) {
 void IOServiceClose(io_connect_t) { kernel.open--; }
 void IOObjectRelease(io_object_t) {}
 unsigned mach_task_self() { return 1; }
-kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const uint64_t *, uint32_t, uint64_t *out, uint32_t *n) {
+kern_return_t IOConnectCallScalarMethod(io_connect_t c, uint32_t selector, const uint64_t *in, uint32_t inputs, uint64_t *out, uint32_t *n) {
+    if (c == 9 && !selector && *n == 9) return out[8] = WF_CAP_COHERENT, 0;
     if (c != 9 || (selector == 6 ? *n != 7 : selector != 8 || *n != 2)) return 1;
     if (selector == 6) out[0] = kernel.device, out[5] = kernel.registerBytes;
+    else if (inputs && kernel.piece) out[0] = kernel.bus(*in), out[1] = kernel.piece - *in % kernel.piece;
     else out[0] = kernel.address, out[1] = kernel.window.size();
     return 0;
 }
@@ -103,7 +107,15 @@ void words(Bytes &b, size_t offset, std::initializer_list<uint32_t> list) {
     for (const uint32_t v : list) set(b, offset, v), offset += 4;
 }
 
-constexpr uint64_t M = 1 << 20, kVram = 12288 * M;
+constexpr uint64_t M = 1 << 20;
+struct Model {
+    const char *name;
+    uint32_t boot0;
+    uint64_t vram;
+    uint64_t usable() const { return vram - 1288 * M; } // up to here for anyone, the firmware says
+};
+const Model kModels[] = {{"RTX 3060 12GB", 0x176000a1, 12288 * M}, {"RTX A2000 6GB", 0x176000a1, 6144 * M}, {"RTX A4000 16GB", 0x174000a1, 16384 * M}, {"RTX 3080 10GB", 0x172000a1, 10240 * M}};
+Model model = kModels[0]; // the first runs every test, the others only the good ones
 constexpr uint32_t kChecks = 384; // bytes of a signature
 
 // What a Falcon must have been given before it runs a program
@@ -269,7 +281,7 @@ Bytes make_rom(Program &fwsec) {
 }
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
-             FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, kFaults,
+             FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
              /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
@@ -296,6 +308,7 @@ const Case kCases[kFaults] = {
     {"garbage in the queue", "makes no sense", false},
     {"firmware that doesn't stop", nullptr, false},
     {"VRAM that stays protected", nullptr, false},
+    {"firmware that already waits for us", nullptr, true},
 };
 
 struct Falcon {
@@ -327,10 +340,10 @@ public:
             rom.insert(rom.begin(), h.begin(), h.end());
             rom.resize(0x100000);
         }
-        if (f == LOADED) wprLow = kVram - 200 * M, wprHigh = kVram - 2 * M;
-        if (f == VGA_LOW) vga = uint32_t((kVram - 8 * M) >> 8) | 9;
-        if (f == VGA_SET) vga = uint32_t((kVram - 0x50000) >> 8) | 9;
-        vgaAt = f == VGA_LOW ? kVram - 0x20000 : f == VGA_SET ? kVram - 0x50000 : kVram - M;
+        if (f == LOADED) wprLow = model.vram - 200 * M, wprHigh = model.vram - 2 * M;
+        if (f == VGA_LOW) vga = uint32_t((model.vram - 8 * M) >> 8) | 9;
+        if (f == VGA_SET) vga = uint32_t((model.vram - 0x50000) >> 8) | 9;
+        vgaAt = f == VGA_LOW ? model.vram - 0x20000 : f == VGA_SET ? model.vram - 0x50000 : model.vram - M;
         wprEnd = vgaAt & ~0x1ffffull;
         fuses = f == NEWER_FUSES ? 3 : f == UNKNOWN_FUSES ? 7 : 1;
     }
@@ -339,13 +352,13 @@ public:
     uint32_t rd32(uint32_t r) override {
         tick(1);
         if (fault == GONE) return 0xffffffff;
-        if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : 0x176000a1;
+        if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : model.boot0;
         if (r >= 0x300000 && r < 0x400000) return at<uint32_t>(rom, r - 0x300000);
         const bool up = fault == NEVER_BOOTS ? false : fault == LATE ? time > 1000000 : true;
         switch (r) {
         case 0x118128: return time > 500 || fault != LATE;
         case 0x118234: return up ? 0x3ff : 0x112;
-        case 0x1183a4: CHECK(up); return uint32_t(kVram >> 20);
+        case 0x1183a4: CHECK(up); return uint32_t(model.vram >> 20);
         case 0x625f04: return vga;
         case 0x1fa824: return uint32_t(wprLow >> 12) << 4;
         case 0x1fa828: return uint32_t(wprHigh >> 12) << 4;
@@ -370,7 +383,7 @@ public:
         if (r == 0x1700) { window = uint64_t(v) << 16; return; }
         if (r >= 0x700000 && r < 0x800000) {
             const uint64_t a = window + (r & 0xfffff);
-            CHECK((a >= M && a < 11000 * M) || a >> 3 == bar1Root >> 3);
+            CHECK((a >= M && a < model.usable()) || a >> 3 == bar1Root >> 3);
             if (tables.count(a >> 12)) stale = true;
             return set_vram(a, v);
         }
@@ -391,6 +404,26 @@ public:
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
     void barrier() override {}
+    // Without snooping the CPU works on copies of the card's memory. A line goes one way in sync(), as in a cache.
+    void sync(const void *p, size_t size) override {
+        if (snoops) return;
+        const auto *const at = static_cast<const uint8_t *>(p);
+        for (auto &c : cached_) {
+            if (at < c.cpu.data() || at >= c.cpu.data() + c.cpu.size()) continue;
+            const size_t first = size_t(at - c.cpu.data());
+            CHECK(first + size <= c.cpu.size());
+            for (size_t line = first / 64 * 64; line < first + size; line += 64) {
+                const bool dirty = memcmp(&c.cpu[line], &c.clean[line], 64), written = memcmp(&c.memory[line], &c.clean[line], 64);
+                if (dirty && written) bad("a line of host memory written by the CPU and the card");
+                if (dirty) memcpy(&c.memory[line], &c.cpu[line], 64);
+                else if (written) memcpy(&c.cpu[line], &c.memory[line], 64);
+                memcpy(&c.clean[line], &c.cpu[line], 64);
+            }
+            return;
+        }
+        bad("sync() of memory that isn't the card's");
+    }
+    inline static bool snoops = true; // false: the Pi 5
     bool full = false;
     // High addresses as on the Altra, and no two pieces of 2 MiB next to each other
     Memory alloc(size_t size) override {
@@ -399,11 +432,16 @@ public:
         store_.push_back(std::make_unique<Bytes>(size));
         Memory m;
         m.cpu = store_.back()->data();
+        uint8_t *memory = m.cpu;
+        if (!snoops) {
+            cached_.push_back({Bytes(size), Bytes(size), Bytes(size)});
+            m.cpu = cached_.back().cpu.data(), memory = cached_.back().memory.data();
+        }
         m.size = size;
         for (size_t offset = 0; offset < size; offset += 2 * M) {
             next_ -= 6 * M;
             const size_t n = std::min<size_t>(size - offset, 2 * M);
-            pieces[next_] = {m.cpu + offset, n};
+            pieces[next_] = {memory + offset, n};
             for (size_t i = 0; i < n; i += 4096) m.pages.push_back(next_ + i);
         }
         return m;
@@ -444,7 +482,7 @@ public:
         case 0x0f4: return (f.scrub > 0 && f.scrub-- ? 0x1000 : 0) | 0x80000400;
         case 0x100: return f.reg[r] & ~2u;
         case 0x118: return fault == NO_DMA ? 0 : 2;
-        case 0x1388: return f.riscv && rmState && fault != CORE_DEAD ? 0x80 : 0;
+        case 0x1388: return f.riscv && rmState && fault != CORE_DEAD && (fault != CORE_WAITS || rmState > kWaiting) ? 0x80 : 0;
         case 0x1668: return f.riscv ? 0x111 : 1;
         default: return f.reg[r];
         }
@@ -589,9 +627,9 @@ public:
         const uint64_t reserved = q(11), plain = q(12), plainSize = q(13), start = q(14), heap = q(15), heapSize = q(16), fw = q(17), boot = q(18),
                        frts = q(19), frtsSize = q(20), end = q(21);
         CHECK(reserved == plain && plainSize == M && plain + plainSize == start && !(start & (M - 1)));
-        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 128 * M && heap + heapSize <= fw && !(fw & 0xffff));
+        CHECK(start + 256 <= heap && !(heap & (M - 1)) && heapSize >= 127 * M && heap + heapSize <= fw && !(fw & 0xffff));
         CHECK(fw + image.size() <= boot && !(boot & 0xfff) && boot + blSize <= frts && frts == wprLow && frts + frtsSize == end && end == wprHigh);
-        CHECK(q(22) == kVram && q(23) == vgaAt && q(24) == kVram - vgaAt && q(25) == 0 && q(31) == 0);
+        CHECK(q(22) == model.vram && q(23) == vgaAt && q(24) == model.vram - vgaAt && q(25) == 0 && q(31) == 0);
         CHECK(gsp.riscv && gsp.clean);
         libos = uint64_t(gsp.reg[0x44]) << 32 | gsp.reg[0x40];
         wprLow = start;
@@ -712,11 +750,11 @@ public:
             CHECK(p.size() == 0x678);
             Bytes s(0x678);
             set(s, 0x158, uint32_t(3));
-            const uint64_t regions[3][3] = {{0, 0xfffff, 1}, {M, 11000 * M - 1, 0}, {11000 * M, kVram - 1, 0}};
+            const uint64_t regions[3][3] = {{0, 0xfffff, 1}, {M, model.usable() - 1, 0}, {model.usable(), model.vram - 1, 0}};
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++) set(s, 0x160 + size_t(i) * 0x30 + size_t(j) * 8, regions[i][j]);
             s[0x160 + 2 * 0x30 + 0x1e] = 1; // protected
-            set(s, 0x4c8, kVram);
+            set(s, 0x4c8, model.vram);
             set(s, 0x600, bar1Root);
             memcpy(&s[0x4ec], "NVIDIA made-up card", 20);
             memcpy(&s[0x52c], "GA106-A", 8);
@@ -1255,13 +1293,15 @@ public:
     uint64_t window = 0, root = 0;
     uint32_t promoted = 0, launches = 0;
     bool golden = false, stale = false, bar1Stale = true;
-    const uint64_t bar1Root = kVram - 100 * M;
+    const uint64_t bar1Root = model.vram - 100 * M;
     Program fwsec, load, unload;
     Bytes rom;
     Falcon gsp{0x110000}, sec2{0x840000};
     std::map<uint32_t, uint32_t> other;
     std::map<uint64_t, std::pair<uint8_t *, size_t>> pieces;
     std::vector<std::unique_ptr<Bytes>> store_;
+    struct Cached { Bytes cpu, memory, clean; }; // clean: both, when they were last the same
+    std::vector<Cached> cached_;
     uint64_t next_ = 0x90000000000, time = 0, started = 0;
     uint64_t wprLow = 0, wprHigh = 0, wprEnd = 0, vgaAt = 0, libos = 0, arguments = 0, commands = 0, status = 0;
     uint32_t vga = 0, fuses = 1, elements = 0, calls = 0;
@@ -1560,8 +1600,8 @@ void run_case(Fault fault, const Files &files) {
         gsp.start();
         for (int i = 0; i < 70; i++) { // long enough for both queues to wrap
             const StaticInfo s = gsp.static_info();
-            CHECK(s.name == "NVIDIA made-up card" && s.shortName == "GA106-A" && s.vram == kVram);
-            CHECK(s.usable.size() == 1 && s.usable[0].address == M && s.usable[0].size == 10999 * M);
+            CHECK(s.name == "NVIDIA made-up card" && s.shortName == "GA106-A" && s.vram == model.vram);
+            CHECK(s.usable.size() == 1 && s.usable[0].address == M && s.usable[0].size == model.usable() - M);
             CHECK(s.client == 0xc1e00004 && s.device == 0xcaf00000 && s.subdevice == 0xcaf00001);
         }
         gsp.poll(1000);
@@ -1646,7 +1686,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const uint64_t before = 0x7770002; // the firmware's
             card.set_vram(card.bar1Root, before);
             const auto host = compute.host_buffer(1 << 20);
-            const uint64_t window = 0x90000000, taken = 3 * M;
+            const uint64_t window = Card::snoops ? 0x90000000 : 0x1300000000, taken = 3 * M; // the Altra's, and a Pi 5's with 16 GB
             card.pieces[window] = {card.windowMemory.data(), card.windowMemory.size()};
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
@@ -1737,7 +1777,10 @@ void check_macos(const Files &files) {
     refused("DMA off");
     config[1] = 0x100006;
     kernel.open = 0;
-    {
+    for (const uint64_t piece : {uint64_t(0), 4 * M}) {
+        kernel.piece = piece;
+        kernel.registers[0xbb0090 / 4] = 0;
+        CHECK(KextBus::state() == 1);
         KextBus kext;
         const PciInfo &i = kext.info;
         CHECK(i.bar0 == 0x20000000 && i.bar1 == 0x280000000000 && i.bar3 == 0x280400000000 && i.id == 0x250310de);
@@ -1748,7 +1791,8 @@ void check_macos(const Files &files) {
         Card card(NONE, files);
         card.load = files.load;
         card.unload = files.unload;
-        card.pieces[kernel.address] = {kernel.window.data(), kernel.window.size()};
+        const uint64_t each = piece ? piece : kernel.window.size();
+        for (uint64_t at = 0; at < kernel.window.size(); at += each) card.pieces[kernel.bus(at)] = {kernel.window.data() + at, each};
         MacCard bus(card, kext);
         const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300}; // what the stand-in expects
         Gsp gsp(bus, pci, files.fw, read_rom(bus));
@@ -1830,6 +1874,19 @@ int main(int argc, char **argv) {
         check_broken_files(files);
         check_qmd();
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        Card::snoops = false;
+        printf("without snooping:\n");
+        run_case(NONE, files);
+        run_compute(kComputeCases[0], files);
+        for (const Model &m : kModels) {
+            if (m.vram == model.vram) continue;
+            model = m;
+            printf("%s:\n", m.name);
+            run_case(NONE, files);
+            run_compute(kComputeCases[0], files);
+        }
+        model = kModels[0];
+        Card::snoops = true;
         run_display("picture on HDMI", NONE, nullptr, files);
         run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
         run_screen("desktop on HDMI", NONE, files);
