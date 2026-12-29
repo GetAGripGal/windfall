@@ -13,7 +13,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A4000 | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
@@ -221,22 +221,22 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX A2000 and an RTX A4000).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
-<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 and the RTX A4000 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700 on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
 <sup>6</sup> On an RTX A2000 12GB, which has the same chip, in the Raspberry Pi 5. Ray tracing and mesh shaders with Windfall's own tests, video with ffmpeg, sound by ear.<br>
-<sup>7</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort.
+<sup>7</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A4000 on both.
 
 ## Benchmark results
 
 The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and computers, with each computer's built-in CPU or GPU as the baseline. To add a result, see [their README](docs/charts/README.md#add-or-update-a-result).
 
-| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Pi 5, RTX A4000 16 GB | Pi 5, RTX A2000 12 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB | Ampere Altra, RTX A2000 12 GB | Ampere Altra, RTX PRO 6000 Blackwell Max-Q 96 GB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [89329](https://browser.geekbench.com/v7/gpu/558220) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [49889](https://browser.geekbench.com/v7/gpu/558371) | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [70070](https://browser.geekbench.com/v7/gpu/558718) | [262208](https://browser.geekbench.com/v7/gpu/555798) |
-| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>1</sup> | 2436.8 | 2353.5 | 1185.3 | 424.9 | 1179.5 | 1382.9 | 2598.0 | 1784 | 1201.7 | 8081.6 |
-| Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>1</sup> | 159.2 | 124.0 | 89.1 | 63.9 | 123.8 | 128.9 | 190.4 | 114.8 | 95.7 | 345.8 |
-| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 87 <sup>3</sup> | 72 <sup>3</sup> | 118 | Untested | Untested | Untested | Untested | 117 | 119 |
-| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 15 | Untested | Untested | Untested | Untested | 15 | 16 |
-| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57 | 57-59 |
+| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Pi 5, RTX A4000 16 GB | Pi 5, RTX A2000 12 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB | Ampere Altra, RTX A4000 16 GB | Ampere Altra, RTX A2000 12 GB | Ampere Altra, RTX PRO 6000 Blackwell Max-Q 96 GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [25463](https://browser.geekbench.com/v7/gpu/536374) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [89329](https://browser.geekbench.com/v7/gpu/558220) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [49889](https://browser.geekbench.com/v7/gpu/558371) | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [161493](https://browser.geekbench.com/v7/gpu/554977) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [109244](https://browser.geekbench.com/v7/gpu/558872) | [70070](https://browser.geekbench.com/v7/gpu/558718) | [262208](https://browser.geekbench.com/v7/gpu/555798) |
+| Llama 3.2 3B prompt processing (tokens/s) | 417.7 | 1132.4 | 2152.1 <sup>1</sup> | 2436.8 | 2353.5 | 1185.3 | 424.9 | 1179.5 | 1382.9 | 2598.0 | 1784 | 2480.5 | 1201.7 | 8081.6 |
+| Llama 3.2 3B token generation (tokens/s) | 59.0 | 110.6 | 124.0 <sup>1</sup> | 159.2 | 124.0 | 89.1 | 63.9 | 123.8 | 128.9 | 190.4 | 114.8 | 138.2 | 95.7 | 345.8 |
+| vkQuake at 1920x1080, full screen (fps) | Untested | Untested | Untested | Untested | 87 <sup>3</sup> | 72 <sup>3</sup> | 118 | Untested | Untested | Untested | Untested | 119 | 117 | 119 |
+| Godot's third-person shooter demo, 1280x720 window (fps) | Untested | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 15 | Untested | Untested | Untested | Untested | 16 | 15 | 16 |
+| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-58 | 57 | 57-59 |
 
 <sup>1</sup> With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.<br>
 <sup>2</sup> With MetalFX, the demo's default, and the desktop drawn by the card. With FSR 2, 11 on the RTX A2000 and 12 on the RTX A4000. The Pi's CPU is the limit.<br>
@@ -251,12 +251,12 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A2000, Ampere Altra | RTX A4000, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Encode H.264 | 86.4 | 79.9 | 36.6 | 35.1 | 69.1 | 60.5 | | 7.3 |
-| Encode HEVC | 93.2 | 71.9 | 36.5 | 35.5 | 19.5 | 57.9 | | 3.5 |
-| Decode H.264 | 125.3 | 89.8 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 |
-| Decode HEVC | 170.4 | 132.9 | 43.4 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 |
+| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX A4000, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Encode H.264 | 86.4 | 79.3 | 79.9 | 36.6 | 35.1 | 69.1 | 60.5 | | 7.3 |
+| Encode HEVC | 93.2 | 71.3 | 71.9 | 36.5 | 35.5 | 19.5 | 57.9 | | 3.5 |
+| Decode H.264 | 125.3 | 98.2 | 89.8 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 |
+| Decode HEVC | 170.4 | 144.7 | 132.9 | 43.4 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 |
 
 ### Apple silicon Macs
 
