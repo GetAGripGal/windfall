@@ -1,7 +1,8 @@
 #!/bin/bash
 # Measures 4K video encoding and decoding with ffmpeg, for the benchmark charts. Runs on macOS and Linux.
 #
-#   video-bench.sh prepare BBB.mp4 DIR    make the two test clips from Big Buck Bunny, once; copy DIR to every computer
+#   video-bench.sh fetch DIR              download the two test clips (50 MB), the same for every computer
+#   video-bench.sh prepare BBB.mp4 DIR    how the clips were made, from Blender's 4K 60 fps Big Buck Bunny; not needed for a test
 #   video-bench.sh cpu DIR                libx264, libx265 and ffmpeg's own decoders
 #   video-bench.sh videotoolbox DIR       VideoToolbox: a Mac's own video block, or a card's with WRAP="windfall video"
 #   video-bench.sh drm DIR                HEVC decoding on a Raspberry Pi 5's video block, in Linux
@@ -13,6 +14,12 @@ FFMPEG=${FFMPEG:-ffmpeg} WRAP=${WRAP:-} RUNS=${RUNS:-2}
 RATE="-b:v 20M -g 120"
 RAW_FRAMES=120 # 1.5 GB: has to stay in the file cache, or the disk is measured
 CLIP_FRAMES=600
+CLIPS=https://github.com/geerlingguy/windfall/releases/download/video-clips-1
+SUMS="93a3f03d4141e71f98f7dc1e455f8f5a596f3a58a9b3437f3a08380a6a9dd8c6  clip-libx264.mp4
+d5006e7acc65b0d6258b3543ee41da0e13feeaee92639cd165198e0753966b7f  clip-libx265.mp4"
+
+# check DIR: whether both clips are there and are the charts' own
+check() { (cd "$1" 2>/dev/null && echo "$SUMS" | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) >/dev/null 2>&1; }
 
 run() { $WRAP "$FFMPEG" -hide_banner -nostdin -y "$@"; }
 
@@ -44,6 +51,11 @@ encode() {
 
 what=${1:-}
 case $what in
+fetch)
+  mkdir -p "$2"
+  for codec in libx264 libx265; do curl -fL --progress-bar -o "$2/clip-$codec.mp4" "$CLIPS/clip-$codec.mp4"; done
+  check "$2" || { echo "The clips' checksums are wrong." >&2; exit 1; }
+  echo "Both clips are in $2."; exit ;;
 prepare)
   mkdir -p "$3"
   # The same ten seconds in both formats, 4K at 60 fps.
@@ -56,6 +68,7 @@ cpu | videotoolbox | drm) dir=$2 ;;
 *) sed -n '2,/^set/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 1 ;;
 esac
 
+check "$dir" || echo "Warning: not the charts' own clips. Get them with: video-bench.sh fetch $dir"
 h264="$dir/clip-libx264.mp4" hevc="$dir/clip-libx265.mp4"
 raw=(-f rawvideo -pix_fmt nv12 -s 3840x2160 -r 60 -i "$dir/raw.nv12")
 if [ "$what" != drm ]; then
