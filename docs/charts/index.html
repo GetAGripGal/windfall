@@ -104,7 +104,7 @@
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' }
+      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower. The RTX PRO 6000 stops at the monitor\'s 60 Hz.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -170,6 +170,7 @@
       source: '2026-12-28, PCIe Gen 3 x1, Windfall 88db9ed. Qwen4 is the second run, because the first reads the model from disk, with the Pi\'s own GPU drawing the desktop: the model needs almost all of the card\'s memory.' },
     { card: 'RTX PRO 6000 Max-Q', system: 'altra', geekbench: 262208, gb: 555798,
       llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
+      vkquake: [59, '60 Hz limit'],
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench with the clocks held high, llama-bench (-t 8) with them on automatic.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
