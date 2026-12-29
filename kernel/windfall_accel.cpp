@@ -95,6 +95,10 @@ struct Accel {
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     uint64_t hostPa, hostBytes;
+#if WF_HOST_PIECES
+    const IOAddressRange *hostPieces;
+    uint32_t hostPieceCount;
+#endif
 #endif
 #if WF_NVIDIA
     MmioRegion userd;
@@ -351,9 +355,15 @@ IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemor
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     } else if (type == WF_MAP_HOST_WINDOW) {
         if (!a->hostBytes) return kIOReturnNotReady;
+#if WF_HOST_PIECES
+        *memory = kpi_IOMemoryDescriptor_withAddressRanges(a->hostPieces, a->hostPieceCount, kIODirectionInOut, nullptr);
+        if (*memory && options) *options = cached ? kMapDefault : kMapWriteCombine;
+        return *memory ? kIOReturnSuccess : kIOReturnNoMemory;
+#else
         phys = a->hostPa, bytes = a->hostBytes;
         // Altra: write-back, from pmap-io-ranges; the GPU's DMA snoops (macos-on-ampere boot 23).
         cache = (cached || (WF_HOST_CAPS & WF_CAP_COHERENT)) ? kMapDefault : kMapWriteCombine;
+#endif
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOSTALLOC
     } else if (type >= WF_MAP_HOSTALLOC && type < WF_MAP_HOSTALLOC + kMaxHosts) {
@@ -945,8 +955,18 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     if (selector == WF_SEL_HOST) {
-        out[0] = host::bus_addr(a->hostPa);
-        out[1] = a->hostBytes;
+        uint64_t at = args->scalarInputCount ? in[0] : 0;
+        if (at >= a->hostBytes && at) return kIOReturnBadArgument;
+        out[0] = host::bus_addr(a->hostPa) + at;
+        out[1] = a->hostBytes - at;
+#if WF_HOST_PIECES
+        for (uint32_t i = 0; args->scalarInputCount && i < a->hostPieceCount; at -= a->hostPieces[i++].length)
+            if (at < a->hostPieces[i].length) {
+                out[0] = host::bus_addr(a->hostPieces[i].address) + at;
+                out[1] = a->hostPieces[i].length - at;
+                break;
+            }
+#endif
         return kIOReturnSuccess;
     }
 #endif
@@ -1100,7 +1120,13 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         if (n[0] == revision && device == kDevice[n[1] >> 5]) suffix = kSuffix[n[1] & 0x1f];
     const char *prefix = "AMD Radeon ";
 #if WF_HOST_CAPS & WF_CAP_IDS
-    if (device == 0x2503 || device == 0x2504) prefix = "NVIDIA GeForce ", suffix = "RTX 3060"; // nvidia/README.md
+    if (device >= 0x2200 && device < 0x2600) { // GA10x, names from pci.ids
+        prefix = "NVIDIA ";
+        if (device == 0x2503 || device == 0x2504) suffix = "GeForce RTX 3060";
+        if (device == 0x2206 || device == 0x2216 || device == 0x220a) suffix = "GeForce RTX 3080";
+        if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
+        if (device == 0x24b0) suffix = "RTX A4000";
+    }
     if (device == 0x2bb4) prefix = "NVIDIA RTX PRO ", suffix = "6000 Blackwell Max-Q";
 #endif
     while (*prefix) *out++ = *prefix++;
@@ -1353,6 +1379,10 @@ void publish(const Card &card) noexcept {
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     a->hostPa = card.hostPa;
     a->hostBytes = card.hostBytes;
+#if WF_HOST_PIECES
+    a->hostPieces = card.hostPieces;
+    a->hostPieceCount = card.hostPieceCount;
+#endif
     a->startDma = card.startDma;
 #endif
 #if WF_HOST_LATE_POST

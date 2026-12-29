@@ -52,10 +52,6 @@ std::vector<uint8_t> slice(const std::vector<uint8_t> &b, uint64_t at, uint64_t 
     if (at > b.size() || b.size() - at < size) fail("%s: 0x%llx+0x%llx is past its end", what, (unsigned long long)at, (unsigned long long)size);
     return {b.begin() + long(at), b.begin() + long(at + size)};
 }
-// Queue pointers, which the firmware changes at any time
-uint32_t load(const uint8_t *p) { return __atomic_load_n(reinterpret_cast<const uint32_t *>(p), __ATOMIC_ACQUIRE); }
-void store(uint8_t *p, uint32_t v) { __atomic_store_n(reinterpret_cast<uint32_t *>(p), v, __ATOMIC_RELEASE); }
-
 void check(const Ucode &u) {
     const auto inside = [&](uint64_t at, uint64_t size) { return at <= u.image.size() && size <= u.image.size() - at; };
     if (!u.imemSize || !u.dmemSize || (u.imemAt | u.imemBase | u.imemSize | u.dmemAt | u.dmemBase | u.dmemSize) & 0xff ||
@@ -387,6 +383,13 @@ template <class F> bool Gsp::wait(uint32_t us, F done) {
     }
 }
 
+// The firmware stops its core soon after its start, until we have run its sequencer. If this program is late (a Raspberry Pi
+// that is still starting up), only the firmware's messages show that it ran.
+bool Gsp::firmware_runs() {
+    constexpr size_t kWrite = offsetof(abi::QueueHeader, writePointer), kRead = sizeof(abi::QueueHeader);
+    return wait(1000000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80 || load(status_ + kWrite) != load(commands_ + kRead); });
+}
+
 // Everything in host memory; the card isn't touched.
 void Gsp::prepare() {
     const auto [elfAt, elfSize] = elf_section(firmware_.gsp, ".fwimage");
@@ -484,6 +487,7 @@ void Gsp::prepare() {
         region(i, log_name(i), logs_[i].address(), kLogSize);
     }
     region(3, "RMARGS", rmArgs_.address(), kPage);
+    for (const Memory *p : {&image_, &signature_, &boot_, &radix_, &meta_, &queues_, &rmArgs_, &libos_, &logs_[0], &logs_[1], &logs_[2]}) bus_.sync(p->cpu, p->size);
 }
 
 void Gsp::reset_engine(uint32_t base) {
@@ -560,6 +564,7 @@ std::pair<uint32_t, uint32_t> Gsp::run(uint32_t base, Ucode &u, Memory &memory, 
     memcpy(u.image.data() + u.signatureAt, u.signatures.data() + index * u.signatureSize, u.signatureSize);
     if (!memory.cpu) memory = bus_.alloc(u.image.size());
     memcpy(memory.cpu, u.image.data(), u.image.size());
+    bus_.sync(memory.cpu, memory.size);
 
     falcon_reset(base);
     mask(base + kTransferControl, 0x80, 0x80); // physical addresses without a context
@@ -657,7 +662,7 @@ void Gsp::start_ampere() {
     say("booter_load done");
     running_ = true;
     bus_.wr32(kGsp + kOs, appVersion_);
-    if (!wait(100000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; })) fail("the GSP's RISC-V core doesn't run");
+    if (!firmware_runs()) fail("the GSP's RISC-V core doesn't run");
 }
 
 // ---------------------------------------------------------------------------
@@ -750,7 +755,7 @@ void Gsp::start_blackwell() {
     say("the first program is done, WPR2 at 0x%llx to 0x%llx", (unsigned long long)after.wpr2Low, (unsigned long long)after.wpr2High);
     running_ = true;
     bus_.wr32(kGsp + kOs, appVersion_);
-    if (!wait(100000, [&] { return bus_.rd32(kGsp + kRiscvStatus) & 0x80; })) fail("the GSP's RISC-V core doesn't run");
+    if (!firmware_runs()) fail("the GSP's RISC-V core doesn't run");
 }
 
 bool Gsp::stop() {
@@ -803,6 +808,16 @@ bool Gsp::stop() {
 // ---------------------------------------------------------------------------
 // Messages
 // ---------------------------------------------------------------------------
+// Queue pointers, which the firmware changes at any time
+uint32_t Gsp::load(const uint8_t *p) {
+    bus_.sync(p, sizeof(uint32_t));
+    return __atomic_load_n(reinterpret_cast<const uint32_t *>(p), __ATOMIC_ACQUIRE);
+}
+void Gsp::store(uint8_t *p, uint32_t v) {
+    __atomic_store_n(reinterpret_cast<uint32_t *>(p), v, __ATOMIC_RELEASE);
+    bus_.sync(p, sizeof v);
+}
+
 void Gsp::send(uint32_t function, const void *payload, size_t size, bool counted) {
     if (size > kMaxRecord) fail("message %u is too long (0x%zx bytes)", function, size); // it would need continuation records
     constexpr uint32_t kCount = kQueueSize / kPage - 1;
@@ -824,7 +839,11 @@ void Gsp::send(uint32_t function, const void *payload, size_t size, bool counted
     const uint32_t at = load(commands_ + kWrite);
     if (!wait(1000000, [&] { return (load(status_ + kRead) + kCount - at - 1) % kCount >= e.count; }))
         fail("the firmware doesn't take messages any more (function %u)", function);
-    for (uint32_t i = 0; i < e.count; i++) memcpy(commands_ + kPage + (at + i) % kCount * kPage, b.data() + i * kPage, kPage);
+    for (uint32_t i = 0; i < e.count; i++) {
+        uint8_t *const to = commands_ + kPage + (at + i) % kCount * kPage;
+        memcpy(to, b.data() + i * kPage, kPage);
+        bus_.sync(to, kPage);
+    }
     bus_.barrier();
     store(commands_ + kWrite, (at + e.count) % kCount);
     bus_.barrier();
@@ -841,6 +860,7 @@ bool Gsp::receive(Message &m) {
     const uint8_t *const entries = status_ + kPage;
     abi::Element e;
     abi::RpcHeader h;
+    bus_.sync(entries + at * kPage, sizeof e + sizeof h);
     memcpy(&e, entries + at * kPage, sizeof e);
     memcpy(&h, entries + at * kPage + sizeof e, sizeof h);
     const uint32_t ready = (end + kCount - at) % kCount;
@@ -849,7 +869,11 @@ bool Gsp::receive(Message &m) {
     const uint32_t count = uint32_t(up(sizeof e + h.length, kPage) / kPage);
     if (count > ready) return false; // the rest is on its way
     std::vector<uint8_t> b(count * kPage);
-    for (uint32_t i = 0; i < count; i++) memcpy(b.data() + i * kPage, entries + (at + i) % kCount * kPage, kPage);
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *const from = entries + (at + i) % kCount * kPage;
+        bus_.sync(from, kPage);
+        memcpy(b.data() + i * kPage, from, kPage);
+    }
     bus_.barrier();
     store(commands_ + kRead, (at + count) % kCount);
     m.function = h.function;
@@ -949,7 +973,7 @@ void Gsp::sequencer(const std::vector<uint8_t> &data) {
             if (!wait(2000000, [&] { return bus_.rd32(0x1180f8) & 0x04000000; })) fail("sequencer: SEC2 doesn't hand the GSP back");
             if (const uint32_t error = bus_.rd32(kSec2 + kMailbox0)) fail("sequencer: SEC2 failed with 0x%x", error);
             bus_.wr32(kGsp + kOs, appVersion_);
-            if (!(bus_.rd32(kGsp + kRiscvStatus) & 0x80)) fail("sequencer: the GSP's RISC-V core doesn't run");
+            if (!firmware_runs()) fail("sequencer: the GSP's RISC-V core doesn't run");
             break;
         }
         default: fail("sequencer: unknown command %u", op);

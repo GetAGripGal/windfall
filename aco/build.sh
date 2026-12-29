@@ -31,6 +31,7 @@ if [ "${WINDFALL_NAK:-$NAK}" != "$NAK" ]; then
     [ "$NAK" = 1 ] || { echo "Nvidia support needs rustc, bindgen and cbindgen" >&2; exit 1; }
     NAK=0
 fi
+[ "$NAK" = 1 ] || echo "Without rustc, bindgen and cbindgen: Metal will ignore Nvidia cards" >&2
 
 if [ ! -f "$ARCHIVE" ]; then
     mkdir -p "$(dirname "$ARCHIVE")"

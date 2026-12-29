@@ -1232,6 +1232,7 @@ static void app_region(uint32_t *to, MTLRegion r) {
 @interface MalumAppEvent : MalumAppObject {
 @public
     uint64_t _value;
+    uint64_t _sent; /* never less: what it will be once work that the renderer already has is done */
     AppLock _lock;
     struct { uint64_t at; id queue, block; } _wait[32];
     int _shared, _free;
@@ -1239,6 +1240,7 @@ static void app_region(uint32_t *to, MTLRegion r) {
 }
 - (void)setSignaledValue:(uint64_t)v;
 - (void)raise:(uint64_t)v until:(uint32_t)n;
+- (void)send:(uint64_t)v until:(uint32_t)n;
 @end
 static void app_until(uint32_t *at, uint32_t n) {
     uint32_t was = __atomic_load_n(at, __ATOMIC_ACQUIRE);
@@ -1277,13 +1279,22 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
 }
 - (void)setSignaledValue:(uint64_t)v {
     if (gApp.ctl) app_until(&_until, __atomic_load_n(&gApp.ctl->commits, __ATOMIC_ACQUIRE) + 1);
+    __atomic_store_n(&_sent, v, __ATOMIC_RELEASE);
+    os_sync_wake_by_address_all(&_sent, 8, 0);
     __atomic_store_n(&_value, v, __ATOMIC_RELEASE);
     os_sync_wake_by_address_all(&_value, 8, 0);
     [self tell];
 }
+/* the renderer has all that comes before the signal, and runs what it gets after that later: enough for another command buffer */
+- (void)send:(uint64_t)v until:(uint32_t)n {
+    app_until(&_until, n);
+    uint64_t was = __atomic_load_n(&_sent, __ATOMIC_ACQUIRE);
+    while (was < v && !__atomic_compare_exchange_n(&_sent, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
+    os_sync_wake_by_address_all(&_sent, 8, 0);
+}
 /* by a command buffer: never back */
 - (void)raise:(uint64_t)v until:(uint32_t)n {
-    app_until(&_until, n);
+    [self send:v until:n];
     uint64_t was = [self signaledValue];
     while (was < v && !__atomic_compare_exchange_n(&_value, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
     os_sync_wake_by_address_all(&_value, 8, 0);
@@ -1304,14 +1315,16 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
     if (i == 32) app_log("app: too many listeners on an event"), [c release];
     [self tell];
 }
-- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms {
+static BOOL app_reach(uint64_t *at, uint64_t v, uint64_t ms) {
     uint64_t end = clock_gettime_nsec_np(8) + ms * 1000000, now, have;
-    while ((have = [self signaledValue]) < v) {
+    while ((have = __atomic_load_n(at, __ATOMIC_ACQUIRE)) < v) {
         if ((now = clock_gettime_nsec_np(8)) >= end) return NO;
-        os_sync_wait_on_address_with_timeout(&_value, have, 8, 0, 32, end - now < 100000000 ? end - now : 100000000);
+        os_sync_wait_on_address_with_timeout(at, have, 8, 0, 32, end - now < 100000000 ? end - now : 100000000);
     }
     return YES;
 }
+- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return app_reach(&_value, v, ms); }
+- (BOOL)waitSent:(uint64_t)v ms:(uint64_t)ms { return app_reach(&_sent, v, ms); }
 - (BOOL)waitUntilSignaledValue:(uint64_t)v timeoutMS:(uint64_t)ms { return [self wait:v ms:ms]; }
 - (id)newSharedEventHandle { app_log("app: shared event handles are not supported"); return nil; }
 @end
@@ -1359,7 +1372,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint32_t _fars; /* sets of textures past the first MA_TEXS */
     MalumAppBuffer *_small; /* setBytes: */
     size_t _smallUsed;
-    struct app_handlers _scheduled, _completed;
+    struct app_handlers _scheduled, _completed, _syncs;
     AppLock _handlers;
     id _present[4];
     int _npresent;
@@ -2089,8 +2102,10 @@ APP_EXECUTE
     for (unsigned i = 0; i < _nacts; i++) [_acts[i].event release];
     for (int i = 0; i < _scheduled.n; i++) [_scheduled.b[i] release];
     for (int i = 0; i < _completed.n; i++) [_completed.b[i] release];
+    for (int i = 0; i < _syncs.n; i++) [_syncs.b[i] release];
     free(_scheduled.b);
     free(_completed.b);
+    free(_syncs.b);
     free(_acts);
     free(_uses);
     [_error release];
@@ -2303,6 +2318,31 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
+/* MetalFX's temporal scaler (Godot): its block starts the work on another queue that signals an event this command buffer waits
+ * for. Apple calls it at several steps, first the number of the step in what the second argument points to; the scaler acts on
+ * the commit and says with YES that it's done. The rest of that memory: a scope and a list of resources, none here */
+- (void)addSynchronizationNotification:(id)b {
+    if (!b) return;
+    os_unfair_lock_lock(&_handlers);
+    _syncs.b = realloc(_syncs.b, (size_t)(_syncs.n + 1) * sizeof *_syncs.b);
+    _syncs.b[_syncs.n++] = [b copy];
+    os_unfair_lock_unlock(&_handlers);
+}
+- (void)executeSynchronizationNotifications:(int)step {
+    const uint64_t what[8] = {(uint32_t)step};
+    os_unfair_lock_lock(&_handlers);
+    struct app_handlers now = _syncs;
+    _syncs = (struct app_handlers){0};
+    os_unfair_lock_unlock(&_handlers);
+    for (int i = 0; i < now.n; i++) {
+        struct ravyn_block_literal *b = (struct ravyn_block_literal *)now.b[i];
+        const uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+        const BOOL done = !fn || ((BOOL (*)(void *, id, const void *))fn)(b, self, what);
+        if (!done && step < 2) [self addSynchronizationNotification:now.b[i]]; /* for the next step */
+        [now.b[i] release];
+    }
+    free(now.b);
+}
 - (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
@@ -2444,6 +2484,10 @@ static void app_hook_present(void) {
         _queue->_on[1] = 0;
     });
 }
+/* Other command buffers need not wait for an event's results to come back, except in a surface that both use */
+- (BOOL)reach:(const struct app_act *)a ms:(uint64_t)ms {
+    return [a->event waitSent:a->value ms:ms] && (!ma_order_shared(&_order) || [a->event wait:a->value ms:ms]);
+}
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
     _until = _commitNo;
@@ -2472,14 +2516,14 @@ static void app_hook_present(void) {
             [_acts[i].event raise:_acts[i].value until:_until];
         } else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
-            int stall = ![_acts[i].event wait:_acts[i].value ms:20];
+            int stall = ![self reach:&_acts[i] ms:20];
             if (stall) {
                 dispatch_sync(_queue->_back, ^{ }); /* others stop waiting for this queue: nothing of it may still be on its way */
                 ma_order_stall(&_queue->_stalled, 1);
             }
             /* the app may signal it only once this is scheduled */
-            if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
-            if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
+            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self schedule];
+            if (![self reach:&_acts[i] ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
             /* a signal from a command buffer committed before this one brings nothing new from the app */
             const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
@@ -2498,6 +2542,8 @@ static void app_hook_present(void) {
         return;
     }
     _queue->_on[0] = 0;
+    for (unsigned i = last; i < _nacts; i++)
+        if (_acts[i].kind == 1) [_acts[i].event send:_acts[i].value until:_until];
     _thread = 0; /* before another thread sets it: a block of the app's may run on this one next, and wait */
     __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     dispatch_async(_queue->_back, ^{
@@ -2568,6 +2614,7 @@ static void app_hook_present(void) {
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
+    [self executeSynchronizationNotifications:2];
     _status = 2;
     if (gApp.ctl) _commitNo = __atomic_add_fetch(&gApp.ctl->commits, 1, __ATOMIC_ACQ_REL); /* after all that the app wrote for it */
     if (_queue->_off) _idle = 1;

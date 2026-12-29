@@ -43,11 +43,13 @@ template <class T> std::optional<T> Sensors::part(const T &shared, Part &last) {
     const auto *from = reinterpret_cast<const uint64_t *>(&shared);
     for (int i = 0; i < 10; i++) {
         uint64_t words[sizeof(T) / 8];
+        c_.bus_.sync(&shared, sizeof shared);
         words[0] = __atomic_load_n(from, __ATOMIC_ACQUIRE);
         for (size_t w = 1; w < sizeof(T) / 8; w++) words[w] = __atomic_load_n(from + w, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         const uint64_t time = words[0];
         if (!time) return {};
+        c_.bus_.sync(from, sizeof *from); // the time again, from memory
         if (time == ~0ull || (time >= rm::kReadingCount && time & 1) || __atomic_load_n(from, __ATOMIC_RELAXED) != time) {
             c_.bus_.delay_us(5);
             continue;

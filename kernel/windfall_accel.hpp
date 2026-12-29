@@ -38,6 +38,10 @@ struct Card {
     uint32_t romBytes;
     uint64_t hostPa;         // host RAM reserved for the GPU (WF_CAP_HOST_WINDOW): CPU physical address
     uint64_t hostBytes;      // and size; 0 when there is none
+#if WF_HOST_PIECES
+    const IOAddressRange *hostPieces = nullptr; // what the window is made of, kept for good; hostPa is then only where shaders see it
+    uint32_t hostPieceCount = 0;
+#endif
     const void *hostCtx;     // passed to the host's scanout functions
     uint32_t capsOff;        // WF_CAP_* bits this build has but this machine does not
     bool acceleratorOnly;    // never an IOGPU, whatever WF_HOST_IOGPU says
