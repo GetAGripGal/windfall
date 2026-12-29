@@ -306,6 +306,7 @@ private:
         {
             const std::lock_guard lock(mutex_);
             queue_.push_back(p);
+            client_->request(p.slot, p.key); // now, while an earlier one is encoded; if the service is gone, work() finds out
         }
         more_.notify_all();
     }
@@ -326,7 +327,7 @@ private:
             }
             bool key = false;
             CMSampleBufferRef sample = nullptr;
-            OSStatus status = client_->encode(p.slot, p.key, coded, key) ? sample_of(p, coded, key, sample) : OSStatus(kVTVideoEncoderMalfunctionErr);
+            OSStatus status = client_->finish(p.slot, coded, key) ? sample_of(p, coded, key, sample) : OSStatus(kVTVideoEncoderMalfunctionErr);
             if (status) LOG("a picture failed: %d", int(status));
             VTEncoderSessionEmitEncodedFrame(session_, p.frame, status, 0, sample);
             if (sample) CFRelease(sample);

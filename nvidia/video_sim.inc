@@ -214,8 +214,21 @@ void run_video(const Files &files) {
             card.failNext = true;
             CHECK(!e.encode(picture.data(), false, out.data(), key) && e.problem().find("0x7") != std::string::npos);
         }
+        const std::string path = "/tmp/windfall-video-sim." + std::to_string(getpid());
+        { // a program that goes away without waiting; the service ends with its pictures
+            VideoService service(engines, arena, path.c_str());
+            vcn::Format f;
+            f.width = 202, f.height = 134;
+            const Bytes picture(f.width * f.height * 3 / 2);
+            windfall::video::Client gone(nullptr, 0);
+            card.coded = 0;
+            CHECK(gone.open(f, path.c_str()));
+            for (uint32_t n = 0; n < 3; n++) {
+                gone.put(n, picture.data(), f.width, &picture[f.width * f.height], f.width);
+                CHECK(gone.request(n, false));
+            }
+        }
         { // the same through the service, as programs do it
-            const std::string path = "/tmp/windfall-video-sim." + std::to_string(getpid());
             VideoService service(engines, arena, path.c_str());
             vcn::Format f;
             f.width = 202, f.height = 134, f.keyInterval = 4, f.hevc = 1;
@@ -229,6 +242,23 @@ void run_video(const Files &files) {
                 bool key = false;
                 c.put(n % 3, picture.data(), f.width, &picture[f.width * f.height], f.width);
                 CHECK(c.encode(n % 3, false, coded, key) && key == (n % 4 == 0) && coded.size() == 8 && card.seenInput == picture);
+            }
+            { // asked for before the earlier ones are finished; each has to come from its own picture
+                windfall::video::Client early(nullptr, 0);
+                card.coded = 0;
+                CHECK(early.open(f, path.c_str()));
+                for (uint32_t n = 0; n < 12; n++) {
+                    if (n >= 3) {
+                        bool key = false;
+                        CHECK(early.finish(n % 3, coded, key) && key == ((n - 3) % 4 == 0) && coded.size() == 8 && coded[3] == 1);
+                    }
+                    Bytes own(picture.size(), uint8_t(n + 1));
+                    early.put(n % 3, own.data(), f.width, &own[f.width * f.height], f.width);
+                    CHECK(early.request(n % 3, false));
+                }
+                bool key = false;
+                for (uint32_t n = 0; n < 3; n++) CHECK(early.finish(n, coded, key));
+                CHECK(card.seenInput == Bytes(picture.size(), 12) && !key);
             }
             vcn::CodedFormat g;
             g.width = 208, g.height = 144;

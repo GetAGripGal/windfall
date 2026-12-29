@@ -80,6 +80,10 @@ the Ampere Altra:
 | Encode 1080p H.264 / 4K HEVC | 169 / 66 |
 | 4K HEVC to 4K H.264 | 64 |
 
+The charts' own 4K clips (`docs/charts/video-bench.sh`), with several CPU cores moving each picture (10dede8) and the card drawing the desktop:
+125.4 fps to decode H.264, 171.6 HEVC; 76.0 to encode H.264, 82.3 HEVC. Encoding was measured before the service prepared the next picture
+during an encode.
+
 HandBrakeCLI encodes with both codecs too, and OBS records with `org.windfall.video.h264`.
 
 While video keeps the engines busy for more than a third of the time, `serve` asks for the card's fastest state, whatever `--clocks` says:

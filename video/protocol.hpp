@@ -4,7 +4,8 @@
 // its socket is one stream. The service owns the stream's buffers in VRAM; the program maps VRAM itself, writes its pictures there
 // and reads the results back. Decoded pictures come through shared memory if the card reaches RAM, because the CPU reads VRAM
 // slowly. With an Nvidia card everything goes through shared memory.
-// Encoding: NV12 in. The service's pictures come without parameter sets. The program writes them itself (vcn::headers), unless the
+// Encoding: NV12 in. A program may ask for the next picture before the answer to an earlier one, one per slot; answers keep the order.
+// The service's pictures come without parameter sets. The program writes them itself (vcn::headers), unless the
 // answer to OPEN brings some.
 // Decoding: slices in, each with a start code. The program reads the headers (stream.hpp) and keeps track of references.
 #include <cstdint>

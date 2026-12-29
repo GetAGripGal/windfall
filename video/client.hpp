@@ -217,11 +217,17 @@ public:
         else arrive(at);
     }
 
-    // Encodes the slot's picture and waits for it; one thread at a time, in the stream's order. With start codes.
-    bool encode(uint32_t slot, bool key, std::vector<uint8_t> &out, bool &isKey) {
+    // Encodes the slot's picture and waits for it, with start codes.
+    bool encode(uint32_t slot, bool key, std::vector<uint8_t> &out, bool &isKey) { return request(slot, key) && finish(slot, out, isKey); }
+    // Or in two steps, each in the stream's order and by one thread at a time: the next pictures may be asked for before an earlier one is
+    // finished, so that the service can begin with them.
+    bool request(uint32_t slot, bool key) {
         Request q;
         q.what = ENCODE, q.slot = slot, q.key = key;
-        if (!ask(q) || !reply_.bytes || reply_.bytes > layout_.bitstream) return false;
+        return send_all(fd_, &q, sizeof q);
+    }
+    bool finish(uint32_t slot, std::vector<uint8_t> &out, bool &isKey) {
+        if (!receive_all(fd_, &reply_, sizeof reply_) || !reply_.ok || !reply_.bytes || reply_.bytes > layout_.bitstream) return false;
         isKey = reply_.key;
         out.resize(reply_.bytes);
         if (bitstreams()) memcpy(out.data(), bitstreams() + opened_.bitstream[slot], out.size());

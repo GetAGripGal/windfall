@@ -163,6 +163,7 @@ std::string decode_file(const std::string &name, Bus &bus, VideoEngines &engines
 
 VideoArena::VideoArena(uint64_t hostAddress, uint8_t *hostCpu, uint64_t hostBytes, uint64_t vramAddress, uint64_t vramBytes) {
     allocate = [=, this](uint64_t bytes, bool host, Piece &p) {
+        const std::lock_guard lock(mutex_);
         uint64_t &taken = host ? hostTaken_ : vramTaken_;
         bytes = (bytes + 0xffff) & ~0xffffull;
         if (bytes > (host ? hostBytes : vramBytes) - taken) return printf("%llu MiB of %s memory are too much\n", (unsigned long long)bytes >> 20, host ? "host" : "card"), false;
@@ -171,6 +172,7 @@ VideoArena::VideoArena(uint64_t hostAddress, uint8_t *hostCpu, uint64_t hostByte
         return true;
     };
     release = [this](const Piece &) {
+        const std::lock_guard lock(mutex_);
         if (!--pieces_) hostTaken_ = vramTaken_ = 0;
     };
 }

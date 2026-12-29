@@ -181,7 +181,7 @@ EncodeSession::EncodeSession(VideoEngines &engines, const VideoMemory &memory, u
     : VideoSession(engines, memory, which), f_(f), encoder_(f, 0xcfb7), in_(f) {
     using L = video::EncodeLayout;
     statusAt_ = L::kSetupBytes, rateAt_ = statusAt_ + L::kStatusBytes, inputAt_ = rateAt_ + 2 * L::kRateBytes;
-    bitstreamAt_ = inputAt_ + encoder_.layout().input, hostBytes_ = bitstreamAt_ + encoder_.layout().bitstream;
+    bitstreamAt_ = input_at(kInputs), hostBytes_ = bitstreamAt_ + encoder_.layout().bitstream;
 }
 bool EncodeSession::open() {
     if (!engines_.encoders() || !take(hostBytes_, encoder_.layout().total)) return false;
@@ -190,10 +190,9 @@ bool EncodeSession::open() {
     return true;
 }
 
-uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, bool &isKey) {
-    problem_.clear();
+void EncodeSession::prepare(uint32_t input, const uint8_t *picture) {
     const video::EncodeLayout &l = encoder_.layout();
-    uint8_t *const h = host_.cpu;
+    uint8_t *const to = host_.cpu + input_at(input);
     // Whole blocks of 16 pixels and lines: the edge goes on to their end
     const uint32_t width = f_.width, height = f_.height, wide = vcn::align(width, 16);
     const auto plane = [&](uint8_t *tiles, const uint8_t *rows, uint32_t lines, uint32_t want, uint32_t step) {
@@ -206,13 +205,18 @@ uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, b
                 tiles[video::tiled_offset(x, y, l.pitch)] = rows[uint64_t(fromY) * in_.pitch + fromX];
             }
     };
-    plane(h + inputAt_, picture, height, vcn::align(height, 16), 1);
-    plane(h + inputAt_ + l.luma, picture + uint64_t(in_.pitch) * in_.height, height / 2, vcn::align(height, 16) / 2, 2);
+    plane(to, picture, height, vcn::align(height, 16), 1);
+    plane(to + l.luma, picture + uint64_t(in_.pitch) * in_.height, height / 2, vcn::align(height, 16) / 2, 2);
+}
+
+uint32_t EncodeSession::encode_input(uint32_t input, bool key, uint8_t *out, bool &isKey) {
+    problem_.clear();
+    uint8_t *const h = host_.cpu;
     if (key) encoder_.force_key();
     isKey = encoder_.next_is_key();
     memset(h + statusAt_, 0, 256);
     const uint64_t a = host_.address;
-    if (!timed([&] { return engines_.encode(which_, encoder_.frame({a, a + inputAt_, a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h)); }))
+    if (!timed([&] { return engines_.encode(which_, encoder_.frame({a, a + input_at(input), a + bitstreamAt_, a + statusAt_, vram_.address, a + rateAt_}, h)); }))
         return problem_ = "the encoder doesn't answer", 0;
     video::nvenc_pic_stat_s s;
     memcpy(&s, h + statusAt_, sizeof s);
