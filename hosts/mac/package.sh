@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Builds the package for a stock Mac on an Apple silicon Mac: build/windfall-mac.tar.gz. Needs Xcode, and Homebrew's
-# llvm, lld, meson, ninja and python mako, pyyaml, packaging; for Nvidia cards also rust, bindgen and cbindgen. --3d: also the renderer (radeonsi) and the device that draws.
+# llvm, lld, meson, ninja and python mako, pyyaml, packaging; for Nvidia cards also rust, bindgen and cbindgen. --3d: also the renderers
+# (radeonsi, and Zink on NVK) and the device that draws; the Nvidia one needs Homebrew's libclc and spirv-llvm-translator too.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -26,6 +27,10 @@ if [ "${1:-}" = --3d ]; then
     MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
     "$PROJECT/renderer/build.sh" mac
     cp "$PROJECT/build/renderer/malum_gpud" "$OUT/"
+    if command -v rustc bindgen cbindgen >/dev/null; then
+        WINDFALL_NVIDIA=1 "$PROJECT/renderer/build.sh" mac
+        cp "$PROJECT/build/renderer-nvidia/malum_gpud" "$OUT/malum_gpud-nvidia"
+    fi
     cp -R "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation \
         -framework Metal "$HERE/test_3d.m" -o "$OUT/windfall-3d-test"
