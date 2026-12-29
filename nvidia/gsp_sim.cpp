@@ -1083,7 +1083,7 @@ public:
             boosted = p[0] != 0;
             break;
         case 0x20800afe:
-            CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 8 && (at<uint64_t>(p, 0) == 0) == (readings != 0) && !polled && !(at<uint64_t>(p, 0) & 0xfff));
+            CHECK(client == 0xc1e00004 && object == 0xcaf00001 && size == 8 && at<uint64_t>(p, 0) && !polled && !(at<uint64_t>(p, 0) & 0xfff));
             if (noReadings) { set(b, 12, 0x56u); break; }
             readings = at<uint64_t>(p, 0);
             break;
@@ -1903,7 +1903,8 @@ void check_sensors(Card &card, Compute &compute) {
     }
     CHECK(access(path.c_str(), F_OK)); // it is gone
     s.stop();
-    CHECK(!card.polled && !card.readings && !s.read().any());
+    CHECK(!card.polled && !s.read().any());
+    for (const std::string &line : card.lines) CHECK(line.find("the readings don't stop") == std::string::npos);
 }
 
 void run_compute(const ComputeCase &c, const Files &files) {

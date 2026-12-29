@@ -25,14 +25,13 @@ bool Sensors::start() try {
     return false;
 }
 
+// The firmware knows the page until it ends itself: it takes no address 0 (error 0x1f on an RTX PRO 6000). The bus never uses a page again.
 void Sensors::stop() {
     if (!on_) return;
     on_ = false;
     try {
         const rm::PollReadings poll{0, 0, 0};
         c_.control(c_.info_.client, c_.info_.subdevice, rm::kPollReadings, &poll, sizeof poll);
-        const rm::ShareReadings share{0};
-        c_.control(c_.info_.client, c_.info_.subdevice, rm::kShareReadings, &share, sizeof share);
     } catch (const Error &e) {
         c_.bus_.log(std::string("the readings don't stop: ") + e.what());
     }

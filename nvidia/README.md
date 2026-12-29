@@ -138,7 +138,7 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
 ```
 
 `monitor` prints a line per second: the card's power now, its average and its limit, the temperatures, the clocks, the performance state,
-how busy the shaders are, and what keeps the clocks down (`power`: the limit; `idle`; `heat`). At the end come the average and the highest
+how busy the shaders are in percent, and what keeps the clocks down (`power`: the limit; `idle`; `heat`). At the end come the average and the highest
 power. This is the card's own measurement, so it is less than what a meter at the wall shows for the whole computer.
 
 The firmware measures twice a second and writes the readings into a page of host memory by itself (`NV00DE_SHARED_DATA` in Nvidia's open

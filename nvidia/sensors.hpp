@@ -16,7 +16,7 @@ struct Readings {
     int32_t power = -1, averagePower = -1, powerLimit = -1;     // of the whole card, mW
     int32_t temperature = kNone, memoryTemperature = kNone;     // 1/256 degrees Celsius
     int32_t graphicsClock = -1, memoryClock = -1;               // MHz
-    int32_t state = -1, busy = -1;                              // 0: P0, the fastest; how busy the shaders are, as the firmware counts it
+    int32_t state = -1, busy = -1;                              // 0: P0, the fastest; how busy the shaders are, in percent
     int32_t slowed = -1;                                        // bits: why the clocks aren't higher
     bool any() const { return power >= 0 || averagePower >= 0 || temperature != kNone || graphicsClock >= 0; }
 };

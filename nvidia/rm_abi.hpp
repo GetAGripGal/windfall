@@ -57,7 +57,7 @@ static_assert(offsetof(Readings, clocks) == 72 && offsetof(Readings, throttle) =
               offsetof(Readings, powerLimit) == 280 && offsetof(Readings, temperature) == 296 && offsetof(Readings, averagePower) == 368 &&
               offsetof(Readings, power) == 392 && sizeof(Readings) == 464);
 constexpr uint64_t kReadingCount = 0xffull << 56;
-struct ShareReadings { uint64_t address; }; // 0: no more
+struct ShareReadings { uint64_t address; }; // not 0
 struct PollReadings { uint64_t what; uint32_t milliseconds, padding; };
 static_assert(sizeof(PollReadings) == 16);
 enum ReadingGroup : uint64_t { kReadClocks = 1, kReadPerformance = 2, kReadPower = 8, kReadTemperature = 16 };
