@@ -356,6 +356,7 @@ endian = 'little'"
         RUST="rust = ['rustc', '--target', 'aarch64-apple-darwin']"
         # bindgen reads the headers with libclang, which doesn't know Zig's macOS headers
         ZIG_LIB="$("$ZIG" env | sed -n 's/.*lib_dir"* *[=:] *"\([^"]*\)".*/\1/p')"
+        ZIG_LIB="$(cd "$ZIG_LIB" && pwd)" # zig prints it relative to the current folder, bindgen runs in another
         export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos15 -nostdlibinc -isystem $ZIG_LIB/libc/include/any-darwin-any"
     fi
     ;;
