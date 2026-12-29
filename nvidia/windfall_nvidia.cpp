@@ -640,6 +640,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     }
+    MacScreen *copies = nullptr; // a stock Mac's
     bool waits = false; // for a first monitor: one may still be asleep, and the desktop can be copied to it whenever it comes
     const auto first_picture = [&] {
         waits = false;
@@ -671,6 +672,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
         file->version = MacScreen::kVersion, file->server = getpid();
         MacScreen::put(file->magic, MacScreen::kMagic);
+        copies = file;
         printf("the monitor is black until 'windfall-mac desktop' runs\n");
         return true;
 #endif
@@ -722,7 +724,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         const uint64_t since = bus.now_us();
         uint64_t asked = since, looked = since;
         int state = c.performance_state();
-        VideoClocks clocks;
+        VideoClocks clocks, copyClocks(20, 5); // copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state
         bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
@@ -731,11 +733,14 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
                 if (!engines->works()) service.reset(); // programs use macOS's own from here on
             }
-            if (service && !fast)
-                if (const bool want = clocks.fast(bus.now_us(), engines->busy_us()); want != boosted) {
+            if ((service || copies) && !fast) {
+                const bool video = service && clocks.fast(bus.now_us(), engines->busy_us());
+                const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(&copies->busy, __ATOMIC_ACQUIRE));
+                if (const bool want = video || copying; want != boosted) {
                     const bool taken = c.boost(boosted = want);
-                    printf("video: %s%s\n", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                    printf("%s: %s%s\n", copies ? "video or the Mac's frames" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
                 }
+            }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);

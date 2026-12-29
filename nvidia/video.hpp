@@ -64,17 +64,19 @@ private:
 // at half speed. A stream in its own time needs little of the engines and leaves the clocks alone.
 class VideoClocks {
 public:
+    explicit VideoClocks(uint32_t begin = 35, uint32_t stay = 15) : begin_(begin), stay_(stay) {} // busy for so many percent of the time
     bool fast(uint64_t now, uint64_t busy) { // both in us; call it a few times a second
         if (now - since_ < 250000) return fast_;
         const uint64_t part = (busy - busy_) * 100 / (now - since_);
         since_ = now, busy_ = busy;
-        if (part >= 35) fast_ = true, idle_ = 0;
-        else if (part >= 15) idle_ = 0;
+        if (part >= begin_) fast_ = true, idle_ = 0;
+        else if (part >= stay_) idle_ = 0;
         else if (++idle_ >= 8) fast_ = false; // two seconds or more
         return fast_;
     }
 
 private:
+    const uint32_t begin_, stay_;
     uint64_t since_ = 0, busy_ = 0;
     uint32_t idle_ = 0;
     bool fast_ = false;

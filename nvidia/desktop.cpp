@@ -102,7 +102,9 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
     const uint64_t wait[2] = {seq, 1000000};
     outs = 1;
     if (IOConnectCallScalarMethod(g.connection, WF_SEL_WAIT, wait, 2, &done, &outs) != KERN_SUCCESS) return MacScreen::put(s.wanted, MacScreen::kBlack), 0;
-    g.gpuMs += double(now_us() - start) / 1e3, g.submits++;
+    const uint64_t took = now_us() - start;
+    g.gpuMs += double(took) / 1e3, g.submits++;
+    __atomic_fetch_add(&s.busy, took, __ATOMIC_RELEASE);
     MacScreen::put(s.wanted, g.back);
     g.back = g.back == 2 ? 3 : 2;
     g.lastCount = std::min(count, kRects);
