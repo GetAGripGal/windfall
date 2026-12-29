@@ -144,7 +144,10 @@ power. This is the card's own measurement, so it is less than what a meter at th
 The firmware measures twice a second and writes the readings into a page of host memory by itself (`NV00DE_SHARED_DATA` in Nvidia's open
 kernel modules). `serve` copies them into `/tmp/windfall-nvidia.sensors`. `compute` prints one line of them, too. A `-` stands for what a card
 or its firmware doesn't tell. The clocks are those the firmware has set, not measured ones. The fan's speed is not among the readings.
-**Not yet tried on a real card**, only in the simulator.
+
+Run on an RTX PRO 6000 Blackwell Max-Q in macOS on 2026-12-29: 20 W idle, 241 to 248 W while Llama 3.2 3B writes and up to 293 W while it reads
+prompts, with a limit of 300 W. That card doesn't tell its memory's temperature. llama.cpp was 0.5 to 0.7% slower than in an earlier run without
+the readings; whether they are the cause isn't known. Not yet tried on an RTX 30 card.
 
 ### Monitors on the card's own outputs
 
