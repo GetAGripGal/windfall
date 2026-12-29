@@ -122,12 +122,12 @@ void Screen::tick() {
     if (s.slot && s.slot <= kBuffers && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
     changed_ |= d_.changed();
-    // Asking the monitor can take longer than a frame, so while it shows a picture, that's done when the firmware tells of a
-    // change, and every 32 s in case it doesn't
+    // Asking whether there is a monitor takes 50 ms over HDMI, three frames, so while one shows a picture, that's done only when
+    // the firmware tells of a change. DisplayPort's link is quicker to look at: that's also done every 32 s
     const bool ask = ++ticks_ % 1024 == 0, seldom = d_.tells() && ticks_ % 32768;
     const bool told = ask && changed_ & output_.id;
     if (ask) changed_ = 0;
-    if (ask && (gone_ || told || !seldom)) look_for_monitor(told);
+    if (ask && (gone_ || told || !d_.tells())) look_for_monitor(told);
     if (!gone_ && (told || (ticks_ % 2048 == 0 && (dark_ || !seldom))) && d_.lost(output_)) { // a monitor that was off has forgotten its link
         if (!dark_) printf("the monitor has lost its link\n");
         set(now_);

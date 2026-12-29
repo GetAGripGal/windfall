@@ -1810,8 +1810,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             swap(false); // the first again: the frames fit at once
             CHECK(card.pictures == pictures + 3 && card.picture && offered == 3 && !held);
             const uint32_t asked = card.asked;
-            ticks(20000);
-            CHECK(card.noEvents ? card.asked > asked + 15 : card.asked <= asked + 1); // it costs a frame
+            ticks(40000);
+            CHECK(card.noEvents ? card.asked > asked + 35 : card.asked == asked); // it costs frames
             if (!card.noEvents) {
                 card.tell(0x100, 0x100), poll(), ticks(1100); // the same one, back at once
                 CHECK(card.pictures == pictures + 3 && card.picture);

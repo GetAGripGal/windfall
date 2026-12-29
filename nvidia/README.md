@@ -250,7 +250,8 @@ the firmware reports a change on the port, and otherwise every 32 seconds, `serv
 sets it up again after the monitor was off.
 
 Without a monitor, or when it is pulled out, `serve` looks for the next one, on every port that `--monitor` allows, and gives macOS its
-name, modes and sound. This has only run in the simulator so far (2026-12-29).
+name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a monitor on one Mini DisplayPort connector to
+another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
 
