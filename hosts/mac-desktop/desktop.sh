@@ -31,10 +31,13 @@ stop_renderer() {
     rm -f /private/tmp/malum-gpu.*
 }
 
+readable() { chmod 644 "$GLOBAL.plist"; } # `defaults` leaves it to root alone, and every program reads it
+
 clean() { # the window server doesn't use any of it now
     stop_renderer
     rm -f "$FLAG" /private/tmp/windfall-ws-starts
     defaults delete "$GLOBAL" CAEnableIOSurfaceCompression 2>/dev/null || true
+    readable
     rm -rf "${BUNDLE:?}" "${ROOT:?}"
     forbid
 }
@@ -91,7 +94,8 @@ try)
     [ ! -e "$ROOT" ] || die "the desktop itself uses the renderer: '$0 off' first"
     needs "$package" malum_gpud-nvidia
     out=$(mktemp -d)
-    env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$out" "$package/malum_gpud-nvidia" "$QUARTZ" "$out/pipelines.bin" "$SKYLIGHT" "$IMAGE" >"$out/renderer.log" 2>&1 &
+    mkdir -p "$HERE/cache" # compiled shaders, which `on` starts with
+    env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$HERE/cache" "$package/malum_gpud-nvidia" "$QUARTZ" "$HERE/cache/pipelines.bin" "$SKYLIGHT" "$IMAGE" >"$out/renderer.log" 2>&1 &
     renderer=$!
     trap 'kill "$renderer" 2>/dev/null; rm -f /private/tmp/malum-gpu.*; echo "pictures and log: $out"' EXIT
     sleep 1 # it removes an older renderer's files first
@@ -119,12 +123,14 @@ on)
     mkdir -p "$ROOT/cache" /Library/GPUBundles
     install -o root -g wheel -m 755 "$package/malum_gpud-nvidia" "$ROOT/malum_gpud"
     install -o root -g wheel -m 755 "$HERE/windfall-desktop.dylib" "$LIB"
-    chown _windowserver "$ROOT/cache"
+    [ ! -d "$HERE/cache" ] || cp -R "$HERE/cache/." "$ROOT/cache/"
+    chown -R _windowserver "$ROOT/cache"
     cp -R "$HERE/AddonDesktop.bundle" "$BUNDLE"
     chown -R root:wheel "$BUNDLE"
     start_renderer
     allow
     defaults write "$GLOBAL" CAEnableIOSurfaceCompression -bool false # apps' windows; the window server's own are the library's
+    readable
     touch "$FLAG"
     chmod 644 "$FLAG"
     launchctl debug "$SERVICE" --environment "DYLD_INSERT_LIBRARIES=$LIB"
@@ -137,7 +143,8 @@ off)
     may_restart
     [ -e "$ROOT" ] || die "it isn't on"
     rm -f "$FLAG"
-    restart
+    # it may have ended by itself, and then the Mac's own GPU draws already
+    if lsof -p "$(server)" 2>/dev/null | grep -qF "$LIB"; then (restart) || true; fi
     clean
     echo "The Mac's own GPU draws the desktop, and library validation is on again"
     ;;
