@@ -33,13 +33,14 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 
 An RTX 3060 needs no VBIOS file and no password: `./windfall-mac start` downloads Nvidia's firmware the first time (61 MiB, from
 linux-firmware) and leaves `windfall-nvidia serve` ([nvidia/README.md](../../nvidia/README.md)) running in the background, because the
-card's firmware wants somebody to answer it. No 3D yet.
+card's firmware wants somebody to answer it.
 
 - For benchmarks, `./windfall-mac start --clocks max` keeps the card in its fastest state. llama.cpp also wants
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
+- 3D works in single programs, as below, but not `draw --direct`. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
 
 ## A display on the card
@@ -89,7 +90,7 @@ the monitor stayed black. `desktop` says so when that happens; log out and in ag
 Not on an RX 580 or 460: there the renderer needs a recording of the card from Linux.
 
 `package.sh --3d` also builds the renderer that draws apps' 3D on the card. Tested on an RX 9070 XT and a PRO W7700 with our own programs,
-Godot (Metal) and vkQuake (Vulkan, through MoltenVK), and on an RX 6700 XT with our own programs and Godot in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
+Godot (Metal) and vkQuake (Vulkan, through MoltenVK), on an RX 6700 XT with our own programs and Godot in a window, and on an RTX 3060 with all of them in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
 card's own monitor. Without vsync it's slower than on the M4: it mostly waits for macOS to give back an image to draw into.
 
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
@@ -97,6 +98,13 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
   the Mac's own GPU, so each frame goes from the card to the Mac, and back if the window is on the card's monitor.
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
+
+An RTX 3060 runs vkQuake at 86 fps at 1920x1080 and 53 fps at 2560x1440, and Godot's demo at 30 fps at 1280x720. The CPU reaches only
+204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes through the Mac's memory, and what
+each draw reads stays on the card. In Godot the card and the Mac still wait for each other for most of a frame.
+
+`WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
+pass.
 
 ## Files
 

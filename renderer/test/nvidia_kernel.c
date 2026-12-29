@@ -40,7 +40,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct wf_block blocks[WF_MAX_BLOCKS];
 static uint32_t nblocks, seq, problems, pushes, entries, copies, launches, draws;
 static uint64_t vram_bytes = 12272ull << 20, client_offset = 64ull << 20, client_bytes, host_address = 0xb4c00000, host_bytes = 256ull << 20;
-static uint8_t *vram, *host;
+static uint8_t *vram, *host, *visible; // visible: another view of the VRAM that the CPU reaches
+static uint64_t visible_bytes;
 
 // --- the real card
 static bool real;
@@ -58,10 +59,15 @@ static void bad(const char *what, uint64_t v) {
 static bool open_card(void) {
     const char *file = getenv("WINDFALL_NVIDIA_CARD");
     if (!file) {
-        vram = mmap(NULL, vram_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        const char *reach = getenv("WINDFALL_NVIDIA_REACH"); // MiB: 256 is a card in a dock
+        visible_bytes = reach ? strtoull(reach, NULL, 0) << 20 : vram_bytes;
+        const int fd = memfd_create("vram", MFD_CLOEXEC);
+        if (fd < 0 || ftruncate(fd, (off_t)vram_bytes)) return false;
+        vram = mmap(NULL, vram_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, fd, 0);
+        visible = mmap(NULL, visible_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, fd, 0);
         host = mmap(NULL, host_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        client_bytes = vram_bytes - client_offset - (16ull << 20);
-        return vram != MAP_FAILED && host != MAP_FAILED;
+        client_bytes = visible_bytes - client_offset - (16ull << 20);
+        return vram != MAP_FAILED && visible != MAP_FAILED && host != MAP_FAILED;
     }
     char dir[200], hostfile[200], path[256];
     FILE *f = fopen(file, "r");
@@ -90,6 +96,7 @@ static bool open_card(void) {
     vram = mmap(NULL, vram_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, v, 0);
     host = mmap(NULL, host_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, h, 0);
     host_first = host_bytes / channels * mine, host_mine = host_bytes / channels & ~0xffffull;
+    visible = vram, visible_bytes = vram_bytes;
     if (regs == MAP_FAILED || vram == MAP_FAILED || host == MAP_FAILED) return perror("NVIDIA KERNEL: can't map the card"), false;
     snprintf(card_file, sizeof card_file, "%s", file);
     put = *(volatile uint32_t *)(vram + handoff[9] + WF_NV_GP_PUT) % WF_NV_RING_ENTRIES;
@@ -240,7 +247,7 @@ int IOServiceOpen(unsigned s, unsigned task, uint32_t type, unsigned *connect) {
 int IOConnectMapMemory64(unsigned c, uint32_t type, unsigned task, uint64_t *addr, uint64_t *size, uint32_t opt) {
     (void)c, (void)task, (void)opt;
     if (type != WF_MAP_VRAM && type != WF_MAP_HOST_WINDOW) return IO_BAD;
-    *addr = (uintptr_t)(type == WF_MAP_VRAM ? vram : host), *size = type == WF_MAP_VRAM ? vram_bytes : host_bytes;
+    *addr = (uintptr_t)(type == WF_MAP_VRAM ? visible : host), *size = type == WF_MAP_VRAM ? visible_bytes : host_bytes;
     return 0;
 }
 
@@ -254,7 +261,7 @@ int IOConnectCallMethod(unsigned c, uint32_t sel, const uint64_t *in, uint32_t n
     pthread_mutex_lock(&lock);
     switch (sel) {
     case WF_SEL_INFO: {
-        const uint64_t v[9] = {0, vram_bytes, vram_bytes >> 20, VRAM_BASE, client_offset, client_bytes, seq, WF_ABI_VERSION,
+        const uint64_t v[9] = {0, visible_bytes, vram_bytes >> 20, VRAM_BASE, client_offset, client_bytes, seq, WF_ABI_VERSION,
                                WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS | WF_CAP_NVIDIA | WF_CAP_CHANNELS};
         memcpy(out, v, sizeof v);
         break;
@@ -262,11 +269,14 @@ int IOConnectCallMethod(unsigned c, uint32_t sel, const uint64_t *in, uint32_t n
     case WF_SEL_IDS: memset(out, 0, 56), out[0] = 0x2503, out[1] = 0xa1; break;
     case WF_SEL_HOST: out[0] = host_address, out[1] = host_bytes; break;
     case WF_SEL_ALLOC: {
-        const bool h = in[1] & WF_ALLOC_HOST, top = !h && in[1] & WF_ALLOC_TOP;
+        const bool h = in[1] & WF_ALLOC_HOST, top = !h && !(in[1] & WF_ALLOC_HIGH) && in[1] & WF_ALLOC_TOP;
         if (!host_mine) host_mine = host_bytes;
-        const uint64_t lo = h ? WF_HOST_OFFSET + host_first : client_offset + (top ? wf_reserve(client_bytes) : 0);
-        const uint64_t hi = h ? WF_HOST_OFFSET + host_first + host_mine : client_offset + client_bytes;
-        r = in[0] && wf_blocks_alloc(blocks, &nblocks, &lock, (in[0] + 0xffff) & ~0xffffull, lo, hi, top, out) ? 0 : (int)IO_NO_MEMORY;
+        const bool high = !h && in[1] & WF_ALLOC_HIGH;
+        const uint64_t lo = high ? visible_bytes : h ? WF_HOST_OFFSET + host_first : client_offset + (top ? wf_reserve(client_bytes) : 0);
+        const uint64_t hi = high ? vram_bytes - (16ull << 20) : h ? WF_HOST_OFFSET + host_first + host_mine : client_offset + client_bytes;
+        r = in[0] && lo < hi && wf_blocks_alloc(blocks, &nblocks, &lock, (in[0] + 0xffff) & ~0xffffull, lo, hi, top, out) ? 0 : (int)IO_NO_MEMORY;
+        static bool said;
+        if (high && !r && !said) said = true, fprintf(stderr, "NVIDIA KERNEL: no CPU reaches VRAM +0x%llx\n", (unsigned long long)*out);
         break;
     }
     case WF_SEL_FREE: wf_blocks_free(blocks, &nblocks, &lock, in[0], 0); break;
