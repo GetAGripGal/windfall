@@ -99,7 +99,7 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm` has Core Animation, which also draws the macOS
   desktop, draw windows, shadows and text on the card, off screen. Without `draw` it runs on the Mac's own GPU; `--compare` tells the two pictures apart.
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
-  while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
+  while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
 
 An RTX 3060 runs vkQuake at 137 fps at 1920x1080 and 87 fps at 2560x1440, and Godot's demo at 91 fps at 1280x720, 79 to 84 in the first two runs
 while shaders compile. The CPU reaches only 204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes
