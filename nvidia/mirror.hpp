@@ -22,12 +22,12 @@ public:
         uint32_t surface = 0; // the IOSurface that WindowServer swapped in last; 0: unknown
     };
     // Whether the card draws the desktop itself (windfall_desktop.h), and into which of Screen's buffers it drew the surface
-    struct Drawn { bool runs = false; uint32_t slot = 0; }; // slot: from 1; 0: none, so what is shown stays
+    struct Drawn { bool runs = false; uint32_t slot = 0, width = 0, height = 0; }; // slot: from 1; 0: none, so what is shown stays
     struct Host {
         std::function<bool(View &)> look;         // false: nothing is shown
         std::function<uint64_t(uint64_t)> push;   // one entry for the ring (wf_nv_entry); its number
         std::function<bool(uint64_t)> done;       // whether that one has run
-        std::function<Drawn(uint32_t surface, uint32_t width, uint32_t height)> drawn; // or none: only copies
+        std::function<Drawn(uint32_t surface)> drawn; // or none: only copies
         std::function<void(const wf_display &)> modes; // or none: the host can't take the monitor's size
     };
     static constexpr uint32_t kGlyphBytes = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
@@ -44,6 +44,7 @@ private:
     template <size_t N> uint64_t reach(Range (&ranges)[N], uint64_t most, uint64_t bus, uint64_t size); // 0: too large
     ScreenHost::State state(uint64_t glyph);
     ScreenHost::Pick wanted();
+    bool look(View &view); // with the size that is drawn: the host doesn't know that of the card's frames
     void point_at(ScreenHost::State &state, const View &view) const;
 
     Compute &c_;
@@ -60,7 +61,8 @@ private:
     uint32_t displayWidth_ = 0, displayHeight_ = 0; // the largest picture since the monitor's size was offered
     View last_{};                                   // that was copied
     uint64_t pictureAt_ = 0, pointerAt_ = 0;        // when, in microseconds
-    bool drawn_ = false, said_ = false; // the renderer has the buffers, so nothing is copied into them
+    Drawn drawn_;            // runs: the renderer has the buffers, so nothing is copied into them. The size: of its last known frame
+    bool said_ = false;
     bool any_ = false, flips_ = false, pointer_ = false; // pointer: its picture is on the card
 };
 

@@ -63,9 +63,21 @@ ScreenHost Mirror::screen_host(const Screen &screen) {
     return h;
 }
 
+bool Mirror::look(View &v) {
+    if (!host_.look(v)) return false;
+    displayWidth_ = std::max(displayWidth_, v.width), displayHeight_ = std::max(displayHeight_, v.height);
+    const Drawn d = host_.drawn ? host_.drawn(v.surface) : Drawn{};
+    if (d.slot && !said_) said_ = true, printf("the card draws the desktop, and nothing is copied from the host\n"), fflush(stdout);
+    if (drawn_.runs && !d.runs) any_ = false; // the host's own picture again
+    if (d.slot || !d.runs) drawn_ = d;
+    else drawn_.runs = true, drawn_.slot = 0;
+    if (drawn_.runs && drawn_.width) v.width = drawn_.width, v.height = drawn_.height;
+    return true;
+}
+
 // Another size of the host's: the monitor's mode of that size, or else the first that is large enough
 ScreenHost::Pick Mirror::wanted() {
-    if (View v; !sequence_ && host_.look(v) && v.width && v.height && (v.width != width_ || v.height != height_)) {
+    if (View v; !sequence_ && look(v) && v.width && v.height && (v.width != width_ || v.height != height_)) {
         width_ = v.width, height_ = v.height, serial_++;
         any_ = false;
     }
@@ -90,20 +102,13 @@ void Mirror::point_at(ScreenHost::State &s, const View &v) const {
 ScreenHost::State Mirror::state(uint64_t glyph) {
     ScreenHost::State s{slot_, 0, 0, false};
     View v;
-    if (!host_.look(v)) return s;
-    displayWidth_ = std::max(displayWidth_, v.width), displayHeight_ = std::max(displayHeight_, v.height);
+    if (!look(v)) return s;
     if (sequence_ && host_.done(sequence_)) {
         sequence_ = 0;
-        if (next_ && !drawn_) slot_ = next_;
+        if (next_ && !drawn_.runs) slot_ = next_;
         next_ = 0;
     }
-    if (host_.drawn) {
-        const Drawn d = host_.drawn(v.surface, screen_->width(), screen_->height());
-        if (d.slot) slot_ = d.slot;
-        if (drawn_ && !d.runs) any_ = false; // the host's own picture again
-        if (d.slot && !said_) said_ = true, printf("the card draws the desktop, and nothing is copied from the host\n"), fflush(stdout);
-        drawn_ = d.runs;
-    }
+    if (drawn_.slot && v.width == screen_->width() && v.height == screen_->height()) slot_ = drawn_.slot; // else after the mode change
     s.slot = slot_;
     point_at(s, v);
     if (sequence_) return s;
@@ -112,7 +117,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     const bool flipped = any_ && (v.picture != last_.picture || v.flips != last_.flips);
     flips_ |= flipped || v.swaps;
     // Only once the last picture is on the monitor: then the other two buffers are free
-    const bool picture = !drawn_ && taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
+    const bool picture = !drawn_.runs && taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
                          (!any_ || flipped || now - pictureAt_ >= (flips_ ? kAgain : kInPlace));
     // New pointers may come at the same address, and near the edges the pointer moves inside its picture
     const bool shape = v.pointer != last_.pointer || v.pointerWidth != last_.pointerWidth || v.pointerHeight != last_.pointerHeight || v.pointerPitch != last_.pointerPitch;

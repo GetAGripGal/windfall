@@ -35,11 +35,13 @@ static inline void wf_desktop_done(struct wf_desktop *d, uint32_t i, uint32_t su
         if (k != i && d->buffer[k].surface == surface)
             __atomic_store_n(&d->buffer[k].surface, 0u, __ATOMIC_SEQ_CST);
 }
-/* serve: the buffer (from 1) with this surface's frame of this size, or 0 */
-static inline uint32_t wf_desktop_find(const struct wf_desktop *d, uint32_t surface, uint32_t width, uint32_t height)
+/* serve: the buffer (from 1) with this surface's frame, and the frame's size; or 0 */
+static inline uint32_t wf_desktop_find(const struct wf_desktop *d, uint32_t surface, uint32_t *width, uint32_t *height)
 {
     for (uint32_t i = 0; surface && i < WF_DESKTOP_BUFFERS; i++)
-        if (__atomic_load_n(&d->buffer[i].surface, __ATOMIC_SEQ_CST) == surface && d->buffer[i].width == width && d->buffer[i].height == height)
+        if (__atomic_load_n(&d->buffer[i].surface, __ATOMIC_SEQ_CST) == surface) {
+            *width = d->buffer[i].width, *height = d->buffer[i].height;
             return i + 1;
+        }
     return 0;
 }

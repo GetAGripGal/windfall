@@ -475,10 +475,12 @@ std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mo
              .surface = n >= 8 ? uint32_t(o[7]) : 0};
         return true;
     };
-    host.drawn = [&frames](uint32_t surface, uint32_t width, uint32_t height) {
+    host.drawn = [&frames](uint32_t surface) {
         const pid_t renderer = frames ? __atomic_load_n(&frames->renderer, __ATOMIC_SEQ_CST) : 0;
         if (renderer <= 0 || (kill(renderer, 0) && errno == ESRCH)) return Mirror::Drawn{};
-        return Mirror::Drawn{true, wf_desktop_find(frames, surface, width, height)};
+        Mirror::Drawn d{true};
+        d.slot = wf_desktop_find(frames, surface, &d.width, &d.height);
+        return d;
     };
     host.push = [&bus](uint64_t entry) { return bus.push(entry); };
     host.done = [&bus](uint64_t sequence) { return bus.done(sequence); };
