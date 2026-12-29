@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: it works on an RTX 3060, with
+# The card draws this Mac's whole desktop until the window server's next start (issue 319). A trial: it works on an RTX 3060 and an RTX PRO 6000, with
 # apps, Screen Sharing and the card's own monitor. AMD cards have NOT RUN YET.
 # Needs SIP off and a card that is started (windfall-mac start). A monitor on the Mac's own ports works, but each frame goes back
 # through the dock for it. It must have another size than the card's.
