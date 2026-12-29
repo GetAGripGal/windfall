@@ -268,7 +268,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | Untested |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | Untested |
@@ -291,7 +291,7 @@ In [the trial](hosts/mac-desktop), the RTX 3060 draws the whole macOS desktop an
 
 <sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170.
 
-<sup>3</sup> In a window. Straight to the card's own monitor is untested.
+<sup>3</sup> In a window.
 
 ## Install
 

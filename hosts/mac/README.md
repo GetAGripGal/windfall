@@ -51,7 +51,12 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`.
 - Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
 - 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
-- Its monitor outputs (DisplayPort only) and video are untested on a Mac.
+- A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
+  55 to 56 frames a second for full-screen movement. vkQuake ran on it full screen with `draw --direct`: the monitor showed 60 frames a second
+  and the picture was right.
+- `serve` takes the first monitor it finds on the card's DisplayPort connectors, also an HDMI one behind an adapter.
+- Without `--clocks max` it idles at 16 to 19 W and 36 to 47 °C, with it at 88 W and 64 °C.
+- Video is untested on a Mac.
 
 ## A display on the card
 
@@ -72,7 +77,7 @@ An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set 
 ./windfall-mac desktop
 ```
 
-Its DisplayPort outputs are untested on a Mac.
+Its DisplayPort outputs are untested on a Mac. An RTX PRO 6000's DisplayPort works with `--monitor dp`.
 
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
