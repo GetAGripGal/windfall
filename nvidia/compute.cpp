@@ -18,6 +18,8 @@ constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our hand
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
 constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = WF_NV_MAX_CHANNELS;
+constexpr uint32_t kFirstUnit = 40, kUnitHandle = 0xcfb00000; // channels of other engines
+static_assert(kFirstUnit >= kFirstChannel + kMostChannels);
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
@@ -282,6 +284,10 @@ void Compute::query() {
         return params;
     };
     const auto table = ask(rm::kDeviceTable, rm::DeviceTable{});
+    for (auto part = table;; part = ask(rm::kDeviceTable, rm::DeviceTable{part.first + 32, 0, 0, {}, {}})) { // a large card has more than 32
+        for (uint32_t i = 0; i < std::min(part.count, 32u); i++) engines_.emplace_back(part.entry[i].data[rm::kEngineType], part.entry[i].data[rm::kRunlist]);
+        if (!part.more || part.first >= 512) break;
+    }
     bool found = false;
     for (uint32_t i = 0; i < std::min(table.count, 32u) && !found; i++)
         if (table.entry[i].data[rm::kEngineType] == rm::kGraphicsEngine) runlist_ = table.entry[i].data[rm::kRunlist], found = true;
@@ -317,7 +323,7 @@ void Compute::query() {
     }
 }
 
-void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries) {
+void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine) {
     methodBuffers_.push_back(bus_.alloc(methodBufferSize_));
     rm::ChannelParams p{};
     p.ring = ring;
@@ -325,7 +331,7 @@ void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64
     // The number of the channel follows from its place among the USERDs, 8 in a page.
     p.flags = (privileged ? 1 << 5 : 0) | id % 8 << 8 | id / 8 << 12 | 1 << 21;
     p.addressSpace = kSpaceHandle;
-    p.engine = rm::kGraphicsEngine;
+    p.engine = engine;
     p.instance = {instance, 0x1000, rm::kVideoMemory, 1};
     p.userd = {instance + kUserd, 0x200, rm::kVideoMemory, 1};
     p.ramfc = {instance, 0x200, rm::kVideoMemory, 1};
@@ -451,6 +457,80 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
+std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) {
+    if (shared_ || !blackwell()) return {};
+    std::vector<UnitChannel> opened;
+    if (unit == Unit::Copy) {
+        while (opened.size() < most) opened.push_back(open_copier());
+        return opened;
+    }
+    // The first of each kind, in the numbers that channels are asked for with. NVENC3's isn't next to the others'.
+    const uint32_t first = unit == Unit::Decoder ? rm::kFirstDecoder : rm::kFirstEncoder, count = unit == Unit::Decoder ? 8 : 3;
+    for (uint32_t i = 0; i < count && opened.size() < most; i++)
+        for (const auto &[engine, runlist] : engines_)
+            if (engine == first + i + rm::kVideoInTable) {
+                opened.push_back(open_unit(unit, first + i, i, runlist));
+                break;
+            }
+    return opened;
+}
+
+// Copies go through a channel like the clients', to the copy engine beside the graphics engine
+Compute::UnitChannel Compute::open_copier() {
+    Channel c;
+    c.id = kFirstUnit + uint32_t(units_.size());
+    open_channel(c);
+    UnitChannel u;
+    u.id = u.handle = c.id, u.cls = classes().copy, u.engine = rm::kGraphicsEngine, u.doorbell = doorbell(c.id), u.put = c.put;
+    u.ring = c.ring.vram, u.userd = c.instance + kUserd;
+    static_assert(kUnitRing == WF_NV_PUSH && kUnitSlots * kUnitSlot == WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT);
+    units_.push_back(u);
+    return u;
+}
+
+Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist) { // in tinygrad's order
+    UnitChannel u;
+    u.id = u.handle = kFirstUnit + uint32_t(units_.size()), u.engine = engine;
+    u.cls = unit == Unit::Decoder ? rm::kBlackwellDecoder : rm::kBlackwellEncoder;
+    const uint64_t size = kUnitRing + kUnitSlots * kUnitSlot;
+    u.ring = vram_alloc_low(size, kPage, true);
+    const uint64_t block = vram_alloc_low(0x2000, kPage, true); // the instance block, then USERD
+    u.userd = block + kUserd;
+    for (uint64_t i = 0; i < size; i += kPage) space_->map(kVramBase + u.ring + i, u.ring + i, false, 0);
+    const uint64_t state = vram_alloc(kPage, kPage, true), address = space_->reserve(kPage, kPage); // where the engine's processor leaves its state
+    space_->map(address, state, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
+    flush_tlb();
+    const uint32_t channel = kChannelHandle | u.handle, object = kUnitHandle | u.handle;
+    make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine);
+    const rm::VideoParams video{sizeof video, 0, instance};
+    alloc(kClient, channel, object, u.cls, &video, sizeof video);
+    for (const bool physical : {true, false}) { // the state: first where it is, then where the channel sees it
+        rm::PromoteContext p{};
+        p.engine = engine, p.channelClient = kClient, p.object = channel, p.count = 1;
+        auto &e = p.entry[0];
+        if (physical) e.physical = state, e.size = kPage, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
+        else e.address = address;
+        control(kClient, kSubdeviceHandle, rm::kPromoteContext, &p, sizeof p);
+    }
+    const rm::Bind bind{engine};
+    control(kClient, channel, rm::kBind, &bind, sizeof bind);
+    const rm::Schedule on{1, 0};
+    control(kClient, channel, rm::kSchedule, &on, sizeof on);
+    // The firmware says the channel's number, without the runlist that the doorbell also wants
+    uint32_t number = ~0u;
+    const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number);
+    if (!status) u.id = number & 0xffff;
+    u.doorbell = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
+    if (status || number != u.handle) {
+        char text[160];
+        snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",
+                 unit == Unit::Decoder ? "decoder" : "encoder", instance, u.cls, engine, runlist, u.id, u.handle, number, status, u.doorbell);
+        bus_.log(text);
+    }
+    units_.push_back(u);
+    return u;
+}
+
 Compute::ShowArea Compute::show_area(uint64_t size, uint64_t more, bool far) {
     if (shared_ || showArea_) fail("the display's memory comes before share(), once");
     ShowArea a;
@@ -521,7 +601,12 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
 }
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
-    for (const uint32_t id : gsp_.take_lost_channels()) {
+    for (const auto &[engine, id] : gsp_.take_lost_channels()) {
+        const auto unit = std::find_if(units_.begin(), units_.end(), [&, e = engine, n = id](const UnitChannel &u) { return u.id == n && u.engine == e; });
+        if (unit != units_.end()) {
+            lostUnits_.push_back(unit->handle); // only its own work is lost
+            continue;
+        }
         const uint32_t i = id - kFirstChannel;
         if (!shared_ || !i || i >= channels_.size()) fail("%s", gsp_.channel_error().c_str());
         const Channel &c = channels_[i];
@@ -541,6 +626,11 @@ void Compute::stop() {
         for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | c.id);
     }
     channels_.clear();
+    for (const UnitChannel &u : units_) {
+        if (u.engine != rm::kGraphicsEngine) free(kClient, kUnitHandle | u.handle), free(kClient, kChannelHandle | u.handle);
+        else for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | u.handle);
+    }
+    units_.clear();
     const rm::UnsetPageDirectory unset{kSpaceHandle, 0};
     control(kClient, kDeviceHandle, rm::kUnsetPageDirectory, &unset, sizeof unset);
     for (const uint32_t object : {kSpaceHandle, kSubdeviceHandle, kDeviceHandle, kClient}) free(kClient, object);

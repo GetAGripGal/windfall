@@ -15,15 +15,16 @@ struct Free { uint32_t client, parent, object, status; };
 enum Class : uint32_t {
     kRoot = 0, kDevice = 0x80, kSubdevice = 0x2080, kAddressSpace = 0x90f1,
     kAmpereChannel = 0xc56f, kAmpere3d = 0xc797, kAmpereCompute = 0xc7c0, kAmpereCopy = 0xc7b5, kFermi2d = 0x902d, kKeplerInline = 0xa140,
-    kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellInline = 0xcd40,
+    kBlackwellChannel = 0xca6f, kBlackwell3d = 0xce97, kBlackwellCompute = 0xcec0, kBlackwellCopy = 0xcab5, kBlackwellDecoder = 0xcfb0, kBlackwellEncoder = 0xcfb7, kBlackwellInline = 0xcd40,
 };
 enum Command : uint32_t {
     kSetPageDirectory = 0x801813, kUnsetPageDirectory = 0x801814, kPromoteContext = 0x2080012b,
     kContextBuffers = 0x20800a32, kDeviceTable = 0x20801112, kMethodBufferSize = 0x20802a08,
     kPerformanceState = 0x20802068, kBoost = 0x20800a9a, kShareReadings = 0x20800afe, kPollReadings = 0x20800aff,
-    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104,
+    kCopyReservedPdes = 0x90f10106, kSchedule = 0xa06f0103, kBind = 0xa06f0104, kDoorbell = 0xc36f0108,
 };
 constexpr uint32_t kGraphicsEngine = 1, kFirstCopyEngine = 9, kLastCopyEngine = 18;
+constexpr uint32_t kFirstDecoder = 0x13, kFirstEncoder = 0x1b, kVideoInTable = 10; // the device table counts them from 10 more
 
 struct RootParams { uint32_t client, process; char name[100]; uint32_t padding; uint64_t pid; };
 static_assert(sizeof(RootParams) == 0x78 && offsetof(RootParams, pid) == 0x70);
@@ -103,6 +104,7 @@ struct Schedule { uint8_t enable, skipSubmit; };
 
 struct DeviceEntry { uint32_t data[16], pbdma[2], pbdmaFault[2], pbdmas; char name[16]; };
 struct CopyParams { uint32_t version, engine; }; // version 1: engine as in the device table
+struct VideoParams { uint32_t size, alone, instance; }; // NV_BSP_ALLOCATION_PARAMETERS and NV_MSENC_ALLOCATION_PARAMETERS
 enum DeviceData { kEngineType = 2, kRunlist = 3 };
 struct DeviceTable { uint32_t first, count; uint8_t more, padding[3]; DeviceEntry entry[32]; };
 static_assert(sizeof(DeviceTable) == 12 + 32 * 0x64);

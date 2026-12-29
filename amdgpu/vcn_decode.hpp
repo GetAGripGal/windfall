@@ -107,6 +107,10 @@ struct Picture {
         HevcMessage hevc;
     };
     ScalingLists lists{};
+    // Only for NVDEC (nvidia/nvdec.hpp)
+    enum Flag : uint32_t { REFERENCE = 1, IDR = 2, KEY = 4, DEBLOCKING_CONTROL = 8 }; // KEY: any that decoding can start at
+    uint32_t flags = 0;
+    uint32_t headerBits = 0; // HEVC: of the slice header, from behind the slice's type to the end of the reference picture sets
     Picture() { memset(static_cast<void *>(&avc), 0, sizeof avc); } // the larger one
 };
 constexpr uint32_t kCodedMessageBytes = 8192, kListsAt = 4096;

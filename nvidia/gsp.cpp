@@ -897,8 +897,8 @@ void Gsp::handle(const Message &m) {
         char text[160];
         snprintf(text, sizeof text, "channel %u failed: error %u, fault type 0x%x at 0x%x%08x", f.channel, f.type, f.faultType, f.addressHigh, f.addressLow);
         channelError_ = text;
-        lostChannels_.push_back(f.channel);
-        say("firmware: %s", text);
+        lostChannels_.push_back({f.engine, f.channel});
+        say("firmware: %s (engine 0x%x, level %u, scope %u)", text, f.engine, f.level, f.scope);
         break;
     }
     default: say("firmware message 0x%x, %zu bytes, result 0x%x", m.function, m.data.size(), m.result);

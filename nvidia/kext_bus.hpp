@@ -146,6 +146,7 @@ public:
     void bar1_wr32(uint64_t at, uint32_t value) override { vram_[at / 4] = value; }
 
     uint64_t window() const { return address_; }
+    uint8_t *window_cpu() const { return window_; }
     uint64_t window_size() const { return size_; }
     uint64_t window_used() const { return used_; }
     const Memory &window_memory() const { return host_; } // where each page of it is on the bus
@@ -154,6 +155,13 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_HANDOFF, in, count, nullptr, nullptr);
         if (error != KERN_SUCCESS) fail("the kernel doesn't take the card (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    // After hand_off() memory comes from the kernel, for any thread: WF_ALLOC_* flags
+    bool allocate(uint64_t bytes, uint32_t flags, uint64_t &offset) {
+        const uint64_t in[2] = {bytes, flags};
+        uint32_t n = 1;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_ALLOC, in, 2, &offset, &n) == KERN_SUCCESS;
+    }
+    void release(uint64_t offset) { IOConnectCallScalarMethod(connection_, WF_SEL_FREE, &offset, 1, nullptr, nullptr); }
     // The host's display (windfall_abi.h: DISPLAY, SCREEN)
     void display(uint64_t what, uint64_t argument, const wf_display *monitor, uint64_t out[2]) {
         const uint64_t in[2] = {what, argument};
