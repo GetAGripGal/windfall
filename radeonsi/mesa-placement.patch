@@ -13,6 +13,23 @@ index a410fa0..8a01ece 100644
     for (int i = 0; i < ARRAY_SIZE(ctx->fb_clears); i++)
        util_dynarray_init(&ctx->fb_clears[i].clears, ctx);
  
+diff --git a/src/gallium/drivers/zink/zink_pipeline.c b/src/gallium/drivers/zink/zink_pipeline.c
+index 9f73abe..70f9515 100644
+--- a/src/gallium/drivers/zink/zink_pipeline.c
++++ b/src/gallium/drivers/zink/zink_pipeline.c
+@@ -907,8 +907,11 @@ zink_create_gfx_pipeline_combined(struct zink_screen *screen, struct zink_gfx_pr
+    libstate.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR;
+    if (input)
+       libraries[libstate.libraryCount++] = input;
+-   for (unsigned i = 0; i < libcount; i++)
++   for (unsigned i = 0; i < libcount; i++) {
++      if (!library[i]) /* Windfall: there was no memory for it. The draw is skipped */
++         return VK_NULL_HANDLE;
+       libraries[libstate.libraryCount++] = library[i];
++   }
+    if (output)
+       libraries[libstate.libraryCount++] = output;
+    libstate.pLibraries = libraries;
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
 index 99d38fc..eaa143c 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
