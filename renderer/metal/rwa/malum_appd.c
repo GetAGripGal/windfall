@@ -127,6 +127,7 @@ struct obj {
     uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
                               * for one that it has committed, but for one that waits for an event */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
+    int carded;              /* ... the card wrote it at some time */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
     uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
     unsigned built;          /* ... when it last was, in a count of all builds; 0 never */
@@ -446,7 +447,7 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -454,7 +455,7 @@ static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
     linear_old(o);
     if (!copies) return 0;
     pending = 1;
-    return rwa_buffer_in_part(o->buf, offset, offset + n, why, sizeof why);
+    return (o->hidden && !o->carded ? rwa_buffer_in_changed : rwa_buffer_in_part)(o->buf, offset, offset + n, why, sizeof why);
 }
 /* A copy on the card, for a source that it wrote: its bytes needn't come here first */
 static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offset, uint64_t n) {
