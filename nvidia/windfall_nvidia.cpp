@@ -9,6 +9,9 @@
 //                         starts the GSP firmware, prints what it says about the card, and stops it again
 //   compute FWDIR [--hold SECONDS] [--logs DIR]
 //                         the same, and in between runs compute shaders and Metal kernels and checks their results
+//   video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]
+//                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own (Blackwell);
+//                         --logs also keeps what it encoded
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
@@ -17,12 +20,19 @@
 //                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
 //   desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]
 //                         a stock Mac, beside `serve --monitor`: a second display of the Mac's on that monitor, until Ctrl-C
+//   monitor [--seconds N] beside `serve`, no root needed: the card's power, temperature and clocks, a line each second until Ctrl-C, and
+//                         then the average and the highest power
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
 #include "gsp.hpp"
+#include "mirror.hpp"
 #include "screen.hpp"
+#include "sensors.hpp"
 #include "shared_test.hpp"
+#include "video_service.hpp"
+#include "video_test.hpp"
+#include "../video/protocol.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -42,8 +52,14 @@
 #include <time.h>
 #include <unistd.h>
 #elif defined(WINDFALL_MALUM)
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include "malum_iokit.h"
 #include "kext_bus.hpp"
+#include "windfall_desktop.h"
 #endif
 #ifdef WINDFALL_MAC
 #include "mac_screen.hpp"
@@ -330,15 +346,46 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
     timed("shader, 65536 numbers in VRAM", [&] { test_collatz(c, 1024, true); });
     timed("1000 fences", [&] { for (int i = 0; i < 1000 && !interrupted; i++) c.fence(); }); // the ring wraps
     const auto host = c.host_buffer(1 << 20);
+    Sensors sensors(c);
+    const bool readings = sensors.start();
     Compute::Handoff handoff;
 #ifdef __linux__ // it shares no host memory: there would be nobody to use it
     timed("VRAM shared", [&] { handoff = c.share(0, 0, 0); });
 #else
-    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used()); });
+    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory()); });
 #endif
     timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
     timed("two channels at once", [&] { test_two_channels(bus, c, {c.handoff(1), c.handoff(2)}, host); });
+    if (readings) {
+        Readings r = sensors.read();
+        for (int i = 0; i < 30 && r.power < 0 && !interrupted; i++) gsp.poll(100000), r = sensors.read(); // the first may take a while
+        printf("%s\n%s\n", readings_header().c_str(), readings_line(r).c_str());
+        sensors.stop();
+    }
     timed("channels freed", [&] { c.stop(); });
+}
+
+// The video engines, on their own: what comes out of the encoder goes through the decoder again. Then streams from files
+void video(CardBus &bus, Gsp &gsp, const StaticInfo &info, const std::string &out, const std::vector<std::string> &files) {
+    Compute c(bus, gsp, info);
+    c.start(1);
+    c.fence();
+    VideoEngines engines(c, bus);
+    printf("%zu decoders, %zu encoders and %zu copy engines\n", engines.decoders(), engines.encoders(), engines.copiers());
+    fflush(stdout);
+#ifdef __linux__
+    constexpr uint64_t kWindow = 0xb0000000, kWindowSize = 96 << 20;
+    const Memory host = bus.alloc(kWindowSize);
+    const auto handoff = c.share(kWindow, kWindowSize, 0, &host);
+    VideoArena arena(kWindow, host.cpu, kWindowSize, Compute::kVramBase + handoff[6], handoff[7]);
+#else
+    const uint64_t used = (bus.window_used() + 0xffff) & ~0xffffull;
+    const auto handoff = c.share(bus.window(), bus.window_size(), used);
+    VideoArena arena(bus.window() + used, bus.window_cpu() + used, bus.window_size() - used, Compute::kVramBase + handoff[6], handoff[7]);
+#endif
+    const uint32_t bad = test_video(bus, c, engines, arena, out, files, [] { return interrupted != 0; });
+    c.stop();
+    if (bad) fail("%u video tests failed", bad);
 }
 
 void list(const std::vector<Display::Output> &outputs) {
@@ -417,6 +464,39 @@ void end_work(CardBus &bus, Compute &c, bool fast) {
     if (fast) c.boost(false);
 }
 
+// What `serve` does for `monitor`. Nothing that goes wrong here ends `serve`.
+class Readout {
+public:
+    Readout(CardBus &bus, Compute &c, const StaticInfo &info) : bus_(bus), sensors_(c), card_(info.name) {}
+    void start() { on_ = sensors_.start(); } // before Compute::share()
+    void tick() {
+        const uint64_t now = bus_.now_us();
+        if (!on_ || now < next_) return;
+        next_ = now + Sensors::kInterval * 1000;
+        try {
+            if (!file_) file_ = std::make_unique<SensorFile>(card_);
+            file_->write(sensors_.read());
+        } catch (const Error &e) {
+            printf("no readings for `monitor`: %s\n", e.what());
+            fflush(stdout);
+            file_.reset();
+            on_ = false;
+        }
+    }
+    void stop() {
+        file_.reset();
+        sensors_.stop();
+    }
+
+private:
+    CardBus &bus_;
+    Sensors sensors_;
+    const std::string card_;
+    std::unique_ptr<SensorFile> file_;
+    uint64_t next_ = 0;
+    bool on_ = false;
+};
+
 #ifdef __linux__
 // Three channels for the renderer's tests, which bring their own IOKit (renderer/test/nvidia_kernel.c). It reads this file.
 void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
@@ -428,6 +508,8 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     c.start(kChannels);
     for (uint32_t i = 0; i < kChannels; i++) c.fence(i);
     begin_work(bus, c, fast);
+    Readout readout(bus, c, info);
+    readout.start();
     const Memory host = bus.alloc(kWindowSize);
     const std::string hostfile = bus.last_file();
     const auto first = c.share(kWindow, kWindowSize, 0, &host);
@@ -441,18 +523,64 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
     printf("%u channels in %s: %" PRIu64 " MiB of VRAM\n", kChannels, file, first[7] >> 20);
     fflush(stdout);
     try {
-        while (!interrupted) c.watch(100000);
+        while (!interrupted) c.watch(100000), readout.tick();
     } catch (...) {
         unlink(file); // the programs stop when it is gone
         throw;
     }
     unlink(file);
+    readout.stop();
     end_work(bus, c, fast);
     c.stop();
 }
 #endif
 
 #ifdef WINDFALL_MALUM
+// For WindowServer's renderer, which runs as _windowserver
+wf_desktop *open_frames(const Screen &screen) {
+    const passwd *const user = getpwnam("_windowserver");
+    unlink(WF_DESKTOP_PATH);
+    const int fd = user ? open(WF_DESKTOP_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) : -1;
+    void *p = MAP_FAILED;
+    if (fd >= 0 && !ftruncate(fd, sizeof(wf_desktop))) p = mmap(nullptr, sizeof(wf_desktop), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    const int error = errno;
+    if (p != MAP_FAILED) {
+        auto *const f = static_cast<wf_desktop *>(p);
+        f->version = WF_DESKTOP_VERSION, f->vram_mib = screen.vram_mib(), f->step_mib = uint32_t(screen.buffer_bytes() >> 20);
+        __atomic_store_n(&f->magic, WF_DESKTOP_MAGIC, __ATOMIC_SEQ_CST);
+        if (!fchown(fd, user->pw_uid, user->pw_gid)) return close(fd), f;
+        munmap(p, sizeof(wf_desktop));
+    }
+    if (fd >= 0) close(fd), unlink(WF_DESKTOP_PATH);
+    printf("the card can't draw the desktop itself: %s: %s\n", WF_DESKTOP_PATH, strerror(error));
+    return nullptr;
+}
+
+std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, const wf_desktop *const &frames) {
+    Mirror::Host host;
+    host.look = [&bus](Mirror::View &v) {
+        uint64_t o[8] = {};
+        const uint32_t n = bus.scanout(o);
+        if (n < 4 || !o[0]) return false;
+        v = {.picture = o[0], .width = uint32_t(o[1]), .height = uint32_t(o[1] >> 32), .pitch = uint32_t(o[2]), .flips = uint32_t(o[3]), .swaps = n >= 8 && o[7],
+             .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
+             .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
+             .surface = n >= 8 ? uint32_t(o[7]) : 0};
+        return true;
+    };
+    host.drawn = [&frames](uint32_t surface) {
+        const pid_t renderer = frames ? __atomic_load_n(&frames->renderer, __ATOMIC_SEQ_CST) : 0;
+        if (renderer <= 0 || (kill(renderer, 0) && errno == ESRCH)) return Mirror::Drawn{};
+        Mirror::Drawn d{true};
+        d.slot = wf_desktop_find(frames, surface, &d.width, &d.height);
+        return d;
+    };
+    host.push = [&bus](uint64_t entry) { return bus.push(entry); };
+    host.done = [&bus](uint64_t sequence) { return bus.done(sequence); };
+    if (bus.caps() & WF_CAP_DISPLAY) host.modes = [&bus](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
+    return std::make_unique<Mirror>(c, bus, host, size);
+}
+
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
 // With a `port` the desktop is also on a monitor there.
 void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port, const windfall::Mode &wantMode) {
@@ -461,8 +589,13 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     c.start(channels);
     for (uint32_t i = 0; i < channels; i++) c.fence(i);
     begin_work(bus, c, fast);
+    Readout readout(bus, c, info);
+    readout.start();
     Display display(c);
     std::unique_ptr<Screen> screen;
+    std::unique_ptr<Mirror> mirror;
+    const wf_desktop *frames = nullptr; // from the renderer, when the card draws the desktop
+    unlink(WF_DESKTOP_PATH);
     // Whatever goes wrong with the monitor, the desktop stays on the other screen
     const auto try_screen = [&](const char *what, auto f) {
         try {
@@ -476,10 +609,28 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     if (port) {
         // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
-        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB);
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT);
         try_screen("start", [&] { return display.start(), true; });
+        // A host that draws the desktop itself, into RAM (the Pi 5)
+        if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode, frames), true; });
     }
-    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
+    // Nor does anything that goes wrong with video
+    std::unique_ptr<VideoEngines> engines;
+    std::unique_ptr<VideoService> service;
+    VideoMemory memory;
+    const auto try_video = [&](auto f) {
+        try {
+            f();
+        } catch (const Error &e) {
+            printf("no video encoder and decoder: %s\n", e.what()), fflush(stdout);
+            service.reset(), engines.reset();
+        }
+    };
+    try_video([&] {
+        engines = std::make_unique<VideoEngines>(c, bus);
+        if (!engines->works()) engines.reset();
+    });
+    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
     try {
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
@@ -514,6 +665,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         printf("the monitor is black until 'windfall-mac desktop' runs\n");
         return true;
 #endif
+        if (mirror) {
+            if (!screen->begin(mirror->screen_host(*screen), *port)) return false;
+            printf("the card copies the desktop to its monitor\n");
+            frames = open_frames(*screen);
+            return true;
+        }
         host.modes = [&](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
         host.wanted = [&] {
             uint64_t out[2] = {};
@@ -529,20 +686,46 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         };
         if (!screen->begin(host, *port)) return false;
         uint64_t out[3];
-        bus.screen(uint64_t(screen->vram_mib() + Screen::kBuffers * Screen::kBufferMiB) << 20, out); // a kernel without it says so now
+        bus.screen(screen->glyph(), out); // a kernel without it says so now
         bus.follow_pointer();
         printf("the renderer's frames go to VRAM +%u MiB, %u MiB apart\n", screen->vram_mib(), Screen::kBufferMiB); // the startup job reads this
         return true;
     });
     printf("the card is the kernel's, with %u channels: %" PRIu64 " MiB of VRAM, %" PRIu64 " MiB in the CPU's reach\n", channels, (handoff[13] - 16) - (handoff[6] >> 20), handoff[7] >> 20);
     fflush(stdout);
+    try_video([&] {
+        if (!engines) return;
+        memory.allocate = [&bus](uint64_t bytes, bool host, VideoMemory::Piece &p) {
+            uint64_t at = 0;
+            if (!bus.allocate(bytes, host ? WF_ALLOC_HOST : WF_ALLOC_HIGH, at) && (host || !bus.allocate(bytes, WF_ALLOC_TOP, at))) return false;
+            const uint64_t offset = host ? at - WF_HOST_OFFSET : at;
+            p = {host ? bus.window() + offset : Compute::kVramBase + offset, host ? bus.window_cpu() + offset : nullptr, at};
+            return true;
+        };
+        memory.release = [&bus](const VideoMemory::Piece &p) { bus.release(p.handle); };
+        service = std::make_unique<VideoService>(*engines, memory, windfall::video::kSocket);
+        printf("%zu video decoders and %zu encoders at %s\n", engines->decoders(), engines->encoders(), windfall::video::kSocket), fflush(stdout);
+    });
     std::string error;
+    size_t lost = 0;
     try {
         const uint64_t since = bus.now_us();
         uint64_t asked = since;
         int state = c.performance_state();
+        VideoClocks clocks;
+        bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
+            readout.tick();
+            if (const size_t n = service ? engines->check(c) : lost; n != lost) {
+                printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
+                if (!engines->works()) service.reset(); // programs use macOS's own from here on
+            }
+            if (service && !fast)
+                if (const bool want = clocks.fast(bus.now_us(), engines->busy_us()); want != boosted) {
+                    const bool taken = c.boost(boosted = want);
+                    printf("video: %s%s\n", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
                 asked = now;
                 if (const int p = c.performance_state(); p != state) printf("performance state P%d after %.0f s\n", state = p, double(now - since) / 1e6), fflush(stdout);
@@ -550,21 +733,26 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             try_screen("later", [&] { return screen->tick(), true; });
             if (screen) bus.delay_us(1000);
         }
+        if (boosted) c.boost(false);
         if (screen) printf("%u frames on the card's monitor\n", screen->frames());
+        if (screen && mirror) printf("%" PRIu64 " pictures copied\n", mirror->copies());
         display.stop();
+        if (frames) unlink(WF_DESKTOP_PATH);
     } catch (const Error &e) {
         error = e.what();
     }
+    service.reset(); // ends its streams
     handoff = {};
     handoff[8] = WF_NV_CARD; // no ring: clients get errors from here on
     bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     if (!error.empty()) fail("%s", error.c_str());
+    readout.stop();
     end_work(bus, c, fast);
     c.stop();
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
     CardBus bus;
     if (print_identity(bus)) return 1;
     const Generation generation = identify(bus).generation;
@@ -588,6 +776,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         printf("handles: client 0x%x, device 0x%x, subdevice 0x%x\n", i.client, i.device, i.subdevice);
         fflush(stdout);
         if (what == "compute") compute(bus, gsp, i);
+        if (what == "video-test") video(bus, gsp, i, logs ? logs : "", files);
 #ifdef WINDFALL_MALUM
         if (what == "serve") serve(bus, gsp, i, fast, port, wantMode);
 #else
@@ -604,6 +793,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         const Memory &m = gsp.log_buffer(i);
         if (!m.cpu) continue;
         try {
+            bus.sync(m.cpu, m.size);
             write_file(std::string(logs) + "/" + Gsp::log_name(i) + ".bin", m.cpu, m.size);
         } catch (const Error &e) {
             printf("%s\n", e.what());
@@ -615,8 +805,53 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 }
 #endif
 
+// Reads what `serve` writes down. A line per second, but the average and the highest power count every reading.
+int monitor(double seconds) {
+    auto now = SensorFile::read();
+    if (!now) {
+        fprintf(stderr, "no readings: `windfall-nvidia serve` isn't running, or is an older one, or its card doesn't give any (see what it printed)\n");
+        return 1;
+    }
+    struct sigaction action {};
+    action.sa_handler = [](int) { interrupted = 1; };
+    for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &action, nullptr);
+    const auto clock = [] {
+        timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return double(t.tv_sec) + double(t.tv_nsec) / 1e9;
+    };
+    printf("%s\n%-8s%s\n", now->card, "time", readings_header().c_str());
+    const double begin = clock();
+    double line = begin, fresh = begin, sum = 0;
+    int32_t highest = -1;
+    uint32_t powers = 0, count = now->count - 1;
+    bool lost = false;
+    while (!interrupted && (seconds <= 0 || clock() - begin < seconds)) {
+        now = SensorFile::read();
+        const double t = clock();
+        if ((lost = !now || t - fresh > 10)) break;
+        if (now->count != count) {
+            count = now->count, fresh = t;
+            if (now->readings.power >= 0) sum += now->readings.power, powers++, highest = std::max(highest, now->readings.power);
+        }
+        if (t >= line) {
+            const time_t wall = time(nullptr);
+            char text[16] = "";
+            if (tm local; localtime_r(&wall, &local)) strftime(text, sizeof text, "%H:%M:%S", &local);
+            printf("%s%s\n", text, readings_line(now->readings).c_str());
+            fflush(stdout);
+            line += 1;
+        }
+        const timespec pause{0, 100000000};
+        nanosleep(&pause, nullptr);
+    }
+    if (powers) printf("average %.1f W, highest %.1f W, in %.0f s (the card alone, not the whole computer)\n", sum / powers / 1e3, highest / 1e3, clock() - begin);
+    if (lost) printf("`serve` gives no more readings\n");
+    return lost ? 1 : 0;
+}
+
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -645,6 +880,10 @@ int main(int argc, char **argv) try {
         CardBus bus;
         return print_identity(bus);
     }
+    if (command == "monitor" && (argc == 2 || (argc == 4 && !strcmp(argv[2], "--seconds")))) return monitor(argc == 4 ? atof(argv[3]) : 0);
+#ifdef WINDFALL_MALUM
+    if (command == "ready" && argc == 2) return KextBus::state();
+#endif
     if (command == "save-rom" && argc == 3) {
         CardBus bus;
         const auto rom = read_rom(bus);
@@ -652,12 +891,15 @@ int main(int argc, char **argv) try {
         printf("%zu bytes in %s\n", rom.size(), argv[2]);
         return 0;
     }
-    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture") && argc >= 3) {
+    if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture" || command == "video-test") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
         bool fast = false;
         std::optional<Screen::Port> port;
         windfall::Mode mode{}; // of --mode: its size, and in the place of the clock its rate in Hz
+        std::vector<std::string> files;
+        if (command == "video-test")
+            while (argc > 3 && argv[argc - 1][0] != '-' && (argc == 4 || strncmp(argv[argc - 2], "--", 2))) files.insert(files.begin(), argv[--argc]);
         for (int i = 3; i < argc; i += 2) {
             if (i + 1 == argc) return usage();
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
@@ -671,7 +913,7 @@ int main(int argc, char **argv) try {
                 mode.hdisplay = uint16_t(w), mode.vdisplay = uint16_t(h), mode.clock = hz;
             else return usage();
         }
-        return start(argv[2], hold, logs, command, fast, port, mode);
+        return start(argv[2], hold, logs, command, files, fast, port, mode);
     }
 #endif
     return usage();

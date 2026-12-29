@@ -392,7 +392,7 @@ void display_check(bool together) {
     CHECK(s[0x2280] == (1 | 2 << 2 | 1029 << 8) && s[0x2284] == ~0u && w[0x440] == (2 << 2 | 1029 << 8));
     const uint64_t output = place(0, 0x2158, 0x215c, 0x2288, 0x228c), input = place(1, 0x688, 0x68c, 0x444, 0x448);
     const uint64_t pixels = place(1, 0x658, 0x670, 0x240, 0x260, true);
-    CHECK(output && input && (gb || named(1, w[0x240], true).second == kVram - 1) && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
+    CHECK(output && input && (gb || named(1, w[0x240], true).second == model.vram - 1) && w[0x224] == size && w[0x298] == w[0x224] && w[0x2a4] == w[0x224] && !w[0x290] && !w[0x228]);
     CHECK(w[0x22c] == 0xcf && pitch >= pictureWidth * 4 && pitch < pictureWidth * 4 + 256 && w[0x308] == 1 && w[0x2ec] == 0xff0 && w[0x2f0] == 0xff && w[0x2f4] == 0x4422);
     for (uint32_t i = 0; i < 12; i++) CHECK(w[0x400 + i * 4] == (i % 5 ? 0u : 0x10000u));
     if (gb) CHECK(direct(screenWindow, 0x650, 0x654) == direct(screenCore, 0x260, 0x264) + 0x100 && !w[0x220]);

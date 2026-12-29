@@ -12,6 +12,9 @@
  *   what NVK adds moves there.
  * - Everything a process sends goes to its own channel in order (PUSH). So waiting for its own work on the card takes
  *   nothing, and a semaphore or fence is a list of the kernel's sequence numbers.
+ * - Where PCIe doesn't snoop the CPU's caches (the Pi 5, no WF_CAP_COHERENT), host memory isn't NVKMD_MEM_COHERENT: Mesa
+ *   then cleans and drops the cache lines itself. macOS caches that memory whatever a mapping asks for, so what must be
+ *   coherent is in VRAM there.
  * - Left out: sparse memory, compression, sharing with other processes, video.
  */
 #include "nvkmd_windfall.h"
@@ -73,14 +76,18 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 /* One for the process: NVK has one physical device, and it doesn't matter which of its devices a buffer is for. */
 static struct card {
    io_connect_t conn;
+   bool kext;                           /* its calls run side by side, unlike a stock Mac's driver extension's */
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets.
+                                         * A read before it spoils others for a moment */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
 
    simple_mtx_t lock; /* the heaps */
    struct util_vma_heap heap[3]; /* enum place: offsets in VRAM, and in the host window from WF_HOST_OFFSET */
    uint64_t high;                /* where VRAM starts that only the card reaches, or 0 */
-   uint64_t used;                /* VRAM from the kernel */
+   uint64_t used, used_low;      /* VRAM from the kernel; that which the CPU sees, where it doesn't see all */
+   bool coherent;                /* the card's DMA snoops the CPU's caches */
 
    mtx_t sync_lock; /* the rest */
    struct u_cnd_monotonic changed;
@@ -102,6 +109,7 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       return false;
 #endif
    io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching(WF_SERVICE_CLASS));
+   card.kext = s != 0; /* an extension only has the name */
    if (!s)
       s = IOServiceGetMatchingService(0, IOServiceNameMatching(WF_SERVICE_CLASS));
    if (!s)
@@ -113,17 +121,22 @@ static bool card_open(uint64_t info[9], uint32_t *device)
 
    uint64_t ids[7], host[2], address, size;
    if (call(WF_SEL_INFO, NULL, 0, info, 9) || !(info[8] & WF_CAP_NVIDIA) || !(info[8] & WF_CAP_CHANNELS) ||
-       !(info[8] & WF_CAP_COHERENT) || call(WF_SEL_IDS, NULL, 0, ids, 7) || call(WF_SEL_HOST, NULL, 0, host, 2))
+       call(WF_SEL_IDS, NULL, 0, ids, 7) || call(WF_SEL_HOST, NULL, 0, host, 2))
       goto fail;
+   card.coherent = info[8] & WF_CAP_COHERENT;
    /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c. WINDFALL_VRAM_MAP=0x400 is, for tests. */
    const char *map = getenv("WINDFALL_VRAM_MAP");
+   if (!map && !card.coherent)
+      map = "0x400"; /* the Pi, as in ac_windfall_drm.c */
    if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1 | (map ? strtoul(map, NULL, 0) : 0)))
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
+   card.vram_first = info[4];
+   card.vram_end = info[2] << 20;
    card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
-   if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW, mach_task_self_, &address, &size, 1))
+   if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW | (card.coherent ? 0 : WF_MAP_CACHED), mach_task_self_, &address, &size, 1))
       goto fail;
    card.host = (uint8_t *)(uintptr_t)address;
    card.host_address = host[0];
@@ -164,6 +177,7 @@ static uint64_t card_alloc(enum place where, uint64_t size, uint64_t align)
          if (!call(WF_SEL_ALLOC, in, 2, &block, 1)) {
             util_vma_heap_free(heap, block, bytes);
             card.used += where == HOST ? 0 : bytes;
+            card.used_low += where == VRAM ? bytes : 0;
             at = util_vma_heap_alloc(heap, size, align);
             break;
          }
@@ -252,9 +266,13 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, timeout_us};
+   const uint64_t in[2] = {seq, card.kext ? timeout_us : 0}, begin = os_time_get(), end = begin + timeout_us;
    uint64_t last = 0;
-   const int r = call(WF_SEL_WAIT, in, 2, &last, 1);
+   int r;
+   /* On a stock Mac the time passes here: its driver takes one call of a process at a time, and a wait there held up the next
+    * commands. A kext wakes this thread sooner than macOS does after a short sleep. */
+   for (uint64_t now; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
+      os_time_sleep(CLAMP((now - begin) / 32, 50, 1000)); /* late by a small part of the wait at most, not by 1 ms after 5 */
    mtx_lock(&card.sync_lock);
    if (r && r != (int)IO_TIMEOUT)
       card.lost = true;
@@ -400,7 +418,7 @@ static VkResult alloc_va(struct nvkmd_dev *dev, struct vk_object_base *log_obj, 
    va->align = align;
    if (!kind) { /* a table (nvk_mem_arena.c) */
       va->offset = card_alloc(VRAM, va->base.size_B, align); /* the CPU fills it */
-      if (!va->offset)
+      if (!va->offset && card.coherent)
          va->offset = card_alloc(HOST, va->base.size_B, align);
       if (!va->offset) {
          FREE(va);
@@ -462,12 +480,12 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
    /* An image's address follows from its memory's, so all memory is aligned as an image that fills it would be. */
    size = align64(size, MAX2(align, PAGE));
    align = MAX2(align, MIN2(util_next_power_of_two64(size), 0x10000));
-   const bool host = flags & NVKMD_MEM_GART;
+   const bool host = flags & NVKMD_MEM_GART && (card.coherent || !(flags & NVKMD_MEM_COHERENT));
    if (!host && !(flags & NVKMD_MEM_CAN_MAP))
       mem->offset = card_alloc(VRAM_HIGH, size, align);
    if (!mem->offset)
       mem->offset = card_alloc(host ? HOST : VRAM, size, align);
-   if (!mem->offset && (flags & NVKMD_MEM_LOCAL)) {
+   if (!mem->offset && (flags & NVKMD_MEM_LOCAL) && (card.coherent || !(flags & NVKMD_MEM_COHERENT))) {
       static bool said;
       if (!said)
          mesa_logw("the VRAM is full (0x%" PRIx64 " bytes, flags 0x%x); draws that use the host's memory are slow", size, flags);
@@ -483,7 +501,9 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
    }
    if (!mem->offset)
       goto fail;
-   nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags | NVKMD_MEM_COHERENT, size, PAGE);
+   if (card.coherent || mem->offset < WF_HOST_OFFSET)
+      flags |= NVKMD_MEM_COHERENT;
+   nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags, size, PAGE);
    va->base = (struct nvkmd_va){.ops = &nvkmd_windfall_va_ops, .dev = dev, .addr = address_of(mem->offset), .size_B = size};
    mem->base.va = &va->base;
    *out = &mem->base;
@@ -492,7 +512,8 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
 fail:
    FREE(mem);
    FREE(va);
-   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes", size);
+   return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no memory for 0x%" PRIx64 " bytes, flags 0x%x; this program has %" PRIu64 " MiB of VRAM, %" PRIu64
+                    " of them where the CPU sees them", size, flags, card.used >> 20, card.used_low >> 20);
 }
 
 /* Host memory for a second screen's frames (renderer/metal/rwa/malum_vga.h). Buffers have the names that ac_windfall_drm.c
@@ -523,6 +544,49 @@ int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, 
    const int r = call(WF_SEL_VGA, in, 4, &out, 1);
    *held = out ? IMPORT_HOST | (unsigned)((out - WF_HOST_OFFSET) >> 20) : 0;
    return r;
+}
+
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h), as
+ * ac_windfall_drm.c has them for AMD's cards: each at a whole MiB, whose number is its name. 0: none. The kernel takes them back
+ * with the process. All programs see all of VRAM at the same addresses. */
+#define MIB (1ull << 20)
+#define FRAMES 64
+static struct { uint64_t offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!card.vram || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t size = align64(bytes, MIB);
+   uint64_t offset = card_alloc(VRAM_HIGH, size, MIB); /* no CPU reads them */
+   if (!offset)
+      offset = card_alloc(VRAM, size, MIB);
+   if (!offset)
+      return 0;
+   frames[i].offset = offset;
+   frames[i].size = size;
+   *mc = card.vram_address + offset;
+   return (unsigned)(offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      card_free(frames[i].offset, frames[i].size);
+      frames[i].size = 0;
+   }
+}
+/* The name of another process's frame at the address that it told; 0 where no process has VRAM */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   const uint64_t offset = mc - card.vram_address;
+   if (!card.vram || mc < card.vram_address || offset < card.vram_first || offset & (MIB - 1) || offset >= card.vram_end ||
+       bytes > card.vram_end - offset)
+      return 0;
+   return (unsigned)(offset >> 20);
 }
 
 /* The renderer makes its images on one thread. */
@@ -612,6 +676,13 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
       return VK_SUCCESS;
    const uint64_t in = 0;
    int r;
+#ifdef __APPLE__
+   if (!card.coherent) { /* what the CPU wrote to VRAM is there before the card starts: a read can't pass it */
+      __asm__ volatile("dsb sy" ::: "memory");
+      (void)*(volatile uint32_t *)(card.vram + card.vram_first);
+      __asm__ volatile("dsb sy" ::: "memory");
+   }
+#endif
    /* The lock keeps the numbers in order: NVK's upload queue and its main one share the channel. */
    mtx_lock(&card.sync_lock);
    for (unsigned tries = 0;; tries++) {
@@ -784,6 +855,7 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
    } cards[] = {
       {0x2503, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
       {0x2504, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2571, 0x176, 3, 13, &ampere, "NVIDIA RTX A2000 12GB", "GA106"},
       {0x2bb4, 0x1b2, 12, 96, &blackwell, "NVIDIA RTX PRO 6000 Blackwell Max-Q", "GB202"},
    };
    static uint64_t info[9];
@@ -831,6 +903,7 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
    snprintf(pdev->dev_info.device_name, sizeof(pdev->dev_info.device_name), "%s", cards[i].name);
    snprintf(pdev->dev_info.chipset_name, sizeof(pdev->dev_info.chipset_name), "%s", cards[i].chip);
    pdev->kmd_info.has_get_vram_used = true;
+   pdev->kmd_info.no_snoop = !card.coherent;
    pdev->bind_align_B = PAGE;
    pdev->sync_types = sync_types;
    *out = pdev;

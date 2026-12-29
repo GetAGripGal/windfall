@@ -33,6 +33,9 @@ struct Bus {
     virtual uint64_t now_us() = 0;
     virtual void delay_us(uint32_t us) = 0;
     virtual void barrier() = 0;            // between host memory and registers, both ways
+    // Writes the CPU's cached copy of host memory back and drops it: after the CPU wrote what the card reads, and before the
+    // CPU reads what the card wrote. Only where the card's DMA doesn't see the caches (the Pi 5). Whole lines of 64 bytes
+    virtual void sync(const void *, size_t) {}
     virtual Memory alloc(size_t size) = 0; // zeroed, page aligned, stays until the bus goes away
     virtual void log(const std::string &line) = 0;
     // The CPU's window into VRAM, once Compute::share() has set it up
@@ -118,7 +121,8 @@ public:
     void poll(uint32_t us);              // handles the firmware's messages for a while
     std::vector<uint8_t> request(uint32_t function, const std::vector<uint8_t> &payload); // and its answer
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
-    std::vector<uint32_t> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
+    struct LostChannel { uint32_t engine, id; }; // each kind of engine numbers its own
+    std::vector<LostChannel> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
     bool stop();                         // safe at any point; false: the card needs a reset before it is used again
     Generation generation() const { return generation_; }
     const Layout &layout() const { return layout_; }
@@ -132,6 +136,7 @@ private:
     };
     uint32_t mask(uint32_t reg, uint32_t clear, uint32_t set);
     template <class F> bool wait(uint32_t us, F done);
+    bool firmware_runs();
     void prepare();
     void queue_first_messages();
     void start_ampere();
@@ -147,6 +152,8 @@ private:
     std::pair<uint32_t, uint32_t> run(uint32_t base, Ucode &ucode, Memory &memory, uint32_t mailbox0, const uint32_t *mailbox1);
     uint32_t pick_signature(const Ucode &ucode, bool fwsec);
     void run_fwsec(Fwsec command);
+    uint32_t load(const uint8_t *p);
+    void store(uint8_t *p, uint32_t v);
     void send(uint32_t function, const void *payload, size_t size, bool counted);
     bool receive(Message &message);
     void handle(const Message &message);
@@ -166,7 +173,7 @@ private:
     uint32_t appVersion_ = 0, elementSequence_ = 0, rpcSequence_ = 0;
     uint8_t *commands_ = nullptr, *status_ = nullptr;
     std::string channelError_;
-    std::vector<uint32_t> lostChannels_;
+    std::vector<LostChannel> lostChannels_;
     bool touched_ = false, running_ = false, asked_ = false; // asked_: the FSP to start the GSP
 };
 

@@ -42,7 +42,11 @@
  *               [1] its bytes. With 4 outputs: [2] bus address of memory that
  *               is only for the card's HD Audio controller, [3] its bytes, 0
  *               if the host has no such controller to offer. A HANDOFF leaves
- *               that memory alone. Older kernels return 2
+ *               that memory alone. Older kernels return 2.
+ *               On the Pi 5 the window is made of pieces: [0] is then only
+ *               where shaders see it, and with in[0], an offset, [0]
+ *               is that byte's bus address and [1] how many bytes follow it
+ *               without a gap. Older kernels ignore in[0]
  *   9 HOSTALLOC (WF_CAP_HOSTALLOC) in[0] bytes (up to 32 MiB) -> out[0] bus
  *               address of contiguous host RAM, [1] index
  *  10 HOSTFREE  (WF_CAP_HOSTALLOC) in[0] index

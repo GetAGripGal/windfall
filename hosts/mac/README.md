@@ -39,6 +39,7 @@ card's firmware wants somebody to answer it.
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
+- `./windfall-nvidia monitor` shows the card's power, temperature and clocks each second while it runs (not yet tried on an RTX 3060).
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
 - 3D works in single programs, as below, but not `draw --direct`. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
@@ -96,15 +97,18 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-window` draws in a window. macOS puts the screen together on
   the Mac's own GPU, so each frame goes from the card to the Mac, and back if the window is on the card's monitor.
+- `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm` has Core Animation, which also draws the macOS
+  desktop, draw windows, shadows and text on the card, off screen. Without `draw` it runs on the Mac's own GPU; `--compare` tells the two pictures apart.
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
 
-An RTX 3060 runs vkQuake at 86 fps at 1920x1080 and 53 fps at 2560x1440, and Godot's demo at 30 fps at 1280x720. The CPU reaches only
-204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes through the Mac's memory, and what
-each draw reads stays on the card. In Godot the card and the Mac still wait for each other for most of a frame.
+An RTX 3060 runs vkQuake at 170 fps at 1920x1080 and 105 fps at 2560x1440, and Godot's demo at 105 fps at 1280x720, less in the first two runs
+while shaders compile. The CPU reaches only 204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes
+through the Mac's memory, and what each draw reads stays on the card. The driver's half of each draw runs in a CPU thread
+of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_THREADS=0` turns that thread off (Godot: 81 fps).
 
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
-pass.
+pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
 ## Files
 

@@ -1,0 +1,96 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -97,6 +97,7 @@
+ static simple_mtx_t view_lock = SIMPLE_MTX_INITIALIZER;
+ #include "util/half_float.h"
+ #include "util/u_framebuffer.h"
++#include "util/u_threaded_context.h"
+ #include "util/u_inlines.h"
+ #include "util/u_gen_mipmap.h"
+ #include "util/u_sampler.h"
+@@ -1458,11 +1459,19 @@
+    return true;
+ }
+ 
+-/* Gives a resource back. The last reference goes through the context: Zink, unlike radeonsi, keeps what its commands use only
+- * if it is told. */
++/* Gives a resource of our own back, which nothing binds from now on. Through the context, in order with its commands: Zink, unlike
++ * radeonsi, keeps what they use only if it is told, and a thread may still have to run some, which hold references for a while. */
+ static void
+ let_go(struct rwa_device *device, struct pipe_resource **res)
+ {
++   pipe_resource_release(device->pipe, *res);
++   *res = NULL;
++}
++
++/* ... and one that others may go on using */
++static void
++let_go_shared(struct rwa_device *device, struct pipe_resource **res)
++{
+    if (*res && p_atomic_read(&(*res)->reference.count) == 1)
+       pipe_resource_release(device->pipe, *res), *res = NULL;
+    else
+@@ -1474,7 +1483,7 @@
+ {
+    if (device->last_index == res)
+       return;
+-   let_go(device, &device->last_index);
++   let_go_shared(device, &device->last_index);
+    pipe_resource_reference(&device->last_index, res);
+ }
+ 
+@@ -3048,7 +3057,8 @@
+     * thread of its own. A map held across a dispatch (rwa_buffer_map) stays the buffer's own memory, as nothing here maps
+     * such a buffer again to discard it, and rwa_finish waits for that thread too.
+     */
+-   device->threaded = threaded && strstr(device->screen->get_name(device->screen), "radeonsi");
++   const char *driver = device->screen->get_name(device->screen);
++   device->threaded = threaded && (strstr(driver, "radeonsi") || !strncmp(driver, "zink", 4));
+    device->pipe = device->screen->context_create(device->screen, NULL, device->threaded ? PIPE_CONTEXT_PREFER_THREADED : 0);
+    if (!device->pipe) {
+       say(why, why_size, "%s gave no context, so nothing can be dispatched on it",
+@@ -3248,6 +3258,8 @@
+     * READ as well as WRITE: it is what tells the driver this mapping must be the real
+     * buffer and not a write-only staging copy it would upload later.
+     */
++   if (device->threaded)
++      tc_buffer_disable_cpu_storage(buffer->res); /* Zink: memory of the thread's that is sent when it is unmapped, so never */
+    buffer->map = pipe_buffer_map(device->pipe, buffer->res,
+                                  PIPE_MAP_READ | PIPE_MAP_WRITE, &buffer->xfer);
+    if (!buffer->map) {
+@@ -3280,6 +3292,8 @@
+    buffer->device = device;
+    buffer->size = size;
+    buffer->res = device->screen->resource_from_user_memory(device->screen, &templ, memory);
++   if (buffer->res && device->threaded)
++      tc_buffer_disable_cpu_storage(buffer->res);
+    buffer->map = buffer->res ? pipe_buffer_map(device->pipe, buffer->res, PIPE_MAP_READ | PIPE_MAP_WRITE, &buffer->xfer) : NULL;
+    if (!buffer->map) {
+       say(why, why_size, "the GPU driver would not use %zu bytes of the caller's memory", size);
+@@ -5146,7 +5160,7 @@
+    if (texture->fit)
+       pipe_sampler_view_reference(&texture->fit, NULL);
+    pipe_resource_reference(&texture->scanout, NULL);
+-   let_go(texture->device, &texture->res);
++   let_go_shared(texture->device, &texture->res);
+    free(texture);
+ }
+ 
+@@ -8520,7 +8534,7 @@
+          pipe->resource_copy_region(pipe, home, 0, bound->back[i].offset, 0, 0, copy, 0, &box);
+       }
+       let_go(device, &copy);
+-      let_go(device, &home);
++      let_go_shared(device, &home);
+    }
+    for (unsigned i = 0; i < bound->num_handles; i++)
+       pipe->make_texture_handle_resident(pipe, bound->handles[i], false);
+@@ -14715,7 +14729,7 @@
+    pipe->bind_vertex_elements_state(pipe, velem);
+    pipe->set_vertex_buffers(pipe, nvb, vbs);
+    for (unsigned k = 0; k < nvb; k++)
+-      let_go(device, &vbs[k].buffer.resource);
++      let_go_shared(device, &vbs[k].buffer.resource);
+ 
+    struct rwa_bound fbound = { 0 }, vbound = { 0 };
+    struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */

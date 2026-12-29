@@ -76,6 +76,9 @@ if [ "$on" = windfall ] && [ -z "${WINDFALL_NVIDIA_CARD:-}" ]; then
     # the same for a card in a dock, of whose memory the CPU reaches 256 MiB
     WINDFALL_NVIDIA_REACH=256 ./test_app_copies "$gpud" . 1 parts > dock.log 2>&1 || true
     if grep -m10 'NVIDIA KERNEL: [^n]' dock.log || ! grep -q '^high: ' dock.log || ! grep -q 'no CPU reaches' dock.log; then tail -5 dock.log; exit 1; fi
+    # and for a Raspberry Pi 5, whose PCIe doesn't snoop the CPU's caches
+    WINDFALL_NVIDIA_NO_SNOOP=1 ./test_app_copies "$gpud" . 1 parts > snoop.log 2>&1 || true
+    if grep -m10 -e 'NVIDIA KERNEL: [^n]' -e 'a lasting map' snoop.log || ! grep -q '^high: ' snoop.log; then tail -5 snoop.log; exit 1; fi
     echo "NVK's commands and addresses are right as far as a card without shaders can tell"
     exit
 fi

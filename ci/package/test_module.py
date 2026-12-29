@@ -21,6 +21,7 @@ STACK = 0x2_0000_0000
 IO = 0x3_0000_0000  # ml_io_map hands out windows here
 RETURN = 0x4_0000_0000
 HOST = 0x5_0000_0000
+BUFFER = 0x6_0000_0000
 RC, WIN_CPU, WIN_PCI = 0x1000110000, 0x1B80000000, 0x80000000
 MASK = (1 << 64) - 1
 
@@ -92,7 +93,7 @@ class Card:
         assert base <= phys <= limit, f"{phys:#x} is outside window 0 ({base:#x}-{limit:#x})"
         pci = phys - base + WIN_PCI
         assert self.cfg[0][4] & 2, "memory decode is off"
-        for idx, kind in ((0, "vram"), (5, "regs")):
+        for idx, kind in ((0, "vram"), (5, "regs")) if self.cfg[0][0] & 0xFFFF == 0x1002 else ((1, "vram"), (0, "regs")):
             size, _ = self.bars[0][idx]
             at = self.cfg[0][0x10 + 4 * idx] & ~0xF
             if at <= pci < at + size:
@@ -145,13 +146,36 @@ class Navi(Card):
         return super().decode(phys)
 
 
+class Nvidia(Card):
+    """An RTX 3060 as it is after power-on: three memory BARs, one for ports, and Resizable BAR for BAR1."""
+
+    def __init__(self, device=0x2504):
+        super().__init__(vendor=0x10DE, device=device)
+        self.regs = {}
+        self.cfg[0][8] = 0x030000 << 8 | 0xA1
+        self.cfg[1][0] = 0x228E10DE
+        self.bars = {0: {0: (16 << 20, 0), 1: (256 << 20, 0xC), 3: (32 << 20, 0xC), 5: (128, 1)}, 1: {0: (16 << 10, 0)}}
+        self.cfg[0].update({0x100: 0xBB0 << 20 | 1 << 16 | 2, 0xBB0: 1 << 16 | 0x15, 0xBB4: 0x7FC0 << 4, 0xBB8: 1 << 5 | 8 << 8 | 1})
+
+    def config(self, fn, off, value=None):
+        if fn == 0 and off == 0xBB8 and value is not None:
+            assert not self.cfg[0].get(4, 0) & 2, "a BAR resized while it decodes"
+            assert value & 7 == 1 and self.cfg[0][0xBB4] >> 4 >> (value >> 8 & 0x3F) & 1, "a size the card doesn't have"
+            self.bars[0][1] = (1 << 20 + (value >> 8 & 0x3F), 0xC)
+        return super().config(fn, off, value)
+
+
 class Kernel:
+    contiguous = 1 << 40  # the largest piece of RAM there is
+    ram = 1 << 40  # and all that an Nvidia card's window can get
+
     def __init__(self, image, kc, name=b"pectin", display=True, monitor=True, card=None):
         self.card = card or Card()
         self.syms = fi.symbols()
         self.by_addr = {v: k for k, v in self.syms.items()}
         self.other = fi.BASE + fi.FUNCS + 0x3000
         self.log, self.props, self.published, self.calls = [], {}, [], []
+        self.pieces = {}  # of an Nvidia card's window: address to the CPU: (physical address, bytes)
         self.heap, self.io, self.lock, self.phys = HEAP + 0x1000, IO, 0, {}
         self.error = None
         uc = self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -253,7 +277,10 @@ class Kernel:
             return 0
         elif n == "_IOLockAlloc":
             return self.alloc(16)
-        elif n in ("_IOLockLock", "_IOLockUnlock", "_IODelay", "_IOSleep", "_IOFreeData"):
+        elif n == "_IOCreateThread":
+            self.thread = a[0], a[1]
+            return 1
+        elif n in ("_IOLockWakeup", "_IOLockLock", "_IOLockUnlock", "_IODelay", "_IOSleep", "_IOFreeData"):
             return 0
         elif n == "_IORecursiveLockLock":
             assert a[0] == 0x1234, "the wrong lock"
@@ -289,14 +316,29 @@ class Kernel:
         elif "registerService" in n:
             self.published.append(a[0])
         elif "getPhysicalSegment" in n:
-            self.put(a[2], "<Q", 32 << 20)
-            return 0x8000_0000
+            at, size = self.pieces.get(a[0], (0x8000_0000, 256 << 20))
+            self.put(a[2], "<Q", size)
+            return at
         elif "7prepareEj" in n or "8completeEj" in n or "7releaseEv" in n:
             return 0
         elif "getBytesNoCopy" in n:
             return a[0]
         elif "24IOBufferMemoryDescriptor11withOptions" in n:
+            if a[1] > self.contiguous:
+                return 0
+            if isinstance(self.card, Nvidia) and a[1] >= 4 << 20:
+                if sum(size for _, size in self.pieces.values()) + a[1] > self.ram:
+                    return 0
+                p, i = BUFFER + (len(self.pieces) << 28), len(self.pieces)
+                self.uc.mem_map(p, a[1], 3)
+                self.pieces[p] = (0x1_8000_0000 - (i * 0x900_0000), a[1])  # downward, with gaps
+                return p
             return HEAP + (16 << 20)  # one region is enough here
+        elif "withAddressRanges" in n:
+            assert a[2] == 3 and a[3] == 0, "physical ranges, both ways"
+            p = self.alloc(64)
+            self.phys[p] = [(self.u64(a[0] + 16 * i), self.u64(a[0] + 16 * i + 8)) for i in range(a[1])]
+            return p
         elif "withPhysicalAddress" in n:
             p = self.alloc(64)
             self.phys[p] = (a[0], a[1])
@@ -488,8 +530,79 @@ def main():
         assert r == 0 and r2 == 0 and got[1] == 1 << 30 and got[2] == 16368 and k.props[accel]["VRAM,totalMB"] == 16368, got
         print(f"  {name}: capabilities {got[8]:#x}")
 
+    # An RTX 3060: the other build of the service, with a host window of its own.
+    c = Kernel(image, kc, card=Nvidia())
+    c.contiguous, c.ram = 16 << 20, 152 << 20
+    c.start()
+    print("\n".join("  " + x.rstrip() for x in c.log if "function 0" in x))
+    k, accel = c, find(c, "WindfallAccelerator")
+    assert accel in k.published and k.props[accel]["model"] == "NVIDIA GeForce RTX 3060" and "VRAM,totalMB" not in k.props[accel]
+    pieces = list(k.pieces.values())
+    assert [size >> 20 for _, size in pieces] == [16] * 9 + [8] and k.thread[1], "the host window, and the thread for clients that wait"
+    nub = k.props[find(k, "WindfallPCIDevice")]
+    assert (nub["WindfallHostMiB"], nub["WindfallHostPieceMiB"], nub["WindfallState"]) == (152, 16, "the service is next"), nub
+    assert not k.card.regs and not k.card.vram, "a card that is not started was written to"
+    assert k.card.cfg[0][4] & 0x407 == 0x406 and k.card.cfg[1][4] & 7 == 6, "bus mastering for the GPU and its sound, and no INTx"
+    assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
+    client = k.u64(out)
+    r, got = method(0, [], 9)
+    assert r == 0 and got[0] == 0 and got[8] == 0x222D, (hex(r), got)
+    r, got = method(11, [], 8) # for windfall-nvidia's copies
+    assert r == 0 and got[0] == 1 << 36 | 0x10000000 and got[1] == 1920 | 1080 << 32 and got[7] == 5 | 2 << 32, "SCANOUT"
+    r, _ = method(12, [1, 0], 2, shown.ljust(136 + 32 * 24, b"\0"))
+    assert r == 0 and k.edid == edid, "DISPLAY"
+    r, got = method(6, [], 7)
+    assert r == 0 and got[0] == 0x2504 and got[1] == 0xA1 and got[5] == 16 << 20 and got[6] == 1 << 30, got
+    r, got = method(8, [], 2)
+    assert r == 0 and got[:2] == (1 << 36, 152 << 20), got
+    at = 0
+    for start, size in pieces:
+        for off in (0, 4096, size - 4096):
+            r, got = method(8, [at + off], 2)
+            assert r == 0 and got[:2] == (1 << 36 | start + off, size - off), (hex(at + off), got)
+        at += size
+    assert method(8, [at], 2)[0] == 0xE00002C2, "behind the window"
+    maps = {}
+    for kind in (0, 1, 3):
+        assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, kind, mem, mem + 8) == 0, kind
+        maps[kind] = k.phys[k.u64(mem + 8)]
+    regs = WIN_CPU + (k.card.cfg[0][0x10] & ~0xF) - WIN_PCI
+    assert maps == {0: (WIN_CPU, 1 << 30), 1: (regs, 16 << 20), 3: pieces}, maps
+    # As windfall-nvidia hands it over (nvidia/compute.cpp): two channels, 90 MiB of the host window taken
+    ring, stride, fence, userd = 0x200000, 0x10000, 0xE000, 0x208000
+    r, _ = method(3, [ring, 1024, 0, ring + fence, 5, 1 << 37, 4 << 20, 900 << 20, 86, userd, 7 << 16 | 2, 90 << 20,
+                      2 | stride << 32, 12000], 0)
+    assert r == 0, hex(r)
+    r, got = method(0, [], 9)
+    assert r == 0 and got[0] == 0 and got[8] == 0x222D | 1 << 15 | 1 << 17 and got[2] == 12000, got
+    r, got = method(4, [1 << 20, 2], 1)
+    assert r == 0 and got[0] == (1 << 48) + (90 << 20), "host memory behind the tool's"
+    r, got = method(9, [72 << 10], 2) # for windfall-amdgpu audio
+    assert r == 0 and got[0] >> 36 == 1 and not got[0] & 0xFFFF and got[1] == 0, ("HOSTALLOC", hex(r), got)
+    assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, 0x10, mem, mem + 8) == 0, "its mapping"
+    r, got = method(15, [0], 1, struct.pack("<Q", 8 << 42 | 0x2000000000 + (5 << 20)))
+    assert r == 0 and got[0] == 1 and k.card.regs[0xBB0090 // 4] == 7 << 16 | 3, (hex(r), got, k.card.regs)
+    r, got = method(1, [(1 << 37) + (6 << 20), 16], 1)
+    assert r == 0xE00002C2, "SUBMIT after PUSH"
+
+    for device, name in (0x2571, "NVIDIA RTX A2000"), (0x24B0, "NVIDIA RTX A4000"), (0x2206, "NVIDIA GeForce RTX 3080"), (0x2482, "NVIDIA Graphics"):
+        q = Kernel(image, kc, card=Nvidia(device))
+        q.start()
+        assert q.props[find(q, "WindfallAccelerator")]["model"] == name, q.props
+
+    # What there is in RAM for the window: one piece, less than wanted, too little
+    for contiguous, ram, want in ((128, 4096, [128, 128]), (4, 4096, [4] * 64), (64, 128, [64, 64]), (16, 124, None), (2, 4096, None)):
+        q = Kernel(image, kc, card=Nvidia())
+        q.contiguous, q.ram = contiguous << 20, ram << 20
+        q.start()
+        got, state = [size >> 20 for _, size in q.pieces.values()], q.props[find(q, "WindfallPCIDevice")]["WindfallState"]
+        if want:
+            assert got == want and find(q, "WindfallAccelerator") in q.published, (got, state)
+        else:
+            assert not find(q, "WindfallAccelerator") and state.startswith("less than 128 MiB"), (got, state)
+
     # No card, and a card that is not ours: nothing is written to it.
-    for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x10DE)):
+    for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x8086)):
         q = Kernel(image, kc, card=card)
         q.start()
         assert not q.published and not any(0x4000 <= o < 0x4100 for o in card.rc) and 4 not in card.cfg[0], q.log

@@ -29,7 +29,7 @@
 #include "util/half_float.h"
 #include "util/u_math.h"
 
-#if defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR && !defined WINDFALL_FRAMES_H
+#if (defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR || defined WINDFALL_NVK) && !defined WINDFALL_FRAMES_H
 #define WINDFALL_FRAMES_H "malum_app_frames.h" /* a test has its own */
 #endif
 
@@ -126,7 +126,9 @@ struct obj {
     int whole;               /* ... once, all of it was */
     uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
                               * for one that it has committed, but for one that waits for an event */
+    int ours;                /* ... it was, until a texture used its memory */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
+    int carded;              /* ... the card wrote it at some time */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
     uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
     unsigned built;          /* ... when it last was, in a count of all builds; 0 never */
@@ -247,15 +249,21 @@ static int settle(void) {
 static int settle_in_place(void) { return copies ? 0 : settle(); }
 /* ---- command buffers that the app was answered for before the card was done ----
  * Another thread waits for the card and puts the picture into the app's memory. Until then `late` marks that memory. */
-#define LATES 3 /* on their way at once, each with a picture in host memory */
+#define LATES 3 /* on their way at once, each with pictures in host memory */
+#define LATE_PICS 4 /* textures that one command buffer may write */
+#define LATE_BYTES (32u << 20) /* ... and what several of them may take: in a Mac's dock the card reaches 256 MiB of its memory, for all programs */
 static struct late {
-    struct rwa_picture *pic;
-    uint8_t *to, *last;
-    size_t stride, bytes;
+    unsigned n;
+    struct late_pic {
+        struct rwa_picture *pic;
+        uint8_t *to, *last;
+        size_t stride, bytes;
+    } at[LATE_PICS];
 } lates[LATES];
 static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t late_change = PTHREAD_COND_INITIALIZER;
 static uint32_t late_sent, late_came, late_ended; /* numbers; the last is only this thread's */
+static uint32_t late_why;
 static int late_on = -1, late_may;                /* the command buffer's struct ma_begin allows it */
 static void *late_thread(void *arg) {
     pthread_mutex_lock(&late_lock);
@@ -265,10 +273,12 @@ static void *late_thread(void *arg) {
         struct late *l = &lates[n % LATES];
         pthread_mutex_unlock(&late_lock);
         char err[sizeof ctl->bad_err];
-        if (rwa_picture_wait(l->pic, l->to, l->stride, err, sizeof err)) {
-            memcpy(ctl->bad_err, err, sizeof err);
-            ctl->bad[n % 8] = n;
-        } else if (l->last) memcpy(l->last, l->to, l->bytes);
+        for (struct late_pic *p = l->at; p < l->at + l->n; p++) {
+            if (rwa_picture_wait(p->pic, p->to, p->stride, err, sizeof err)) {
+                memcpy(ctl->bad_err, err, sizeof err);
+                ctl->bad[n % 8] = n;
+            } else if (p->last) memcpy(p->last, p->to, p->bytes);
+        }
         __atomic_store_n(&ctl->came, n, __ATOMIC_RELEASE);
         wake_word(&ctl->came);
         pthread_mutex_lock(&late_lock);
@@ -283,7 +293,10 @@ static void late_wait(uint32_t n) {
     while ((int32_t)(late_came - n) < 0) pthread_cond_wait(&late_change, &late_lock);
     const uint32_t came = late_came;
     pthread_mutex_unlock(&late_lock);
-    while (late_ended != came) rwa_picture_end(lates[++late_ended % LATES].pic);
+    while (late_ended != came) {
+        struct late *l = &lates[++late_ended % LATES];
+        for (unsigned i = 0; i < l->n; i++) rwa_picture_end(l->at[i].pic);
+    }
 }
 static void arrive(struct obj *o) {
     if (o && o->late) late_wait(o->late), o->late = 0;
@@ -418,12 +431,23 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
     return 0;
 }
 #define BACK_BYTES (4u << 20) /* of host memory at once for what comes back: the Pi 5 has little that the card can reach */
+static struct at_once { const char *why; uint32_t id, times; } at_once[16], stops[16], brought[16]; /* for times_report() */
+static void count_why(struct at_once *list, const char *reason, uint32_t id) {
+    for (unsigned i = 0; i < 16; i++) {
+        struct at_once *a = &list[i];
+        if (a->why && (a->why != reason || a->id != id)) continue;
+        a->why = reason, a->id = id, a->times++;
+        break;
+    }
+}
+static int now_for(const char *reason, uint32_t id) { return count_why(at_once, reason, id), 0; }
 /* before the CPU reads or writes it in the middle of a command buffer */
 static int buf_out(struct obj *o) {
     arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
     if (!copies || !o->dirty) return 0;
     o->dirty = 0;
+    if (pending) count_why(stops, reading, (uint32_t)(o->size >> 10));
     if (rwa_buffer_out_begin(o->buf, BACK_BYTES)) pending = 1;
     if (settle()) return -1;
     o->came += o->size;
@@ -435,6 +459,7 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
     if (offset >= o->back[0] && offset + n <= o->back[1]) return 0;
     const uint64_t from = offset & ~65535ull, to = offset + n + 65536; /* the next draw's are probably near */
     o->back[0] = o->back[1] = 0;
+    count_why(stops, reading, (uint32_t)(o->size >> 10));
     if (rwa_buffer_out_part(o->buf, from, to, why, sizeof why)) return -1;
     o->back[0] = from, o->back[1] = to;
     return 0;
@@ -446,7 +471,7 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -454,7 +479,7 @@ static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
     linear_old(o);
     if (!copies) return 0;
     pending = 1;
-    return rwa_buffer_in_part(o->buf, offset, offset + n, why, sizeof why);
+    return (o->hidden && !o->carded ? rwa_buffer_in_changed : rwa_buffer_in_part)(o->buf, offset, offset + n, why, sizeof why);
 }
 /* A copy on the card, for a source that it wrote: its bytes needn't come here first */
 static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offset, uint64_t n) {
@@ -462,6 +487,14 @@ static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offs
     if (buf_in(from, offset) || buf_in(to, at)) return -1;
     if (rwa_buffer_copy(from->buf, offset, to->buf, at, n, why, sizeof why)) return -1;
     buf_written(to);
+    pending = 1;
+    return 0;
+}
+/* ... and a fill. A small one of a buffer that the card doesn't write stays the CPU's: it may hold arguments that we read */
+static int buf_fill(struct obj *o, uint64_t offset, uint8_t value, uint64_t n) {
+    writing = "a fill";
+    if (buf_in(o, 0) || rwa_buffer_fill(o->buf, offset, n, value, why, sizeof why)) return -1;
+    buf_written(o);
     pending = 1;
     return 0;
 }
@@ -574,6 +607,16 @@ static int others_newer(const struct obj *r) {
         if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
     return 0;
 }
+/* a texture over a private buffer: what the card wrote there can stay on the card until the buffer itself is used */
+static int stays(const struct obj *r) {
+    const struct obj *b = get(r->memory, K_BUFFER);
+    return copies && b && b->ours && !r->blocks && !r->keep;
+}
+/* after a command buffer */
+static void none_over(struct obj *b) {
+    b->drawn_over = 0;
+    for (const struct obj *r = b->linear; r && b->ours; r = r->linear) b->drawn_over |= r->dirty;
+}
 static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
@@ -588,6 +631,7 @@ static int tex_in(struct obj *t) {
     r->seen = cb_no;
     if (r->ahead) return 0;
     struct obj *b = get(r->memory, K_BUFFER);
+    if (r->dirty && !b->dirty && stays(r)) return 0; /* since an earlier command buffer */
     if (b && buf_out(b)) return -1; /* its own newer texels, too, or the app's would go over them */
     if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
@@ -621,6 +665,7 @@ static int tex_out(struct obj *r) {
     if ((r->ahead = r->keep)) return 0;
     const unsigned size[3] = {r->shape.width, r->shape.height, 1};
     const size_t bytes = (size_t)r->stride * r->shape.height;
+    count_why(brought, "before it", r->root);
     if (rwa_texture_read(r->tex, 0, 0, zero3, size, r->texels, r->stride, why, sizeof why)) return r->known = 0, -1;
     struct obj *b = get(r->memory, K_BUFFER);
     if (b) linear_old(b);
@@ -660,48 +705,81 @@ static int tex_out_all(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (r && r->kind == K_TEXTURE && r->dirty && tex_out(r)) rc = -1;
-        if (r && r->kind == K_BUFFER) r->drawn_over = 0;
+        if (r && r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
+    }
+    for (uint32_t i = 1; i < n_objs; i++) {
+        struct obj *r = objs[i];
+        if (r && r->kind == K_BUFFER) none_over(r);
     }
     return rc;
 }
 
-/* The same after the answer, for a command buffer that wrote one linear texture, or nothing that the app sees: a game's frame.
+/* The same after the answer, for a command buffer that wrote a few linear textures, or nothing that the app sees: a game's frame.
  * 0 if this isn't one */
 static int out_later(void) {
-    struct obj *t = NULL;
-    if (!late_may || !pending || late_on <= 0) return 0;
+    static const char *const app[] = {"the app can't take them later", "a part of a command buffer", "it shows a frame", "it wrote memory of the app's own"};
+    struct obj *t[LATE_PICS];
+    uint32_t ids[LATE_PICS];
+    unsigned n = 0;
+    size_t room = 0;
+    if (late_on <= 0) return 0;
+    if (!late_may) return now_for(app[late_why < 4 ? late_why : 0], 0);
+    if (!pending) return 0;
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
-        if (r->kind == K_BUFFER || t || r->blocks || r->keep || r->shape.type != 2) return 0;
-        t = r;
+        if (r->kind == K_TEXTURE && stays(r)) continue;
+        if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
+        if (r->blocks || r->keep || r->shape.type != 2) return now_for("it wrote a texture that is not plain", i);
+        if (n == LATE_PICS) return now_for("it wrote many textures that the app sees", i);
+        struct obj *b = get(r->memory, K_BUFFER);
+        if (b && b->seen) return now_for("the card has a texture's texels as a buffer, too", r->memory);
+        for (unsigned k = 0; b && k < n; k++)
+            if (t[k]->memory == r->memory && t[k]->texels < r->texels + (size_t)r->stride * r->shape.height &&
+                r->texels < t[k]->texels + (size_t)t[k]->stride * t[k]->shape.height) return now_for("it wrote two textures over each other", r->memory);
+        room += (size_t)r->stride * r->shape.height;
+        if (n && room > LATE_BYTES) return now_for("it wrote more texels than there is room for", i);
+        ids[n] = i, t[n++] = r;
     }
-    struct obj *b = t ? get(t->memory, K_BUFFER) : NULL;
-    if (b && b->seen) return 0; /* the card has a copy of those bytes, too */
     if (!late_sent) {
         pthread_t thread;
-        for (int i = 0; i < LATES; i++)
-            if (!lates[i].pic && !(lates[i].pic = rwa_picture_create(dev))) return 0;
+        for (int i = 0; i < LATES * LATE_PICS; i++) {
+            struct late_pic *p = &lates[i / LATE_PICS].at[i % LATE_PICS];
+            if (!p->pic && !(p->pic = rwa_picture_create(dev))) return 0;
+        }
         if (pthread_create(&thread, NULL, late_thread, NULL)) return late_on = 0;
         pthread_detach(thread);
     }
     late_wait(late_sent + 1 - LATES); /* the one that had this place */
     struct late *l = &lates[(late_sent + 1) % LATES];
-    if (t) arrive(t);
-    const size_t bytes = t ? (size_t)t->stride * t->shape.height : 0;
-    if (t && !t->last) t->last = malloc(bytes);
-    if (rwa_picture_begin(l->pic, t ? t->tex : NULL)) return 0;
-    l->to = t ? t->texels : NULL, l->last = t ? t->last : NULL, l->stride = t ? t->stride : 0, l->bytes = bytes;
+    for (unsigned i = 0; i < n; i++) arrive(t[i]);
+    l->n = n ? n : 1; /* without a texture, one that only waits */
+    for (unsigned i = 0; i < l->n; i++) {
+        struct late_pic *p = &l->at[i];
+        struct obj *r = n ? t[i] : NULL;
+        const size_t bytes = r ? (size_t)r->stride * r->shape.height : 0;
+        if (r && !r->last) r->last = malloc(bytes);
+        if (rwa_picture_begin(p->pic, r ? r->tex : NULL)) {
+            if (i) pending = 1, settle(); /* the others' pictures are done with, unused */
+            while (i) rwa_picture_end(l->at[--i].pic);
+            l->n = 0;
+            return now_for("no picture of it", 0);
+        }
+        *p = (struct late_pic){p->pic, r ? r->texels : NULL, r ? r->last : NULL, r ? r->stride : 0, bytes};
+    }
     pending = 0;
     pthread_mutex_lock(&late_lock);
     ctl->later = ++late_sent;
     pthread_cond_broadcast(&late_change);
     pthread_mutex_unlock(&late_lock);
-    if (t) t->dirty = t->ahead = 0, t->known = t->last != NULL, t->late = late_sent;
-    if (b) b->late = late_sent;
+    for (unsigned i = 0; i < n; i++) {
+        struct obj *b = get(t[i]->memory, K_BUFFER);
+        t[i]->dirty = t[i]->ahead = 0, t[i]->known = t[i]->last != NULL, t[i]->late = late_sent;
+        count_why(brought, "after the answer", ids[i]);
+        if (b) b->late = late_sent;
+    }
     for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_BUFFER) objs[i]->drawn_over = 0;
+        if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
     return 1;
 }
 
@@ -1610,8 +1688,15 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         size_t n = ib ? 20 : 16;
         if (dry) return 1;
         if (!ind || ind->size < n || m->indirect_offset > ind->size - n) return bad("indirect arguments past their buffer");
-        if (settle_in_place() || buf_out_part(ind, m->indirect_offset, n)) return -1;
-        memcpy(a, ind->p + m->indirect_offset, n);
+        int from = 0;
+        if (copies && ind->dirty && !rates.across) { /* the card wrote it: no wait for it here */
+            reading = "indirect arguments";
+            if (buf_in_range(ind, m->indirect_offset, m->indirect_offset + n)) return -1;
+            from = rwa_draw_from(p->rp, ind->buf, m->indirect_offset);
+        }
+        if (from) memcpy(a, (const uint32_t[5]){1, 1}, sizeof a);
+        else if (settle_in_place() || buf_out_part(ind, m->indirect_offset, n)) return -1;
+        else memcpy(a, ind->p + m->indirect_offset, n);
         dp->vertex_count = a[0];
         dp->instance_count = a[1];
         if (ib) {
@@ -1742,7 +1827,10 @@ static int draw(const struct ma_draw *m) {
     in_row = NULL;
     int r = prepare(m, &pass, p, 0, &w);
     fetched.on = 0;
-    if (r) return r < 0 ? -1 : 0;
+    if (r) {
+        rwa_draw_from(p->rp, NULL, 0);
+        return r < 0 ? -1 : 0;
+    }
     struct rwa_draw d = w.d;
     struct obj *z = depth_of(&pass);
     pending = 1;
@@ -2764,6 +2852,8 @@ static int copy(const struct ma_copy *of) {
     case MA_FILL:
         if (!m->bytes) return 0;
         if (!db || m->bytes > db->size || m->dst_offset > db->size - m->bytes) return bad("a fill past its buffer's end");
+        if (copies && !(m->dst_offset & 3) && !(m->bytes & 3) && (db->dirty || (db->hidden && m->bytes >= 65536)))
+            return buf_fill(db, m->dst_offset, (uint8_t)m->value, m->bytes);
         memset(db->p + m->dst_offset, (int)m->value, m->bytes);
         return buf_changed_at(db, m->dst_offset, m->bytes);
     case MA_COPY_BT:
@@ -2895,7 +2985,7 @@ static int make_texture(const struct ma_texture *m) {
             o->stride2 = m->stride2, o->matrix = m->matrix, o->full = m->full;
         }
         o->texels = b->p + m->offset;
-        b->hidden = 0; /* both use its memory */
+        b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
         o->stride = m->stride;
@@ -2992,7 +3082,7 @@ static struct {
     double every, next, began;
     int on, draws;
     uint32_t n, buffers;
-    struct clocked { char what[88]; uint32_t draws; uint64_t ns; } *at;
+    struct clocked { char what[88]; uint32_t draws, times; uint64_t ns, sent; } *at; /* sent: to the card, over PCIe */
 } times;
 static int by_time(const void *a, const void *b) {
     const uint64_t x = ((const struct clocked *)a)->ns, y = ((const struct clocked *)b)->ns;
@@ -3005,22 +3095,39 @@ static void times_report(void) {
         const uint64_t now = rwa_clock_read(dev, i + 1);
         struct clocked t = times.at[i];
         t.ns = now > was ? now - was : 0, was = now, all += t.ns;
+        t.sent = times.at[i + 1].sent - t.sent, t.times = 1;
         uint32_t k = 0;
         while (k < kinds && strcmp(times.at[k].what, t.what)) k++;
         if (k == kinds) times.at[kinds++] = t;
-        else times.at[k].ns += t.ns, times.at[k].draws += t.draws;
+        else times.at[k].ns += t.ns, times.at[k].draws += t.draws, times.at[k].times++, times.at[k].sent += t.sent;
     }
+    for (unsigned i = 0; i < 16 && at_once[i].why; i++) {
+        const struct obj *o = get(at_once[i].id, K_BUFFER), *t = get(at_once[i].id, K_TEXTURE);
+        printf("renderer %d: %u results sent at once: %s", (int)getpid(), at_once[i].times, at_once[i].why);
+        if (o) printf(" (%u of %zu KB, last by %s)", at_once[i].id, o->size >> 10, o->came_from ? o->came_from : "nothing");
+        if (t) printf(" (%u of %ux%u, format %u)", at_once[i].id, t->shape.width, t->shape.height, t->shape.pixel_format);
+        printf("\n");
+    }
+    for (unsigned i = 0; i < 16 && stops[i].why; i++)
+        printf("renderer %d: %u waits for the card within command buffers, last looked at: %s (a buffer of %u KB)\n", (int)getpid(), stops[i].times, stops[i].why, stops[i].id);
+    for (unsigned i = 0; i < 16 && brought[i].why; i++) {
+        const struct obj *t = get(brought[i].id, K_TEXTURE), *b = t ? get(t->memory, K_BUFFER) : NULL;
+        if (t) printf("renderer %d: texture %u (%ux%u, format %u, %u KB%s) brought back %u times %s\n", (int)getpid(), brought[i].id, t->shape.width, t->shape.height,
+                      t->shape.pixel_format, (unsigned)((uint64_t)t->stride * t->shape.height >> 10), b && b->ours ? ", private" : "", brought[i].times, brought[i].why);
+    }
+    memset(at_once, 0, sizeof at_once), memset(stops, 0, sizeof stops), memset(brought, 0, sizeof brought);
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
     for (uint32_t k = 0; k < kinds && k < 40; k++)
-        printf("  %8.2f ms %6u draws  %s\n", (double)times.at[k].ns / 1e6, times.at[k].draws, times.at[k].what);
+        printf("  %8.2f ms %5u times %6u draws %8llu KB sent  %s\n", (double)times.at[k].ns / 1e6, times.at[k].times, times.at[k].draws,
+               (unsigned long long)(times.at[k].sent >> 10), times.at[k].what);
 }
 static void times_step(const char *what) {
     if (times.n >= TIMES - 1) return;
     struct clocked *t = &times.at[times.n];
     snprintf(t->what, sizeof t->what, "%s", what);
-    t->draws = 0, t->ns = 0;
+    t->draws = 0, t->ns = 0, t->sent = rwa_sent_bytes();
     rwa_clock_mark(dev, times.n++);
 }
 static void times_see(const struct ma_cmd *c) {
@@ -3035,6 +3142,7 @@ static void times_see(const struct ma_cmd *c) {
     if (times.every < 0) return;
     const double now = now_ms();
     if (c->type == MA_BEGIN && times.on && (now > times.began + 500 || times.n >= TIMES - 1)) {
+        times.at[times.n].sent = rwa_sent_bytes();
         rwa_clock_mark(dev, times.n++);
         times_report();
         times.on = 0, times.next = now_ms() + times.every;
@@ -3074,7 +3182,15 @@ static void times_see(const struct ma_cmd *c) {
         times_step(what);
         break;
     }
-    case MA_COPY_BB: case MA_FILL: times_step("copies between buffers"); break;
+    case MA_COPY_BB: {
+        const struct ma_copy *m = (const void *)c;
+        const struct obj *to = get(m->dst, K_BUFFER);
+        snprintf(what, sizeof what, "copies into buffer %u of %zu KB%s%s", m->dst, to ? to->size >> 10 : 0, to && to->hidden ? ", private" : "",
+                 to && to->carded ? ", the card writes it too" : "");
+        times_step(to && to->size >= 1u << 20 ? what : "copies into small buffers");
+        break;
+    }
+    case MA_FILL: times_step("fills of buffers"); break;
     case MA_COPY_BT: case MA_COPY_TB: times_step("copies between buffers and textures"); break;
     case MA_COPY_TT: case MA_MIPS: case MA_RESOLVE: times_step("copies between textures"); break;
     case MA_TEX_WRITE: case MA_TEX_READ: times_step("texels from and to the app"); break;
@@ -3186,7 +3302,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         const int all = c->len >= sizeof *m;
         cb_commit = all ? m->commit : 0;
         if (all && m->waited) waits++;
-        late_may = all && m->later;
+        late_may = all && m->later, late_why = all ? m->why : 0;
         cb_no++, lent.n = declared.n = 0;
         return count_end();
     }
@@ -3207,6 +3323,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_END: {
         int rc = count_end();
         if (rc || !out_later()) rc |= tex_out_all();
+        if (times.on) times_step("what the card waits for between command buffers"), rwa_flush(dev); /* after the texels that go back */
         if (copies && (cb_no == 300 || cb_no == 3000 || cb_no == 30000)) tally(cb_no == 300 ? 300 : cb_no * 9 / 10);
         return rc;
     }

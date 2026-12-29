@@ -39,6 +39,7 @@ bool Display::Output::can_send(const Mode &m) const {
 std::string Display::Output::name() const {
     if (connector == rm::kHdmi) return "HDMI";
     if (connector == rm::kDisplayPort) return "DisplayPort";
+    if (connector == rm::kMiniDisplayPort) return "Mini DisplayPort";
     char text[32];
     snprintf(text, sizeof text, "connector 0x%x", connector);
     return text;

@@ -18,6 +18,8 @@ constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our hand
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
 constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = WF_NV_MAX_CHANNELS;
+constexpr uint32_t kFirstUnit = 40, kUnitHandle = 0xcfb00000; // channels of other engines
+static_assert(kFirstUnit >= kFirstChannel + kMostChannels);
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
@@ -153,6 +155,19 @@ Compute::Buffer Compute::host_buffer(size_t size) {
     flush_tlb();
     return b;
 }
+uint64_t Compute::range(uint64_t size) {
+    if (shared_) fail("no tables for more addresses after share()");
+    const uint64_t at = space_->reserve(size, kHugePage);
+    for (uint64_t i = 0; i < size; i += kHugePage) space_->table(12, at + i);
+    return at;
+}
+void Compute::point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was) {
+    for (uint64_t i = 0; i < std::max(size, was); i += kPage) {
+        if (i < size) space_->map(address + i, physical + i, false, AddressSpace::kHost | AddressSpace::kReadOnly);
+        else vram_wr64(space_->table(12, address + i) + ((address + i) >> 12 & 511) * 8, 0);
+    }
+    flush_tlb();
+}
 Compute::Buffer Compute::vram_buffer(uint64_t size) {
     Buffer b;
     b.size = up(size, kHugePage);
@@ -164,8 +179,10 @@ Compute::Buffer Compute::vram_buffer(uint64_t size) {
 }
 void Compute::upload(const Buffer &to, const void *data, size_t size) {
     if (size > to.size || size & 3) fail("an upload of 0x%zx bytes into 0x%llx", size, (unsigned long long)to.size);
-    if (!to.vram) memcpy(to.host.cpu, data, size);
-    else for (size_t i = 0; i < size; i += 4) {
+    if (!to.vram) {
+        memcpy(to.host.cpu, data, size);
+        bus_.sync(to.host.cpu, size);
+    } else for (size_t i = 0; i < size; i += 4) {
         uint32_t v;
         memcpy(&v, static_cast<const uint8_t *>(data) + i, 4);
         vram_wr32(to.vram + i, v);
@@ -173,8 +190,10 @@ void Compute::upload(const Buffer &to, const void *data, size_t size) {
 }
 void Compute::download(const Buffer &from, void *data, size_t size) {
     if (size > from.size || size & 3) fail("a download of 0x%zx bytes from 0x%llx", size, (unsigned long long)from.size);
-    if (!from.vram) memcpy(data, from.host.cpu, size);
-    else for (size_t i = 0; i < size; i += 4) {
+    if (!from.vram) {
+        bus_.sync(from.host.cpu, size);
+        memcpy(data, from.host.cpu, size);
+    } else for (size_t i = 0; i < size; i += 4) {
         const uint32_t v = vram_rd32(from.vram + i);
         memcpy(static_cast<uint8_t *>(data) + i, &v, 4);
     }
@@ -265,6 +284,10 @@ void Compute::query() {
         return params;
     };
     const auto table = ask(rm::kDeviceTable, rm::DeviceTable{});
+    for (auto part = table;; part = ask(rm::kDeviceTable, rm::DeviceTable{part.first + 32, 0, 0, {}, {}})) { // a large card has more than 32
+        for (uint32_t i = 0; i < std::min(part.count, 32u); i++) engines_.emplace_back(part.entry[i].data[rm::kEngineType], part.entry[i].data[rm::kRunlist]);
+        if (!part.more || part.first >= 512) break;
+    }
     bool found = false;
     for (uint32_t i = 0; i < std::min(table.count, 32u) && !found; i++)
         if (table.entry[i].data[rm::kEngineType] == rm::kGraphicsEngine) runlist_ = table.entry[i].data[rm::kRunlist], found = true;
@@ -300,7 +323,7 @@ void Compute::query() {
     }
 }
 
-void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries) {
+void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine) {
     methodBuffers_.push_back(bus_.alloc(methodBufferSize_));
     rm::ChannelParams p{};
     p.ring = ring;
@@ -308,7 +331,7 @@ void Compute::make_channel(uint32_t client, uint32_t id, bool privileged, uint64
     // The number of the channel follows from its place among the USERDs, 8 in a page.
     p.flags = (privileged ? 1 << 5 : 0) | id % 8 << 8 | id / 8 << 12 | 1 << 21;
     p.addressSpace = kSpaceHandle;
-    p.engine = rm::kGraphicsEngine;
+    p.engine = engine;
     p.instance = {instance, 0x1000, rm::kVideoMemory, 1};
     p.userd = {instance + kUserd, 0x200, rm::kVideoMemory, 1};
     p.ramfc = {instance, 0x200, rm::kVideoMemory, 1};
@@ -434,17 +457,95 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
-uint64_t Compute::show_area(uint64_t size, uint64_t more) {
+std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) {
+    if (shared_ || !blackwell()) return {};
+    std::vector<UnitChannel> opened;
+    if (unit == Unit::Copy) {
+        while (opened.size() < most) opened.push_back(open_copier());
+        return opened;
+    }
+    // The first of each kind, in the numbers that channels are asked for with. NVENC3's isn't next to the others'.
+    const uint32_t first = unit == Unit::Decoder ? rm::kFirstDecoder : rm::kFirstEncoder, count = unit == Unit::Decoder ? 8 : 3;
+    for (uint32_t i = 0; i < count && opened.size() < most; i++)
+        for (const auto &[engine, runlist] : engines_)
+            if (engine == first + i + rm::kVideoInTable) {
+                opened.push_back(open_unit(unit, first + i, i, runlist));
+                break;
+            }
+    return opened;
+}
+
+// Copies go through a channel like the clients', to the copy engine beside the graphics engine
+Compute::UnitChannel Compute::open_copier() {
+    Channel c;
+    c.id = kFirstUnit + uint32_t(units_.size());
+    open_channel(c);
+    UnitChannel u;
+    u.id = u.handle = c.id, u.cls = classes().copy, u.engine = rm::kGraphicsEngine, u.doorbell = doorbell(c.id), u.put = c.put;
+    u.ring = c.ring.vram, u.userd = c.instance + kUserd;
+    static_assert(kUnitRing == WF_NV_PUSH && kUnitSlots * kUnitSlot == WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT);
+    units_.push_back(u);
+    return u;
+}
+
+Compute::UnitChannel Compute::open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist) { // in tinygrad's order
+    UnitChannel u;
+    u.id = u.handle = kFirstUnit + uint32_t(units_.size()), u.engine = engine;
+    u.cls = unit == Unit::Decoder ? rm::kBlackwellDecoder : rm::kBlackwellEncoder;
+    const uint64_t size = kUnitRing + kUnitSlots * kUnitSlot;
+    u.ring = vram_alloc_low(size, kPage, true);
+    const uint64_t block = vram_alloc_low(0x2000, kPage, true); // the instance block, then USERD
+    u.userd = block + kUserd;
+    for (uint64_t i = 0; i < size; i += kPage) space_->map(kVramBase + u.ring + i, u.ring + i, false, 0);
+    const uint64_t state = vram_alloc(kPage, kPage, true), address = space_->reserve(kPage, kPage); // where the engine's processor leaves its state
+    space_->map(address, state, false, 0); // the engine writes there as its channel: a privileged page stops it with fault type 5
+    flush_tlb();
+    const uint32_t channel = kChannelHandle | u.handle, object = kUnitHandle | u.handle;
+    make_channel(kClient, u.handle, false, block, kVramBase + u.ring, kRingEntries, engine);
+    const rm::VideoParams video{sizeof video, 0, instance};
+    alloc(kClient, channel, object, u.cls, &video, sizeof video);
+    for (const bool physical : {true, false}) { // the state: first where it is, then where the channel sees it
+        rm::PromoteContext p{};
+        p.engine = engine, p.channelClient = kClient, p.object = channel, p.count = 1;
+        auto &e = p.entry[0];
+        if (physical) e.physical = state, e.size = kPage, e.attributes = 4, e.initialize = 1, e.notMapped = 1;
+        else e.address = address;
+        control(kClient, kSubdeviceHandle, rm::kPromoteContext, &p, sizeof p);
+    }
+    const rm::Bind bind{engine};
+    control(kClient, channel, rm::kBind, &bind, sizeof bind);
+    const rm::Schedule on{1, 0};
+    control(kClient, channel, rm::kSchedule, &on, sizeof on);
+    // The firmware says the channel's number, without the runlist that the doorbell also wants
+    uint32_t number = ~0u;
+    const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number);
+    if (!status) u.id = number & 0xffff;
+    u.doorbell = WF_NV_DOORBELL_LOCAL | runlist << 16 | u.id;
+    if (status || number != u.handle) {
+        char text[160];
+        snprintf(text, sizeof text, "%s %u: class 0x%x, engine 0x%x, runlist %u, channel %u of our %u (0x%x, status 0x%x), doorbell 0x%x",
+                 unit == Unit::Decoder ? "decoder" : "encoder", instance, u.cls, engine, runlist, u.id, u.handle, number, status, u.doorbell);
+        bus_.log(text);
+    }
+    units_.push_back(u);
+    return u;
+}
+
+Compute::ShowArea Compute::show_area(uint64_t size, uint64_t more, bool far) {
     if (shared_ || showArea_) fail("the display's memory comes before share(), once");
-    showArea_ = vram_alloc_low(size + more, kHugePage, false);
-    clear(showArea_ + size, more);
-    return showArea_;
+    ShowArea a;
+    if (far) far_ = a.pictures = vram_alloc(size, kHugePage, false), farSize_ = up(size, kHugePage);
+    showArea_ = vram_alloc_low((far ? 0 : size) + more, kHugePage, false);
+    if (!far) a.pictures = showArea_;
+    a.rest = showArea_ + (far ? 0 : size);
+    clear(a.rest, more);
+    return a;
 }
 
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
     taken = up(taken, 0x10000);
     const uint64_t windowsEnd = blackwell() ? 2 * kSharedWindowBlackwell : 1ull << 32;
-    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > 1ull << 36 || (window < windowsEnd && window + windowSize > kSharedWindow))
+    if (taken > windowSize || (window & (kPage - 1)) || window + windowSize > AddressSpace::kPrivate || (window < windowsEnd && window + windowSize > kSharedWindow))
         fail("shaders can't see host memory at 0x%llx, 0x%llx bytes", (unsigned long long)window, (unsigned long long)windowSize);
     if (!info_.bar1Root || info_.bar1Root & (kPage - 1)) fail("the firmware has no page directory for BAR1");
     for (uint64_t i = taken; i < windowSize; i += kPage) space_->map(window + i, host ? host->address(i) : window + i, false, AddressSpace::kHost);
@@ -457,6 +558,8 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     shared_ = true;
     for (uint64_t i = first; i < most; i += kHugePage)
         for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->table(21, kVramBase + wf_nv_kind(kind) + i);
+    for (uint64_t i = far_; i < far_ + farSize_; i += kHugePage)
+        for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->map(kVramBase + wf_nv_kind(kind) + i, i, true, kind * AddressSpace::kKind);
     for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(21, i);
     const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
     if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);
@@ -498,7 +601,12 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
 }
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
-    for (const uint32_t id : gsp_.take_lost_channels()) {
+    for (const auto &[engine, id] : gsp_.take_lost_channels()) {
+        const auto unit = std::find_if(units_.begin(), units_.end(), [&, e = engine, n = id](const UnitChannel &u) { return u.id == n && u.engine == e; });
+        if (unit != units_.end()) {
+            lostUnits_.push_back(unit->handle); // only its own work is lost
+            continue;
+        }
         const uint32_t i = id - kFirstChannel;
         if (!shared_ || !i || i >= channels_.size()) fail("%s", gsp_.channel_error().c_str());
         const Channel &c = channels_[i];
@@ -518,6 +626,11 @@ void Compute::stop() {
         for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | c.id);
     }
     channels_.clear();
+    for (const UnitChannel &u : units_) {
+        if (u.engine != rm::kGraphicsEngine) free(kClient, kUnitHandle | u.handle), free(kClient, kChannelHandle | u.handle);
+        else for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | u.handle);
+    }
+    units_.clear();
     const rm::UnsetPageDirectory unset{kSpaceHandle, 0};
     control(kClient, kDeviceHandle, rm::kUnsetPageDirectory, &unset, sizeof unset);
     for (const uint32_t object : {kSpaceHandle, kSubdeviceHandle, kDeviceHandle, kClient}) free(kClient, object);
@@ -532,7 +645,7 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     // The fence: once the engine is idle, write the next number
     append(c, WF_NV_FENCE_DWORDS, [&](uint32_t *p) { wf_nv_fence(p, fence_.address, ++fenceValue_); });
     if (c.size() > kCommandWords) fail("too many commands");
-    memcpy(commands_.host.cpu, c.data(), c.size() * 4);
+    upload(commands_, c.data(), c.size() * 4);
     window_ = ~0ull;
     vram_wr64(to.ring.vram + to.put * 8, wf_nv_entry(commands_.address, uint32_t(c.size())));
     to.put = (to.put + 1) % kRingEntries;
@@ -542,7 +655,11 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     bus_.wr32(WF_NV_DOORBELL, doorbell(to.id));
 
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
-    for (const uint64_t end = bus_.now_us() + 5000000; __atomic_load_n(value, __ATOMIC_ACQUIRE) != fenceValue_;) {
+    const auto reached = [&] {
+        bus_.sync(value, sizeof *value);
+        return __atomic_load_n(value, __ATOMIC_ACQUIRE) == fenceValue_;
+    };
+    for (const uint64_t end = bus_.now_us() + 5000000; !reached();) {
         gsp_.poll(0);
         if (const std::string error = gsp_.channel_error(); !error.empty()) fail("%s", error.c_str());
         if (bus_.now_us() > end) fail("no fence %u from the card after 5 s (at %u, ring read up to %u of %u)", fenceValue_, *value,
@@ -567,6 +684,7 @@ void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint3
     memset(p + kConstants, 0, 0x100);
     memcpy(p + kConstants, constants.data(), constants.size() * 8);
     memcpy(p + kCode, s.code, bytes);
+    bus_.sync(p, kCode + bytes);
     std::vector<uint32_t> c;
     append(c, WF_NV_BARRIER_DWORDS, [](uint32_t *p) { wf_nv_barrier(p, 1); });
     append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(p, launch_.address); });

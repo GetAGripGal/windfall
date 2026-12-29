@@ -1887,3 +1887,71 @@ define void @pairs(ptr addrspace(1) %b, ptr addrspace(2) %t) {
 !14 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 100, !"air.sample", !"air.arg_type_name", !"array<texture2d<float, sample>, 100>", !"air.arg_name", !"t"}
 !16 = !{!"air.sampler_state", ptr addrspace(2) @__air_sampler_state}
 !17 = !{!"air.sampler_state", ptr addrspace(2) @__air_sampler_state.1}
+;;; arrays
+%"struct.metal::texture2d" = type { ptr addrspace(1) }
+%"struct.metal::array" = type { [4 x %"struct.metal::texture2d"] }
+%struct.Set = type { %"struct.metal::array", %"struct.metal::texture2d", %"struct.metal::array", ptr addrspace(1) }
+declare { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
+declare void @air.write_texture_2d.u.v4i32(ptr addrspace(1), <2 x i32>, <4 x i32>, i32, i32)
+declare ptr addrspace(2) @air.get_read_sampler()
+define void @arrays(ptr addrspace(2) %s) {
+  %q = call ptr addrspace(2) @air.get_read_sampler()
+  %p1 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 1, i32 0
+  %t1 = load ptr addrspace(1), ptr addrspace(2) %p1, align 8
+  %r1 = call { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(ptr addrspace(1) %t1, ptr addrspace(2) %q, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 0)
+  %x1 = extractvalue { <4 x i32>, i8 } %r1, 0
+  %pn = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 3
+  %pb = load ptr addrspace(1), ptr addrspace(2) %pn, align 8
+  %n = load i32, ptr addrspace(1) %pb, align 4
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %0 ], [ %j, %loop ]
+  %w = zext i32 %i to i64
+  %p2 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 2, i32 0, i64 %w, i32 0
+  %t2 = load ptr addrspace(1), ptr addrspace(2) %p2, align 8
+  %r2 = call { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(ptr addrspace(1) %t2, ptr addrspace(2) %q, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 0)
+  %x2 = extractvalue { <4 x i32>, i8 } %r2, 0
+  %x = add <4 x i32> %x1, %x2
+  %p0 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 0, i32 0, i64 %w, i32 0
+  %t0 = load ptr addrspace(1), ptr addrspace(2) %p0, align 8
+  call void @air.write_texture_2d.u.v4i32(ptr addrspace(1) %t0, <2 x i32> zeroinitializer, <4 x i32> %x, i32 0, i32 2)
+  %j = add i32 %i, 1
+  %more = icmp ult i32 %j, %n
+  br i1 %more, label %loop, label %done
+done:
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @arrays, !11, !12}
+!11 = !{}
+!12 = !{!13}
+!13 = !{i32 0, !"air.indirect_buffer", !"air.buffer_size", i32 80, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !14, !"air.arg_type_size", i32 80, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Set", !"air.arg_name", !"s"}
+!14 = !{i32 0, i32 32, i32 0, !"array<texture2d<uint, write>, 4>", !"to", !"air.indirect_argument", !15, i32 32, i32 8, i32 0, !"texture2d<uint, sample>", !"one", !"air.indirect_argument", !16, i32 40, i32 32, i32 0, !"array<texture2d<uint, sample>, 4>", !"from", !"air.indirect_argument", !17, i32 72, i32 8, i32 0, !"uint", !"n", !"air.indirect_argument", !18}
+!15 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 4, !"air.write", !"air.arg_type_name", !"array<texture2d<uint, write>, 4>", !"air.arg_name", !"to"}
+!16 = !{i32 1, !"air.texture", !"air.location_index", i32 4, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<uint, sample>", !"air.arg_name", !"one"}
+!17 = !{i32 2, !"air.texture", !"air.location_index", i32 5, i32 4, !"air.sample", !"air.arg_type_name", !"array<texture2d<uint, sample>, 4>", !"air.arg_name", !"from"}
+!18 = !{i32 3, !"air.buffer", !"air.location_index", i32 9, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"n"}
+;;; wide
+%struct.Set = type { ptr addrspace(2), ptr addrspace(1) }
+define void @wide(ptr addrspace(2) %s) {
+  %p0 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 0
+  %b = load ptr addrspace(2), ptr addrspace(2) %p0, align 8
+  %p1 = getelementptr inbounds %struct.Set, ptr addrspace(2) %s, i64 0, i32 1
+  %o = load ptr addrspace(1), ptr addrspace(2) %p1, align 8
+  %n = load i32, ptr addrspace(1) %o, align 4
+  %w = zext i32 %n to i64
+  %at = getelementptr inbounds i8, ptr addrspace(2) %b, i64 %w
+  %x = load <4 x i32>, ptr addrspace(2) %at, align 16
+  %y = load <4 x i32>, ptr addrspace(2) %b, align 16
+  %z = add <4 x i32> %x, %y
+  store <4 x i32> %z, ptr addrspace(1) %o, align 16
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @wide, !11, !12}
+!11 = !{}
+!12 = !{!13}
+!13 = !{i32 0, !"air.indirect_buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !14, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Set", !"air.arg_name", !"s"}
+!14 = !{i32 0, i32 8, i32 0, !"uint4", !"b", !"air.indirect_argument", !15, i32 8, i32 8, i32 0, !"uint", !"o", !"air.indirect_argument", !16}
+!15 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"b"}
+!16 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}

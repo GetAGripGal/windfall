@@ -23,8 +23,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck clang lld llvm ninja-build libexpat1-dev zlib1g-dev libdrm-dev bison flex ffmpeg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm.sh 21
+          # apt.llvm.org drops a connection now and then
+          for wait in 15 30 60 0; do
+            wget -nv -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 21 && break
+            sleep $wait
+          done
+          clang-21 --version
           pip install --user meson mako pyyaml packaging
       - name: shellcheck
         run: shellcheck -S error $(git ls-files '*.sh' package/windfall renderer/desktop/windfall-desktop | grep -v pi-round.sh)

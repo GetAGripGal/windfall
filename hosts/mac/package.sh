@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Builds the package for a stock Mac on an Apple silicon Mac: build/windfall-mac.tar.gz. Needs Xcode, and Homebrew's
 # llvm, lld, meson, ninja and python mako, pyyaml, packaging; for Nvidia cards also rust, bindgen and cbindgen. --3d: also the renderers
-# (radeonsi, and Zink on NVK) and the device that draws; the Nvidia one needs Homebrew's libclc and spirv-llvm-translator too.
+# (radeonsi, and Zink on NVK) and the device that draws; the Nvidia one needs Homebrew's libclc, spirv-llvm-translator and spirv-tools too.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -36,6 +36,8 @@ if [ "${1:-}" = --3d ]; then
         -framework Metal "$HERE/test_3d.m" -o "$OUT/windfall-3d-test"
     xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
         -framework Metal -framework QuartzCore "$HERE/test_window.m" -o "$OUT/windfall-3d-window"
+    xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit \
+        -framework Metal -framework QuartzCore "$HERE/test_layers.m" -o "$OUT/windfall-3d-layers"
 fi
 sort -u -k2 "$HERE/firmware.sha256" <(grep -vE 'polaris12' "$PROJECT/package/firmware.sha256") >"$OUT/firmware.sha256"
 COPYFILE_DISABLE=1 tar -C "$PROJECT/build" -czf "$PROJECT/build/windfall-mac.tar.gz" windfall-mac

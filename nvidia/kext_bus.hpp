@@ -51,15 +51,48 @@ public:
     KextBus(const KextBus &) = delete;
     KextBus &operator=(const KextBus &) = delete;
 
+    // 0: the kernel has the card's channels, so apps can use it. 1: it hasn't yet. 2: no Nvidia card. Not only for root
+    static int state() {
+        const io_service_t service = wf_find_accelerator();
+        io_connect_t c = 0;
+        if (!service) return 2;
+        const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &c);
+        IOObjectRelease(service);
+        if (error != KERN_SUCCESS) return 2;
+        uint64_t ids[7] = {}, info[9] = {};
+        uint32_t n = 7, m = 9;
+        const bool card = IOConnectCallScalarMethod(c, WF_SEL_IDS, nullptr, 0, ids, &n) == KERN_SUCCESS && ids[5] == kRegisters;
+        const bool runs = card && IOConnectCallScalarMethod(c, WF_SEL_INFO, nullptr, 0, info, &m) == KERN_SUCCESS && info[8] & WF_CAP_NVIDIA;
+        IOServiceClose(c);
+        return runs ? 0 : card ? 1 : 2;
+    }
+
     void allow_dma() {
         uint64_t window[2] = {};
         uint32_t n = 2;
         if (IOConnectCallScalarMethod(connection_, WF_SEL_HOST, nullptr, 0, window, &n) != KERN_SUCCESS || !window[1])
             fail("the kernel has no host memory for the card");
         if (!(config(4) & 4)) fail("the kernel left the card's DMA off");
+        uint64_t kernel[9] = {};
+        n = 9;
+        if (IOConnectCallScalarMethod(connection_, WF_SEL_INFO, nullptr, 0, kernel, &n) != KERN_SUCCESS || n < 9) fail("the kernel's Windfall is too old");
+        caps_ = kernel[8];
+        coherent_ = kernel[8] & WF_CAP_COHERENT;
         window_ = reinterpret_cast<uint8_t *>(map(WF_MAP_HOST_WINDOW, window[1], "host memory"));
         address_ = window[0];
         size_ = window[1];
+        host_ = {window_, size_, {}};
+        for (uint64_t at = 0; at < size_;) {
+            uint64_t piece[2] = {};
+            n = 2;
+            if (IOConnectCallScalarMethod(connection_, WF_SEL_HOST, &at, 1, piece, &n) != KERN_SUCCESS) { // a host without pieces
+                if (at) fail("the kernel doesn't say where all of its host memory is");
+                piece[0] = address_, piece[1] = size_;
+            }
+            if (!piece[1] || piece[1] % 4096 || piece[1] > size_ - at) fail("the kernel's host memory has a piece of 0x%llx bytes", (unsigned long long)piece[1]);
+            for (uint64_t i = 0; i < piece[1]; i += 4096) host_.pages.push_back(piece[0] + i);
+            ends_.push_back(at += piece[1]);
+        }
     }
     uint32_t rd32(uint32_t reg) override { return regs_[check(reg) / 4]; }
     void wr32(uint32_t reg, uint32_t value) override { regs_[check(reg) / 4] = value; }
@@ -79,16 +112,27 @@ public:
         __sync_synchronize();
 #endif
     }
+    // macOS maps RAM cacheable even where the kernel asks for write-combined.
+    void sync([[maybe_unused]] const void *p, [[maybe_unused]] size_t size) override {
+#ifdef __aarch64__
+        if (coherent_) return;
+        for (uintptr_t a = uintptr_t(p) & ~uintptr_t(63); a < uintptr_t(p) + size; a += 64) __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    }
     Memory alloc(size_t size) override {
         if (!window_) fail("no memory for the card yet");
         size = (size + 4095) & ~size_t(4095);
+        for (const uint64_t end : ends_) // what is small enough to have no gaps (gsp.hpp) goes behind one
+            if (size <= kNoGaps && used_ < end && used_ + size > end) used_ = end;
         if (size > size_ - used_) fail("the kernel's host memory for the card is full (0x%llx bytes)", (unsigned long long)size_);
         Memory m;
         m.cpu = window_ + used_;
         m.size = size;
-        for (size_t i = 0; i < size; i += 4096) m.pages.push_back(address_ + used_ + i);
+        for (size_t i = 0; i < size; i += 4096) m.pages.push_back(host_.address(used_ + i));
         used_ += size;
         memset(m.cpu, 0, size);
+        sync(m.cpu, size);
         return m;
     }
     uint64_t bar1_size() override {
@@ -102,13 +146,22 @@ public:
     void bar1_wr32(uint64_t at, uint32_t value) override { vram_[at / 4] = value; }
 
     uint64_t window() const { return address_; }
+    uint8_t *window_cpu() const { return window_; }
     uint64_t window_size() const { return size_; }
     uint64_t window_used() const { return used_; }
+    const Memory &window_memory() const { return host_; } // where each page of it is on the bus
     void hand_off(const uint64_t *in, uint32_t count) { // the channel, to the kernel; no memory is left for alloc() then
         size_ = used_;
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_HANDOFF, in, count, nullptr, nullptr);
         if (error != KERN_SUCCESS) fail("the kernel doesn't take the card (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    // After hand_off() memory comes from the kernel, for any thread: WF_ALLOC_* flags
+    bool allocate(uint64_t bytes, uint32_t flags, uint64_t &offset) {
+        const uint64_t in[2] = {bytes, flags};
+        uint32_t n = 1;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_ALLOC, in, 2, &offset, &n) == KERN_SUCCESS;
+    }
+    void release(uint64_t offset) { IOConnectCallScalarMethod(connection_, WF_SEL_FREE, &offset, 1, nullptr, nullptr); }
     // The host's display (windfall_abi.h: DISPLAY, SCREEN)
     void display(uint64_t what, uint64_t argument, const wf_display *monitor, uint64_t out[2]) {
         const uint64_t in[2] = {what, argument};
@@ -120,6 +173,28 @@ public:
         uint32_t n = 3;
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
+    }
+    uint64_t caps() const { return caps_; } // after allow_dma()
+    // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0
+    uint32_t scanout(uint64_t out[8]) {
+        uint32_t n = 8;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, nullptr, 0, out, &n) == KERN_SUCCESS ? n : 0;
+    }
+    // Commands on a channel that this program gets with its first; and whether the one with that number has run
+    uint64_t push(uint64_t entry) {
+        const uint64_t zero = 0;
+        uint64_t sequence = 0;
+        uint32_t n = 1;
+        kern_return_t error;
+        for (int tries = 0; (error = IOConnectCallMethod(connection_, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &sequence, &n, nullptr, nullptr)) != KERN_SUCCESS && tries < 10; tries++) delay_us(1000);
+        if (error != KERN_SUCCESS) fail("the kernel doesn't take the copies (0x%x)", unsigned(error));
+        return sequence;
+    }
+    bool done(uint64_t sequence) {
+        const uint64_t in[2] = {sequence, 0};
+        uint64_t last = 0;
+        uint32_t n = 1;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_WAIT, in, 2, &last, &n) == KERN_SUCCESS;
     }
     void follow_pointer() { // the host tells the card about its pointer and its framebuffers from here on
         const uint64_t off[4] = {};
@@ -133,7 +208,7 @@ public:
     PciInfo info{};
 
 private:
-    static constexpr uint64_t kRegisters = 16 << 20;
+    static constexpr uint64_t kRegisters = 16 << 20, kNoGaps = 2 << 20;
     static uint32_t check(uint32_t reg) {
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
@@ -152,7 +227,11 @@ private:
     uint64_t vramSize_ = 0;
     uint32_t configAt_ = 0;
     uint8_t *window_ = nullptr;
+    bool coherent_ = false;
+    uint64_t caps_ = 0;
     uint64_t address_ = 0, size_ = 0, used_ = 0;
+    Memory host_;                // the whole window
+    std::vector<uint64_t> ends_; // of the pieces it is made of
 };
 
 } // namespace windfall::nvidia

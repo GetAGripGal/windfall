@@ -406,6 +406,7 @@ static void app_unalloc(struct app_arena *a, size_t at) {
     uint32_t _id;
     id _label;
     uint64_t _usedBy; /* the last command buffer that said it uses this */
+    unsigned _keptAt; /* where the last command buffer that kept this has it, atomic */
 }
 - (const char *)protocols;
 - (int)usedOften;
@@ -1232,6 +1233,7 @@ static void app_region(uint32_t *to, MTLRegion r) {
 @interface MalumAppEvent : MalumAppObject {
 @public
     uint64_t _value;
+    uint64_t _sent; /* never less: what it will be once work that the renderer already has is done */
     AppLock _lock;
     struct { uint64_t at; id queue, block; } _wait[32];
     int _shared, _free;
@@ -1239,6 +1241,7 @@ static void app_region(uint32_t *to, MTLRegion r) {
 }
 - (void)setSignaledValue:(uint64_t)v;
 - (void)raise:(uint64_t)v until:(uint32_t)n;
+- (void)send:(uint64_t)v until:(uint32_t)n;
 @end
 static void app_until(uint32_t *at, uint32_t n) {
     uint32_t was = __atomic_load_n(at, __ATOMIC_ACQUIRE);
@@ -1277,13 +1280,22 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
 }
 - (void)setSignaledValue:(uint64_t)v {
     if (gApp.ctl) app_until(&_until, __atomic_load_n(&gApp.ctl->commits, __ATOMIC_ACQUIRE) + 1);
+    __atomic_store_n(&_sent, v, __ATOMIC_RELEASE);
+    os_sync_wake_by_address_all(&_sent, 8, 0);
     __atomic_store_n(&_value, v, __ATOMIC_RELEASE);
     os_sync_wake_by_address_all(&_value, 8, 0);
     [self tell];
 }
+/* the renderer has all that comes before the signal, and runs what it gets after that later: enough for another command buffer */
+- (void)send:(uint64_t)v until:(uint32_t)n {
+    app_until(&_until, n);
+    uint64_t was = __atomic_load_n(&_sent, __ATOMIC_ACQUIRE);
+    while (was < v && !__atomic_compare_exchange_n(&_sent, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
+    os_sync_wake_by_address_all(&_sent, 8, 0);
+}
 /* by a command buffer: never back */
 - (void)raise:(uint64_t)v until:(uint32_t)n {
-    app_until(&_until, n);
+    [self send:v until:n];
     uint64_t was = [self signaledValue];
     while (was < v && !__atomic_compare_exchange_n(&_value, &was, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
     os_sync_wake_by_address_all(&_value, 8, 0);
@@ -1304,14 +1316,16 @@ static void app_invoke_listener(id blk, id ev, uint64_t v) {
     if (i == 32) app_log("app: too many listeners on an event"), [c release];
     [self tell];
 }
-- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms {
+static BOOL app_reach(uint64_t *at, uint64_t v, uint64_t ms) {
     uint64_t end = clock_gettime_nsec_np(8) + ms * 1000000, now, have;
-    while ((have = [self signaledValue]) < v) {
+    while ((have = __atomic_load_n(at, __ATOMIC_ACQUIRE)) < v) {
         if ((now = clock_gettime_nsec_np(8)) >= end) return NO;
-        os_sync_wait_on_address_with_timeout(&_value, have, 8, 0, 32, end - now < 100000000 ? end - now : 100000000);
+        os_sync_wait_on_address_with_timeout(at, have, 8, 0, 32, end - now < 100000000 ? end - now : 100000000);
     }
     return YES;
 }
+- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return app_reach(&_value, v, ms); }
+- (BOOL)waitSent:(uint64_t)v ms:(uint64_t)ms { return app_reach(&_sent, v, ms); }
 - (BOOL)waitUntilSignaledValue:(uint64_t)v timeoutMS:(uint64_t)ms { return [self wait:v ms:ms]; }
 - (id)newSharedEventHandle { app_log("app: shared event handles are not supported"); return nil; }
 @end
@@ -1351,7 +1365,8 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint8_t *_b;
     size_t _n, _room;
     MalumAppObject **_refs;
-    uint8_t *_wrote; /* for each of _refs */
+    uint8_t *_wrote; /* for each of _refs: 1, and 2 if its old contents don't matter */
+    int _whole;      /* what runs now is all of it */
     unsigned _nrefs, _refroom;
     uint64_t _serial; /* for _usedBy */
     struct app_act *_acts;
@@ -1359,7 +1374,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint32_t _fars; /* sets of textures past the first MA_TEXS */
     MalumAppBuffer *_small; /* setBytes: */
     size_t _smallUsed;
-    struct app_handlers _scheduled, _completed;
+    struct app_handlers _scheduled, _completed, _syncs;
     AppLock _handlers;
     id _present[4];
     int _npresent;
@@ -2052,7 +2067,7 @@ APP_EXECUTE
     if (![_all count]) [[self renderCommandEncoder] endEncoding];
     for (NSUInteger i = 0; i < [_all count]; i++) {
         MalumAppCommands *c = [_all objectAtIndex:i];
-        for (unsigned k = 0; k < c->_nrefs; k++) [_cb keep:c->_refs[k] wrote:c->_wrote[k]];
+        for (unsigned k = 0; k < c->_nrefs; k++) [_cb keep:c->_refs[k] wrote:c->_wrote[k] & 1];
         if (c->_n) [_cb put:c->_b size:c->_n];
     }
     [_all release];
@@ -2089,8 +2104,10 @@ APP_EXECUTE
     for (unsigned i = 0; i < _nacts; i++) [_acts[i].event release];
     for (int i = 0; i < _scheduled.n; i++) [_scheduled.b[i] release];
     for (int i = 0; i < _completed.n; i++) [_completed.b[i] release];
+    for (int i = 0; i < _syncs.n; i++) [_syncs.b[i] release];
     free(_scheduled.b);
     free(_completed.b);
+    free(_syncs.b);
     free(_acts);
     free(_uses);
     [_error release];
@@ -2113,11 +2130,12 @@ APP_EXECUTE
 }
 - (void)keep:(MalumAppObject *)o wrote:(int)w {
     if (!o) return;
-    for (unsigned i = _nrefs; i-- > 0 && i + 64 > _nrefs;) /* most repeats are recent */
-        if (_refs[i] == o) {
-            _wrote[i] |= (uint8_t)w;
-            return;
-        }
+    const unsigned at = __atomic_load_n(&o->_keptAt, __ATOMIC_RELAXED);
+    if (at < _nrefs && _refs[at] == o) {
+        _wrote[at] |= (uint8_t)w;
+        return;
+    }
+    __atomic_store_n(&o->_keptAt, _nrefs, __ATOMIC_RELAXED); /* twice in the list does no harm */
     if (_nrefs == _refroom) {
         _refroom = _refroom * 2 + 32;
         _refs = realloc(_refs, _refroom * sizeof *_refs);
@@ -2125,6 +2143,13 @@ APP_EXECUTE
     }
     _wrote[_nrefs] = (uint8_t)w;
     _refs[_nrefs++] = [o retain];
+}
+/* a pass that leaves nothing of what was in a texture: its surface's old texels need not come in, if nothing used it before */
+- (void)replaces:(MalumAppTexture *)t {
+    if (!t || !t->_surface || t->_stride2 || [t root] != t) return;
+    for (unsigned i = 0; i < _nrefs; i++)
+        if ([_refs[i] respondsToSelector:@selector(iosurfacePlane)] && [(MalumAppTexture *)_refs[i] root] == t) return;
+    [self keep:t wrote:3];
 }
 - (void)put:(const void *)p size:(size_t)n {
     size_t need = _n + ((n + 7) & ~7ul);
@@ -2192,6 +2217,8 @@ APP_EXECUTE
     }
     struct ma_pass m = {{MA_PASS, sizeof m}};
     id all = app_o(desc, "colorAttachments");
+    const NSUInteger across = app_u(desc, "renderTargetWidth", 0), down = app_u(desc, "renderTargetHeight", 0); /* 0: all of it */
+    const int rated = app_o(desc, "rasterizationRateMap") != nil;
     for (NSUInteger i = 0; i < 8 && all; i++) {
         id a = [all objectAtIndexedSubscript:i];
         MalumAppTexture *t = app_o(a, "texture"), *r = app_o(a, "resolveTexture");
@@ -2201,6 +2228,7 @@ APP_EXECUTE
         m.color[i] = (struct ma_target){t->_id, (uint32_t)app_u(a, "level", 0), (uint32_t)app_u(a, "slice", 0) +
                                         (uint32_t)app_u(a, "depthPlane", 0), [a loadAction] == 2,
                                         {(float)c.red, (float)c.green, (float)c.blue, (float)c.alpha}};
+        if (!rated && (!across || across >= t->_w) && (!down || down >= t->_h) && [a loadAction] != 1 && !app_u(a, "level", 0) && !app_u(a, "slice", 0)) [self replaces:t];
         [self keep:t wrote:1];
         if (r) [self resolve:t to:r with:e at:(int)i of:a];
     }
@@ -2275,6 +2303,7 @@ APP_EXECUTE
 - (void)encodeWaitForEvent:(id)e value:(uint64_t)v { [self act:0 event:e value:v]; }
 - (void)encodeWaitForEvent:(id)e value:(uint64_t)v timeout:(uint32_t)t { (void)t; [self act:0 event:e value:v]; }
 - (void)encodeSignalEvent:(id)e value:(uint64_t)v { [self act:1 event:e value:v]; }
+- (void)encodeSignalEvent:(id)e value:(uint64_t)v agentMask:(uint64_t)m { (void)m; [self act:1 event:e value:v]; } /* MetalFX */
 - (void)encodeSignalEventScheduled:(id)e value:(uint64_t)v { [self act:2 event:e value:v]; }
 /* one that comes after the others ran, as from Swift's `await completed()`, runs at once */
 static void app_handler(MalumAppCommands *cb, struct app_handlers *l, id b) {
@@ -2303,6 +2332,31 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
+/* MetalFX's temporal scaler (Godot): its block starts the work on another queue that signals an event this command buffer waits
+ * for. Apple calls it at several steps, first the number of the step in what the second argument points to; the scaler acts on
+ * the commit and says with YES that it's done. The rest of that memory: a scope and a list of resources, none here */
+- (void)addSynchronizationNotification:(id)b {
+    if (!b) return;
+    os_unfair_lock_lock(&_handlers);
+    _syncs.b = realloc(_syncs.b, (size_t)(_syncs.n + 1) * sizeof *_syncs.b);
+    _syncs.b[_syncs.n++] = [b copy];
+    os_unfair_lock_unlock(&_handlers);
+}
+- (void)executeSynchronizationNotifications:(int)step {
+    const uint64_t what[8] = {(uint32_t)step};
+    os_unfair_lock_lock(&_handlers);
+    struct app_handlers now = _syncs;
+    _syncs = (struct app_handlers){0};
+    os_unfair_lock_unlock(&_handlers);
+    for (int i = 0; i < now.n; i++) {
+        struct ravyn_block_literal *b = (struct ravyn_block_literal *)now.b[i];
+        const uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+        const BOOL done = !fn || ((BOOL (*)(void *, id, const void *))fn)(b, self, what);
+        if (!done && step < 2) [self addSynchronizationNotification:now.b[i]]; /* for the next step */
+        [now.b[i] release];
+    }
+    free(now.b);
+}
 - (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
@@ -2317,7 +2371,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
             MalumAppTexture *t = (MalumAppTexture *)o;
             if ((!in && _shown && [t root] == _shown) || [t root]->_kept) continue;
             if (t->_surface) {
-                [t copySurface:in];
+                if (!in || !_whole || !(_wrote[i] & 2)) [t copySurface:in];
                 continue;
             }
             b = t->_buffer;
@@ -2407,8 +2461,10 @@ static void app_hook_present(void) {
     if (_idle) return;
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
     if (from == to && !show) return;
+    _whole = !from && to == _n; /* else other work may come between its parts, and see or change the surface */
     [self copyIn:1];
-    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited, later && !show && [self mayComeLater], 0};
+    const int why = !later ? 1 : show ? 2 : ![self mayComeLater] ? 3 : 0;
+    const struct ma_begin begin = {{MA_BEGIN, sizeof begin}, _copied ? 0 : _commitNo, _waited, !why, (uint32_t)why};
     const struct ma_cmd end = {MA_END, sizeof end};
     _waited = 0;
     char err[400];
@@ -2444,6 +2500,10 @@ static void app_hook_present(void) {
         _queue->_on[1] = 0;
     });
 }
+/* Other command buffers need not wait for an event's results to come back, except in a surface that both use */
+- (BOOL)reach:(const struct app_act *)a ms:(uint64_t)ms {
+    return [a->event waitSent:a->value ms:ms] && (!ma_order_shared(&_order) || [a->event wait:a->value ms:ms]);
+}
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
     _until = _commitNo;
@@ -2472,14 +2532,14 @@ static void app_hook_present(void) {
             [_acts[i].event raise:_acts[i].value until:_until];
         } else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
-            int stall = ![_acts[i].event wait:_acts[i].value ms:20];
+            int stall = ![self reach:&_acts[i] ms:20];
             if (stall) {
                 dispatch_sync(_queue->_back, ^{ }); /* others stop waiting for this queue: nothing of it may still be on its way */
                 ma_order_stall(&_queue->_stalled, 1);
             }
             /* the app may signal it only once this is scheduled */
-            if ((late || first) && ![_acts[i].event wait:_acts[i].value ms:500]) late = first = 0, [self schedule];
-            if (![_acts[i].event wait:_acts[i].value ms:10000]) app_log("app: gave up waiting for an event");
+            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self schedule];
+            if (![self reach:&_acts[i] ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
             /* a signal from a command buffer committed before this one brings nothing new from the app */
             const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
@@ -2498,6 +2558,8 @@ static void app_hook_present(void) {
         return;
     }
     _queue->_on[0] = 0;
+    for (unsigned i = last; i < _nacts; i++)
+        if (_acts[i].kind == 1) [_acts[i].event send:_acts[i].value until:_until];
     _thread = 0; /* before another thread sets it: a block of the app's may run on this one next, and wait */
     __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     dispatch_async(_queue->_back, ^{
@@ -2560,7 +2622,7 @@ static void app_hook_present(void) {
         } else if ([o respondsToSelector:@selector(gpuAddress)]) s = ((MalumAppBuffer *)o)->_surface;
         if (!s) continue;
         if (n == room) _uses = realloc(_uses, (room = room * 2 + 4) * sizeof *_uses);
-        _uses[n++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i]};
+        _uses[n++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i] & 1};
     }
     return n;
 }
@@ -2568,6 +2630,7 @@ static void app_hook_present(void) {
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
+    [self executeSynchronizationNotifications:2];
     _status = 2;
     if (gApp.ctl) _commitNo = __atomic_add_fetch(&gApp.ctl->commits, 1, __ATOMIC_ACQ_REL); /* after all that the app wrote for it */
     if (_queue->_off) _idle = 1;
@@ -2978,7 +3041,7 @@ static id app_encoder(MalumAppDevice *dev, MalumAppStructType *type);
     id type = nil;
     if (!_into) return;
     uint8_t *to = [self member:i node:&n type:&type];
-    const uint64_t v = !o ? 0 : kind ? o->_id : [(MalumAppBuffer *)o gpuAddress] + off;
+    const uint64_t v = !o ? 0 : kind ? o->_id : ((uint64_t)o->_id << 32) + off; /* acceleration structures too, which have no gpuAddress */
     if (to) memcpy(to, &v, sizeof v);
     struct ma_encode m = {{MA_ENCODE, sizeof m}, _into->_id, (uint32_t)i, kind, to || !o ? 0 : o->_id, _at, o ? off : 0};
     if (!to) app_setup(&m, sizeof m);
@@ -3285,7 +3348,32 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxTotalComputeThreadsPerThreadgroup { return 1024; }
 - (NSUInteger)maxFunctionConstantIndices { return 65536; }
 
+/* A layer with vsync off and two drawables, as MoltenVK makes for vkQuake, gets one of them back for each refresh of the
+ * monitor, so it draws no faster than that. A third one lets it draw twice as fast. */
+typedef void (*AppSetCount)(id, SEL, NSUInteger);
+typedef void (*AppSetSync)(id, SEL, BOOL);
+static AppSetCount gAppSetCount;
+static AppSetSync gAppSetSync;
+static void app_set_count(id layer, SEL sel, NSUInteger n) {
+    gAppSetCount(layer, sel, n == 2 && !((BOOL (*)(id, SEL))objc_msgSend)(layer, sel_registerName("displaySyncEnabled")) ? 3 : n);
+}
+static void app_set_sync(id layer, SEL sel, BOOL on) {
+    gAppSetSync(layer, sel, on);
+    if (!on && app_u(layer, "maximumDrawableCount", 3) == 2) gAppSetCount(layer, sel_registerName("setMaximumDrawableCount:"), 3);
+}
+static void app_hook_layer(void) {
+    static uint32_t done;
+    id c = objc_getClass("CAMetalLayer"); /* QuartzCore may load after this */
+    void *count = c ? class_getInstanceMethod(c, sel_registerName("setMaximumDrawableCount:")) : NULL;
+    void *sync = c ? class_getInstanceMethod(c, sel_registerName("setDisplaySyncEnabled:")) : NULL;
+    if (!count || !sync || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    gAppSetCount = (AppSetCount)method_getImplementation(count);
+    gAppSetSync = (AppSetSync)method_getImplementation(sync);
+    method_setImplementation(count, (MalumIMP)app_set_count);
+    method_setImplementation(sync, (MalumIMP)app_set_sync);
+}
 - (id)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n {
+    app_hook_layer();
     MalumAppQueue *q = [[MalumAppQueue alloc] init];
     q->_device = self;
     q->_max = n;

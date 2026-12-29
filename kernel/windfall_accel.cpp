@@ -96,6 +96,10 @@ struct Accel {
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     uint64_t hostPa, hostBytes;
     uint64_t soundCpu; // its memory is kSoundBytes behind the host window
+#if WF_HOST_PIECES
+    const IOAddressRange *hostPieces;
+    uint32_t hostPieceCount;
+#endif
 #endif
 #if WF_NVIDIA
     MmioRegion userd;
@@ -245,11 +249,14 @@ constexpr uint32_t kFenceBytes = 4;
 #if WF_NVIDIA
 // The firmware took it off the card after a fault. The first channel's loss ends everything instead.
 bool channel_lost(Accel *a, const Channel &c) {
-    return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride + WF_NV_LOST);
+    return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride + WF_NV_LOST) == 1; // and nothing else: channel_seen()
 }
-uint32_t channel_fence(Accel *a, const Channel &c) {
-    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
+uint32_t channel_word(Accel *a, const Channel &c) {
     return a->ring.rd32(uint32_t(a->fenceOffset - a->ringOffset) + uint32_t(&c - a->channels->channel) * a->channels->stride);
+}
+uint32_t channel_fence(Accel *a, Channel &c) {
+    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
+    return channel_seen(c, channel_word(a, c));
 }
 #endif
 
@@ -352,6 +359,11 @@ IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemor
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     } else if (type == WF_MAP_HOST_WINDOW) {
         if (!a->hostBytes) return kIOReturnNotReady;
+#if WF_HOST_PIECES
+        *memory = kpi_IOMemoryDescriptor_withAddressRanges(a->hostPieces, a->hostPieceCount, kIODirectionInOut, nullptr);
+        if (*memory && options) *options = cached ? kMapDefault : kMapWriteCombine;
+        return *memory ? kIOReturnSuccess : kIOReturnNoMemory;
+#else
         phys = a->hostPa, bytes = a->hostBytes;
         // Altra: write-back, from pmap-io-ranges; the GPU's DMA snoops (macos-on-ampere boot 23).
         cache = (cached || (WF_HOST_CAPS & WF_CAP_COHERENT)) ? kMapDefault : kMapWriteCombine;
@@ -365,6 +377,7 @@ IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemor
             phys = a->hostPa + a->hostBytes, bytes = kSoundBytes;
             cache = (cached || (WF_HOST_CAPS & WF_CAP_COHERENT)) ? kMapDefault : kMapWriteCombine;
         }
+#endif
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOSTALLOC
     } else if (type >= WF_MAP_HOSTALLOC && type < WF_MAP_HOSTALLOC + kMaxHosts) {
@@ -428,7 +441,7 @@ void begin_channels(Accel *a) {
     for (uint32_t i = 1; i < a->channels->count; ++i) {
         Channel &c = a->channels->channel[i];
         c.put = a->userd.rd32(i * a->channels->stride + WF_NV_GP_PUT) % WF_NV_RING_ENTRIES;
-        c.seq = c.base = channel_fence(a, c);
+        c.seq = c.base = c.seen = channel_word(a, c);
         c.after[c.seq % WF_NV_RING_ENTRIES] = uint16_t(c.put);
     }
 }
@@ -722,7 +735,7 @@ IOReturn emit_compute(Accel *a, ComputeQueue &q, const void *client, uint64_t ib
 // The newest submission up to which all of this client's are done.
 uint32_t client_done(Accel *a, void *client) {
 #if WF_NVIDIA
-    if (const Channel *c = channel_of(*a->channels, client)) return channel_fence(a, *c) - c->base;
+    if (Channel *c = channel_of(*a->channels, client)) return channel_fence(a, *c) - c->base;
 #endif
     const ComputeQueue *q = compute_queue(a, client);
     return q ? queue_done(*q, client, a->seq) : turn_done(*a->turns, client, a->seq);
@@ -738,7 +751,7 @@ bool ticket_done(Accel *a, void *client, uint32_t ticket, uint64_t *last) {
 #else
     const void *who = client;
 #endif
-    if (const Channel *c = channel_of(*a->channels, who)) { // PUSH counts for itself
+    if (Channel *c = channel_of(*a->channels, who)) { // PUSH counts for itself
         const uint32_t reached = channel_fence(a, *c) - c->base;
         *last = reached;
         kpi_IOLockUnlock(a->lock);
@@ -956,10 +969,20 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     if (selector == WF_SEL_HOST) {
-        out[0] = host::bus_addr(a->hostPa);
-        out[1] = a->hostBytes;
+        uint64_t at = args->scalarInputCount ? in[0] : 0;
+        if (at >= a->hostBytes && at) return kIOReturnBadArgument;
+        out[0] = host::bus_addr(a->hostPa) + at;
+        out[1] = a->hostBytes - at;
+#if WF_HOST_PIECES
+        for (uint32_t i = 0; args->scalarInputCount && i < a->hostPieceCount; at -= a->hostPieces[i++].length)
+            if (at < a->hostPieces[i].length) {
+                out[0] = host::bus_addr(a->hostPieces[i].address) + at;
+                out[1] = a->hostPieces[i].length - at;
+                break;
+            }
+#endif
         if (outCapacity >= 4) {
-            out[2] = a->soundCpu ? out[0] + out[1] : 0;
+            out[2] = a->soundCpu ? host::bus_addr(a->hostPa) + a->hostBytes : 0;
             out[3] = a->soundCpu ? kSoundBytes : 0;
             args->scalarOutputCount = 4;
         }
@@ -1116,7 +1139,13 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         if (n[0] == revision && device == kDevice[n[1] >> 5]) suffix = kSuffix[n[1] & 0x1f];
     const char *prefix = "AMD Radeon ";
 #if WF_HOST_CAPS & WF_CAP_IDS
-    if (device == 0x2503 || device == 0x2504) prefix = "NVIDIA GeForce ", suffix = "RTX 3060"; // nvidia/README.md
+    if (device >= 0x2200 && device < 0x2600) { // GA10x, names from pci.ids
+        prefix = "NVIDIA ";
+        if (device == 0x2503 || device == 0x2504) suffix = "GeForce RTX 3060";
+        if (device == 0x2206 || device == 0x2216 || device == 0x220a) suffix = "GeForce RTX 3080";
+        if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
+        if (device == 0x24b0) suffix = "RTX A4000";
+    }
     if (device == 0x2bb4) prefix = "NVIDIA RTX PRO ", suffix = "6000 Blackwell Max-Q";
 #endif
     while (*prefix) *out++ = *prefix++;
@@ -1372,6 +1401,10 @@ void publish(const Card &card) noexcept {
     a->hostPa = card.hostPa;
     a->hostBytes = card.hostBytes;
     if (card.soundCpu && a->hostBytes > kSoundBytes) a->soundCpu = card.soundCpu, a->hostBytes -= kSoundBytes;
+#if WF_HOST_PIECES
+    a->hostPieces = card.hostPieces;
+    a->hostPieceCount = card.hostPieceCount;
+#endif
     a->startDma = card.startDma;
 #endif
 #if WF_HOST_LATE_POST

@@ -48,7 +48,8 @@ struct paco_nv_args {
    uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
    uint32_t grid[3], zero1;   /* and in threads */
    uint32_t first[3], zero2;  /* this launch's first threadgroup */
-   uint32_t zero3[4];
+   uint64_t code_end;         /* the kernel's constant tables are the last bytes of its code */
+   uint32_t zero3[2];
 };
 
 /* What the card's constant cache is given to read a buffer at a multiple of 64 bytes, and 64 KiB from there on */

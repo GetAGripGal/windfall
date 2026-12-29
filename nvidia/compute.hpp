@@ -8,6 +8,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <utility>
 
 namespace windfall::nvidia {
 
@@ -23,6 +24,9 @@ class Compute;
 // Page tables in VRAM (MMU version 2, and 3 on Blackwell), for 48-bit addresses
 class AddressSpace {
 public:
+    // Host memory that clients see has its own address here, so all of it must lie below this: on the Altra that is within
+    // the first 4 GiB, on the Pi 5 in the 16 GiB from 1 << 36.
+    static constexpr uint64_t kPrivate = 5ull << 34;
     explicit AddressSpace(Compute &compute, uint64_t root = 0); // 0: a new one
     enum Flags : uint32_t { kHost = 1, kReadOnly = 2, kPrivileged = 4, kKind = 8 }; // kKind times wf_nv_kind()'s argument
     void map(uint64_t address, uint64_t physical, bool huge, uint32_t flags); // 4 KiB, or 2 MiB
@@ -35,7 +39,7 @@ public:
 private:
     Compute &c_;
     const bool version3_;
-    uint64_t root_ = 0, next_ = 1ull << 36;
+    uint64_t root_ = 0, next_ = kPrivate;
     std::map<std::pair<int, uint64_t>, uint64_t> tables_;
 };
 
@@ -49,8 +53,14 @@ public:
     // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
-    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: bytes behind it, zero at first
-    uint64_t show_area(uint64_t size, uint64_t more);
+    // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: other bytes, zero at first,
+    // which the CPU reaches. far: it doesn't need to reach the pictures, so they don't take any of what it reaches
+    struct ShowArea { uint64_t pictures = 0, rest = 0; };
+    ShowArea show_area(uint64_t size, uint64_t more, bool far = false);
+    // Addresses that show the card other host memory than its own, which it can only read: range() before share(), point() at any
+    // time. physical: on the bus. was: how many bytes the last point() there had
+    uint64_t range(uint64_t size);
+    void point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was);
     void watch(uint32_t us); // handles the firmware's messages for a while; throws Error if the first channel has failed. Another
                              // one's client hears of it from the kernel (WF_NV_LOST), and the rest goes on
     static constexpr uint64_t kVramBase = 1ull << 37; // and again wf_nv_kind() further on
@@ -60,6 +70,18 @@ public:
     void stop();  // before Gsp::stop(), if all went well
     int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
     bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
+
+    // Engines beside the graphics engine, each with a channel of its own: open them after start() and before share(). Commands
+    // then go in through BAR1 (video.cpp), from any thread, but one at a time.
+    enum class Unit { Copy, Decoder, Encoder };
+    static constexpr uint32_t kUnitRing = 0x4000, kUnitSlots = 16, kUnitSlot = 0x400; // the ring, then room for that many pieces of commands
+    struct UnitChannel {
+        uint32_t id = 0, handle = 0, cls = 0, engine = 0, doorbell = 0;
+        uint32_t put = 0; // where the ring goes on
+        uint64_t ring = 0, userd = 0; // in VRAM
+    };
+    std::vector<UnitChannel> open_units(Unit unit, uint32_t most); // none: the card has no such engine
+    std::vector<uint32_t> take_lost_units() { return std::exchange(lostUnits_, {}); } // the handles of those that watch() heard of
 
     struct Buffer {
         uint64_t address = 0, size = 0; // address: for shaders
@@ -76,6 +98,7 @@ public:
 private:
     friend class AddressSpace;
     friend class Display;
+    friend class Sensors;
     struct ContextBuffer {
         uint16_t id;
         uint64_t size, alignment;
@@ -97,7 +120,9 @@ private:
     void alloc(uint32_t client, uint32_t parent, uint32_t object, uint32_t cls, const void *params, size_t size);
     void free(uint32_t client, uint32_t object);
     void make_client(uint32_t client);
-    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries);
+    void make_channel(uint32_t client, uint32_t id, bool privileged, uint64_t instance, uint64_t ring, uint32_t ringEntries, uint32_t engine = 1);
+    UnitChannel open_unit(Unit unit, uint32_t engine, uint32_t instance, uint32_t runlist);
+    UnitChannel open_copier();
     void promote(uint32_t client, uint32_t channel, AddressSpace &space, bool golden);
     void query();
     void golden_context();
@@ -116,7 +141,7 @@ private:
     Bus &bus_;
     Gsp &gsp_;
     const StaticInfo info_;
-    uint64_t showArea_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
+    uint64_t showArea_ = 0, far_ = 0, farSize_ = 0, vramStart_ = 0, vramEnd_ = 0, window_ = ~0ull;
     uint64_t bar1Entry_ = 0; // what the firmware had in BAR1's page directory
     bool shared_ = false;
     std::vector<ContextBuffer> contextBuffers_;
@@ -124,6 +149,9 @@ private:
     std::vector<Memory> methodBuffers_;
     std::unique_ptr<AddressSpace> space_;
     std::vector<Channel> channels_;
+    std::vector<UnitChannel> units_;
+    std::vector<uint32_t> lostUnits_;
+    std::vector<std::pair<uint32_t, uint32_t>> engines_; // the device table: engine and runlist
     Handoff sharedArea_{};
     Buffer commands_, fence_, launch_;
     uint32_t fenceValue_ = 0;

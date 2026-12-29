@@ -1035,7 +1035,7 @@ paco_init(char *err, size_t errlen)
    mf_air_image_loads(true);        /* lower_textures */
    mf_air_global_size(true);        /* lower_grid_size */
    mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
-   mf_air_constant_tables(!is_nvidia()); /* ACO puts them behind the code */
+   mf_air_constant_tables(true);         /* they go behind the code */
    mf_air_private_words(is_nvidia() ? 8 : UINT32_MAX); /* paco_nak.c puts the larger ones into scratch memory */
    ready = true;
    return true;
