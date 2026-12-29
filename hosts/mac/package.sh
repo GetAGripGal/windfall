@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Builds the package for a stock Mac on an Apple silicon Mac: build/windfall-mac.tar.gz. Needs Xcode, and Homebrew's
 # llvm, lld, meson, ninja and python mako, pyyaml, packaging; for Nvidia cards also rust, bindgen and cbindgen. --3d: also the renderers
-# (radeonsi, and Zink on NVK) and the device that draws; the Nvidia one needs Homebrew's libclc and spirv-llvm-translator too.
+# (radeonsi, and Zink on NVK) and the device that draws; the Nvidia one needs Homebrew's libclc, spirv-llvm-translator and spirv-tools too.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"

@@ -17,7 +17,7 @@
 # WINDFALL_NVIDIA=1 with mac or zig: that renderer for Nvidia cards instead, on Mesa's Zink and NVK. It needs rustc with the
 # aarch64-apple-darwin target, bindgen and cbindgen, and in the PATH Mesa's own mesa_clc and vtn_bindgen2 for the machine
 # that builds (renderer/test/test_nvidia.sh leaves them in WORKDIR/mesa-build/src/compiler/{clc,spirv}). A Mac builds those
-# two itself, with Homebrew's llvm, libclc and spirv-llvm-translator.
+# two itself, with Homebrew's llvm, libclc, spirv-llvm-translator and spirv-tools.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"

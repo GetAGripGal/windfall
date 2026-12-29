@@ -42,7 +42,7 @@ Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you 
 - If the log says "NOT stopped cleanly", or `windfall-nvidia` was killed, cut the card's power before the next start: nothing
   on the Pi can reset it.
 - Without Homebrew's `rust`, `bindgen` and `cbindgen` on the Mac that builds the package, Metal leaves the card alone. The
-  renderer for apps also needs `libclc`, `spirv-llvm-translator`, `bison` and `flex`.
+  renderer for apps also needs `libclc`, `spirv-llvm-translator`, `spirv-tools`, `bison` and `flex`.
 - The Pi's PCIe doesn't snoop the CPU's caches, so host memory isn't coherent for the renderer (`radeonsi/mesa-snoop.patch`).
 
 ## The mirror
