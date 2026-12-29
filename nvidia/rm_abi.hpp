@@ -106,6 +106,7 @@ enum DisplayCommand : uint32_t {
     kDisplayStaticInfo = 0x20800a01, kDisplayMemory = 0x20800a49, kDisplayPushbuffer = 0x20800a58, // for the firmware's own subdevice
     kHeadCount = 0x730102, kSupported = 0x730107, kConnected = 0x730108, kEdid = 0x730245, kConnectorData = 0x730250, kHdmiEnable = 0x730273,
     kHeadMask = 0x730287, kOutputInfo = 0x73028b, kHdmiSink = 0x730293, kAssignSor = 0x731152, kManualDisplayPort = 0x731365,
+    kSendPacket = 0x730288, kHdmiSoundMute = 0x730275, kSoundCaps = 0x731144, kSoundEnable = 0x731150, kPortSoundMute = 0x731359,
     kAuxChannel = 0x731341, kTrainLink = 0x731343, kConfigureStream = 0x731362, kDisplayPortCaps = 0x731369,
 };
 struct DisplayStaticInfo {
@@ -167,6 +168,14 @@ static_assert(offsetof(AssignSor, sor) == 40 && sizeof(AssignSor) == 80);
 struct HdmiSink { uint32_t subdevice, display, caps; };
 struct HdmiEnable { uint8_t subdevice, padding0[3]; uint32_t display; uint8_t enable, padding1[3]; };
 static_assert(sizeof(HdmiEnable) == 12);
+// Sound. The monitor's abilities go to the HD Audio codec as an ELD (HD Audio 1.0a, 7.3.3.34.1); entry: the codec's, one a head
+struct SoundCaps { uint32_t subdevice, display, size; uint8_t eld[96]; uint32_t maxRate, present, entry; };
+static_assert(sizeof(SoundCaps) == 120);
+struct SoundEnable { uint32_t subdevice, display; uint8_t enable, padding[3]; }; // DisplayPort's
+struct PortSoundMute { uint32_t subdevice, display, mute; };
+struct HdmiSoundMute { uint8_t subdevice, padding0[3]; uint32_t display; uint8_t mute, padding1[3]; };
+struct Packet { uint32_t subdevice, display, control, size, head; uint8_t selfRefresh, bytes[36], padding[3]; }; // HDMI's, beside the picture
+static_assert(sizeof(SoundEnable) == 12 && sizeof(HdmiSoundMute) == 12 && sizeof(Packet) == 60);
 // DisplayPort. One request to the monitor; command: the upper four bits of its first byte
 struct AuxChannel {
     uint32_t subdevice, display;
