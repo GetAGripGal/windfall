@@ -233,7 +233,7 @@ run() {
   say "This Mac"; system_info
   power_tool
   for step in "$@"; do "$step"; done
-  say "Finished. Ctrl-C, then print the results with: mac-bench.sh report"
+  say "Finished. Ctrl-C, then print the results with: bash $0 report"
 }
 
 report() {
@@ -253,7 +253,7 @@ report() {
 
 leftovers() {
   [ -e "$MARK" ] || die "$DIR isn't from this script."
-  ! running || echo "Still running. First: mac-bench.sh stop"
+  ! running || echo "Still running. First: bash $0 stop"
   echo "To remove everything, delete these (copy the results first):"
   echo "$DIR ($(du -sh "$DIR" | cut -f1))"
   # Only what wasn't there before the first start.
@@ -265,7 +265,7 @@ what=${1:-}; [ $# = 0 ] || shift
 case $what in
 start)
   prepare
-  ! running || die "Already running. See it with: mac-bench.sh follow"
+  ! running || die "Already running. See it with: bash $0 follow"
   [ $# -gt 0 ] || set -- charts geekbench video ai
   for step in "$@"; do case $step in charts | geekbench | video | ai | big) ;; *) die "No such step: $step" ;; esac; done
   touch "$LOG"
