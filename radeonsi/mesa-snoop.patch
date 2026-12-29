@@ -195,3 +195,31 @@ diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
        VkDeviceSize size = box->width;
        VkDeviceSize offset = res->obj->offset + trans->offset;
        VkMappedMemoryRange range = zink_resource_init_mem_range(screen, res->obj, offset, size);
+--- a/src/gallium/drivers/zink/zink_public.h
++++ b/src/gallium/drivers/zink/zink_public.h
+@@ -34,6 +34,10 @@
+ 
+ struct pipe_screen *
+ zink_drm_create_screen(int fd, const struct pipe_screen_config *config, struct renderonly *ro);
++/* Windfall: PCIe doesn't snoop the CPU's caches */
++bool
++zink_coherent_in_vram(struct pipe_screen *screen);
++
+ struct pipe_screen *
+ zink_win32_create_screen(uint64_t adapter_luid);
+ #endif
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -184,6 +184,12 @@
+    return screen->drm_fd;
+ }
+ 
++bool
++zink_coherent_in_vram(struct pipe_screen *screen)
++{
++   return zink_screen(screen)->coherent_in_vram;
++}
++
+ static const char *
+ zink_get_name(struct pipe_screen *pscreen)
+ {
