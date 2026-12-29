@@ -22,20 +22,24 @@
   main { max-width: 1100px; margin: 0 auto; }
   h1 { font-size: 32px; font-weight: 600; margin: 0 0 6px; }
   h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
-  .section { font-size: 22px; margin: 28px 0 6px; }
+  h3 { font-size: 23px; font-weight: 600; margin: 0 0 18px; padding-bottom: 6px; border-bottom: 1px solid var(--grid); }
+  .section { font-size: 26px; margin: 28px 0 6px; }
   a { color: inherit; }
   .intro { font-size: 17px; margin: 0 0 6px; }
   .intro a { color: var(--link); font-weight: 600; }
   .lede { color: var(--muted); margin: 0 0 18px; }
   .contents { margin: 20px 0 0; }
-  .contents ul { columns: 330px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
-  .contents li { padding: 2px 0; break-inside: avoid; }
+  .contents ul { margin: 0; padding: 0; list-style: none; }
+  #toc { columns: 330px; column-gap: 24px; }
+  #toc > li { break-inside: avoid; padding-bottom: 12px; }
+  #toc > li > a { font-weight: 600; }
+  .contents li li { padding: 2px 0; }
   .contents a { color: var(--link); text-decoration: none; }
   .contents a:hover { text-decoration: underline; }
-  h2, figcaption { position: relative; }
+  h2, h3, figcaption { position: relative; }
   [id] { scroll-margin-top: 16px; }
   .anchor { position: absolute; right: 100%; padding-right: 4px; color: var(--link); font-weight: 400; text-decoration: none; opacity: 0; }
-  :is(h2, figcaption):hover .anchor, .anchor:focus-visible { opacity: 1; }
+  :is(h2, h3, figcaption):hover .anchor, .anchor:focus-visible { opacity: 1; }
   @media (hover: none) { .anchor { opacity: 0.6; } }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
   button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--grid); border-radius: 6px; background: var(--bg);
@@ -92,10 +96,12 @@
 </main>
 <script>
 (function () {
-  // Every chart, in page order. A chart shows each entry of RESULTS that has its key.
+  // Every chart, in page order, under the section before it. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
+    { section: 'Compute', id: 'compute' },
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
       note: 'Geekbench 7.1.2, best run of each card. "Average" is Geekbench\'s average for the chip\'s largest GPU; the faded end starts at the average for its smaller GPU.' },
+    { section: 'AI / LLM', id: 'ai-llm' },
     { key: 'llama3b_pp', title: 'Llama 3.2 3B, Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, Llama 3.2 3B Instruct Q4_K_M, 512-token prompt.' },
     { key: 'llama3b_tg', title: 'Llama 3.2 3B, Text Generation', unit: 'tokens/s',
@@ -112,10 +118,12 @@
       note: 'llama-bench, UD-Q4_K_M, 512-token prompt. Too big for these cards: the CPU runs the experts of 33 of 40 layers. Don\'t compare with IQ2_XXS.' },
     { key: 'qwen4q4_tg', title: 'Qwen4 35B A3B (Q4_K_M), Text Generation', unit: 'tokens/s',
       note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
+    { section: '3D / Gaming', id: '3d-gaming' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
       note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' },
+    { section: 'Video Acceleration', id: 'video-acceleration' },
     { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
     { key: 'hevc_enc', title: '4K HEVC (H.265) Encoding', unit: 'fps',
@@ -518,21 +526,37 @@
     li.appendChild(a); li.appendChild(document.createTextNode('.')); list.appendChild(li);
   }
 
-  // The contents list: every chart, then the sections after them.
+  // The contents list: the sections with their charts, then the h2 headings after them.
   function contents() {
-    var list = document.getElementById('toc');
-    var add = function (id, name) { var li = el('li'), a = el('a', null, name); a.href = '#' + id; li.appendChild(a); list.appendChild(li); };
+    var list = document.getElementById('toc'), inner;
+    var add = function (to, id, name) {
+      var li = el('li'), a = el('a', null, name);
+      a.href = '#' + id; li.appendChild(a); to.appendChild(li);
+      return li;
+    };
+    CHARTS.forEach(function (m) {
+      if (m.section) inner = add(list, m.id, m.section).appendChild(el('ul'));
+      else if (charts.some(function (c) { return c.m === m; })) add(inner, chartId(m), m.title);
+    });
     document.querySelectorAll('h2').forEach(function (h) {
-      if (h.id === 'benchmarks') charts.forEach(function (c) { add(chartId(c.m), c.m.title); });
-      else if (h.id !== 'contents') add(h.id, h.textContent);
+      if (h.id !== 'contents' && h.id !== 'benchmarks') add(list, h.id, h.textContent);
       anchor(h, h.id);
     });
   }
 
   var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
   function show() {
-    charts = CHARTS.map(function (m) { return build(m, sort.value); }).filter(Boolean);
-    root.replaceChildren.apply(root, charts.map(render));
+    charts = [];
+    root.replaceChildren();
+    CHARTS.forEach(function (m) {
+      if (m.section) {
+        var h = el('h3', null, m.section); h.id = m.id;
+        anchor(h, m.id); root.appendChild(h);
+        return;
+      }
+      var c = build(m, sort.value);
+      if (c) { charts.push(c); root.appendChild(render(c)); }
+    });
   }
   sort.addEventListener('change', show);
   legend(); show(); table(); sources(); contents();
