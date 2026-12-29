@@ -546,7 +546,11 @@ def main():
     assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
     client = k.u64(out)
     r, got = method(0, [], 9)
-    assert r == 0 and got[0] == 0 and got[8] == 0x2009, (hex(r), got)
+    assert r == 0 and got[0] == 0 and got[8] == 0x2229, (hex(r), got)
+    r, got = method(11, [], 8) # for windfall-nvidia's copies
+    assert r == 0 and got[0] == 1 << 36 | 0x10000000 and got[1] == 1920 | 1080 << 32 and got[7] == 5 | 2 << 32, "SCANOUT"
+    r, _ = method(12, [1, 0], 2, shown.ljust(136 + 32 * 24, b"\0"))
+    assert r == 0 and k.edid == edid, "DISPLAY"
     r, got = method(6, [], 7)
     assert r == 0 and got[0] == 0x2504 and got[1] == 0xA1 and got[5] == 16 << 20 and got[6] == 1 << 30, got
     r, got = method(8, [], 2)
@@ -570,7 +574,7 @@ def main():
                       2 | stride << 32, 12000], 0)
     assert r == 0, hex(r)
     r, got = method(0, [], 9)
-    assert r == 0 and got[0] == 0 and got[8] == 0x2009 | 1 << 15 | 1 << 17 and got[2] == 12000, got
+    assert r == 0 and got[0] == 0 and got[8] == 0x2229 | 1 << 15 | 1 << 17 and got[2] == 12000, got
     r, got = method(4, [1 << 20, 2], 1)
     assert r == 0 and got[0] == (1 << 48) + (90 << 20), "host memory behind the tool's"
     r, got = method(15, [0], 1, struct.pack("<Q", 8 << 42 | 0x2000000000 + (5 << 20)))
