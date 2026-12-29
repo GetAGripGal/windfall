@@ -7,6 +7,7 @@
  *   address. So an address follows from where memory is, "binding" memory to an address range only computes it, and
  *   the range has no address before that.
  * - VRAM comes from the kernel in blocks (ALLOC), and this file places buffers in them. NVKMD_MEM_GART is the host window.
+ *   In a dock the CPU reaches little of the VRAM: what it needn't write comes from the rest (WF_ALLOC_HIGH).
  * - NVK's growing tables want one address range and add memory to it later. They get all of their memory at once, and
  *   what NVK adds moves there.
  * - Everything a process sends goes to its own channel in order (PUSH). So waiting for its own work on the card takes
@@ -18,9 +19,11 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "util/cnd_monotonic.h"
+#include "util/log.h"
 #include "util/os_time.h"
 #include "util/u_dynarray.h"
 #include "util/u_memory.h"
@@ -61,6 +64,7 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 #define IO_BUSY 0xe00002d5    /* kIOReturnBusy */
 
 #define VRAM_STEP (64ull << 20) /* what to ask the kernel for at a time */
+#define LOW_STEP (16ull << 20)  /* where the CPU reaches only a part, which is for every program */
 #define HOST_STEP (4ull << 20) /* the window is 256 MiB, for every program */
 #define PAGE 4096u
 
@@ -70,11 +74,13 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 static struct card {
    io_connect_t conn;
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
+   uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
 
    simple_mtx_t lock; /* the heaps */
-   struct util_vma_heap heap[2]; /* offsets in VRAM, and in the host window from WF_HOST_OFFSET */
+   struct util_vma_heap heap[3]; /* enum place: offsets in VRAM, and in the host window from WF_HOST_OFFSET */
+   uint64_t high;                /* where VRAM starts that only the card reaches, or 0 */
    uint64_t used;                /* VRAM from the kernel */
 
    mtx_t sync_lock; /* the rest */
@@ -82,6 +88,8 @@ static struct card {
    uint32_t sent, done; /* sequence numbers of PUSH */
    bool lost;
 } card;
+
+enum place { VRAM, HOST, VRAM_HIGH };
 
 static int call(uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t nout)
 {
@@ -108,11 +116,15 @@ static bool card_open(uint64_t info[9], uint32_t *device)
    if (call(WF_SEL_INFO, NULL, 0, info, 9) || !(info[8] & WF_CAP_NVIDIA) || !(info[8] & WF_CAP_CHANNELS) ||
        !(info[8] & WF_CAP_COHERENT) || call(WF_SEL_IDS, NULL, 0, ids, 7) || call(WF_SEL_HOST, NULL, 0, host, 2))
       goto fail;
-   /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c */
-   if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1))
+   /* Not write-combined on the Altra: radeonsi/README.md, test/vram_store.c. WINDFALL_VRAM_MAP=0x400 is, for tests. */
+   const char *map = getenv("WINDFALL_VRAM_MAP");
+   if (IOConnectMapMemory64(card.conn, WF_MAP_VRAM, mach_task_self_, &address, &size, 1 | (map ? strtoul(map, NULL, 0) : 0)))
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
+   card.vram_first = info[4];
+   card.vram_end = info[2] << 20;
+   card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
    if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW, mach_task_self_, &address, &size, 1))
       goto fail;
@@ -125,7 +137,7 @@ static bool card_open(uint64_t info[9], uint32_t *device)
    simple_mtx_init(&card.lock, mtx_plain);
    mtx_init(&card.sync_lock, mtx_plain);
    u_cnd_monotonic_init(&card.changed);
-   for (unsigned i = 0; i < 2; i++) {
+   for (unsigned i = 0; i < ARRAY_SIZE(card.heap); i++) {
       util_vma_heap_init(&card.heap[i], 0, 0);
       card.heap[i].alloc_high = false;
    }
@@ -137,21 +149,24 @@ fail:
 }
 
 /* An offset as ALLOC gives them, or 0 when there is no room */
-static uint64_t card_alloc(bool host, uint64_t size, uint64_t align)
+static uint64_t card_alloc(enum place where, uint64_t size, uint64_t align)
 {
-   struct util_vma_heap *heap = &card.heap[host];
-   const uint64_t step = host ? HOST_STEP : VRAM_STEP;
+   if (where == VRAM_HIGH && !card.high)
+      return 0;
+   const uint32_t flags = where == HOST ? WF_ALLOC_HOST : where == VRAM_HIGH ? WF_ALLOC_HIGH : WF_ALLOC_TOP;
+   struct util_vma_heap *heap = &card.heap[where];
+   const uint64_t step = where == HOST ? HOST_STEP : where == VRAM && card.high ? LOW_STEP : VRAM_STEP;
    simple_mtx_lock(&card.lock);
    uint64_t at = util_vma_heap_alloc(heap, size, align);
    if (!at) {
       /* the kernel's blocks start at multiples of 64 KiB */
       const uint64_t least = align64(size + (align > 0x10000 ? align : 0), 0x10000);
       for (uint64_t bytes = MAX2(least, step); !at; bytes = least) {
-         const uint64_t in[2] = {bytes, host ? WF_ALLOC_HOST : WF_ALLOC_TOP};
+         const uint64_t in[2] = {bytes, flags};
          uint64_t block;
          if (!call(WF_SEL_ALLOC, in, 2, &block, 1)) {
             util_vma_heap_free(heap, block, bytes);
-            card.used += host ? 0 : bytes;
+            card.used += where == HOST ? 0 : bytes;
             at = util_vma_heap_alloc(heap, size, align);
             break;
          }
@@ -166,7 +181,8 @@ static uint64_t card_alloc(bool host, uint64_t size, uint64_t align)
 static void card_free(uint64_t offset, uint64_t size)
 {
    simple_mtx_lock(&card.lock);
-   util_vma_heap_free(&card.heap[offset >= WF_HOST_OFFSET], offset, size);
+   const enum place where = offset >= WF_HOST_OFFSET ? HOST : card.high && offset >= card.high ? VRAM_HIGH : VRAM;
+   util_vma_heap_free(&card.heap[where], offset, size);
    simple_mtx_unlock(&card.lock);
 }
 
@@ -386,7 +402,9 @@ static VkResult alloc_va(struct nvkmd_dev *dev, struct vk_object_base *log_obj, 
                                 .size_B = align64(size, align)};
    va->align = align;
    if (!kind) { /* a table (nvk_mem_arena.c) */
-      va->offset = card_alloc(false, va->base.size_B, align);
+      va->offset = card_alloc(VRAM, va->base.size_B, align); /* the CPU fills it */
+      if (!va->offset)
+         va->offset = card_alloc(HOST, va->base.size_B, align);
       if (!va->offset) {
          FREE(va);
          return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "no VRAM for a table of %" PRIu64 " bytes", size);
@@ -448,9 +466,24 @@ static VkResult alloc_mem(struct nvkmd_dev *dev, struct vk_object_base *log_obj,
    size = align64(size, MAX2(align, PAGE));
    align = MAX2(align, MIN2(util_next_power_of_two64(size), 0x10000));
    const bool host = flags & NVKMD_MEM_GART;
-   mem->offset = card_alloc(host, size, align);
-   if (!mem->offset && (flags & NVKMD_MEM_LOCAL))
-      mem->offset = card_alloc(true, size, align);
+   if (!host && !(flags & NVKMD_MEM_CAN_MAP))
+      mem->offset = card_alloc(VRAM_HIGH, size, align);
+   if (!mem->offset)
+      mem->offset = card_alloc(host ? HOST : VRAM, size, align);
+   if (!mem->offset && (flags & NVKMD_MEM_LOCAL)) {
+      static bool said;
+      if (!said)
+         mesa_logw("the VRAM is full (0x%" PRIx64 " bytes, flags 0x%x); draws that use the host's memory are slow", size, flags);
+      said = true;
+      mem->offset = card_alloc(HOST, size, align);
+   }
+   if (!mem->offset && host) { /* the window is small, and for every program: slow is better than nothing */
+      static bool said;
+      if (!said)
+         mesa_logw("the host window is full (0x%" PRIx64 " bytes)", size);
+      said = true;
+      mem->offset = card_alloc(VRAM, size, align);
+   }
    if (!mem->offset)
       goto fail;
    nvkmd_mem_init(dev, &mem->base, &nvkmd_windfall_mem_ops, flags | NVKMD_MEM_COHERENT, size, PAGE);
@@ -476,7 +509,7 @@ unsigned ac_windfall_vga_alloc(uint64_t bytes)
    if (size)
       card_free(offset, size);
    size = align64(bytes, 1 << 20);
-   offset = card_alloc(true, size, 1 << 20);
+   offset = card_alloc(HOST, size, 1 << 20);
    if (!offset) {
       size = 0;
       return 0;
@@ -493,6 +526,49 @@ int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, 
    const int r = call(WF_SEL_VGA, in, 4, &out, 1);
    *held = out ? IMPORT_HOST | (unsigned)((out - WF_HOST_OFFSET) >> 20) : 0;
    return r;
+}
+
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h), as
+ * ac_windfall_drm.c has them for AMD's cards: each at a whole MiB, whose number is its name. 0: none. The kernel takes them back
+ * with the process. All programs see all of VRAM at the same addresses. */
+#define MIB (1ull << 20)
+#define FRAMES 64
+static struct { uint64_t offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!card.vram || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t size = align64(bytes, MIB);
+   uint64_t offset = card_alloc(VRAM_HIGH, size, MIB); /* no CPU reads them */
+   if (!offset)
+      offset = card_alloc(VRAM, size, MIB);
+   if (!offset)
+      return 0;
+   frames[i].offset = offset;
+   frames[i].size = size;
+   *mc = card.vram_address + offset;
+   return (unsigned)(offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      card_free(frames[i].offset, frames[i].size);
+      frames[i].size = 0;
+   }
+}
+/* The name of another process's frame at the address that it told; 0 where no process has VRAM */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   const uint64_t offset = mc - card.vram_address;
+   if (!card.vram || mc < card.vram_address || offset < card.vram_first || offset & (MIB - 1) || offset >= card.vram_end ||
+       bytes > card.vram_end - offset)
+      return 0;
+   return (unsigned)(offset >> 20);
 }
 
 /* The renderer makes its images on one thread. */

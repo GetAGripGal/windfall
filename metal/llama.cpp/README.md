@@ -40,9 +40,12 @@ environment variables:
   On an RTX 3060 with its clocks held high, Llama 3.2 3B Q4_K_M reads a prompt of 512 tokens at 1706 tokens per second and
   writes 113, and Llama 3.2 1B Q8_0 4460 and 171. Before these kernels, and the compiler changes that came with them, it was
   656 and 59, and 1649 and 128.
-- `GGML_METAL_NVIDIA_AHEAD=<n>`: with `GGML_METAL_NVIDIA=1`, how many steps' weights a matrix-vector kernel asks for before it
-  waits for the first: 1 to 3 for Q4_K, 1 or 2 for Q6_K, 1, 2 or 4 for Q8_0. For cards that have more processors than a matrix
-  keeps busy.
+- `GGML_METAL_NVIDIA_AHEAD=<n>`: with `GGML_METAL_NVIDIA=1`, Q8_0's matrix-vector kernel asks for the weights of 2 or 4 steps
+  before it waits for the first. With 4, Llama 3.2 1B Q8_0 on an RTX PRO 6000 writes 434 tokens per second instead of 414. The
+  same made Q4_K and Q6_K slower there.
+- `GGML_METAL_ADD_NORM=1`: a layer's sum and the RMS norm after it in one dispatch, 56 fewer per token for Llama 3.2 3B. On an
+  RTX PRO 6000, with `GGML_METAL_CHUNK=44`, that model (Q4_K_M) writes 346 tokens per second instead of 329, with the same
+  answers. Llama 3.2 1B Q8_0 writes 451 with `GGML_METAL_NVIDIA_AHEAD=4` as well. Not measured on other cards.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \

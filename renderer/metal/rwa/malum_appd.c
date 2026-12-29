@@ -29,7 +29,7 @@
 #include "util/half_float.h"
 #include "util/u_math.h"
 
-#if defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR && !defined WINDFALL_FRAMES_H
+#if (defined GALLIUM_RADEONSI && defined WINDFALL_MIRROR || defined WINDFALL_NVK) && !defined WINDFALL_FRAMES_H
 #define WINDFALL_FRAMES_H "malum_app_frames.h" /* a test has its own */
 #endif
 
@@ -2984,6 +2984,106 @@ static int show(const struct ma_show *m) {
 }
 
 static int arena_open(const struct ma_arena *m, struct shm *mem);
+/* ---- where the card's time goes ----
+ * WINDFALL_APP_TIMES=N: every N seconds a clock reading of the card before each pass, dispatch and copy for half a second, and
+ * the sums in the log. With WINDFALL_APP_TIMES_DRAWS=1 also before each draw. Reading them waits for the card. */
+#define TIMES 8192
+static struct {
+    double every, next, began;
+    int on, draws;
+    uint32_t n, buffers;
+    struct clocked { char what[88]; uint32_t draws; uint64_t ns; } *at;
+} times;
+static int by_time(const void *a, const void *b) {
+    const uint64_t x = ((const struct clocked *)a)->ns, y = ((const struct clocked *)b)->ns;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void times_report(void) {
+    uint64_t was = rwa_clock_read(dev, 0), all = 0;
+    uint32_t kinds = 0;
+    for (uint32_t i = 0; i + 1 < times.n; i++) {
+        const uint64_t now = rwa_clock_read(dev, i + 1);
+        struct clocked t = times.at[i];
+        t.ns = now > was ? now - was : 0, was = now, all += t.ns;
+        uint32_t k = 0;
+        while (k < kinds && strcmp(times.at[k].what, t.what)) k++;
+        if (k == kinds) times.at[kinds++] = t;
+        else times.at[k].ns += t.ns, times.at[k].draws += t.draws;
+    }
+    qsort(times.at, kinds, sizeof *times.at, by_time);
+    printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
+           times.n >= TIMES - 1 ? " (cut off)" : "");
+    for (uint32_t k = 0; k < kinds && k < 40; k++)
+        printf("  %8.2f ms %6u draws  %s\n", (double)times.at[k].ns / 1e6, times.at[k].draws, times.at[k].what);
+}
+static void times_step(const char *what) {
+    if (times.n >= TIMES - 1) return;
+    struct clocked *t = &times.at[times.n];
+    snprintf(t->what, sizeof t->what, "%s", what);
+    t->draws = 0, t->ns = 0;
+    rwa_clock_mark(dev, times.n++);
+}
+static void times_see(const struct ma_cmd *c) {
+    char what[sizeof times.at->what];
+    if (!times.every) {
+        const char *want = getenv("WINDFALL_APP_TIMES"), *each = getenv("WINDFALL_APP_TIMES_DRAWS");
+        times.every = want && atof(want) > 0 ? atof(want) * 1000 : -1;
+        times.draws = each && atoi(each);
+        times.next = now_ms() + times.every;
+        if (times.every > 0 && !(times.at = calloc(TIMES, sizeof *times.at))) times.every = -1;
+    }
+    if (times.every < 0) return;
+    const double now = now_ms();
+    if (c->type == MA_BEGIN && times.on && (now > times.began + 500 || times.n >= TIMES - 1)) {
+        rwa_clock_mark(dev, times.n++);
+        times_report();
+        times.on = 0, times.next = now_ms() + times.every;
+    } else if (c->type == MA_BEGIN && !times.on && now > times.next) {
+        times.on = 1, times.n = times.buffers = 0, times.began = now;
+        times_step("the rest");
+    }
+    if (!times.on) return;
+    switch (c->type) {
+    case MA_PASS: {
+        const struct ma_pass *p = (const void *)c;
+        unsigned colors = 0;
+        const struct obj *first = NULL, *depth = get(p->depth, K_TEXTURE);
+        for (int i = 0; i < 8; i++) {
+            const struct obj *o = get(p->color[i].tex, K_TEXTURE);
+            if (o) colors++, first = first ? first : o;
+        }
+        const struct obj *size = first ? first : depth;
+        snprintf(what, sizeof what, "pass %ux%u, %u colors (first format %u), depth format %u", size ? size->shape.width : p->width,
+                 size ? size->shape.height : p->height, colors, first ? first->shape.pixel_format : 0,
+                 depth ? depth->shape.pixel_format : 0);
+        times_step(what);
+        break;
+    }
+    case MA_DRAW:
+        if (times.draws) {
+            const struct ma_draw *d = (const void *)c;
+            snprintf(what, sizeof what, "draw with pipeline %u", d->pipe);
+            times_step(what);
+        }
+        if (times.n) times.at[times.n - 1].draws++;
+        break;
+    case MA_DISPATCH: {
+        const struct ma_dispatch *d = (const void *)c;
+        snprintf(what, sizeof what, "dispatch with pipeline %u, %ux%ux%u%s", d->pipe, d->groups[0], d->groups[1], d->groups[2],
+                 d->indirect ? " indirect" : "");
+        times_step(what);
+        break;
+    }
+    case MA_COPY_BB: case MA_FILL: times_step("copies between buffers"); break;
+    case MA_COPY_BT: case MA_COPY_TB: times_step("copies between buffers and textures"); break;
+    case MA_COPY_TT: case MA_MIPS: case MA_RESOLVE: times_step("copies between textures"); break;
+    case MA_TEX_WRITE: case MA_TEX_READ: times_step("texels from and to the app"); break;
+    case MA_END: times.buffers++; /* fall through */
+    case MA_SHOW: times_step("the end of a command buffer"); break;
+    default: break;
+    }
+}
+
 static int run(const struct ma_cmd *c, const uint8_t *end) {
     static const size_t least[] = {
         [MA_ARENA] = sizeof(struct ma_arena), [MA_BUFFER] = sizeof(struct ma_buffer), [MA_TEXTURE] = sizeof(struct ma_texture),
@@ -3233,6 +3333,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
             if (c->type == MA_USE && c->len >= sizeof(struct ma_use)) /* most of a game's, and shorter than reading the clock */
                 failed = use((const void *)c);
             else {
+                times_see(c);
                 failed = run(c, in + at + c->len);
                 const double t1 = now_ms(), took = t1 - t0;
                 t0 = t1;

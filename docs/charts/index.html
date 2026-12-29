@@ -102,9 +102,9 @@
     { key: 'qwen4q4_tg', title: 'Qwen4 35B A3B (Q4_K_M), Text Generation', unit: 'tokens/s',
       note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
-      note: '1280x720 window, no vsync. On these cards one CPU core is the limit, not the card.' },
+      note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync.' }
+      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -169,15 +169,15 @@
       qwen4iq2_pp: 471.94, qwen4iq2_tg: 48.85,
       source: '2026-12-28, PCIe Gen 3 x1, Windfall 88db9ed. Qwen4 is the second run, because the first reads the model from disk, with the Pi\'s own GPU drawing the desktop: the model needs almost all of the card\'s memory.' },
     { card: 'RTX PRO 6000 Max-Q', system: 'altra',
-      llama3b_pp: 7985.57, llama3b_tg: 257.96, llama1b_pp: 19045.32, llama1b_tg: 319.12,
+      llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, llama-bench with -t 8. Clocks on automatic.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
       source: '12 GB card, 2026-12-28, Windfall PR 301. Qwen4 on 2026-12-27 (Windfall PR 248).' },
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
-      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2,
-      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high.' },
+      llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 30, vkquake: [86, 'in a window'],
+      source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; Godot and vkQuake with PR 309.' },
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },
@@ -206,15 +206,17 @@
       source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts.' },
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
       source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card.' },
-    // For reference: averages of the results people uploaded to Geekbench, not runs with Windfall.
+    // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
     { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'], smaller: 333629,
       source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'], smaller: 224474,
-      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474.' },
+      llama3b_pp: 3334.43, llama3b_tg: 154.60,
+      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474. Llama on 2025-12-08, 512 GB, macOS 26.2, llama.cpp 4d3726278 (ai-benchmarks issue 42).' },
     { card: 'Built-in GPU', system: 'm2ultra', geekbench: [221091, 'average'],
       source: '76-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
-      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU.' },
+      llama3b_pp: 2142.59, llama3b_tg: 127.61,
+      source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU. Llama with the 64-core GPU, 128 GB, macOS 14.8.3, llama.cpp e9fd8dc (ai-benchmarks issue 48).' },
     { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'], smaller: 126421,
       source: '20-core GPU, average from the same page. The 16-core GPU averages 126,421.' },
     { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'], smaller: 102350,

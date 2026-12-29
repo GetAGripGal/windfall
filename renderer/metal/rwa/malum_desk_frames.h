@@ -3,7 +3,7 @@
  * renderer in VRAM, copied to the texture that WindowServer draws the window with. Included by malum_gpud.c. */
 #include "../malum_frame.h"
 
-unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes); /* ac_windfall_drm.c */
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes); /* ac_windfall_drm.c, nvkmd_windfall.c */
 
 static struct malum_frames *frames_file;
 /* on: apps may send frames so. The file is made again when macOS has cleaned it away */
