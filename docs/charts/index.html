@@ -110,9 +110,9 @@
     { key: 'hevc_enc', title: '4K HEVC (H.265) Encoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x265 (medium).' },
     { key: 'h264_dec', title: '4K H.264 Decoding', unit: 'fps',
-      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits. The Pi 5 has no H.264 decoder of its own, so its CPU does the work.' },
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits, pictures copied back to the CPU. The Pi 5 has no H.264 decoder of its own, so its CPU does the work.' },
     { key: 'hevc_dec', title: '4K HEVC (H.265) Decoding', unit: 'fps',
-      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits. The Pi 5\'s "Built-in GPU" is its HEVC decoder, in Raspberry Pi OS.' }
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits, pictures copied back to the CPU. The Pi 5\'s "Built-in GPU" is its HEVC decoder, in Raspberry Pi OS.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -126,7 +126,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
+    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -177,6 +177,9 @@
       llama3b_pp: 1132.44, llama3b_tg: 110.62, llama1b_pp: 2829.45, llama1b_tg: 164.73,
       qwen4iq2_pp: 471.94, qwen4iq2_tg: 48.85,
       source: '2026-12-28, PCIe Gen 3 x1, Windfall 88db9ed. Qwen4 is the second run, because the first reads the model from disk, with the Pi\'s own GPU drawing the desktop: the model needs almost all of the card\'s memory.' },
+    { card: 'RTX PRO 6000 Max-Q', system: 'altra',
+      h264_enc: 75.6, hevc_enc: 81.0, h264_dec: 103.6, hevc_dec: 122.7,
+      source: 'Blackwell, 96 GB. Video on 2026-12-29 with Windfall PR 315, ffmpeg 8.0.4 and the clocks held high. The card itself could decode about 209 (H.264) and 418 (HEVC) pictures a second.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
@@ -213,7 +216,8 @@
       source: 'The Pi\'s V3D, from the "macOS on Pi 5" project.' },
     { card: 'Built-in CPU', system: 'altra',
       llama3b_pp: 377.1, llama3b_tg: 29.1, llama1b_pp: 1439.6, llama1b_tg: 42.6, qwen4q4_pp: 5.0, qwen4q4_tg: 8.3,
-      source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts.' },
+      h264_enc: 69.1, hevc_enc: 19.5, h264_dec: 390.1, hevc_dec: 178.9,
+      source: '32 threads of the Altra Max M128, 2026-12-21 and 22. Steps that llama.cpp runs on one thread hold back its Qwen4 prompts. Video on 2026-12-29 in Ubuntu 26.04 with all 128 cores, ffmpeg 8.0.1; faster presets reach 104.3 fps (x264 veryfast) and 40.7 fps (x265 superfast).' },
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
       source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card.' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
