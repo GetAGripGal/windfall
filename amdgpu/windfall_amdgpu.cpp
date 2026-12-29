@@ -3327,6 +3327,10 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
     if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
         dmadesk::g_navi = &desk.screen;
         target.copy_rects = dmadesk::navi_copy_rects;
+        target.ready = [](void *c) {
+            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            return !d.calls->flip_pending(d.bus, d.screen);
+        };
         target.gpu_stats = dmadesk::stats;
     }
     target.home = dmadesk::navi_home;

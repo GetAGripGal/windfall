@@ -2,6 +2,7 @@
 // Frames straight on the card's monitor: a program's side (renderer/metal/rwa/malum_direct.h) and the display's
 // (amdgpu/direct_frames.hpp) against each other, in two threads, with a monitor of 500 Hz. Usage: test_direct.sh
 #include "direct_frames.hpp"
+#include "newest_frame.hpp"
 #include <mach/mach_time.h>
 
 #include <atomic>
@@ -17,8 +18,34 @@ void test_end(void);
 static int failed;
 #define CHECK(x) do { if (!(x)) printf("FAIL line %d: %s\n", __LINE__, #x), failed = 1; } while (0)
 
+// macOS's pictures come faster than the monitor takes them: one is drawn, with every change since the last one, and none queue up
+static void test_newest() {
+    windfall_desktop::NewestFrame<int> newest;
+    decltype(newest)::Taken got;
+    int old = 0;
+    uint32_t r[1][4] = {{1, 2, 3, 4}};
+    CHECK(!newest.take(got));
+    CHECK(newest.put(1, r, 1, false, &old) && !old);
+    CHECK(newest.take(got) && got.frame == 1 && got.whole); // the first
+    CHECK(newest.put(2, r, 1, false, &old) && !old);
+    r[0][0] = 9;
+    CHECK(!newest.put(3, r, 1, false, &old) && old == 2);
+    CHECK(newest.take(got) && got.frame == 3 && !got.whole && got.count == 2 && got.rects[0][0] == 1 && got.rects[1][0] == 9);
+    CHECK(!newest.take(got));
+    unsigned told = 0;
+    for (int i = 4; i < 104; i++) told += newest.put(i, r, 1, false, &old);
+    CHECK(told == 1 && newest.take(got) && got.frame == 103 && got.whole); // too many changes to list
+    CHECK(newest.put(200, r, 1, false, &old));
+    newest.rest(); // a program's own frames are on the monitor
+    CHECK(newest.wake() && !newest.wake() && newest.take(got) && got.frame == 200 && got.whole);
+    CHECK(!newest.wake());
+    CHECK(newest.put(201, r, 1, false, &old) && newest.take(got) && got.whole); // after wake()
+    CHECK(newest.put(202, r, 1, false, &old) && newest.take(got) && !got.whole && got.count == 1);
+}
+
 int main() {
     using namespace windfall_desktop;
+    test_newest();
     unlink(RV_RXD_PATH), unlink(RV_RXD_ACK_PATH);
     constexpr unsigned kAt = 16;
     std::atomic<bool> stop{false}, on{false};

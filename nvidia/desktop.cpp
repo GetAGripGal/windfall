@@ -138,6 +138,7 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     t.flush = [](void *) { __asm__ volatile("dsb sy" ::: "memory"); };
     if (!cpuCopy && open_copies(info[8])) {
         t.copy_rects = copy_rects;
+        t.ready = [](void *) { return MacScreen::get(g.screen->taken) == MacScreen::get(g.screen->wanted); };
         t.gpu_stats = [](void *, double *ms, uint64_t *submits) { *ms = g.gpuMs, *submits = g.submits; };
     } else {
         printf("The CPU copies the frames\n");
