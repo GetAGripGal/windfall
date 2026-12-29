@@ -126,7 +126,7 @@ struct obj {
     int whole;               /* ... once, all of it was */
     uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
                               * for one that it has committed, but for one that waits for an event */
-    int was_hidden;          /* ... before a texture used its memory, for times_report() */
+    int ours;                /* ... it was, until a texture used its memory */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
     int carded;              /* ... the card wrote it at some time */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
@@ -607,6 +607,16 @@ static int others_newer(const struct obj *r) {
         if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
     return 0;
 }
+/* a texture over a private buffer: what the card wrote there can stay on the card until the buffer itself is used */
+static int stays(const struct obj *r) {
+    const struct obj *b = get(r->memory, K_BUFFER);
+    return copies && b && b->ours && !r->blocks && !r->keep;
+}
+/* after a command buffer */
+static void none_over(struct obj *b) {
+    b->drawn_over = 0;
+    for (const struct obj *r = b->linear; r && b->ours; r = r->linear) b->drawn_over |= r->dirty;
+}
 static int tex_in(struct obj *t) {
     struct obj *r = get(t->root, K_TEXTURE);
     if (r && r->rough && tex_rounded(r)) return -1;
@@ -621,6 +631,7 @@ static int tex_in(struct obj *t) {
     r->seen = cb_no;
     if (r->ahead) return 0;
     struct obj *b = get(r->memory, K_BUFFER);
+    if (r->dirty && !b->dirty && stays(r)) return 0; /* since an earlier command buffer */
     if (b && buf_out(b)) return -1; /* its own newer texels, too, or the app's would go over them */
     if (codes_plain(r->blocks)) return codes_in(r);
     if (copies) return tex_in_copied(r);
@@ -694,8 +705,11 @@ static int tex_out_all(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (r && r->kind == K_TEXTURE && r->dirty && tex_out(r)) rc = -1;
-        if (r && r->kind == K_BUFFER) r->drawn_over = 0;
+        if (r && r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
+    }
+    for (uint32_t i = 1; i < n_objs; i++) {
+        struct obj *r = objs[i];
+        if (r && r->kind == K_BUFFER) none_over(r);
     }
     return rc;
 }
@@ -714,6 +728,7 @@ static int out_later(void) {
     for (uint32_t i = 1; i < n_objs; i++) {
         struct obj *r = objs[i];
         if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
+        if (r->kind == K_TEXTURE && stays(r)) continue;
         if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
         if (r->blocks || r->keep || r->shape.type != 2) return now_for("it wrote a texture that is not plain", i);
         if (n == LATE_PICS) return now_for("it wrote many textures that the app sees", i);
@@ -764,7 +779,7 @@ static int out_later(void) {
         if (b) b->late = late_sent;
     }
     for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_BUFFER) objs[i]->drawn_over = 0;
+        if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
     return 1;
 }
 
@@ -2970,7 +2985,7 @@ static int make_texture(const struct ma_texture *m) {
             o->stride2 = m->stride2, o->matrix = m->matrix, o->full = m->full;
         }
         o->texels = b->p + m->offset;
-        b->was_hidden |= b->hidden, b->hidden = 0; /* both use its memory */
+        b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
         o->stride = m->stride;
@@ -3098,7 +3113,7 @@ static void times_report(void) {
     for (unsigned i = 0; i < 16 && brought[i].why; i++) {
         const struct obj *t = get(brought[i].id, K_TEXTURE), *b = t ? get(t->memory, K_BUFFER) : NULL;
         if (t) printf("renderer %d: texture %u (%ux%u, format %u, %u KB%s) brought back %u times %s\n", (int)getpid(), brought[i].id, t->shape.width, t->shape.height,
-                      t->shape.pixel_format, (unsigned)((uint64_t)t->stride * t->shape.height >> 10), b && b->was_hidden ? ", private" : "", brought[i].times, brought[i].why);
+                      t->shape.pixel_format, (unsigned)((uint64_t)t->stride * t->shape.height >> 10), b && b->ours ? ", private" : "", brought[i].times, brought[i].why);
     }
     memset(at_once, 0, sizeof at_once), memset(stops, 0, sizeof stops), memset(brought, 0, sizeof brought);
     qsort(times.at, kinds, sizeof *times.at, by_time);
@@ -3308,6 +3323,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     case MA_END: {
         int rc = count_end();
         if (rc || !out_later()) rc |= tex_out_all();
+        if (times.on) times_step("what the card waits for between command buffers"), rwa_flush(dev); /* after the texels that go back */
         if (copies && (cb_no == 300 || cb_no == 3000 || cb_no == 30000)) tally(cb_no == 300 ? 300 : cb_no * 9 / 10);
         return rc;
     }
