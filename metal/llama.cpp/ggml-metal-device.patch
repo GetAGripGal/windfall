@@ -12,11 +12,34 @@ index 587ff56..9f58b37 100644
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index b350677..eeae485 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -567,7 +567,9 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
+-            const int n_nodes_chunk = 256;
++            // GGML_METAL_CHUNK: smaller chunks reach a fast card sooner, but each costs a submission
++            const char * chunk = getenv("GGML_METAL_CHUNK");
++            const int n_nodes_chunk = chunk && atoi(chunk) > 0 ? atoi(chunk) : 256;
+ 
+             for (int i0 = 0; i0 < gf->n_nodes; ) {
+                 // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..3efa1bd 100644
+index e5d2a85..9bdad3b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -987,6 +987,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -6,6 +6,7 @@
+ 
+ #include "ggml-impl.h"
+ 
++#include <array>
+ #include <cassert>
+ #include <memory>
+ #include <string>
+@@ -987,6 +988,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -70,7 +93,16 @@ index e5d2a85..3efa1bd 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1293,6 +1340,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1067,7 +1115,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_by_name(ggml_metal_library_t lib, const ggml_tensor * op) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+@@ -1293,6 +1341,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      const int16_t r2 = (int16_t) (ne12 / ne02);
      const int16_t r3 = (int16_t) (ne13 / ne03);
  
@@ -86,7 +118,40 @@ index e5d2a85..3efa1bd 100644
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -2048,6 +2104,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -1319,6 +1376,32 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     return res;
+ }
+ 
++// Making the kernel's name for every product took 5% of the time per token with a fast card. All that the function above looks at is in the key
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++    const ggml_tensor * a = op->src[0];
++    const ggml_tensor * b = op->src[1];
++
++    const std::array<int64_t, 13> key = {
++        (int64_t) (intptr_t) lib, a->type, b->type,
++        a->ne[0], a->ne[1], a->ne[2], a->ne[3], b->ne[0], b->ne[1], b->ne[2], b->ne[3],
++        (int64_t) (((uintptr_t) a->data | (uintptr_t) b->data | b->nb[1] | b->nb[2] | b->nb[3]) % 16), (int64_t) (a->nb[1] % 8),
++    };
++
++    struct entry { std::array<int64_t, 13> key; ggml_metal_pipeline_with_params res; };
++    static thread_local std::array<entry, 16> known = {};
++    static thread_local size_t next = 0;
++
++    for (const auto & e : known) {
++        if (e.res.pipeline && e.key == key) {
++            return e.res;
++        }
++    }
++
++    const auto res = ggml_metal_library_get_pipeline_mul_mv_by_name(lib, op);
++    known[next++ % known.size()] = { key, res };
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
+     char base[256];
+     char name[256];
+@@ -2048,6 +2131,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
@@ -99,7 +164,7 @@ index e5d2a85..3efa1bd 100644
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
-@@ -2165,6 +2227,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2165,6 +2254,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
              dv,
              qne_suffix);
  

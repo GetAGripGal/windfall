@@ -3856,6 +3856,8 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
 /* A dispatch as encoded: the pipeline variant, grid, and what each Metal
  * buffer slot held. */
 enum { kSlots = 31 };
+/* s: each slot in mask. A kernel binds a few of them, and llama.cpp has hundreds of dispatches per token */
+#define EACH_SLOT(s, mask) for (uint32_t s, left_ = (mask); left_ && (s = (uint32_t)__builtin_ctz(left_), 1); left_ &= left_ - 1)
 struct WfDispatch {
     WindfallComputePipeline *pso; /* retained */
     const WfVariant *variant;
@@ -3864,7 +3866,8 @@ struct WfDispatch {
     uint64_t off[kSlots];
     uint8_t *bytes[kSlots];           /* setBytes: copies */
     uint32_t len[kSlots];
-    WindfallTexture *tex[PACO_TEXTURE_SLOTS]; /* retained; only those the kernel uses */
+    uint32_t slots; /* those with a buffer or bytes */
+    WindfallTexture *tex[PACO_TEXTURE_SLOTS]; /* retained; with images only, and only those the kernel uses */
     WfImages *images; /* NULL if the kernel uses no textures */
     uint64_t tableMc; /* binding table of the last recording (debug output) */
     BOOL concurrent;  /* may overlap the dispatch before it (concurrent encoder, no barrier between) */
@@ -3873,11 +3876,11 @@ struct WfDispatch {
 };
 static void free_dispatch(struct WfDispatch *d) {
     if (!d) return;
-    for (uint32_t i = 0; i < kSlots; ++i) {
+    EACH_SLOT(i, d->slots) {
         [d->buf[i] release];
         free(d->bytes[i]);
     }
-    for (uint32_t i = 0; i < PACO_TEXTURE_SLOTS; ++i) [d->tex[i] release];
+    for (uint32_t i = 0; d->images && i < PACO_TEXTURE_SLOTS; ++i) [d->tex[i] release];
     free(d->images);
     [d->args release];
     [d->pso release];
@@ -3887,8 +3890,8 @@ static void free_dispatch(struct WfDispatch *d) {
 /* Uploads what a dispatch reads; holds gpuLock. */
 static void prepare_dispatch(const WfOp *op) {
     [op->dispatch->args prepareForGPU];
-    for (uint32_t s = 0; s < kSlots; ++s) [op->dispatch->buf[s] prepareForGPU];
-    for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)
+    EACH_SLOT(s, op->dispatch->slots) [op->dispatch->buf[s] prepareForGPU];
+    for (uint32_t s = 0; op->dispatch->images && s < PACO_TEXTURE_SLOTS; ++s)
         if (op->dispatch->tex[s]) [op->dispatch->tex[s]->_buf prepareForGPU];
 }
 /* The CPU reads an indirect dispatch's groups: the GPU finishes what was recorded so far, which may write them. Slower than
@@ -3910,12 +3913,12 @@ static int record_dispatch(const WfOp *op) {
     const struct WfDispatch *d = op->dispatch;
     const uint32_t *partial = d->partial[0] | d->partial[1] | d->partial[2] ? d->partial : kNone;
     uint64_t need = 0;
-    for (uint32_t s = 0; s < kSlots; ++s)
+    EACH_SLOT(s, d->slots)
         if (!d->buf[s] && d->bytes[s]) need += arena_need(d->len[s]);
     if (!batch_reserve_dispatch(&d->variant->h, d->images, d->groups, partial, need)) return 0;
     WfBinding table[PACO_TABLE_SLOTS];
     memset(table, 0, sizeof table);
-    for (uint32_t s = 0; s < kSlots; ++s) {
+    EACH_SLOT(s, d->slots) {
         if (d->buf[s]) {
             table[s] = (WfBinding){vram_mc(d->buf[s]->_offset + d->off[s]), (uint32_t)(d->buf[s]->_length - d->off[s])};
             /* Read back only what the kernel may store to: a read-only
@@ -3926,7 +3929,7 @@ static int record_dispatch(const WfOp *op) {
             table[s] = (WfBinding){arena_put(d->bytes[s], d->len[s]), d->len[s]};
         }
     }
-    for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s) {
+    for (uint32_t s = 0; d->images && s < PACO_TEXTURE_SLOTS; ++s) {
         const WindfallTexture *t = d->tex[s];
         if (t && (d->variant->h.texture_write_mask & (1u << s))) [t->_buf willWriteFrom:t->_base to:t->_base + t->_layout.size];
     }
@@ -4151,6 +4154,8 @@ static int record_dispatch(const WfOp *op) {
     d->concurrent = _overlapOK; /* never the encoder's first dispatch */
     _overlapOK = _concurrent;
     for (uint32_t i = 0; i < kSlots; ++i) {
+        if (!_buf[i] && !_bytes[i]) continue;
+        d->slots |= 1u << i;
         d->buf[i] = [_buf[i] retain];
         d->off[i] = _off[i];
         if (_bytes[i]) {
@@ -4347,9 +4352,9 @@ static void mark_reads(const WfOp *op) {
     if (op->kind == OpSync) return;
     if (op->kind == OpDispatch) {
         if (op->dispatch->args) op->dispatch->args->_readGen = gen;
-        for (uint32_t s = 0; s < kSlots; ++s)
+        EACH_SLOT(s, op->dispatch->slots)
             if (op->dispatch->buf[s]) op->dispatch->buf[s]->_readGen = gen;
-        for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)
+        for (uint32_t s = 0; op->dispatch->images && s < PACO_TEXTURE_SLOTS; ++s)
             if (op->dispatch->tex[s]) op->dispatch->tex[s]->_buf->_readGen = gen;
         return;
     }
@@ -4407,8 +4412,8 @@ static void finish_op(const WfOp *op) {
     }
     gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : "(blit copy)";
     if (op->kind == OpDispatch) {
-        for (uint32_t s = 0; s < kSlots; ++s) [op->dispatch->buf[s] finishCommit];
-        for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)
+        EACH_SLOT(s, op->dispatch->slots) [op->dispatch->buf[s] finishCommit];
+        for (uint32_t s = 0; op->dispatch->images && s < PACO_TEXTURE_SLOTS; ++s)
             if (op->dispatch->tex[s]) [op->dispatch->tex[s]->_buf finishCommit];
     } else {
         [op->dst finishCommit];
@@ -4643,9 +4648,9 @@ static int buf_needs_finish(WindfallBuffer *b) {
 static int op_needs_finish(const WfOp *op) {
     if (op->kind == OpSync) return op->dst->_gpuEnd > op->dst->_gpuStart;
     if (op->kind == OpDispatch) {
-        for (uint32_t s = 0; s < kSlots; ++s)
+        EACH_SLOT(s, op->dispatch->slots)
             if (buf_needs_finish(op->dispatch->buf[s])) return 1;
-        for (uint32_t s = 0; s < PACO_TEXTURE_SLOTS; ++s)
+        for (uint32_t s = 0; op->dispatch->images && s < PACO_TEXTURE_SLOTS; ++s)
             if (op->dispatch->tex[s] && buf_needs_finish(op->dispatch->tex[s]->_buf)) return 1;
         return 0;
     }
@@ -5027,7 +5032,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     if (asyncHandlers < 0) asyncHandlers = !getenv("WINDFALL_ASYNC_HANDLERS") || atoi(getenv("WINDFALL_ASYNC_HANDLERS"));
     BOOL deferred = NO;
     static int quickOk = -1; /* see gLate. WINDFALL_QUICK=0: off (A/B) */
-    if (quickOk < 0) quickOk = !gPol.nvidia && (!getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK")));
+    if (quickOk < 0) quickOk = !getenv("WINDFALL_QUICK") || atoi(getenv("WINDFALL_QUICK"));
     const BOOL quick = quickOk && quick_ops(_ops, _opCount);
     if (ok && asyncOk && !profile && !watchOps && !ts_mode() && (quick || asyncHandlers || !_completedHandlers.count)) {
         int needFinish = 0;
