@@ -1359,7 +1359,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint32_t _fars; /* sets of textures past the first MA_TEXS */
     MalumAppBuffer *_small; /* setBytes: */
     size_t _smallUsed;
-    struct app_handlers _scheduled, _completed;
+    struct app_handlers _scheduled, _completed, _syncs;
     AppLock _handlers;
     id _present[4];
     int _npresent;
@@ -2089,8 +2089,10 @@ APP_EXECUTE
     for (unsigned i = 0; i < _nacts; i++) [_acts[i].event release];
     for (int i = 0; i < _scheduled.n; i++) [_scheduled.b[i] release];
     for (int i = 0; i < _completed.n; i++) [_completed.b[i] release];
+    for (int i = 0; i < _syncs.n; i++) [_syncs.b[i] release];
     free(_scheduled.b);
     free(_completed.b);
+    free(_syncs.b);
     free(_acts);
     free(_uses);
     [_error release];
@@ -2303,6 +2305,31 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
+/* MetalFX's temporal scaler (Godot): its block starts the work on another queue that signals an event this command buffer waits
+ * for. Apple calls it at several steps, first the number of the step in what the second argument points to; the scaler acts on
+ * the commit and says with YES that it's done. The rest of that memory: a scope and a list of resources, none here */
+- (void)addSynchronizationNotification:(id)b {
+    if (!b) return;
+    os_unfair_lock_lock(&_handlers);
+    _syncs.b = realloc(_syncs.b, (size_t)(_syncs.n + 1) * sizeof *_syncs.b);
+    _syncs.b[_syncs.n++] = [b copy];
+    os_unfair_lock_unlock(&_handlers);
+}
+- (void)executeSynchronizationNotifications:(int)step {
+    const uint64_t what[8] = {(uint32_t)step};
+    os_unfair_lock_lock(&_handlers);
+    struct app_handlers now = _syncs;
+    _syncs = (struct app_handlers){0};
+    os_unfair_lock_unlock(&_handlers);
+    for (int i = 0; i < now.n; i++) {
+        struct ravyn_block_literal *b = (struct ravyn_block_literal *)now.b[i];
+        const uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+        const BOOL done = !fn || ((BOOL (*)(void *, id, const void *))fn)(b, self, what);
+        if (!done && step < 2) [self addSynchronizationNotification:now.b[i]]; /* for the next step */
+        [now.b[i] release];
+    }
+    free(now.b);
+}
 - (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
@@ -2568,6 +2595,7 @@ static void app_hook_present(void) {
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
+    [self executeSynchronizationNotifications:2];
     _status = 2;
     if (gApp.ctl) _commitNo = __atomic_add_fetch(&gApp.ctl->commits, 1, __ATOMIC_ACQ_REL); /* after all that the app wrote for it */
     if (_queue->_off) _idle = 1;
