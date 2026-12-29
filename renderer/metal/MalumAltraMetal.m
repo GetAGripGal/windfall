@@ -76,6 +76,7 @@ extern void CFRelease(void *cf);
 
 #include "malum_gpu_proto.h"
 #include "malum_frame.h"
+#include "malum_pending.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -3915,6 +3916,43 @@ static int malum_gpu_own(RavynV3DMTLTexture *t) {
 #endif
 
 #if TARGET_ALTRA
+extern int os_sync_wait_on_address_with_timeout(void *a, uint64_t value, size_t size, uint32_t flags, uint32_t clock, uint64_t ns);
+/* Until an OpenGL window's surface has its picture (malum_pending.h); 1 if it was still on its way */
+static int malum_gpu_wait_pending(void *io) {
+    static struct malum_patience patience;
+    static struct { unsigned n, lost; double sum, most; } told;
+    static id key;
+    const double t0 = (double)malum_gpu_now() / 1e6;
+    if (!malum_patience_waits(&patience, t0)) return 0;
+    if (!key) key = [[NSString stringWithUTF8String:MALUM_PENDING_KEY] retain];
+    id v = (id)IOSurfaceCopyValue(io, key);
+    if (!v) return 0;
+    int32_t pid = 0;
+    if ([v isKindOfClass:objc_getClass("NSData")] && [v length] == sizeof pid) memcpy(&pid, [v bytes], sizeof pid);
+    CFRelease(v);
+    if (pid <= 0 || (kill(pid, 0) && *__error() == 3 /* ESRCH */)) return 0;
+    double took = 0;
+    int came = 0;
+    while (!came && took < MALUM_PENDING_MS) {
+        uint32_t nothing = 0;
+        os_sync_wait_on_address_with_timeout(&nothing, 0, 4, 0, 32, 200000); /* nobody wakes it: 0.2 ms */
+        v = (id)IOSurfaceCopyValue(io, key);
+        came = !v;
+        if (v) CFRelease(v);
+        took = (double)malum_gpu_now() / 1e6 - t0;
+    }
+    malum_patience_after(&patience, t0 + took, came);
+    told.n++, told.lost += !came, told.sum += took;
+    if (took > told.most) told.most = took;
+    if (told.n == 600) {
+        char b[160];
+        snprintf(b, sizeof b, "windfall: waited 600 times for a picture of an OpenGL window: %.1f ms on average, %.1f at most, %u not in time",
+                 told.sum / told.n, told.most, told.lost);
+        ravyn_public_log(b);
+        memset(&told, 0, sizeof told);
+    }
+    return 1;
+}
 /* An app's frame that is still on the card, whose surface has old texels: 1 when it went to the renderer, 0 when the
  * surface's own are to go, -1 for an error */
 static int malum_gpu_frame(RavynV3DMTLTexture *t) {
@@ -3961,9 +3999,12 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
      * write to a buffer without a call, and to another part of it for the next pass: once per pass. */
     const uint64_t check = __atomic_load_n(root->_parentBuf ? &gGpuCheckPass : &gGpuCheckCb, __ATOMIC_RELAXED);
     const uint32_t writes = __atomic_load_n(&root->_writes, __ATOMIC_ACQUIRE);
-    if (t->_iosurface)
+    if (t->_iosurface) {
         tok = surface_seed(t->_iosurface);
-    else if (t->_bytesLen <= (1u << 20) || root->_parentBuf) { /* a buffer changes without a call to the texture */
+#if TARGET_ALTRA
+        if ((t->_gpuTX != gGpuEpoch || t->_gpuTok != tok) && malum_gpu_wait_pending(t->_iosurface)) tok = surface_seed(t->_iosurface);
+#endif
+    } else if (t->_bytesLen <= (1u << 20) || root->_parentBuf) { /* a buffer changes without a call to the texture */
         if (t->_gpuTX == gGpuEpoch && t->_gpuCheck == check && t->_gpuWrites == writes) return 2;
         tok = malum_texel_check(t);
     } else
