@@ -125,7 +125,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
 @public
     pthread_t _thread;
     double _start, _end, _ran;
-    int _status, _npresent, _done, _freed, _slot, _gone;
+    int _pends, _status, _npresent, _done, _freed, _slot, _gone;
     uint32_t _commitNo, _waited, _until;
     unsigned _nacts;
     size_t _n;
@@ -151,6 +151,7 @@ static int app_came(uint32_t n, char *err, size_t errlen) {
     if (from != to) note(_status == 2 ? "run" : "run(scheduled)");
     if (from != to && later) *later = on_its_way;
 }
+- (void)pending:(int)by { }
 - (void)copyIn:(int)in { note(in ? "in" : "back"); }
 - (void)busy:(int)by { if (by == -1 && _status >= 4) _freed++; } /* its textures are done only when it is */
 - (void)letGo { if (_status >= 4 && !_completed.n && !_done) _gone++; } /* after the app's handlers, before a wait for it ends */
