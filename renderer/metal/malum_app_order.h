@@ -71,6 +71,17 @@ static int ma_order_behind(const struct ma_order *o) {
     MA_ORDER_UNLOCK();
     return found;
 }
+/* whether a command buffer of another queue, committed before or after o, is not done with a surface that o uses */
+static int ma_order_shared(const struct ma_order *o) {
+    int found = 0;
+    if (!o->n) return 0;
+    MA_ORDER_LOCK();
+    for (const struct ma_order *e = gOrder.first; e && !found; e = e->next)
+        for (unsigned i = 0; e->stalled != o->stalled && i < e->n; i++)
+            for (unsigned k = 0; k < o->n; k++) found |= e->use[i].surface == o->use[k].surface;
+    MA_ORDER_UNLOCK();
+    return found;
+}
 /* before o runs; 0 when it gave up waiting for an earlier writer */
 static int ma_order_wait(struct ma_order *o) {
     if (!o->n) return 1;
