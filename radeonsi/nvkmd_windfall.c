@@ -73,6 +73,7 @@ void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 /* One for the process: NVK has one physical device, and it doesn't matter which of its devices a buffer is for. */
 static struct card {
    io_connect_t conn;
+   bool kext;                           /* its calls run side by side, unlike a stock Mac's driver extension's */
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
    uint64_t vram_first, vram_end;       /* the part of it that programs get, as offsets */
    uint64_t host_address, host_bytes;
@@ -103,6 +104,7 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       return false;
 #endif
    io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching(WF_SERVICE_CLASS));
+   card.kext = s != 0; /* an extension only has the name */
    if (!s)
       s = IOServiceGetMatchingService(0, IOServiceNameMatching(WF_SERVICE_CLASS));
    if (!s)
@@ -255,10 +257,11 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, 0}, end = os_time_get() + timeout_us;
+   const uint64_t in[2] = {seq, card.kext ? timeout_us : 0}, end = os_time_get() + timeout_us;
    uint64_t last = 0;
    int r;
-   /* The time passes here: a stock Mac's driver takes one call of a process at a time, and a wait there held up the next commands */
+   /* On a stock Mac the time passes here: its driver takes one call of a process at a time, and a wait there held up the next
+    * commands. A kext wakes this thread sooner than macOS does after a short sleep. */
    for (unsigned asked = 0; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (uint64_t)os_time_get() < end; asked++)
       os_time_sleep(asked < 40 ? 50 : 1000);
    mtx_lock(&card.sync_lock);
