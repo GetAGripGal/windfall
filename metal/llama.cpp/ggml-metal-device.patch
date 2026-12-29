@@ -13,22 +13,33 @@ index 587ff56..9f58b37 100644
      kernels/quantize.metal
      kernels/softmax.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b350677..eeae485 100644
+index b350677..0442bf0 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
-@@ -567,7 +567,9 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -567,7 +567,12 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
          // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
          // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
          if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
 -            const int n_nodes_chunk = 256;
 +            // GGML_METAL_CHUNK: smaller chunks reach a fast card sooner, but each costs a submission
 +            const char * chunk = getenv("GGML_METAL_CHUNK");
-+            const int n_nodes_chunk = chunk && atoi(chunk) > 0 ? atoi(chunk) : 256;
++            // GGML_METAL_CHUNK_GROW: each chunk has this many percent of the nodes of the one before, up to 256
++            const char * grow = getenv("GGML_METAL_CHUNK_GROW");
++            const int n_grow = grow && atoi(grow) > 100 ? atoi(grow) : 100;
++            int n_nodes_chunk = chunk && atoi(chunk) > 0 ? atoi(chunk) : 256;
  
              for (int i0 = 0; i0 < gf->n_nodes; ) {
                  // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
+@@ -603,6 +608,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                 ctx->cmd_buf_last = cmd_buf;
+ 
+                 i0 = i1;
++                n_nodes_chunk = MAX(n_nodes_chunk, MIN(256, n_nodes_chunk * n_grow / 100));
+             }
+ 
+             return GGML_STATUS_SUCCESS;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..9bdad3b 100644
+index e5d2a85..ca0762c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -6,6 +6,7 @@
@@ -39,7 +50,46 @@ index e5d2a85..9bdad3b 100644
  #include <cassert>
  #include <memory>
  #include <string>
-@@ -987,6 +988,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -174,7 +175,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_get_rows(ggml_me
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_metal_library_t lib, const ggml_tensor * op) {
++// The kernels that a model needs for every token. Making a kernel's name and looking it up by it took 8% of the time per token with
++// a fast card, so the last 16 of each function are kept with all that the function looks at (key)
++template <int function, typename F>
++static ggml_metal_pipeline_with_params ggml_metal_known(ggml_metal_library_t lib, const std::array<int64_t, 13> & key, F make) {
++    struct entry { ggml_metal_library_t lib; std::array<int64_t, 13> key; ggml_metal_pipeline_with_params res; };
++    static thread_local std::array<entry, 16> known = {};
++    static thread_local size_t next = 0;
++
++    for (const auto & e : known) {
++        if (e.res.pipeline && e.lib == lib && e.key == key) {
++            return e.res;
++        }
++    }
++
++    const ggml_metal_pipeline_with_params res = make();
++    known[next++ % known.size()] = { lib, key, res };
++    return res;
++}
++
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows_by_name(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+ 
+@@ -193,6 +213,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_me
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_metal_library_t lib, const ggml_tensor * op) {
++    return ggml_metal_known<__COUNTER__>(lib, {  op->src[0]->type, op->src[1]->type, op->type  }, [&]() { return ggml_metal_library_get_pipeline_set_rows_by_name(lib, op); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+@@ -987,6 +1011,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -93,7 +143,7 @@ index e5d2a85..9bdad3b 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1067,7 +1115,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -1067,7 +1138,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      return res;
  }
  
@@ -102,7 +152,7 @@ index e5d2a85..9bdad3b 100644
      GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
      GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
  
-@@ -1293,6 +1341,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1293,6 +1364,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      const int16_t r2 = (int16_t) (ne12 / ne02);
      const int16_t r3 = (int16_t) (ne13 / ne03);
  
@@ -118,40 +168,24 @@ index e5d2a85..9bdad3b 100644
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -1319,6 +1376,32 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1319,6 +1399,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      return res;
  }
  
-+// Making the kernel's name for every product took 5% of the time per token with a fast card. All that the function above looks at is in the key
 +ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
-+    const ggml_tensor * a = op->src[0];
-+    const ggml_tensor * b = op->src[1];
-+
-+    const std::array<int64_t, 13> key = {
-+        (int64_t) (intptr_t) lib, a->type, b->type,
-+        a->ne[0], a->ne[1], a->ne[2], a->ne[3], b->ne[0], b->ne[1], b->ne[2], b->ne[3],
-+        (int64_t) (((uintptr_t) a->data | (uintptr_t) b->data | b->nb[1] | b->nb[2] | b->nb[3]) % 16), (int64_t) (a->nb[1] % 8),
-+    };
-+
-+    struct entry { std::array<int64_t, 13> key; ggml_metal_pipeline_with_params res; };
-+    static thread_local std::array<entry, 16> known = {};
-+    static thread_local size_t next = 0;
-+
-+    for (const auto & e : known) {
-+        if (e.res.pipeline && e.key == key) {
-+            return e.res;
-+        }
-+    }
-+
-+    const auto res = ggml_metal_library_get_pipeline_mul_mv_by_name(lib, op);
-+    known[next++ % known.size()] = { key, res };
-+    return res;
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->src[0]->type, op->src[1]->type,
++        op->src[0]->ne[0], op->src[0]->ne[1], op->src[0]->ne[2], op->src[0]->ne[3],
++        op->src[1]->ne[0], op->src[1]->ne[1], op->src[1]->ne[2], op->src[1]->ne[3],
++        (int64_t) (((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16),
++        (int64_t) (op->src[0]->nb[1] % 8),
++    }, [&]() { return ggml_metal_library_get_pipeline_mul_mv_by_name(lib, op); });
 +}
 +
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
      char base[256];
      char name[256];
-@@ -2048,6 +2131,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -2048,6 +2138,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
@@ -164,7 +198,16 @@ index e5d2a85..9bdad3b 100644
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
-@@ -2165,6 +2254,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2126,7 +2222,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec(
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_by_name(
+         ggml_metal_library_t lib,
+         const ggml_tensor * op,
+         bool    has_mask,
+@@ -2165,6 +2261,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
              dv,
              qne_suffix);
  
@@ -176,6 +219,59 @@ index e5d2a85..9bdad3b 100644
      snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
              base,
              has_mask,
+@@ -2203,6 +2304,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec(
++        ggml_metal_library_t lib,
++        const ggml_tensor * op,
++        bool    has_mask,
++        bool    has_sinks,
++        bool    has_bias,
++        bool    has_scap,
++        bool    has_kvpad,
++        bool    has_sparse,
++        bool    has_rows,
++        int32_t nqpsg,
++        int32_t ne,
++        int32_t nsg,
++        int32_t nwg,
++        enum ggml_type kv_type,
++        int32_t ns10,
++        int32_t ns20) {
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->src[1]->ne[0], op->src[2]->ne[0], has_mask | has_sinks << 1 | has_bias << 2 | has_scap << 3 | has_kvpad << 4 | has_sparse << 5 | has_rows << 6,
++        nqpsg, ne, nsg, nwg, kv_type, ns10, ns20,
++    }, [&]() { return ggml_metal_library_get_pipeline_flash_attn_ext_vec_by_name(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, has_sparse, has_rows, nqpsg, ne, nsg, nwg, kv_type, ns10, ns20); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(
+         ggml_metal_library_t lib,
+         const ggml_tensor * op,
+@@ -2233,7 +2357,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+     GGML_UNUSED(op);
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
++static ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_by_name(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
+     char base[256];
+     char name[256];
+ 
+@@ -2280,6 +2404,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_library_t lib, const ggml_tensor * op, int32_t n_fuse) {
++    return ggml_metal_known<__COUNTER__>(lib, { 
++        op->op, n_fuse, op->src[0]->type, op->src[1]->type, op->type,
++        op->src[0]->ne[0], op->src[1]->ne[0], ggml_is_contiguous(op->src[0]), ggml_is_contiguous(op->src[1]), ggml_nrows(op->src[1]) == 1, ggml_nelements(op) < 65536,
++    }, [&]() { return ggml_metal_library_get_pipeline_bin_by_name(lib, op, n_fuse); });
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_metal_library_t lib, ggml_op op) {
+     char base[256];
+     char name[256];
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 33cc74e..1687a36 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
@@ -326,3 +422,50 @@ index 6d50985..cbe54d1 100644
  
          GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
  
+diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.cpp b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
+index 0fe5027..8ef34ab 100644
+--- a/ggml/src/ggml-metal/ggml-metal-tuning.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
+@@ -1,5 +1,6 @@
+ #include "ggml-metal-tuning.h"
+ 
++#include <array>
+ #include <cstddef>
+ #include <cstring>
+ #include <iterator>
+@@ -1137,11 +1138,7 @@ static const fa_vec_cfg_t * find_cfg(const fa_vec_entry_t * tbl, size_t n, const
+     return nullptr;
+ }
+ 
+-fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
+-    if (g_override_set) {
+-        return g_override_cfg;
+-    }
+-
++static fa_vec_cfg_t fa_vec_search(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
+     const fa_vec_cfg_t baseline = fa_vec_baseline_cfg(dk, dv);
+ 
+     const int ne11_b = fa_vec_ne11_bucket(ne11);
+@@ -1172,4 +1169,22 @@ fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11
+     return baseline;
+ }
+ 
++fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01) {
++    if (g_override_set) {
++        return g_override_cfg;
++    }
++
++    // every layer asks the same, and the table is long
++    static thread_local std::array<int64_t, 6> last = { -1 };
++    static thread_local fa_vec_cfg_t cfg;
++
++    const std::array<int64_t, 6> key = { gpu_family, dtype, dk, dv, ne11, ne01 };
++    if (last != key) {
++        cfg  = fa_vec_search(gpu_family, dtype, dk, dv, ne11, ne01);
++        last = key;
++    }
++
++    return cfg;
++}
++
+ }  // namespace ggml_metal_tuning
