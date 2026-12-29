@@ -406,6 +406,7 @@ static void app_unalloc(struct app_arena *a, size_t at) {
     uint32_t _id;
     id _label;
     uint64_t _usedBy; /* the last command buffer that said it uses this */
+    unsigned _keptAt; /* where the last command buffer that kept this has it, atomic */
 }
 - (const char *)protocols;
 - (int)usedOften;
@@ -2129,11 +2130,12 @@ APP_EXECUTE
 }
 - (void)keep:(MalumAppObject *)o wrote:(int)w {
     if (!o) return;
-    for (unsigned i = _nrefs; i-- > 0 && i + 64 > _nrefs;) /* most repeats are recent */
-        if (_refs[i] == o) {
-            _wrote[i] |= (uint8_t)w;
-            return;
-        }
+    const unsigned at = __atomic_load_n(&o->_keptAt, __ATOMIC_RELAXED);
+    if (at < _nrefs && _refs[at] == o) {
+        _wrote[at] |= (uint8_t)w;
+        return;
+    }
+    __atomic_store_n(&o->_keptAt, _nrefs, __ATOMIC_RELAXED); /* twice in the list does no harm */
     if (_nrefs == _refroom) {
         _refroom = _refroom * 2 + 32;
         _refs = realloc(_refs, _refroom * sizeof *_refs);
