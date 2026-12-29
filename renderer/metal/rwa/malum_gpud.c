@@ -939,7 +939,7 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     free(baked);
 }
 
-#if TARGET_ALTRA && defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR)
+#if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
 #define DESK_FRAMES 1
 #include "malum_desk_frames.h"
 #endif
