@@ -285,17 +285,19 @@ void draw_newest() {
     CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
     const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
     const size_t stride = CVPixelBufferGetBytesPerRow(pixels);
-    if (now.whole) {
+    const auto take_all = [&] {
         now.rects[0][0] = now.rects[0][1] = 0;
         now.rects[0][2] = uint32_t(MIN(CVPixelBufferGetWidth(pixels), size_t(t.width)));
         now.rects[0][3] = uint32_t(MIN(CVPixelBufferGetHeight(pixels), size_t(t.height)));
         now.count = 1;
-    }
+    };
+    if (now.whole) take_all();
     const auto &rects = now.rects;
-    const unsigned count = base ? now.count : 0;
+    unsigned count = base ? now.count : 0;
     if (count && g_gpu && !t.copy_rects(t.cookie, base, stride, rects, count)) {
         fprintf(stderr, "\nGPU copy failed; copying frames with the CPU from now on\n");
         g_gpu = false;
+        take_all(), count = now.count; // no frame before it may have arrived, or it is in a buffer that isn't shown any more
         for (unsigned i = 0; i < count; ++i) copy_rect(base, stride, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
     } else if (count && g_gpu) {
         for (unsigned i = 0; i < count; ++i) g_pixels += uint64_t(rects[i][2]) * rects[i][3];

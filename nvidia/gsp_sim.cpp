@@ -1861,8 +1861,8 @@ void run_mirror(const Files &files) {
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     constexpr uint64_t kBus = 0x1234560000; // of the host's RAM that the card may read
     Bytes ram(16 * M);
     const auto paint = [&](uint64_t at, uint32_t w, uint32_t h, uint32_t pitch, uint32_t seed) {
@@ -1881,7 +1881,7 @@ void run_mirror(const Files &files) {
         const uint32_t dwords = uint32_t(entry >> 42);
         std::vector<uint32_t> c(dwords);
         card.gpu(at, c.data(), dwords * 4);
-        CHECK(dwords > kCopyBeginDwords && (dwords - kCopyBeginDwords) % kCopyDwords == 0 && c[1] == 0xc7b5);
+        CHECK(dwords > kCopyBeginDwords && (dwords - kCopyBeginDwords) % kCopyDwords == 0 && c[1] == (gb ? 0xcab5 : 0xc7b5));
         for (uint32_t i = kCopyBeginDwords; i < dwords; i += kCopyDwords) {
             const uint64_t from = uint64_t(c[i + 1]) << 32 | c[i + 2], to = uint64_t(c[i + 3]) << 32 | c[i + 4];
             Bytes row(c[i + 7]);
@@ -2493,7 +2493,7 @@ int main(int argc, char **argv) {
                 run_port(k, files);
             run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
             run_mac_screen(files);
-            if (!gb) run_mirror(files); // copies for the Pi 5
+            run_mirror(files); // copies for the Pi 5
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
         if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't
