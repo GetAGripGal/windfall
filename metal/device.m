@@ -4996,14 +4996,15 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         for (uint32_t i = 0; i < _opCount && !needFinish; ++i) needFinish = op_needs_finish(&_ops[i]);
         if (!needFinish) {
             _fence = batch_flush_async(&ok);
-            if (!_fence && early) _fence = gSubmitted; /* all of it was submitted early */
+            /* nothing left to submit: all of it was submitted early, or it has no work and is done when the queue's last one is */
+            if (!_fence) _fence = early ? gSubmitted : _queue->_pendingFence;
             deferred = ok && _fence;
         }
     }
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush() && (!early || gpu_wait(gSubmitted));
+        ok = batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;
