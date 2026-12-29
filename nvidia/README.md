@@ -55,6 +55,7 @@ went through Windfall's own Metal compiler.
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
+| `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
@@ -129,6 +130,21 @@ RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks wer
   has its own area for as many threads as the largest GA10x or GB20x card runs. Smaller arrays are branches over registers. With 32 words,
   a stack for walking a tree, those took 1.5 times as long as scratch memory.
 - Not done: GPU timestamps (`WINDFALL_PROFILE=gpu`), the card's copy engines.
+
+### Power, temperature and clocks
+
+```sh
+./windfall-nvidia.mac monitor --seconds 60    # while serve runs; no root needed. Without --seconds: until Ctrl-C
+```
+
+`monitor` prints a line per second: the card's power now, its average and its limit, the temperatures, the clocks, the performance state,
+how busy the shaders are, and what keeps the clocks down (`power`: the limit; `idle`; `heat`). At the end come the average and the highest
+power. This is the card's own measurement, so it is less than what a meter at the wall shows for the whole computer.
+
+The firmware measures twice a second and writes the readings into a page of host memory by itself (`NV00DE_SHARED_DATA` in Nvidia's open
+kernel modules). `serve` copies them into `/tmp/windfall-nvidia.sensors`. `compute` prints one line of them, too. A `-` stands for what a card
+or its firmware doesn't tell. The clocks are those the firmware has set, not measured ones. The fan's speed is not among the readings.
+**Not yet tried on a real card**, only in the simulator.
 
 ### Monitors on the card's own outputs
 

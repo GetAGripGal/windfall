@@ -11,7 +11,7 @@ mode=linux
 case ${1:-} in linux | malum | mac) mode=$1; shift ;; esac
 out=${1:-"$here/../build/windfall-nvidia"}
 mkdir -p "$(dirname "$out")"
-set -- -std=c++20 -O2 -Wall -Wextra -I"$here/../include" -I"$here/../amdgpu" "$here/gsp.cpp" "$here/compute.cpp" "$here/display.cpp" "$here/screen.cpp" "$here/shared_test.cpp" "$here/windfall_nvidia.cpp" -o "$out"
+set -- -std=c++20 -O2 -Wall -Wextra -I"$here/../include" -I"$here/../amdgpu" "$here/gsp.cpp" "$here/compute.cpp" "$here/display.cpp" "$here/screen.cpp" "$here/sensors.cpp" "$here/shared_test.cpp" "$here/windfall_nvidia.cpp" -o "$out"
 if [ "$mode" = malum ]; then
     # No stlur, ldapur and eor3: the Altra lacks them, and Malum emulates them. That panics macOS if one touches the card's memory.
     "${ZIG:?set ZIG to zig}" c++ -target aarch64-macos.15.0 -mcpu=apple_m1-rcpc_immo-sha3 -DWINDFALL_MALUM "$@" "$here/../amdgpu/IOKit.tbd"

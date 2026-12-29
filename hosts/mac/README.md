@@ -39,6 +39,7 @@ card's firmware wants somebody to answer it.
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
+- `./windfall-nvidia monitor` shows the card's power, temperature and clocks each second while it runs (not yet tried on a card).
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
 - 3D works in single programs, as below, but not `draw --direct`. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
