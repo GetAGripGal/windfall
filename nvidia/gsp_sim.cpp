@@ -1741,6 +1741,9 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
         CHECK(!(base & (2 * M - 1)) && handoff[6] >= base + 3 * step + 65536);                                   // clients get other memory
         for (uint64_t i = 0; i < 3 * step; i += 2 * M) CHECK((card.walk(handoff[5] + base + i) & ~4095ull) == base + i); // but reach this
         for (uint32_t i = 0; i < 65536; i += 4) CHECK(!card.vram<uint32_t>(base + 3 * step + i));
+        card.hdmiPlugged = fault != NONE || port != Screen::Hdmi;
+        if (!card.hdmiPlugged) CHECK(!screen.begin(host, port) && screen.no_monitor() && !card.picture); // it comes later
+        card.hdmiPlugged = true;
         const bool on = screen.begin(host, port);
         CHECK(on == (fault == NONE));
         const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screen.tick(); };

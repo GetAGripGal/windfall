@@ -31,6 +31,7 @@ public:
     Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, bool far = false); // after Compute::start(), before share(); far: Compute::show_area()
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
+    bool no_monitor() const { return !output_.id; } // begin() found none: it may be called again
     void tick(); // about once a millisecond
     uint32_t vram_mib() const { return uint32_t(buffers_ >> 20); } // where the renderer's buffers start
     uint64_t glyph() const { return glyph_; } // and the pointer's picture
@@ -61,6 +62,7 @@ private:
     uint32_t width_ = 0, height_ = 0; // of the frames
     uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0;
     bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train, tried again when the monitor answers; or no mode fits
+    bool told_none_ = false;
     bool gone_ = false; // the monitor was pulled out: the next one may be another
     ScreenHost::State last_{};
 };

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace windfall::nvidia {
 namespace {
@@ -89,7 +90,7 @@ bool Screen::begin(ScreenHost host, Port port) {
     const auto outputs = d_.outputs();
     const auto *const o = find(outputs);
     if (!o) {
-        printf("no monitor on %s\n", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
+        if (!std::exchange(told_none_, true)) printf("no monitor on %s\n", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
         return false;
     }
     take(*o);
