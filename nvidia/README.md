@@ -68,16 +68,17 @@ went through Windfall's own Metal compiler.
 
 ### Video
 
-Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) answer.
-H.264 and HEVC encoding work up to 4K. H.264 decoding had every pixel right but in another order, which is fixed here but not run yet. HEVC
-decoding gets pictures right that stand alone, but not all that build on earlier ones. VideoToolbox hasn't been tried with this card.
+Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
+H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
+bits comes out wrong, so `serve` leaves it to the CPU. VideoToolbox hasn't been tried with this card.
 
 `serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
-[the package](../package/README.md#video-encoding-and-decoding)): H.264 with 8 bits, and HEVC with 8 bits or, to decode only, 10. Pictures go
+[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC with 8 bits. Pictures go
 through shared memory; the service turns them into the engines' tiles and back. A channel that fails takes only its engine away.
 
 `video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
-(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`), then encodes pictures of its own, decodes them again and compares.
+(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`; with ffmpeg's P010 pictures in `STREAM.want` it also looks for the
+missing 10-bit setting), then encodes pictures of its own, decodes them again and compares.
 
 ## Test on a card
 

@@ -54,8 +54,16 @@ constexpr uint64_t avc_offset(uint64_t x, uint64_t y, uint64_t pitch, uint32_t p
     return y / 16 * pitch * 16 + x / 64 * 1024 + piece + x / 16 % 4 * 128 + y / 8 % 2 * 512;
 }
 inline void rows_of_avc(const uint8_t *tiles, uint64_t pitch, uint8_t *rows, uint64_t rowBytes, uint32_t width, uint32_t height, uint32_t plane) {
-    for (uint32_t y = 0; y < height; ++y)
-        for (uint32_t x = 0; x < width; x += 8) memcpy(rows + y * rowBytes + x, tiles + avc_offset(x, y, pitch, plane), std::min(8u, width - x));
+    const uint32_t whole = width & ~63u;
+    for (uint32_t y = 0; y < height; ++y, rows += rowBytes) {
+        const uint8_t *t = tiles + avc_offset(0, y, pitch, plane);
+        uint8_t *r = rows;
+        for (uint32_t x = 0; x < whole; x += 64, t += 1024, r += 64)
+            if (plane) memcpy(r, t, 16), memcpy(r + 16, t + 128, 16), memcpy(r + 32, t + 256, 16), memcpy(r + 48, t + 384, 16);
+            else
+                for (uint32_t i = 0; i < 8; ++i) memcpy(r + i * 8, t + i * 64, 8);
+        for (uint32_t x = whole; x < width; x += 8) memcpy(rows + x, tiles + avc_offset(x, y, pitch, plane), std::min(8u, width - x));
+    }
 }
 
 struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
@@ -73,7 +81,7 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
     uint32_t surfaces;                      // where they start, behind the work memory
     uint64_t total;
 
-    DecodeLayout(const vcn::CodedFormat &f, bool large) {
+    explicit DecodeLayout(const vcn::CodedFormat &f) {
         using vcn::align;
         const uint32_t w = align(f.width, 64), h = align(f.height, 64);
         pitch = w * (f.bits > 8 ? 2 : 1);
@@ -87,7 +95,7 @@ struct DecodeLayout { // sizes in bytes, and offsets in the session's VRAM
         colocated = unit(w / 16 * (h / 16) * (f.hevc ? 128 : 256));
         vectors = take(colocated * f.slots);
         if (f.hevc) { // the filters' areas, from nvdec_drv.h, per line for as many tiles as there can be
-            const auto room = [&](uint32_t bytes, uint32_t each) { return unit(large ? std::max(bytes, h * each) : bytes); }; // each: tinygrad's, on Blackwell
+            const auto room = [&](uint32_t bytes, uint32_t each) { return unit(std::max(bytes, h * each)); }; // each: tinygrad's, on Blackwell
             sao = room(unit(w16 * 640) + unit(h16 * 512), 608);
             control = sao + room(unit(h16 * 768) * 8, 4864);
             filterAbove = control + room(h * 4 * 24, 152);
@@ -115,9 +123,11 @@ struct DecodeStatus { // nvdec_status_s; the engine counts in blocks of 16 by 16
 class Nvdec {
 public:
     struct Buffers { uint64_t setup, bitstream, status, session; }; // the card's addresses. session: DecodeLayout::total
-    // What tinygrad tells Blackwell's engine about HEVC and mickys' client doesn't tell an older one. video-test tries them one by one.
-    enum Setting : uint32_t { TIMEOUT = 1, EXTENSION = 2, LARGE_AREAS = 4, SMALL_VECTORS = 8, kUsual = TIMEOUT | EXTENSION | LARGE_AREAS };
-    explicit Nvdec(const vcn::CodedFormat &f, uint32_t settings = kUsual) : f_(f), l_(f, settings & LARGE_AREAS), settings_(settings) { places_.fill(-1); }
+    // What Blackwell's engine wants behind the documented HEVC structure (tinygrad). Nobody says what it is; without it, pictures with
+    // references fail. With this value the references of 10-bit pictures are read as 8-bit samples; video-test looks for the right one.
+    using Extension = std::array<uint32_t, 8>;
+    static constexpr Extension kExtension = {0, 0, 16};
+    explicit Nvdec(const vcn::CodedFormat &f, const Extension &extension = kExtension) : f_(f), l_(f), extension_(extension) { places_.fill(-1); }
     const DecodeLayout &layout() const { return l_; }
 
     // Fills `setup` (kSetupBytes) and returns the commands, without a fence. Empty: the picture doesn't fit the session.
@@ -198,8 +208,7 @@ private:
         const auto pps = [&](unsigned bit) { return a.ppsFlags >> bit & 1; };
         const uint8_t end[8] = {0, 0, 1, 0xb, 0, 0, 1, 0xb};
         memcpy(s.eos, end, sizeof end), s.explicitEOSPresentFlag = 1;
-        if (settings_ & TIMEOUT) s.gptimer_timeout_value = kTicks;
-        s.stream_len = bytes, s.mbhist_buffer_size = DecodeLayout::kHistory;
+        s.gptimer_timeout_value = kTicks, s.stream_len = bytes, s.mbhist_buffer_size = DecodeLayout::kHistory;
         s.log2_max_pic_order_cnt_lsb_minus4 = a.pocBits, s.delta_pic_order_always_zero_flag = int32_t(sps(3)), s.frame_mbs_only_flag = 1;
         s.PicWidthInMbs = int32_t(f_.width / 16), s.FrameHeightInMbs = int32_t(f_.height / 16);
         s.tileFormat = 1;
@@ -238,10 +247,9 @@ private:
         const auto sps = [&](unsigned bit) { return h.spsFlags >> bit & 1; };
         const auto pps = [&](unsigned bit) { return h.ppsFlags >> bit & 1; };
         nvdec_hevc_pic_s s{};
-        if (settings_ & TIMEOUT) s.gptimer_timeout_value = kTicks;
-        s.stream_len = bytes, s.tileformat = 1, s.sw_start_code_e = 1;
+        s.gptimer_timeout_value = kTicks, s.stream_len = bytes, s.tileformat = 1, s.sw_start_code_e = 1;
         s.framestride[0] = s.framestride[1] = l_.pitch / (f_.bits > 8 ? 2 : 1); // in samples
-        s.colMvBuffersize = (settings_ & SMALL_VECTORS ? l_.colocated / 8 : l_.colocated) >> 8, s.HevcSaoBufferOffset = l_.sao >> 8, s.HevcBsdCtrlOffset = l_.control >> 8;
+        s.colMvBuffersize = l_.colocated >> 8, s.HevcSaoBufferOffset = l_.sao >> 8, s.HevcBsdCtrlOffset = l_.control >> 8;
         s.pic_width_in_luma_samples = uint16_t(f_.width), s.pic_height_in_luma_samples = uint16_t(f_.height);
         const uint32_t minBlock = h.minBlock + 3u, maxBlock = minBlock + h.blockRange;
         s.chroma_format_idc = 1, s.bit_depth_luma = h.lumaBits + 8u, s.bit_depth_chroma = h.chromaBits + 8u;
@@ -304,8 +312,7 @@ private:
         s.v1.hevc_main10_444_ext.HevcFltAboveOffset = l_.filterAbove >> 8, s.v1.hevc_main10_444_ext.HevcSaoAboveOffset = l_.saoAbove >> 8;
         s.v3.HevcSliceEdgeOffset = l_.edge >> 8;
         memcpy(setup, &s, sizeof s);
-        const uint32_t extension[] = {0, 0, 16}; // behind the documented structure (tinygrad); nobody says what it is
-        if (settings_ & EXTENSION) memcpy(setup + sizeof s, extension, sizeof extension);
+        memcpy(setup + sizeof s, &extension_, sizeof extension_);
 
         // The size of every tile in coding tree blocks, row after row
         auto *tiles = reinterpret_cast<uint16_t *>(setup + DecodeLayout::kTilesAt);
@@ -341,7 +348,7 @@ private:
 
     const vcn::CodedFormat f_;
     const DecodeLayout l_;
-    const uint32_t settings_;
+    const Extension extension_;
     std::array<int, 16> places_; // which surface has this place in H.264's list of references
 };
 static_assert(sizeof(nvdec_h264_pic_s) <= DecodeLayout::kSlicesAt && sizeof(nvdec_hevc_pic_s) <= DecodeLayout::kSlicesAt);

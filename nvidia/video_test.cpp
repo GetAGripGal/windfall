@@ -22,7 +22,7 @@ struct Decoding {
     const VideoMemory &memory;
     bool hevc;
     std::function<void(const std::vector<uint8_t> &)> show;
-    uint32_t settings = video::Nvdec::kUsual;
+    video::Nvdec::Extension extension = video::Nvdec::kExtension;
     uint32_t frames = 0, skipped = 0, damaged = 0;
     uint64_t us = 0;
     std::string error{}, note{};
@@ -30,6 +30,7 @@ struct Decoding {
     std::unique_ptr<DecodeSession> session{};
     vcn::CodedFormat format{};
     std::map<int32_t, std::vector<uint8_t>> waiting{}; // for those that come before them
+    std::vector<int32_t> orders{};
 
     void flush(size_t keep) {
         for (; waiting.size() > keep; waiting.erase(waiting.begin())) show(waiting.begin()->second);
@@ -45,7 +46,7 @@ struct Decoding {
         stream->format(f, crop);
         if (!session || f != format) {
             session.reset(); // gives its memory back first
-            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f, settings);
+            session = std::make_unique<DecodeSession>(engines, memory, 0, format = f, extension);
             if (!session->open()) return error = "no session to decode with", false;
         }
         const vcn::CodedLayout &l = session->layout();
@@ -57,7 +58,7 @@ struct Decoding {
         if (stream->cut()) flush(0);
         const size_t row = crop.width * l.sample;
         std::vector<uint8_t> &picture = waiting[stream->order()];
-        picture.clear();
+        picture.clear(), orders.push_back(stream->order());
         for (uint32_t plane = 0; plane < 2; ++plane)
             for (uint32_t y = 0; y < crop.height >> plane; ++y) {
                 const uint8_t *from = &out[size_t((plane ? vcn::align(f.height, 16) : 0) + (crop.y >> plane) + y) * l.pitch + crop.x * l.sample];
@@ -140,7 +141,62 @@ std::string round_trip(const Case &k, Bus &bus, VideoEngines &engines, const Vid
     return worst < 30 ? "the pictures are wrong" : "";
 }
 
-std::string decode_file(const std::string &name, Bus &bus, VideoEngines &engines, const VideoMemory &memory) {
+// What has to stand behind the setup structure for 10 bits? Tries values until the first pictures are those in STREAM.want, which
+// ffmpeg made. One that stops an engine costs that engine; the last one is left alone.
+void find_extension(const std::string &name, const std::vector<uint8_t> &data, Bus &bus, Compute &c, VideoEngines &engines, const VideoMemory &memory) {
+    constexpr uint32_t kPictures = 10;
+    std::vector<uint8_t> want;
+    size_t have = 0;
+    const auto units = windfall::video::pictures(data, true);
+    const auto attempt = [&](const video::Nvdec::Extension &e, std::string &error) { // the share of samples that are right in all but the first picture
+        std::vector<uint8_t> got;
+        Decoding d{.bus = bus, .engines = engines, .memory = memory, .hevc = true, .show = [&](const std::vector<uint8_t> &p) { got.insert(got.end(), p.begin(), p.end()); }, .extension = e};
+        for (size_t i = 0; i < units.size() && i < kPictures; ++i)
+            if (!d.add(units[i])) break;
+        d.flush(0);
+        error = !d.error.empty() ? d.error : d.damaged ? "damaged" : "";
+        const size_t picture = d.frames ? got.size() / d.frames : 0;
+        if (want.empty() && picture) {
+            want.resize(got.size());
+            if (FILE *in = fopen((name + ".want").c_str(), "rb")) have = fread(want.data(), 1, want.size(), in), fclose(in);
+        }
+        size_t right = 0;
+        std::sort(d.orders.begin(), d.orders.end());
+        size_t whole = 0; // pictures that are shown before the first one that isn't decoded yet
+        while (whole < d.orders.size() && d.orders[whole] == int32_t(whole)) ++whole;
+        const size_t end = std::min(whole * picture, have);
+        if (!picture || end <= picture) return 0.0;
+        for (size_t i = picture; i + 1 < end; i += 2) right += got[i] == want[i] && got[i + 1] == want[i + 1];
+        return double(right) / double((end - picture) / 2);
+    };
+    std::vector<video::Nvdec::Extension> tries = {video::Nvdec::kExtension};
+    const auto with = [&](size_t word, uint32_t value) { auto e = video::Nvdec::kExtension; e[word] = value, tries.push_back(e); };
+    for (uint32_t bit = 0; bit < 32; ++bit) with(2, 16 ^ 1u << bit);
+    for (uint32_t v = 0; v < 256; ++v) with(2, v);
+    for (const size_t word : {0, 1, 3, 4, 5, 6, 7})
+        for (uint32_t bit = 0; bit < 32; ++bit) with(word, 1u << bit);
+    double best = 0;
+    uint32_t n = 0;
+    const size_t lostBefore = engines.check(c);
+    for (const auto &e : tries) {
+        std::string error;
+        const double right = attempt(e, error);
+        if (!have) return void(printf("    no %s.want, so no search for the 10-bit setting\n", name.c_str()));
+        ++n;
+        const bool dead = !error.empty() && error != "damaged";
+        if (right > best + 0.01 || n == 1 || dead)
+            printf("    extension %x %x %x %x %x %x %x %x: %.1f%% right%s%s\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], right * 100, error.empty() ? "" : ", ", error.c_str()), fflush(stdout);
+        best = std::max(best, right);
+        if (right == 1) break;
+        if (dead) {
+            c.watch(200000);
+            if (engines.check(c) >= lostBefore + 2) return void(printf("    stopped: two engines are gone\n"));
+        }
+    }
+    printf("    %u values tried, at best %.1f%% right\n", n, best * 100), fflush(stdout);
+}
+
+std::string decode_file(const std::string &name, Bus &bus, Compute &c, VideoEngines &engines, const VideoMemory &memory) {
     FILE *in = fopen(name.c_str(), "rb");
     if (!in) return strerror(errno);
     std::vector<uint8_t> data, part(1 << 20);
@@ -157,16 +213,8 @@ std::string decode_file(const std::string &name, Bus &bus, VideoEngines &engines
     printf("%s: %u pictures, %u skipped, %u damaged, %.2f ms each%s\n", name.c_str(), d.frames, d.skipped, d.damaged, double(d.us) / std::max(d.frames, 1u) / 1e3,
            d.note.c_str());
     fflush(stdout);
-    if (d.hevc) { // which of the settings matter
-        std::string line;
-        for (const uint32_t settings : {7u, 6u, 5u, 3u, 0u, 1u, 2u, 4u, 15u}) {
-            Decoding t{.bus = bus, .engines = engines, .memory = memory, .hevc = true, .show = [](const std::vector<uint8_t> &) {}, .settings = settings};
-            for (const auto &units : windfall::video::pictures(data, true))
-                if (!t.add(units)) break;
-            line += "  " + std::to_string(settings) + ": " + (t.error.empty() ? std::to_string(t.damaged) : t.error);
-        }
-        printf("    damaged pictures by settings (1 time limit, 2 extension, 4 large areas, 8 small vectors):%s\n", line.c_str()), fflush(stdout);
-    }
+    d.session.reset(); // its memory is free again only when nobody has any
+    if (d.error.empty() && d.format.bits > 8) find_extension(name, data, bus, c, engines, memory);
     return !d.error.empty() ? d.error : !written ? "can't write" : d.damaged ? "damaged pictures" : "";
 }
 
@@ -200,7 +248,7 @@ uint32_t test_video(Bus &bus, Compute &c, VideoEngines &engines, const VideoMemo
         c.watch(error.empty() ? 0 : 200000); // what the firmware has to say about it
         if (const size_t n = engines.check(c); n != before) printf("%zu channels are off the card now\n", n), fflush(stdout), bad += error.empty();
     };
-    for (const std::string &name : files) run(name, [&] { return decode_file(name, bus, engines, memory); });
+    for (const std::string &name : files) run(name, [&] { return decode_file(name, bus, c, engines, memory); });
     for (const Case &k : kCases) run(k.name, [&] { return round_trip(k, bus, engines, memory, out); });
     return bad;
 }

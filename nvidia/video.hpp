@@ -79,7 +79,7 @@ protected:
 
 class DecodeSession final : VideoSession {
 public:
-    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format, uint32_t settings = video::Nvdec::kUsual);
+    DecodeSession(VideoEngines &engines, const VideoMemory &memory, uint32_t which, const vcn::CodedFormat &format, const video::Nvdec::Extension &extension = video::Nvdec::kExtension);
     bool open();
     // The slices as video/stream.hpp makes them; the picture comes as vcn::CodedLayout has it
     bool decode(const uint8_t *slices, const vcn::Picture &picture, uint8_t *out);
