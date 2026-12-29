@@ -7,7 +7,7 @@
 #   sudo windfall mirror on [CONNECTOR [MODE]]    show the desktop on the card's own ports too, or on just that one
 #   sudo windfall mirror off
 #   sudo windfall desktop CARD.REC [PIPELINES]    let the card draw the desktop, with a recording of the card
-#   sudo windfall desktop on | off                on: with the last recording, or on a Navi card, which needs none
+#   sudo windfall desktop on | off                on: with the last recording; a Navi or Nvidia card needs none
 #   sudo windfall apps NAME... | all | off        the card draws these apps too, such as Maps, when next opened
 #   windfall video COMMAND...                     run a program, such as ffmpeg, with the card's video encoder and decoder
 #   sudo windfall nvidia COMMAND [OPTIONS]        an Nvidia card: stop, start [--clocks max] [--monitor any], identify, compute
@@ -252,6 +252,7 @@ nvidia() { # COMMAND [OPTIONS]
         done
         echo "the card is running" ;;
     stop)
+        [ ! -e "$FLAG" ] || die "the card draws the desktop: windfall desktop off, and restart, first"
         launchctl kill TERM "system/$NVIDIA" || die "it is not running"
         while pgrep -x windfall-nvidia >/dev/null; do
             tries=$((tries + 1))
@@ -316,7 +317,10 @@ desktop() {
     [ -x "$ROOT/windfall-desktop" ] || die "install Windfall first"
     if [ "$1" = off ]; then exec "$ROOT/windfall-desktop" off; fi
     [ -x "$ROOT/malum_gpud" ] || die "this package was built without the desktop renderer (malum_gpud)"
-    if [ "$1" = on ]; then # the last recording, or none: gfx-init describes a Navi card
+    if nvidia_card; then
+        [ -x "$ROOT/malum_gpud-nvidia" ] || die "this package was built without the renderer for Nvidia cards"
+        [ "$1" = on ] || die "an Nvidia card needs no recording: desktop on"
+    elif [ "$1" = on ]; then # the last recording, or none: gfx-init describes a Navi card
         [ -f "$ROOT/card.rec" ] || [ -f "$ROOT/card.txt" ] || die "this card needs a recording: desktop CARD.REC"
     else
         [ -f "$1" ] || die "$1: no such recording"

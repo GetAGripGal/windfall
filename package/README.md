@@ -24,8 +24,8 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 ## Nvidia cards
 
 Not run on a Pi with a real card yet. An RTX 30 series card (or an RTX A2000 or A4000: they have the same chips) should give the Pi Metal compute; the Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
-The card can also draw [apps that you name](#apps-drawn-by-the-card), and show the desktop on its own ports. Neither has run on a Pi yet.
-Sound and the video encoder stay off. `mirror` and `desktop` are for AMD cards.
+The card can also draw [apps that you name](#apps-drawn-by-the-card), show the desktop on its own ports, and draw it (`sudo windfall desktop on`). None of that has run on a Pi yet.
+Sound and the video encoder stay off. `mirror` is for AMD cards.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
 - launchd's `org.windfall.nvidia` starts the card at boot. The first time it downloads the card's firmware (61 MiB) and tries
@@ -113,7 +113,8 @@ none.
 ## The desktop drawn by the card
 
 It is drawn by radeonsi (tested on the RX 460, RX 580, RX 6700 XT and PRO W7700). A Polaris card needs `card.rec`, a
-[recording](../README.md#card-recording) of the same card model; a Navi card needs none. `pipelines.bin` is optional:
+[recording](../README.md#card-recording) of the same card model; a Navi card needs none. An Nvidia card needs none either: Mesa's Zink and
+NVK draw there, and `windfall nvidia stop` refuses while the desktop is on. `pipelines.bin` is optional:
 it lists the shaders to build at boot, as an earlier run logged them, and without it the first session stutters. Before the restart, let `/var/log/windfall-desktop.log` reach "warmed" (no
 such line without `pipelines.bin`).
 
