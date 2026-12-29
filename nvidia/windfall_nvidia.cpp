@@ -15,7 +15,8 @@
 //   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
-//                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
+//                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware,
+//                         except while video or the frames of `desktop` keep the card's engines busy
 //                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
 //                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
 //   desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]
@@ -640,7 +641,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     }
-    MacScreen *copies = nullptr; // a stock Mac's
+    const uint64_t *copies = nullptr; // of a stock Mac's frames: how long they took
     bool waits = false; // for a first monitor: one may still be asleep, and the desktop can be copied to it whenever it comes
     const auto first_picture = [&] {
         waits = false;
@@ -672,7 +673,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
         file->version = MacScreen::kVersion, file->server = getpid();
         MacScreen::put(file->magic, MacScreen::kMagic);
-        copies = file;
+        copies = &file->busy;
         printf("the monitor is black until 'windfall-mac desktop' runs\n");
         return true;
 #endif
@@ -735,7 +736,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             }
             if ((service || copies) && !fast) {
                 const bool video = service && clocks.fast(bus.now_us(), engines->busy_us());
-                const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(&copies->busy, __ATOMIC_ACQUIRE));
+                const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(copies, __ATOMIC_ACQUIRE));
                 if (const bool want = video || copying; want != boosted) {
                     const bool taken = c.boost(boosted = want);
                     printf("%s: %s%s\n", copies ? "video or the Mac's frames" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
