@@ -580,11 +580,22 @@ static int unseen(struct side *s, int copied) {
     struct ma_copy *c = add(MA_COPY_BB, sizeof *c);
     c->src = UNSEEN, c->dst = BUF0 + SMALL, c->src_offset = 4 * VERTEX, c->dst_offset = OUT, c->bytes = 256;
     add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    const uint32_t *out = (const void *)(s->mem + at[SMALL] + OUT);
+    for (uint32_t i = 0; i < 64; i++)
+        if (out[i] != VERTEX + i) return printf("a copy of a private buffer is wrong at %u\n", i), 1;
+    len = 0; /* a large part of it filled, which the card does itself */
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_copy *f = add(MA_FILL, sizeof *f);
+    f->dst = UNSEEN, f->dst_offset = 4 * (VERTEX + 32), f->bytes = 100000, f->value = 7;
+    c = add(MA_COPY_BB, sizeof *c);
+    c->src = UNSEEN, c->dst = BUF0 + SMALL, c->src_offset = 4 * VERTEX, c->dst_offset = OUT, c->bytes = 256;
+    add(MA_END, sizeof(struct ma_cmd));
     struct ma_free *gone = add(MA_FREE, sizeof *gone);
     gone->id = UNSEEN;
     if (post(s)) return 1;
     for (uint32_t i = 0; i < 64; i++)
-        if (((const uint32_t *)(const void *)(s->mem + at[SMALL] + OUT))[i] != VERTEX + i) return printf("a copy of a private buffer is wrong at %u\n", i), 1;
+        if (out[i] != (i < 32 ? VERTEX + i : 0x07070707)) return printf("a filled private buffer is wrong at %u\n", i), 1;
     return 0;
 }
 /* frames that the card's monitor shows (app_direct.h): with MA_SHOW_KEEP the app's memory keeps an older one, the card draws

@@ -54,6 +54,7 @@ static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, 
             d.local[i] = g->local[i];
         }
     }
+    a.code_end = code + (uint64_t)h->code_dw * 4u;
     d.code = code;
     d.constants = address + constants;
     d.constantBytes = paco_nv_block_bytes(tableBytes) - constants;
