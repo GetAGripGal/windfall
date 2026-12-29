@@ -742,13 +742,19 @@ const struct nvkmd_pdev_ops nvkmd_windfall_pdev_ops = {
 
 VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk_debug debug_flags, struct nvkmd_pdev **out)
 {
+   static const struct generation {
+      uint8_t sm, blocks; /* blocks: that an SM runs at a time */
+      uint16_t copy, eng3d, m2mf, compute, gpfifo;
+   } ampere = {86, 16, 0xc7b5, 0xc797, 0xa140, 0xc7c0, 0xc56f}, blackwell = {120, 24, 0xcab5, 0xce97, 0xcd40, 0xcec0, 0xca6f};
    static const struct {
       uint16_t device, chipset;
-      uint8_t gpcs, tpcs;
+      uint8_t gpcs, tpcs; /* tpcs: with those that are off, as the card counts them in numbers for scratch memory */
+      const struct generation *is;
       const char *name, *chip;
    } cards[] = {
-      {0x2503, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
-      {0x2504, 0x176, 3, 14, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2503, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2504, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
+      {0x2bb4, 0x1b2, 12, 96, &blackwell, "NVIDIA RTX PRO 6000 Blackwell Max-Q", "GB202"},
    };
    static uint64_t info[9];
    static uint32_t device;
@@ -767,24 +773,24 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
       return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
    pdev->ops = &nvkmd_windfall_pdev_ops;
    pdev->debug_flags = debug_flags;
-   /* What Mesa's nouveau_device.c finds out from Linux, for a GA10x card */
+   /* What Mesa's nouveau_device.c finds out from Linux, */
    pdev->dev_info = (struct nv_device_info){
       .type = NV_DEVICE_TYPE_DIS,
       .device_id = device,
       .chipset = cards[i].chipset,
-      .sm = 86,
+      .sm = cards[i].is->sm,
       .gpc_count = cards[i].gpcs,
       .tpc_count = cards[i].tpcs,
       .mp_per_tpc = 2,
       .max_warps_per_mp = 48,
-      .max_blocks_per_mp = 16,
+      .max_blocks_per_mp = cards[i].is->blocks,
       .nc_atom_size_B = 64,
-      .cls_copy = 0xc7b5,
+      .cls_copy = cards[i].is->copy,
       .cls_eng2d = 0x902d,
-      .cls_eng3d = 0xc797,
-      .cls_m2mf = 0xa140,
-      .cls_compute = 0xc7c0,
-      .cls_gpfifo = 0xc56f,
+      .cls_eng3d = cards[i].is->eng3d,
+      .cls_m2mf = cards[i].is->m2mf,
+      .cls_compute = cards[i].is->compute,
+      .cls_gpfifo = cards[i].is->gpfifo,
       .vram_size_B = info[2] << 20,
       /* The CPU reaches all of it, but slowly, so that NVK should have the card copy large things. */
       .bar_size_B = MIN2(card.vram_visible, 256ull << 20),

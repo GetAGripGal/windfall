@@ -443,7 +443,7 @@ public:
         }
         if (Falcon *f = falcon(r)) return falcon_read(*f, r - f->base);
         if (r >= 0x9000 && r < 0x9100) return other[r];
-        if (r >= 0x700000 && r < 0x800000) return vram<uint32_t>(window + (r & 0xfffff));
+        if (r >= 0x700000 && r < 0x800000) return flushed |= gb, vram<uint32_t>(window + (r & 0xfffff)); // a read waits for the writes
         if (uint32_t v; display_read(r, v)) return v;
         if (r == 0xb830b0) return fault == TLB_HANGS ? 0x80000001 : 1;
         bad("read of register 0x%x", r);
@@ -1024,7 +1024,7 @@ public:
         case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
         case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1 && at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
-        case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: display_object(cls, above, object, a); break;
+        case 0x73: case 0xc670: case 0xc67a: case 0xc67d: case 0xc67e: case 0xca70: case 0xca7a: case 0xca7d: case 0xca7e: display_object(cls, above, object, a); break;
         default: bad("object of class 0x%x", cls);
         }
         objects[{client, object}] = {cls, parent};
@@ -1492,8 +1492,8 @@ void run_display(const char *name, Fault fault, const char *want, const Files &f
     Card card(fault, files);
     card.load = files.load;
     card.unload = files.unload;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     std::string error;
     try {
         gsp.start();
@@ -1542,8 +1542,8 @@ void run_port(const PortCase &k, const Files &files) {
     card.dp.goodRate = k.goodRate, card.dp.goodLanes = k.goodLanes, card.dp.deaf = k.deaf;
     card.repeaters = k.repeaters, card.dpBusy = k.busy;
     if (k.adapterAlone) card.dp.dpcd[5] = 1, card.dp.dpcd[0x80] = 3, card.dp.dpcd[0x200] = 0;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     std::string error;
     try {
         gsp.start();
@@ -1600,8 +1600,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     card.testPicture = false;
     card.dp.plugged = port == Screen::DisplayPort, card.uefiSor = port == Screen::DisplayPort ? 0x901 : 0x101;
     card.dp.edid = Card::monitor_edid();
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     uint32_t offered = 0, held = 0, rate = 0;
     ScreenHost::Pick pick{1, 0, 1280, 720};
     ScreenHost::State state{};
@@ -1705,8 +1705,8 @@ void run_mac_screen(const Files &files) {
     card.load = files.load;
     card.unload = files.unload;
     card.testPicture = false;
-    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, 0x250310de, 0x12345678, 0xa1, 0x300};
-    Gsp gsp(card, pci, files.fw, read_rom(card));
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
     ScreenHost host;
     host.hold = [] {};
     host.shown = [&](uint32_t r) { mine->millihertz = r; };
@@ -2060,7 +2060,8 @@ int main(int argc, char **argv) {
         gb = true, kVram = 97887 * M, kUsable = 97000 * M;
         return files;
     };
-    if (argc > 1) {
+    const std::string only = argc > 1 ? argv[1] : ""; // --ga106 or --gb202: one of the two cards, with made-up files
+    if (argc > 1 && only.substr(0, 2) != "--") {
         const std::string dir = argv[1];
         Files files = real_files(dir, false);
         files.load = booter_program(files.fw.booterLoad);
@@ -2077,27 +2078,32 @@ int main(int argc, char **argv) {
         files.load = booter_program(files.fw.booterLoad);
         files.unload = booter_program(files.fw.booterUnload);
         fmc_parts(files);
-        for (int f = 0; f < kFaults; f++) run_case(Fault(f), kCases[f], files);
-        check_broken_files(files);
+        for (int f = 0; f < kFaults && only != "--gb202"; f++) run_case(Fault(f), kCases[f], files);
+        if (only != "--gb202") check_broken_files(files);
         check_qmd();
-        for (const ComputeCase &c : kComputeCases) run_compute(c, files);
-        run_display("picture on HDMI", NONE, nullptr, files);
-        run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
-        run_screen("desktop on HDMI", NONE, files);
-        run_screen("desktop without a monitor", NO_MONITOR, files);
-        for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
-                                  {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
-                                  {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
-                                  {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
-                                  {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
-            run_port(k, files);
-        run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
-        run_mac_screen(files);
-        run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
-        check_macos(files);
+        if (only != "--gb202")
+            for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        const auto displays = [&] {
+            run_display("picture on HDMI", NONE, nullptr, files);
+            run_display("no monitor", NO_MONITOR, "HDMI: no monitor", files);
+            run_screen("desktop on HDMI", NONE, files);
+            run_screen("desktop without a monitor", NO_MONITOR, files);
+            for (const PortCase &k : {PortCase{.name = "picture on DisplayPort"}, {.name = "DisplayPort: a cable for 2.7 Gbit/s", .goodRate = 0x0a, .rate = 0x0a},
+                                      {.name = "DisplayPort: a cable with 2 lanes", .goodLanes = 2, .lanes = 2}, {.name = "DisplayPort: two repeaters", .repeaters = 2},
+                                      {.name = "DisplayPort: the firmware waits", .busy = 2}, {.name = "DisplayPort: a sleepy monitor", .deaf = 3},
+                                      {.name = "DisplayPort: no link", .goodLanes = 0, .rate = 0, .lanes = 0}, {.name = "DisplayPort: only an adapter", .adapterAlone = true},
+                                      {.name = "HDMI first, DisplayPort asleep", .hdmiFirst = true}})
+                run_port(k, files);
+            run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
+            run_mac_screen(files);
+            run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
+        };
+        if (only != "--gb202") displays(), check_macos(files);
+        if (only == "--ga106") return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
+        displays();
     }
     printf(problems ? "%d problems\n" : "all good\n", problems);
     return problems ? 1 : 0;
