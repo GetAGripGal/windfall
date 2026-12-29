@@ -520,11 +520,15 @@ static struct {
 /* On a coherent host the indirect buffer and the arena are built in host memory: the CP reads the first from there,
  * and starts with a copy of the arena's used part into VRAM, where the shaders read it. Per slot kIbBytes + kArenaBytes,
  * after the page with the markers. Writing them over PCIe took a tenth of llama.cpp's time per token.
- * WINDFALL_HOST_LISTS=0: off (A/B). */
+ * An Nvidia card gets the arena's used part inline: entries of the ring that point to it, between short commands kept
+ * behind the lists, kInlineHeads bytes per slot (nv_host_list). WINDFALL_HOST_LISTS=0: off (A/B). */
+enum { kInlinePart = 28u << 10, kInlineHead = 32, kInlineHeads = 2048 };
 enum { kListPrefix = 8 }; /* dwords before the batch's own: the copy, or a NOP */
 static uint8_t *gHostLists; /* NULL: off */
 static uint64_t gHostListsMc;
 static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc);
+static uint32_t nv_host_list(const uint32_t *ib, uint32_t dwords, uint64_t *entries);
+static void nv_list_arena_by_cpu(void);
 static int gpu_wait(uint32_t fence);
 enum { PM4_DMA_DATA = 0x50 };
 /* debug, Nvidia: WINDFALL_NV_CHECK=1 keeps a copy of each slot's launches and tables, and compares it with the card's once
@@ -639,7 +643,10 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
     gpu_wait(gSlotFence[gSlot]); /* not slot_ready: its check would be of this batch, before the card has run it */
     const uint64_t ibOffset = gSlotIb[gSlot];
     uint64_t ibMc = vram_mc(ibOffset);
-    if (gHostLists) dwords = host_list(ib, dwords, &ibMc);
+    uint64_t entries[2 * (kArenaBytes / kInlinePart + 1) + 1];
+    uint32_t count = 0;
+    if (gHostLists && gPol.nvidia) count = nv_host_list(ib, dwords, entries);
+    else if (gHostLists) dwords = host_list(ib, dwords, &ibMc);
     else vram_write_any(ibOffset, ib, 4ull * dwords);
     vram_barrier();
     /* A compute queue of the card's, beside the desktop's ring, where the kernel has some (docs/gpu-queues.md). All
@@ -658,13 +665,20 @@ static uint32_t gpu_submit(const uint32_t *ib, uint32_t dwords) {
     if (push < 0) push = gPol.nvidia && gPol.caps & WF_CAP_CHANNELS;
     kern_return_t kr = kIOReturnNoResources;
     if (push) {
-        const uint64_t entry = wf_nv_entry(ibMc, dwords), zero = 0;
+        const uint64_t zero = 0;
+        if (!count) entries[count++] = wf_nv_entry(ibMc, dwords);
         for (int tries = 0; tries < 10000; ++tries) { /* busy: no room yet, or what a process left on a free channel still runs */
-            kr = IOConnectCallMethod(gPol.conn, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &fence, &n, NULL, NULL);
+            kr = IOConnectCallMethod(gPol.conn, WF_SEL_PUSH, &zero, 1, entries, count * sizeof entries[0], &fence, &n, NULL, NULL);
             if (kr != kIOReturnBusy) break;
             usleep(500);
         }
         if (kr == kIOReturnNoResources && !gSubmitted) push = 0; /* others have them all */
+    }
+    if (!push && gPol.nvidia && gHostLists) { /* SUBMIT takes one piece of commands, so the CPU copies as without lists */
+        nv_list_arena_by_cpu();
+        vram_write_any(ibOffset, ib, 4ull * dwords);
+        vram_barrier();
+        gHostLists = NULL;
     }
     if (!push) kr = IOConnectCallScalarMethod(gPol.conn, WF_SEL_SUBMIT, in, 3, &fence, &n);
     if (kr != KERN_SUCCESS || !fence) {
@@ -1171,6 +1185,26 @@ static uint32_t batch_flush_async(int *ok) {
     gBatch.arena = 0;
     return fence;
 }
+/* Copies the commands to the slot's host memory, and lists what the ring gets: the arena's used part, then the commands. */
+static uint32_t nv_host_list(const uint32_t *ib, uint32_t dwords, uint64_t *entries) {
+    const uint64_t at = (uint64_t)gSlot * (kIbBytes + kArenaBytes), heads = 2ull * (kIbBytes + kArenaBytes) + (uint64_t)gSlot * kInlineHeads;
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < gBatch.arena; i += kInlinePart) {
+        const uint32_t part = (uint32_t)((gBatch.arena - i < kInlinePart ? gBatch.arena - i : kInlinePart) / 4);
+        const uint64_t head = heads + i / kInlinePart * kInlineHead;
+        uint32_t p[WF_NV_INLINE_DWORDS];
+        wf_nv_inline(p, vram_mc(gSlotArena[gSlot] + i), part);
+        memcpy(gHostLists + head, p, sizeof p);
+        entries[n++] = wf_nv_entry(gHostListsMc + head, WF_NV_INLINE_DWORDS);
+        entries[n++] = wf_nv_entry(gHostListsMc + at + kIbBytes + i, part);
+    }
+    memcpy(gHostLists + at, ib, 4ull * dwords);
+    entries[n++] = wf_nv_entry(gHostListsMc + at, dwords);
+    return n;
+}
+static void nv_list_arena_by_cpu(void) {
+    vram_write_any(gSlotArena[gSlot], gHostLists + (uint64_t)gSlot * (kIbBytes + kArenaBytes) + kIbBytes, gBatch.arena);
+}
 /* Copies the batch to the slot's host memory, behind the copy of its arena; returns the dwords to submit. */
 static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
     const uint64_t at = (uint64_t)gSlot * (kIbBytes + kArenaBytes);
@@ -1417,15 +1451,8 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     static uint64_t scratchSet; /* the scratch memory this batch has set */
     if (first) scratchSet = 0;
     const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
-    static int light = -1; /* A/B, to find what a barrier costs. WINDFALL_NV_LIGHT: 1: texture caches stay, 2: constants stay */
-    if (light < 0) light = getenv("WINDFALL_NV_LIGHT") ? atoi(getenv("WINDFALL_NV_LIGHT")) : 0;
-    if (first || !gDispatchConcurrent || full_sync() || newScratch) {
-        const int everything = first || full_sync();
-        uint32_t *p = gBatch.dw + gBatch.n;
-        gBatch.n += wf_nv_barrier(p, everything);
-        if (!everything && light & 2) p[3] &= ~(1u << 12);
-        if (!everything && light & 1) gBatch.n -= 2;
-    }
+    if (first || !gDispatchConcurrent || full_sync() || newScratch)
+        gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
     /* every batch sets its own: other processes' run in between */
     const uint64_t tables = first ? __atomic_load_n(&gNv.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
@@ -1943,8 +1970,8 @@ static void host_open(void) {
         return; /* a kernel without host memory (or before ABI 1) */
     }
     mib = in >> 20;
-    const uint64_t lists = 2ull * (kIbBytes + kArenaBytes);
-    const int hostLists = gHost.coherent && !gPol.nvidia && /* its copy is an AMD packet */ in >= 4 * lists &&
+    const uint64_t lists = 2ull * (kIbBytes + kArenaBytes) + (gPol.nvidia ? 2 * kInlineHeads : 0);
+    const int hostLists = gHost.coherent && in >= 4 * lists && !nv_check_on() && (!gPol.nvidia || gPol.caps & WF_CAP_CHANNELS) &&
                           (!getenv("WINDFALL_HOST_LISTS") || atoi(getenv("WINDFALL_HOST_LISTS")));
     gHost.bytes = in - 4096 - (hostLists ? lists : 0); /* then a page with the completion marker, and the lists */
     /* the kernel keeps host regions between clients: a marker left by an
@@ -4964,9 +4991,9 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
                   strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
         /* While the card has nothing to do, submit what is recorded so far, if it is 16 dispatches or more.
-         * WINDFALL_EARLY=N: that many; 0: off (A/B), as on Nvidia cards, where it isn't measured yet */
+         * WINDFALL_EARLY=N: that many; 0: off (A/B) */
         const char *e = getenv("WINDFALL_EARLY");
-        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount ? (e ? atoi(e) : gPol.nvidia ? 0 : 16) : 0;
+        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount ? (e ? atoi(e) : 16) : 0;
     }
     uint32_t checkAt = (uint32_t)early;
     for (uint32_t i = 0; i < _opCount && ok; ++i) {
