@@ -1417,8 +1417,15 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     static uint64_t scratchSet; /* the scratch memory this batch has set */
     if (first) scratchSet = 0;
     const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
-    if (first || !gDispatchConcurrent || full_sync() || newScratch)
-        gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    static int light = -1; /* A/B, to find what a barrier costs. WINDFALL_NV_LIGHT: 1: texture caches stay, 2: constants stay */
+    if (light < 0) light = getenv("WINDFALL_NV_LIGHT") ? atoi(getenv("WINDFALL_NV_LIGHT")) : 0;
+    if (first || !gDispatchConcurrent || full_sync() || newScratch) {
+        const int everything = first || full_sync();
+        uint32_t *p = gBatch.dw + gBatch.n;
+        gBatch.n += wf_nv_barrier(p, everything);
+        if (!everything && light & 2) p[3] &= ~(1u << 12);
+        if (!everything && light & 1) gBatch.n -= 2;
+    }
     /* every batch sets its own: other processes' run in between */
     const uint64_t tables = first ? __atomic_load_n(&gNv.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
@@ -4957,9 +4964,9 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
                   strcmp(getenv("WINDFALL_PROFILE"), "submits");
         if (profile || ts_mode()) atexit(print_prof);
         /* While the card has nothing to do, submit what is recorded so far, if it is 16 dispatches or more.
-         * WINDFALL_EARLY=N: that many; 0: off (A/B) */
+         * WINDFALL_EARLY=N: that many; 0: off (A/B), as on Nvidia cards, where it isn't measured yet */
         const char *e = getenv("WINDFALL_EARLY");
-        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount && !gPol.nvidia ? (e ? atoi(e) : 16) : 0;
+        early = gAsyncSlots && !profile && !ts_mode() && !gWatchCount ? (e ? atoi(e) : gPol.nvidia ? 0 : 16) : 0;
     }
     uint32_t checkAt = (uint32_t)early;
     for (uint32_t i = 0; i < _opCount && ok; ++i) {

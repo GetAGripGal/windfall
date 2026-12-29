@@ -134,7 +134,11 @@ struct wf_nv_dispatch {
 static inline uint32_t wf_nv_qmd_dwords(uint32_t card) { return card == WF_NV_CARD_BLACKWELL ? 96u : 64u; }
 
 static inline void wf_nv_set(uint32_t *q, uint32_t lowest, uint32_t bits, uint64_t value) {
-    for (uint32_t i = 0; i < bits; i++) q[(lowest + i) / 32] |= (uint32_t)(value >> i & 1) << (lowest + i) % 32;
+    if (bits < 64) value &= (1ull << bits) - 1;
+    for (uint32_t i = lowest / 32, at = lowest % 32; value; i++, at = 0) { /* a word at a time: launches are made by the hundred */
+        q[i] |= (uint32_t)(value << at);
+        value >>= 32 - at;
+    }
 }
 /* The card can give a processor's memory to shaders in these steps of 4 KiB; the smallest that holds bytes, plus 1 */
 static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
