@@ -24,3 +24,4 @@ A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red
 | Qwen4 35B A3B | UD-IQ2_XXS if the whole model fits on the card, or UD-Q4_K_M with `-ncmoe 33 -nopo 1 -t 24`. They are separate charts, because the models differ |
 | Godot | The third-person shooter demo in a 1280x720 window, without vsync |
 | vkQuake | 1920x1080, full screen, without vsync |
+| 4K H.264 and HEVC | [`video-bench.sh`](video-bench.sh), with the two clips it makes from Blender's 4K 60 fps Big Buck Bunny. Use the same two files everywhere. With a card, set `WRAP="windfall video"`. The charts show the CPUs' `medium` presets |

@@ -104,7 +104,15 @@
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit, not the card; with the RTX 3060, the two also wait for each other.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' }
+      note: '1920x1080, full screen, no vsync. The RTX 3060 ran in a window, which is slower.' },
+    { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
+    { key: 'hevc_enc', title: '4K HEVC (H.265) Encoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s. Cards and Macs use their video block through VideoToolbox, CPUs x265 (medium).' },
+    { key: 'h264_dec', title: '4K H.264 Decoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits. The Pi 5 has no H.264 decoder of its own, so its CPU does the work.' },
+    { key: 'hevc_dec', title: '4K HEVC (H.265) Decoding', unit: 'fps',
+      note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits. The Pi 5\'s "Built-in GPU" is its HEVC decoder, in Raspberry Pi OS.' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -141,7 +149,8 @@
     { card: 'RX 9070 XT', system: 'altra', geekbench: 161493, gb: 554977,
       llama3b_pp: 2598.04, llama3b_tg: 190.36, llama1b_pp: 7539.11, llama1b_tg: 282.30,
       qwen4iq2_pp: 1431.69, qwen4iq2_tg: 88.89, qwen4q4_pp: 124.63, qwen4q4_tg: 18.41,
-      source: '2026-12-28, Windfall 75aa7a6, macOS on 128 CPUs. llama-bench with -t 8, except -t 24 for Qwen4 UD-Q4_K_M: its default of 128 threads writes up to 30% slower.' },
+      h264_enc: [61, 'other clip'], hevc_enc: [47, 'other clip'], hevc_dec: [80, 'other clip'],
+      source: '2026-12-28, Windfall 75aa7a6, macOS on 128 CPUs. llama-bench with -t 8, except -t 24 for Qwen4 UD-Q4_K_M: its default of 128 threads writes up to 30% slower. Video on 2026-12-25 (Windfall PR 170), before video-bench.sh, with another 4K clip.' },
     { card: 'RX 9070 XT', system: 'pi5', geekbench: 134044, gb: 554714,
       llama3b_pp: 2436.79, llama3b_tg: 159.19, llama1b_pp: 6524.81, llama1b_tg: 217.07,
       qwen4iq2_pp: 706.05, qwen4iq2_tg: 55.32,
@@ -448,9 +457,10 @@
 
   function table() {
     var t = document.getElementById('table'), head = t.createTHead().insertRow(), body = t.createTBody();
-    var pair = function (name) { return function (r, td) {
-      if (value(r, name + '_pp') || value(r, name + '_tg'))
-        td.textContent = [name + '_pp', name + '_tg'].map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
+    var pair = function (name, first, second) { return function (r, td) {
+      var keys = [name + (first || '_pp'), name + (second || '_tg')];
+      if (value(r, keys[0]) || value(r, keys[1]))
+        td.textContent = keys.map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
     }; };
     var plain = function (name) { return function (r, td) { if (value(r, name)) td.textContent = fmt(value(r, name)); }; };
     var columns = [
@@ -463,7 +473,8 @@
       }],
       ['Llama 3.2 3B', pair('llama3b')], ['Llama 3.2 1B', pair('llama1b')],
       ['Qwen4 IQ2_XXS', pair('qwen4iq2')], ['Qwen4 Q4_K_M', pair('qwen4q4')],
-      ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')]
+      ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')],
+      ['4K H.264, encode / decode fps', pair('h264', '_enc', '_dec')], ['4K HEVC, encode / decode fps', pair('hevc', '_enc', '_dec')]
     ];
     columns.forEach(function (c) { var th = el('th', null, c[0]); th.scope = 'col'; head.appendChild(th); });
     RESULTS.forEach(function (r) { var tr = body.insertRow(); columns.forEach(function (c) { c[1](r, tr.insertCell()); }); });
