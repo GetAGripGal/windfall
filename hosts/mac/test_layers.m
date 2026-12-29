@@ -4,13 +4,15 @@
  * gradient, windows with rounded corners, shadows and text, and a see-through one. Then times it.
  *   ./windfall-3d-layers --out mac.ppm                                                on the Mac's own GPU
  *   WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm    on the card
- * --screen, first: as the window server does it. The target is an IOSurface that every frame has to arrive in, and a window moves.
+ * --screen, first: as the window server does it. The target is an IOSurface that every frame has to arrive in, a window moves, and
+ * one shows a picture in the compressed layout that macOS's video comes in.
  * --compare A.ppm B.ppm says how much two pictures differ.
  */
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <VideoToolbox/VideoToolbox.h>
 
 enum { kWidth = 1920, kHeight = 1080 };
 
@@ -35,6 +37,40 @@ static CALayer *window(CGRect frame, CGFloat alpha, NSString *words) {
     t.foregroundColor = gray(0.1, 1);
     [w addSublayer:t];
     return w;
+}
+
+/* 10-bit YCbCr 4:2:0, compressed ('&xv0'), as the moving wallpaper's. nil: this Mac makes none */
+static CALayer *video(void) {
+    enum { kW = 640, kH = 360 };
+    NSDictionary *how = @{ (id)kCVPixelBufferIOSurfacePropertiesKey : @{}, (id)kCVPixelBufferMetalCompatibilityKey : @YES };
+    CVPixelBufferRef plain = NULL, packed = NULL;
+    VTPixelTransferSessionRef session = NULL;
+    CALayer *l = nil;
+    OSStatus r = CVPixelBufferCreate(NULL, kW, kH, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)how, &plain);
+    if (!r) r = CVPixelBufferCreate(NULL, kW, kH, kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange, (__bridge CFDictionaryRef)how, &packed);
+    if (!r) r = VTPixelTransferSessionCreate(NULL, &session);
+    if (!r) {
+        CVPixelBufferLockBaseAddress(plain, 0);
+        for (int y = 0; y < kH; ++y) {
+            uint8_t *p = (uint8_t *)CVPixelBufferGetBaseAddress(plain) + y * CVPixelBufferGetBytesPerRow(plain);
+            for (int x = 0; x < kW; ++x, p += 4) p[0] = x * 255 / kW, p[1] = y * 255 / kH, p[2] = 128, p[3] = 255;
+        }
+        CVPixelBufferUnlockBaseAddress(plain, 0);
+        r = VTPixelTransferSessionTransferImage(session, plain, packed);
+    }
+    if (!r) {
+        IOSurfaceRef s = CVPixelBufferGetIOSurface(packed);
+        l = [CALayer layer];
+        l.frame = CGRectMake(1240, 640, kW, kH);
+        l.contents = (__bridge id)s;
+        printf("a video picture of type 0x%08x\n", IOSurfaceGetPixelFormat(s));
+    } else {
+        printf("no compressed video picture here: %d\n", (int)r);
+    }
+    if (session) CFRelease(session);
+    if (plain) CVPixelBufferRelease(plain);
+    if (packed) CVPixelBufferRelease(packed);
+    return l;
 }
 
 static CALayer *desktop(void) {
@@ -101,6 +137,8 @@ int main(int argc, char **argv) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         CALayer *root = desktop();
+        CALayer *movie = screen ? video() : nil;
+        if (movie) [root addSublayer:movie];
         renderer.layer = root;
         renderer.bounds = root.frame;
         [CATransaction commit];

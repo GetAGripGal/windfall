@@ -533,6 +533,7 @@ typedef struct {
 #if TARGET_ALTRA
     uint64_t _gpuPart[16]; /* the hashes of a large one's sixteenths (malum_texel_check) */
     uint32_t _gpuSame;     /* checks in a row that found no change */
+    int _tiled;            /* over a surface in Apple's compressed layout: no _contents, only malum_gpu_linear() reads it */
 #endif
 #if TARGET_ALTRA
     uint32_t _mips, _level; /* _level: a view of that level of _viewParent */
@@ -1611,7 +1612,13 @@ RAVYN_RESOLVE_FALLBACK
         [super dealloc];
         return;
     }
-    if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL); CFRelease(_iosurface); _iosurface = NULL; }
+#if TARGET_ALTRA
+    if (_iosurface && !_tiled) IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL);
+    if (_iosurface) {
+#else
+    if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL);
+#endif
+        CFRelease(_iosurface); _iosurface = NULL; }
     else if (_parentBuf) { [_parentBuf release]; _parentBuf = nil; _contents = NULL; }
     else if (_contents) { free(_contents); _contents = NULL; }
     if (_label) [_label release];
@@ -3947,11 +3954,82 @@ static int malum_gpu_frame(RavynV3DMTLTexture *t) {
 }
 #endif
 
+#if TARGET_ALTRA
+/* A surface that isn't rows of texels, but Apple's compressed layout: a type that begins with '&', or more rows than memory */
+static int malum_surface_tiled(void *io) {
+    if (IOSurfaceGetPixelFormat(io) >> 24 == '&') return 1;
+    const size_t planes = IOSurfaceGetPlaneCount(io), len = IOSurfaceGetAllocSize(io);
+    if (!planes) return len && IOSurfaceGetBytesPerRow(io) * IOSurfaceGetHeight(io) > len;
+    for (size_t i = 0; i < planes; i++)
+        if (len && IOSurfaceGetBytesPerRowOfPlane(io, i) * IOSurfaceGetHeightOfPlane(io, i) > len) return 1;
+    return 0;
+}
+
+/* Its picture as BGRA8, valid until the next call, made by the Mac's own hardware: only hosts/mac-desktop has this function,
+ * and only its library in this process. NULL without it, or for a single plane of a picture. */
+extern void *dlsym(void *handle, const char *name);
+static const void *malum_gpu_linear(RavynV3DMTLTexture *t, void *io, size_t *pitch) {
+    static const void *(*make)(void *, size_t *);
+    static int looked;
+    if (!looked) {
+        make = (const void *(*)(void *, size_t *))dlsym((void *)-2l /* RTLD_DEFAULT */, "windfall_linear_surface");
+        looked = 1;
+    }
+    const void *px = make && ravyn_bpp(t->_pixelFormat) > 2 ? make(io, pitch) : NULL;
+    static uint32_t logged;
+    if (!px && logged < 20) {
+        ++logged;
+        char b[160];
+        snprintf(b, sizeof b, "windfall: a compressed surface stays black: type %08x, format %lu, %lux%lu", IOSurfaceGetPixelFormat(io),
+                 (unsigned long)t->_pixelFormat, (unsigned long)t->_width, (unsigned long)t->_height);
+        ravyn_public_log(b);
+    }
+    return px;
+}
+
+/* as malum_gpu_texture */
+static int malum_gpu_tiled(RavynV3DMTLTexture *t, void *io) {
+    const uint64_t tok = surface_seed(io);
+    if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
+    struct mg_tex m;
+    memset(&m, 0, sizeof m);
+    m.id = malum_gpu_id(t);
+    m.w = (uint32_t)t->_width;
+    m.h = (uint32_t)t->_height;
+    m.fmt = 80;
+    m.sw = t->_swizzle;
+    size_t pitch = 0;
+    const void *px = malum_gpu_linear(t, io, &pitch);
+    void *black = NULL;
+    if (!px) {
+        pitch = t->_width * 4;
+        px = black = calloc(t->_height, pitch);
+    }
+    int bad = !px || pitch * t->_height > MG_TEX_MAX;
+    if (!bad) {
+        m.pitch = (uint32_t)pitch;
+        m.len = (uint32_t)(pitch * t->_height);
+        bad = malum_gpu_msg(MG_TEX, &m, sizeof m, px, m.len);
+    }
+    free(black);
+    if (bad) return 0;
+    t->_gpuTX = gGpuEpoch;
+    t->_gpuTok = tok;
+    ++gGpuStat[0];
+    return 2;
+}
+#endif
+
 static int malum_gpu_texture(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
     if (t->_level) return malum_gpu_own(t);
 #endif
     if (t->_gpuRT == gGpuEpoch) return 1;
+#if TARGET_ALTRA
+    RavynV3DMTLTexture *over = t;
+    while (over->_isView && over->_viewParent) over = (RavynV3DMTLTexture *)over->_viewParent;
+    if (over->_tiled) return malum_gpu_tiled(t, over->_iosurface);
+#endif
 #if TARGET_ALTRA
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > MG_TEX_MAX) return 0;
 #else
@@ -5062,6 +5140,22 @@ RAVYN_RESOLVE_FALLBACK
     /* Direct zero-copy userspace IOSurface mapping (plus lazy V3D MMU import via Selector 8
      * in ravyn_tex_ensure_gpu_va) so both CPU and VideoCore VII share physical RAM zero-copy! */
     CFRetain(iosurface);
+#if TARGET_ALTRA
+    if (malum_surface_tiled(iosurface)) {
+        const int one = plane < IOSurfaceGetPlaneCount(iosurface);
+        RavynV3DMTLTexture *tiled = [[RavynV3DMTLTexture alloc] init];
+        tiled->_device = self;
+        tiled->_iosurface = iosurface;
+        tiled->_tiled = 1;
+        tiled->_ioLockOpts = 1u; /* nothing here writes it */
+        tiled->_srcKind |= 16;
+        tiled->_pixelFormat = desc ? [desc pixelFormat] : 80;
+        tiled->_width = one ? IOSurfaceGetWidthOfPlane(iosurface, plane) : IOSurfaceGetWidth(iosurface);
+        tiled->_height = one ? IOSurfaceGetHeightOfPlane(iosurface, plane) : IOSurfaceGetHeight(iosurface);
+        ravyn_tex_register(tiled);
+        return tiled;
+    }
+#endif
     uint32_t lockOpts = 0u;
     kern_return_t lkr = IOSurfaceLock(iosurface, 0u, NULL);
     if (lkr != KERN_SUCCESS) {

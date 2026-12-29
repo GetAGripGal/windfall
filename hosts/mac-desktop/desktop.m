@@ -12,6 +12,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
+#import <VideoToolbox/VideoToolbox.h>
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <os/log.h>
@@ -134,6 +135,44 @@ static Boolean app_boolean(CFStringRef key, CFStringRef app, Boolean *valid) {
         return false;
     }
     return CFPreferencesGetAppBooleanValue(key, app, valid);
+}
+
+/* Video, such as the moving wallpaper, comes compressed all the same, and the Mac's own hardware has to unpack it. Called by the
+ * device (MalumAltraMetal.m) with its lock held. The picture as BGRA8, valid until the next call, or NULL. */
+__attribute__((visibility("default"))) const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch);
+const void *windfall_linear_surface(IOSurfaceRef from, size_t *pitch) {
+    enum { kSizes = 4 };
+    static VTPixelTransferSessionRef session;
+    static CVPixelBufferRef out[kSizes], locked;
+    static unsigned next;
+    static OSStatus said;
+    if (locked) CVPixelBufferUnlockBaseAddress(locked, kCVPixelBufferLock_ReadOnly);
+    locked = NULL;
+    const size_t w = IOSurfaceGetWidth(from), h = IOSurfaceGetHeight(from);
+    CVPixelBufferRef in = NULL, to = NULL;
+    OSStatus r = session ? noErr : VTPixelTransferSessionCreate(NULL, &session);
+    if (!r) r = CVPixelBufferCreateWithIOSurface(NULL, from, NULL, &in);
+    for (int i = 0; i < kSizes; i++)
+        if (out[i] && CVPixelBufferGetWidth(out[i]) == w && CVPixelBufferGetHeight(out[i]) == h) to = out[i];
+    if (!r && !to) {
+        CVPixelBufferRef *slot = &out[next++ % kSizes];
+        if (*slot) CVPixelBufferRelease(*slot);
+        *slot = NULL;
+        r = CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA,
+                                (__bridge CFDictionaryRef)@{ (id)kCVPixelBufferIOSurfacePropertiesKey : @{} }, slot);
+        to = *slot;
+    }
+    if (!r) r = VTPixelTransferSessionTransferImage(session, in, to);
+    if (!r) r = CVPixelBufferLockBaseAddress(to, kCVPixelBufferLock_ReadOnly);
+    if (in) CVPixelBufferRelease(in);
+    if (r) {
+        if (r != said) say("a compressed picture of type 0x%08x can't be unpacked: %d", IOSurfaceGetPixelFormat(from), (int)r);
+        said = r;
+        return NULL;
+    }
+    locked = to;
+    *pitch = CVPixelBufferGetBytesPerRow(to);
+    return CVPixelBufferGetBaseAddress(to);
 }
 
 /* dyld gives every other image the first function for the second. */

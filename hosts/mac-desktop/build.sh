@@ -10,12 +10,13 @@ FLAGS=(-mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework
 xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOSurface \
     -Wl,-U,_MTLCopyDeviceForRegistryID \
     -install_name @rpath/windfall-probe.dylib "$HERE/probe.m" -o "$OUT/windfall-probe.dylib"
-xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOKit -framework CoreFoundation -DTARGET_ALTRA=1 \
+xcrun clang -arch arm64 -arch arm64e "${FLAGS[@]}" -dynamiclib -framework IOKit -framework CoreFoundation -framework CoreVideo \
+    -framework IOSurface -framework VideoToolbox -DTARGET_ALTRA=1 \
     -I"$HERE/../../include" -Wl,-U,_MTLCopyDeviceForRegistryID \
     -install_name @rpath/windfall-desktop.dylib "$HERE/desktop.m" -o "$OUT/windfall-desktop.dylib"
 xcrun clang -arch arm64 "${FLAGS[@]}" -framework CoreGraphics "$HERE/displays.m" -o "$OUT/windfall-displays"
-xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -fobjc-arc -framework AppKit -framework IOSurface -framework Metal \
-    -framework QuartzCore "$HERE/../mac/test_layers.m" -o "$OUT/windfall-3d-layers"
+xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -fobjc-arc -framework AppKit -framework CoreVideo -framework IOSurface -framework Metal \
+    -framework QuartzCore -framework VideoToolbox "$HERE/../mac/test_layers.m" -o "$OUT/windfall-3d-layers"
 cp "$HERE"/{common,probe,desktop}.sh "$OUT/"
 codesign --force --sign - --timestamp=none "$OUT/windfall-probe.dylib" "$OUT/windfall-desktop.dylib" "$OUT/windfall-displays" "$OUT/windfall-3d-layers"
 lipo -info "$OUT/windfall-probe.dylib"
