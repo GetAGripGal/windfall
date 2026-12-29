@@ -1349,6 +1349,7 @@ static AppLock gOrderLock;
     uint32_t _until, _waited; /* of the last command buffer that ran */
     id _back;        /* finishes, in order, command buffers whose results are still on their way (ma_ctl.later) */
     uint32_t _coming; /* how many are in it */
+    uint32_t _telling; /* rounds of scheduled handlers, and presents behind them, that are in _tell */
     void *_on[3];    /* the threads that _work, _tell and _back run on */
     uint32_t _open;  /* command buffers that have not completed */
     MalumAppCommands **_line; /* enqueued and not started: they run in this order. One not committed yet is not kept */
@@ -2496,11 +2497,27 @@ static void app_hook_present(void) {
     if (none) _scheduled.ran = 1;
     os_unfair_lock_unlock(&_handlers);
     if (none) return;
+    __atomic_add_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
     /* not here: a handler may wait for what this queue does next */
     dispatch_async(_queue->_tell, ^{
         _queue->_on[1] = pthread_self();
         app_tell(self, &_scheduled);
+        __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
         _queue->_on[1] = 0;
+    });
+}
+/* from _work: Metal calls a queue's scheduled handlers in order, and an earlier command buffer's may come only with its results */
+- (void)scheduleInTurn {
+    if (!__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) {
+        [self schedule];
+        return;
+    }
+    __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
+    dispatch_async(_queue->_back, ^{
+        _queue->_on[2] = pthread_self();
+        [self schedule];
+        _queue->_on[2] = 0;
+        __atomic_sub_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL);
     });
 }
 /* Other command buffers need not wait for an event's results to come back, except in a surface that both use */
@@ -2518,7 +2535,7 @@ static void app_hook_present(void) {
     int late = 0;
     for (unsigned i = 0; i < _order.n && !late; i++) late = _uses[i].wrote; /* its surfaces, listed at commit */
     int first = _nacts && !_acts[0].kind && !_acts[0].at; /* Metal schedules it once what it starts with waiting for has come */
-    if (!late && !first) [self schedule];
+    if (!late && !first) [self scheduleInTurn];
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
     if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && ma_order_behind(&_order)) dispatch_sync(_queue->_back, ^{ });
     size_t at = 0;
@@ -2541,14 +2558,14 @@ static void app_hook_present(void) {
                 ma_order_stall(&_queue->_stalled, 1);
             }
             /* the app may signal it only once this is scheduled */
-            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self schedule];
+            if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self scheduleInTurn];
             if (![self reach:&_acts[i] ms:10000]) app_log("app: gave up waiting for an event");
             if (stall) ma_order_stall(&_queue->_stalled, -1);
             /* a signal from a command buffer committed before this one brings nothing new from the app */
             const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
             _waited |= !_commitNo || (int32_t)(until - _commitNo) > 0;
             app_until(&_until, until);
-            if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self schedule];
+            if (first && !late && (i + 1 == _nacts || _acts[i + 1].kind || _acts[i + 1].at)) first = 0, [self scheduleInTurn];
         }
     }
     if (_n > at && !_ran) _ran = app_now();
@@ -2586,7 +2603,10 @@ static void app_hook_present(void) {
     if (_pends) [self pending:-1];
     ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
-    for (int i = 0; i < _npresent; i++) [_present[i] present];
+    /* Metal presents once the scheduled handlers have returned, its own and the earlier ones' */
+    const int behind = _npresent && __atomic_load_n(&_queue->_telling, __ATOMIC_ACQUIRE);
+    if (behind) __atomic_add_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
+    for (int i = 0; i < _npresent && !behind; i++) [_present[i] present];
     _end = app_now();
     if (!_ran) _ran = _end; /* an empty one takes no time */
     __atomic_store_n(&_status, _error ? 5 : 4, __ATOMIC_RELEASE);
@@ -2595,6 +2615,8 @@ static void app_hook_present(void) {
     _thread = 0; /* as in -execute */
     dispatch_async(_queue->_tell, ^{
         _queue->_on[1] = pthread_self();
+        for (int i = 0; i < _npresent && behind; i++) [_present[i] present];
+        if (behind) __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
         app_tell(self, &_completed);
         _queue->_on[1] = 0;
         [self letGo];
