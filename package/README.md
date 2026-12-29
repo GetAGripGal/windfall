@@ -27,8 +27,8 @@ An RTX A2000 12GB gives the Pi Metal compute (2026-12-28). Other cards with a GA
 RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
 `sudo windfall nvidia start --monitor any` shows the desktop on the card's own ports too (2026-12-28, an HDMI monitor on the A2000's
 Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you name](#apps-drawn-by-the-card) and the desktop
-(`sudo windfall desktop on`), but neither has run on a Pi yet. Its video decoder and encoder haven't run on a card yet: `sudo windfall nvidia stop`, then
-`sudo windfall nvidia video-test [STREAM.h264|STREAM.hevc ...]` checks them. `mirror` is for AMD cards.
+(`sudo windfall desktop on`), and [encode and decode video](#video-encoding-and-decoding). `sudo windfall nvidia stop`, then
+`sudo windfall nvidia video-test [STREAM.h264|STREAM.hevc ...]` tests the video engines alone. `mirror` is for AMD cards.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
   If the card has no Metal device, `ioreg -rk WindfallState` shows what the module made of it.
@@ -62,7 +62,7 @@ connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goe
 
 ## Video encoding and decoding
 
-The PRO W7700 and the RX 9070 XT encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
+The PRO W7700, the RX 9070 XT and the RTX A2000 encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
 decode). `windfall video` runs a program in which macOS's VideoToolbox finds the card, here Homebrew's ffmpeg:
 
 ```sh
