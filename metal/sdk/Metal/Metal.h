@@ -153,6 +153,10 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg;
 @end
+@protocol MTLSharedEvent <NSObject>
+@property (readwrite) uint64_t signaledValue;
+@end
+
 @protocol MTLCommandBuffer <NSObject>
 @property (readonly) MTLCommandBufferStatus status;
 @property (readonly) NSError *error;

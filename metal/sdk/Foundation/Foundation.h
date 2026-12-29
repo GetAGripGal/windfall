@@ -63,6 +63,8 @@ Boolean CFStringGetCString(CFStringRef, char *, CFIndex, CFStringEncoding);
 @property (readonly) NSUInteger length;
 @property (readonly) NSString *stringByDeletingLastPathComponent;
 - (NSString *)stringByAppendingPathComponent:(NSString *)name;
+- (BOOL)hasPrefix:(NSString *)s;
+- (BOOL)hasSuffix:(NSString *)s;
 @end
 
 @interface NSMutableString : NSString
@@ -72,6 +74,13 @@ Boolean CFStringGetCString(CFStringRef, char *, CFIndex, CFStringEncoding);
 
 static inline NSRange NSMakeRange(NSUInteger loc, NSUInteger len) { NSRange r = {loc, len}; return r; }
 Class NSClassFromString(NSString *name);
+void NSLog(NSString *fmt, ...);
+
+@interface NSNumber : NSObject
++ (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
+@property (readonly) unsigned long long unsignedLongLongValue;
+@property (readonly) BOOL boolValue;
+@end
 
 @interface NSDictionary<K, V> : NSObject
 + (instancetype)dictionary;
@@ -113,10 +122,12 @@ typedef struct {
 @property (readonly) NSUInteger count;
 - (T)objectAtIndex:(NSUInteger)i;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
+@property (readonly) T lastObject;
 @end
 @interface NSMutableArray<T> : NSArray<T>
 - (instancetype)initWithCapacity:(NSUInteger)n;
 - (void)addObject:(T)obj;
+- (void)insertObject:(T)obj atIndex:(NSUInteger)i;
 - (void)removeLastObject;
 - (void)removeAllObjects;
 @end
@@ -130,6 +141,7 @@ typedef struct {
 + (instancetype)bundleWithPath:(NSString *)path;
 @property (readonly) NSString *bundlePath;
 @property (readonly) NSString *executablePath;
+@property (readonly) NSDictionary *infoDictionary;
 - (BOOL)loadAndReturnError:(NSError **)error;
 - (Class)classNamed:(NSString *)name;
 - (Class)principalClass;
