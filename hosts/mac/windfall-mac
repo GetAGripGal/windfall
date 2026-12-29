@@ -55,7 +55,7 @@ Shut down, hold the power button until the startup options appear, open Options 
     ;;
 start)
     if nvidia_card; then # no VBIOS and no root; the tool looks after the card's firmware as long as the card runs
-        ! nvidia_tool >/dev/null || die "The card is running already"
+        ! pgrep -qf 'windfall-nvidia serve' || die "The card is running already (from another folder? ps -ax | grep 'nvidia serve')"
         fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
         nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "${@:2}" >"$NVIDIA_LOG" 2>&1 </dev/null &
         tool=$!
