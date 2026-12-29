@@ -20,7 +20,7 @@ xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fob
     -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -install_name @rpath/windfall-metal-devices.dylib \
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
 cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/README.md" "$PROJECT/LICENSE" \
-    "$PROJECT/LICENSE-MIT" "$HERE/firmware-nvidia.sha256" "$OUT/"
+    "$PROJECT/LICENSE-MIT" "$HERE/firmware-nvidia.sha256" "$HERE/firmware-nvidia-gb202.sha256" "$OUT/"
 grep -q /libnak.a "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/mesa.libs" ||
     echo "Metal in this package leaves Nvidia cards alone: that needs rustc, bindgen and cbindgen (aco/build.sh)" >&2
 if [ "${1:-}" = --3d ]; then
