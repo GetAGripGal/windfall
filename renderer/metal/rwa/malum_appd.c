@@ -607,8 +607,14 @@ static int others_newer(const struct obj *r) {
         if (o != r && o->dirty && (o->drawn_in != commands || o->owed)) return 1;
     return 0;
 }
+static int try_bits(void) { /* diagnosis only */
+    static int bits = -1;
+    if (bits < 0) { const char *e = getenv("WINDFALL_TRY"); bits = e ? atoi(e) : 0; }
+    return bits;
+}
 /* a texture over a private buffer: what the card wrote there can stay on the card until the buffer itself is used */
 static int stays(const struct obj *r) {
+    if (try_bits() & 2) return 0;
     const struct obj *b = get(r->memory, K_BUFFER);
     return copies && b && b->ours && !r->blocks && !r->keep;
 }
@@ -1689,7 +1695,7 @@ static int prepare(const struct ma_draw *m, const struct ma_pass *ps, struct obj
         if (dry) return 1;
         if (!ind || ind->size < n || m->indirect_offset > ind->size - n) return bad("indirect arguments past their buffer");
         int from = 0;
-        if (copies && ind->dirty && !rates.across) { /* the card wrote it: no wait for it here */
+        if (copies && ind->dirty && !rates.across && !(try_bits() & 1)) { /* the card wrote it: no wait for it here */
             reading = "indirect arguments";
             if (buf_in_range(ind, m->indirect_offset, m->indirect_offset + n)) return -1;
             from = rwa_draw_from(p->rp, ind->buf, m->indirect_offset);
@@ -3375,6 +3381,15 @@ static void died(int sig) {
     raise(sig);
 }
 static int open_device(void) {
+    FILE *f = fopen("/private/tmp/windfall-try", "r"); /* "BITS SECONDS" */
+    char bits[16] = "0", seconds[16] = "0";
+    if (f) {
+        if (fscanf(f, "%15s %15s", bits, seconds) < 1) snprintf(bits, sizeof bits, "0");
+        fclose(f);
+        setenv("WINDFALL_TRY", bits, 1);
+        if (atoi(seconds)) setenv("WINDFALL_APP_TIMES", seconds, 1);
+    }
+    printf("app: try %s, times %s\n", bits, seconds);
     const char *threads = getenv("WINDFALL_APP_THREADS"); /* 0: the driver works in this thread too, to compare */
     rwa_threaded(!threads || atoi(threads));
     dev = rwa_device_open(why, sizeof why);
