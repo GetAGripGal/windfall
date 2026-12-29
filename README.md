@@ -87,10 +87,10 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 | | RTX PRO 6000 Max-Q, Ampere Altra | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder |
 |---|---:|---:|---:|---:|
-| Encode H.264 | 75.6 | 69.1 | 60.5 | |
-| Encode HEVC | 81.0 | 19.5 | 57.9 | |
-| Decode H.264 | 103.6 | 390.1 | 150.3 | |
-| Decode HEVC | 122.7 | 178.9 | 157.2 | 115.3 |
+| Encode H.264 | 76.0 | 69.1 | 60.5 | |
+| Encode HEVC | 82.3 | 19.5 | 57.9 | |
+| Decode H.264 | 125.4 | 390.1 | 150.3 | |
+| Decode HEVC | 171.6 | 178.9 | 157.2 | 115.3 |
 
 ### Apple silicon Macs
 
