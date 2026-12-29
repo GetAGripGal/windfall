@@ -20,8 +20,12 @@
 
 #include "desktop_mac.hpp"
 
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <objc/message.h>
 #include <unistd.h>
 #include <cstdio>
 #include <ctime>
@@ -96,6 +100,80 @@ bool g_leaving = false;
     g_keep[2] = g_keep[0] = nil;
     usleep(300000); // WindowServer hears of it
     exit(status);
+}
+
+// The pointer's picture, as large as macOS draws it on a display of one pixel per point: false if it is the same as last time.
+// AppKit is looked up at run time; without it, or in a session that has no pointer, it is an arrow.
+struct Pointer {
+    static constexpr uint32_t kSide = windfall_desktop::Target::kPointerSide;
+    uint32_t pixels[kSide * kSide] = {};
+    int32_t hotX = 0, hotY = 0;
+    uint64_t hash = 0;
+
+    bool look() {
+        static const bool appkit = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY) != nullptr;
+        uint32_t now[kSide * kSide] = {};
+        CGPoint hot = CGPointZero;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(now, kSide, kSide, 8, kSide * 4, space, uint32_t(kCGImageAlphaPremultipliedFirst) | uint32_t(kCGBitmapByteOrder32Little));
+        CGColorSpaceRelease(space);
+        if (!c) return false;
+        id cursor = appkit ? [NSClassFromString(@"NSCursor") performSelector:NSSelectorFromString(@"currentSystemCursor")] : nil;
+        id image = [cursor valueForKey:@"image"];
+        const CGSize size = image ? [[image valueForKey:@"size"] sizeValue] : CGSizeZero;
+        using Get = CGImageRef (*)(id, SEL, CGRect *, id, id);
+        const CGImageRef picture = image ? reinterpret_cast<Get>(objc_msgSend)(image, NSSelectorFromString(@"CGImageForProposedRect:context:hints:"), nullptr, nil, nil) : nullptr;
+        if (picture && size.width >= 1 && size.height >= 1) {
+            const double scale = MIN(1.0, MIN(kSide / size.width, kSide / size.height));
+            const double w = size.width * scale, h = size.height * scale;
+            CGContextDrawImage(c, CGRectMake(0, kSide - h, w, h), picture); // Core Graphics counts from the bottom
+            const CGPoint p = [[cursor valueForKey:@"hotSpot"] pointValue];
+            hot = CGPointMake(p.x * scale, p.y * scale);
+        } else {
+            const CGPoint arrow[] = {{1, 1}, {1, 17}, {5, 13.5}, {7.5, 19}, {10, 18}, {7.5, 12.5}, {12.5, 12.5}};
+            CGContextTranslateCTM(c, 0, kSide);
+            CGContextScaleCTM(c, 1, -1);
+            CGContextAddLines(c, arrow, sizeof arrow / sizeof *arrow);
+            CGContextClosePath(c);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 1);
+            CGContextSetRGBStrokeColor(c, 1, 1, 1, 1);
+            CGContextDrawPath(c, kCGPathFillStroke);
+            hot = CGPointMake(1, 1);
+        }
+        CGContextRelease(c);
+        hotX = int32_t(lround(hot.x)), hotY = int32_t(lround(hot.y));
+        uint64_t sum = 0xcbf29ce484222325ull;
+        for (const uint32_t p : now) sum = (sum ^ p) * 0x100000001b3ull;
+        if (sum == hash) return false;
+        hash = sum;
+        memcpy(pixels, now, sizeof pixels);
+        return true;
+    }
+} g_pointer;
+
+void show_pointer(CGDirectDisplayID display, bool on) {
+    static uint64_t looked = 0;
+    static int32_t last[3] = {-1, 0, 0};
+    const auto &t = *g_target;
+    int32_t at[3] = {0, 0, 0};
+    const uint32_t *image = nullptr;
+    if (on) {
+        if (now_ms() - looked >= 50) {
+            looked = now_ms();
+            if (g_pointer.look()) image = g_pointer.pixels;
+        }
+        const CGRect r = CGDisplayBounds(display);
+        CGEventRef e = CGEventCreate(nullptr);
+        const CGPoint p = e ? CGEventGetLocation(e) : CGPointMake(-1e6, -1e6);
+        if (e) CFRelease(e);
+        if (CGRectContainsPoint(r, p) && r.size.width > 0) {
+            const double pixels = t.width / r.size.width;
+            at[0] = 1, at[1] = int32_t((p.x - r.origin.x) * pixels) - g_pointer.hotX, at[2] = int32_t((p.y - r.origin.y) * pixels) - g_pointer.hotY;
+        }
+    }
+    if (!image && !memcmp(at, last, sizeof at)) return;
+    memcpy(last, at, sizeof at);
+    t.pointer(t.cookie, at[0], at[1], at[2], image);
 }
 
 // Device memory: aligned 32-bit stores only (memcpy's wide unaligned stores fault on the BAR).
@@ -357,6 +435,7 @@ int run(const Target &target, double fps, bool left) {
             dispatch_source_set_timer(look, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
             dispatch_source_set_event_handler(look, ^{
               const bool on = target.direct(target.cookie, &g_shown);
+              if (target.pointer && (on || g_direct)) show_pointer(displayID, on);
               if (on == g_direct) return;
               g_direct = on;
               if (!on && g_missed) {

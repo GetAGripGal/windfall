@@ -23,6 +23,7 @@ constexpr uint32_t kCommandBytes = 64 << 10, kRects = 64;
 struct Desktop {
     MacScreen *screen = nullptr;
     io_connect_t connection = 0;
+    volatile uint32_t *pointer = nullptr; // its picture, in VRAM
     uint8_t *host = nullptr; // commands, and one frame's worth of rows behind them
     uint64_t hostAddress = 0, vramAddress = 0, room = 0;
     uint32_t back = 3, frames = 0, lastCount = 0;
@@ -124,9 +125,11 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
     uint32_t n = 9;
     mach_vm_address_t vram = 0;
     if (IOConnectCallScalarMethod(g.connection, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !(info[8] & WF_CAP_NVIDIA)) return fprintf(stderr, "The card isn't running\n"), 1;
-    if (s->vram + s->step * s->buffers > info[1] || !map(WF_MAP_VRAM, s->vram + s->step * s->buffers, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
+    const uint64_t end = s->vram + s->step * s->buffers, glyph = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
+    if (end + glyph > info[1] || !map(WF_MAP_VRAM, end + glyph, vram)) return fprintf(stderr, "The CPU doesn't reach the monitor's memory\n"), 1;
     g.vramAddress = info[3];
-    s->wanted = MacScreen::kBlack;
+    g.pointer = reinterpret_cast<volatile uint32_t *>(vram + end);
+    s->wanted = MacScreen::kBlack, s->pointer = 0;
     __atomic_store_n(&s->client, int32_t(getpid()), __ATOMIC_RELEASE);
 
     windfall_desktop::Target t{};
@@ -155,6 +158,12 @@ int run_desktop(double fps, double seconds, bool left, bool cpuCopy) {
         const bool on = direct.step(screen, mach_absolute_time());
         *shown = direct.shown;
         return on;
+    };
+    static_assert(windfall_desktop::Target::kPointerSide == WF_GLYPH_SIDE);
+    t.pointer = [](void *, bool on, int32_t x, int32_t y, const uint32_t *image) {
+        for (uint32_t i = 0; image && i < WF_GLYPH_SIDE * WF_GLYPH_SIDE; i++) g.pointer[i] = image[i];
+        __asm__ volatile("dsb sy" ::: "memory");
+        __atomic_store_n(&g.screen->pointer, on ? MacScreen::pointer_at(x, y) : 0, __ATOMIC_RELEASE);
     };
     static char name[sizeof s->name + 1];
     memcpy(name, s->name, sizeof s->name);

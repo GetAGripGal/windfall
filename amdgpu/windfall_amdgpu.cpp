@@ -3331,6 +3331,24 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
     }
     target.home = dmadesk::navi_home;
     target.direct = dmadesk::navi_direct;
+    // The pointer over a program's own frames, if the CPU reaches the memory that its picture gets
+    constexpr uint32_t kSide = windfall_desktop::Target::kPointerSide;
+    static_assert(kSide == windfall::amdgpu::kGfx10CursorSide);
+    uint64_t in[2] = {kSide * kSide * 4 + 4096, 0}, at = 0;
+    uint32_t n = 1;
+    if (target.copy_rects && IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &at, &n) == KERN_SUCCESS && at + in[0] <= dev.vramSize) {
+        static uint64_t mc;
+        static volatile uint32_t *pixels;
+        at = (at + 4095) & ~4095ull;
+        mc = screen.home - (16u << 20) + at; // `home` is 16 MiB into VRAM, as above
+        pixels = reinterpret_cast<volatile uint32_t *>(dev.vram + at);
+        target.pointer = [](void *c, bool on, int32_t x, int32_t y, const uint32_t *image) {
+            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            for (uint32_t i = 0; image && i < kSide * kSide; ++i) pixels[i] = image[i];
+            if (image) flushVram(d.bus);
+            d.calls->cursor(d.bus, d.screen, on ? mc : 0, x, y);
+        };
+    }
     target.name = name, target.product = dev.deviceId;
     if (monitorId) target.serial = monitorId;
     target.seconds = video.seconds;

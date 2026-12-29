@@ -21,6 +21,10 @@ struct Target {
     // Optional: one program's own frames, shown from VRAM in the desktop's place. Called often, on the frames' queue;
     // true while they are on the monitor, and *shown counts them.
     bool (*direct)(void *cookie, uint64_t *shown) = nullptr;
+    // Optional: the pointer over such frames, which don't have macOS's in them. x, y: of the picture's corner. image: null if it
+    // is the same as before, or kPointerSide x kPointerSide premultiplied BGRA pixels
+    void (*pointer)(void *cookie, bool on, int32_t x, int32_t y, const uint32_t *image) = nullptr;
+    static constexpr uint32_t kPointerSide = 128;
     const char *name = "Radeon RX 460 (PCIe1)"; // of the virtual display, and its product
     uint32_t vendor = 0x1002, product = 0x67ef;
     uint32_t serial = 0x0460; // of the virtual display: the same for the same monitor

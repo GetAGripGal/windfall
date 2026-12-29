@@ -478,7 +478,11 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (!file) fail("%s: %s", MacScreen::kPath, strerror(errno));
         host.hold = [] {};
         host.shown = [file](uint32_t rate) { file->millihertz = rate; };
-        host.state = [file, &screen](uint64_t) { return ScreenHost::State{file->slot(screen->buffers()), 0, 0, false}; };
+        host.state = [file, &screen](uint64_t) {
+            ScreenHost::State s{file->slot(screen->buffers()), 0, 0, false};
+            s.pointer = file->pointer_now(s.x, s.y) && s.slot != MacScreen::kBlack;
+            return s;
+        };
         host.taken = [file](uint32_t slot) { MacScreen::put(file->taken, slot); };
         host.choose = [&](const std::vector<windfall::Mode> &modes) {
             const auto fit = [&](const windfall::Mode &m) {
