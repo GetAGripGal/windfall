@@ -3645,6 +3645,13 @@ emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned narg
    nir_builder *b = &c->b;
    if (c->simd32 && emit_simd32_call(c, inst, name, nargs))
       return true;
+   if (starts(name, "air.simdgroup.barrier") && g_barrier_flags && LLVMIsAConstantInt(LLVMGetOperand(inst, 0)) &&
+       !LLVMConstIntGetZExtValue(LLVMGetOperand(inst, 0))) {
+      /* mem_none, on Nvidia: the compiler moves nothing across it, so the loads before it are all asked for before the
+       * first is waited for (mesa/patches/nak-load-fences.patch). No instruction waits. */
+      nir_barrier(b, .execution_scope = SCOPE_SUBGROUP, .memory_scope = SCOPE_NONE);
+      return true;
+   }
    if (starts(name, "air.simdgroup.barrier")) {
       /* All 16 lanes of a V3D subgroup execute in lockstep: flush TMU memory
        * ordering without emitting a workgroup-wide TSY execution barrier

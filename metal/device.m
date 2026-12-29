@@ -2111,10 +2111,10 @@ static int wf_open(io_service_t service) {
     gSlotIb[0] = gPol.priv + kIbOffset;
     gSlotArena[0] = gPol.priv + kArenaOffset;
     {
-        /* The other slots (WINDFALL_ASYNC=0: one slot, every command buffer waited for). A fast card finishes small command
-         * buffers before the CPU has the next one ready, so an Nvidia card gets four. WINDFALL_SLOTS=2 to 8 (A/B) */
+        /* The other slots (WINDFALL_ASYNC=0: one slot, every command buffer waited for). WINDFALL_SLOTS=3 to 8 has more of
+         * them, which was no faster for llama.cpp on an RTX PRO 6000. */
         const char *e = getenv("WINDFALL_ASYNC"), *c = getenv("WINDFALL_SLOTS");
-        const int want = c && atoi(c) >= 2 && atoi(c) <= kMaxSlots ? atoi(c) : gPol.nvidia ? 4 : 2;
+        const int want = c && atoi(c) >= 2 && atoi(c) <= kMaxSlots ? atoi(c) : 2;
         uint64_t more = 0;
         while ((!e || atoi(e)) && gSlots < want && heap_alloc(kIbBytes + kArenaBytes, &more)) {
             gSlotIb[gSlots] = more;

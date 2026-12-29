@@ -40,6 +40,9 @@ environment variables:
   On an RTX 3060 with its clocks held high, Llama 3.2 3B Q4_K_M reads a prompt of 512 tokens at 1706 tokens per second and
   writes 113, and Llama 3.2 1B Q8_0 4460 and 171. Before these kernels, and the compiler changes that came with them, it was
   656 and 59, and 1649 and 128.
+- `GGML_METAL_NVIDIA_AHEAD=<n>`: with `GGML_METAL_NVIDIA=1`, how many steps' weights a matrix-vector kernel asks for before it
+  waits for the first: 1 to 3 for Q4_K, 1 or 2 for Q6_K, 1, 2 or 4 for Q8_0. For cards that have more processors than a matrix
+  keeps busy.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
