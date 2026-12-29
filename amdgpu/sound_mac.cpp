@@ -92,7 +92,7 @@ private:
         bool now = false;
         char text[19] = {};
         int found = -1;
-        if (card.connected(card.cookie, now) && (found = hda.monitor()) >= 0) hda.name(found, text);
+        if (card.connected(card.cookie, now) && (found = hda.monitor()) >= 0) hda.name(found, text), hda.port(found, now);
         if (hda.lost()) {
             stop(), leave(), open = false, wait = 5;
             return;

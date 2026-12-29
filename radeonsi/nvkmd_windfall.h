@@ -17,5 +17,8 @@ uint64_t nvkmd_windfall_placed(uint64_t size);
 /* Frames for a second screen, as in ac_windfall_drm.c */
 unsigned ac_windfall_vga_alloc(uint64_t bytes);
 int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, unsigned *held);
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc);
+void ac_windfall_frame_free(unsigned name);
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes);
 
 #endif

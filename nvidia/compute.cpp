@@ -137,6 +137,19 @@ Compute::Buffer Compute::host_buffer(size_t size) {
     flush_tlb();
     return b;
 }
+uint64_t Compute::range(uint64_t size) {
+    if (shared_) fail("no tables for more addresses after share()");
+    const uint64_t at = space_->reserve(size, kHugePage);
+    for (uint64_t i = 0; i < size; i += kHugePage) space_->table(4, at + i);
+    return at;
+}
+void Compute::point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was) {
+    for (uint64_t i = 0; i < std::max(size, was); i += kPage) {
+        if (i < size) space_->map(address + i, physical + i, false, AddressSpace::kHost | AddressSpace::kReadOnly);
+        else vram_wr64(space_->table(4, address + i) + ((address + i) >> 12 & 511) * 8, 0);
+    }
+    flush_tlb();
+}
 Compute::Buffer Compute::vram_buffer(uint64_t size) {
     Buffer b;
     b.size = up(size, kHugePage);
@@ -411,11 +424,15 @@ void Compute::open_channel(Channel &c) {
     submit(c, first);
 }
 
-uint64_t Compute::show_area(uint64_t size, uint64_t more) {
+Compute::ShowArea Compute::show_area(uint64_t size, uint64_t more, bool far) {
     if (shared_ || showArea_) fail("the display's memory comes before share(), once");
-    showArea_ = vram_alloc_low(size + more, kHugePage, false);
-    clear(showArea_ + size, more);
-    return showArea_;
+    ShowArea a;
+    if (far) far_ = a.pictures = vram_alloc(size, kHugePage, false), farSize_ = up(size, kHugePage);
+    showArea_ = vram_alloc_low((far ? 0 : size) + more, kHugePage, false);
+    if (!far) a.pictures = showArea_;
+    a.rest = showArea_ + (far ? 0 : size);
+    clear(a.rest, more);
+    return a;
 }
 
 Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host) {
@@ -433,6 +450,8 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     shared_ = true;
     for (uint64_t i = first; i < most; i += kHugePage)
         for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->table(3, kVramBase + wf_nv_kind(kind) + i);
+    for (uint64_t i = far_; i < far_ + farSize_; i += kHugePage)
+        for (uint32_t kind = 0; kind < WF_NV_KINDS; kind++) space_->map(kVramBase + wf_nv_kind(kind) + i, i, true, kind * AddressSpace::kKind);
     for (uint64_t i = kernelArea; i < aperture; i += kHugePage) bar1.table(3, i);
     const uint64_t end = down(vramEnd_, kHugePage), clientEnd = std::min(aperture, end - kHugePage); // the card reads ahead of code
     if (start + (64 << 20) > clientEnd) fail("BAR1 reaches only 0x%llx bytes of VRAM", (unsigned long long)aperture);

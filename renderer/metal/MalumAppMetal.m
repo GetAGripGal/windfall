@@ -1373,7 +1373,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     uint32_t _fars; /* sets of textures past the first MA_TEXS */
     MalumAppBuffer *_small; /* setBytes: */
     size_t _smallUsed;
-    struct app_handlers _scheduled, _completed;
+    struct app_handlers _scheduled, _completed, _syncs;
     AppLock _handlers;
     id _present[4];
     int _npresent;
@@ -2103,8 +2103,10 @@ APP_EXECUTE
     for (unsigned i = 0; i < _nacts; i++) [_acts[i].event release];
     for (int i = 0; i < _scheduled.n; i++) [_scheduled.b[i] release];
     for (int i = 0; i < _completed.n; i++) [_completed.b[i] release];
+    for (int i = 0; i < _syncs.n; i++) [_syncs.b[i] release];
     free(_scheduled.b);
     free(_completed.b);
+    free(_syncs.b);
     free(_acts);
     free(_uses);
     [_error release];
@@ -2299,6 +2301,7 @@ APP_EXECUTE
 - (void)encodeWaitForEvent:(id)e value:(uint64_t)v { [self act:0 event:e value:v]; }
 - (void)encodeWaitForEvent:(id)e value:(uint64_t)v timeout:(uint32_t)t { (void)t; [self act:0 event:e value:v]; }
 - (void)encodeSignalEvent:(id)e value:(uint64_t)v { [self act:1 event:e value:v]; }
+- (void)encodeSignalEvent:(id)e value:(uint64_t)v agentMask:(uint64_t)m { (void)m; [self act:1 event:e value:v]; } /* MetalFX */
 - (void)encodeSignalEventScheduled:(id)e value:(uint64_t)v { [self act:2 event:e value:v]; }
 /* one that comes after the others ran, as from Swift's `await completed()`, runs at once */
 static void app_handler(MalumAppCommands *cb, struct app_handlers *l, id b) {
@@ -2327,6 +2330,31 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
 - (void)addCompletedHandler:(id)b { app_handler(self, &_completed, b); }
 - (void)__waitUntilScheduledAsync:(id)b { app_handler(self, &_scheduled, b); }
 - (void)__waitUntilCompletedAsync:(id)b { app_handler(self, &_completed, b); }
+/* MetalFX's temporal scaler (Godot): its block starts the work on another queue that signals an event this command buffer waits
+ * for. Apple calls it at several steps, first the number of the step in what the second argument points to; the scaler acts on
+ * the commit and says with YES that it's done. The rest of that memory: a scope and a list of resources, none here */
+- (void)addSynchronizationNotification:(id)b {
+    if (!b) return;
+    os_unfair_lock_lock(&_handlers);
+    _syncs.b = realloc(_syncs.b, (size_t)(_syncs.n + 1) * sizeof *_syncs.b);
+    _syncs.b[_syncs.n++] = [b copy];
+    os_unfair_lock_unlock(&_handlers);
+}
+- (void)executeSynchronizationNotifications:(int)step {
+    const uint64_t what[8] = {(uint32_t)step};
+    os_unfair_lock_lock(&_handlers);
+    struct app_handlers now = _syncs;
+    _syncs = (struct app_handlers){0};
+    os_unfair_lock_unlock(&_handlers);
+    for (int i = 0; i < now.n; i++) {
+        struct ravyn_block_literal *b = (struct ravyn_block_literal *)now.b[i];
+        const uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
+        const BOOL done = !fn || ((BOOL (*)(void *, id, const void *))fn)(b, self, what);
+        if (!done && step < 2) [self addSynchronizationNotification:now.b[i]]; /* for the next step */
+        [now.b[i] release];
+    }
+    free(now.b);
+}
 - (void)presentDrawable:(id)d { app_compose(d); if (d && _npresent < 4) _present[_npresent++] = [d retain]; }
 - (void)presentDrawable:(id)d atTime:(double)t { (void)t; [self presentDrawable:d]; }
 - (void)presentDrawable:(id)d afterMinimumDuration:(double)t { (void)t; [self presentDrawable:d]; }
@@ -2600,6 +2628,7 @@ static void app_hook_present(void) {
 - (void)commit {
     __atomic_add_fetch(&gAppCommits, 1, __ATOMIC_ACQ_REL);
     if (_status >= 2) return;
+    [self executeSynchronizationNotifications:2];
     _status = 2;
     if (gApp.ctl) _commitNo = __atomic_add_fetch(&gApp.ctl->commits, 1, __ATOMIC_ACQ_REL); /* after all that the app wrote for it */
     if (_queue->_off) _idle = 1;
@@ -3010,7 +3039,7 @@ static id app_encoder(MalumAppDevice *dev, MalumAppStructType *type);
     id type = nil;
     if (!_into) return;
     uint8_t *to = [self member:i node:&n type:&type];
-    const uint64_t v = !o ? 0 : kind ? o->_id : [(MalumAppBuffer *)o gpuAddress] + off;
+    const uint64_t v = !o ? 0 : kind ? o->_id : ((uint64_t)o->_id << 32) + off; /* acceleration structures too, which have no gpuAddress */
     if (to) memcpy(to, &v, sizeof v);
     struct ma_encode m = {{MA_ENCODE, sizeof m}, _into->_id, (uint32_t)i, kind, to || !o ? 0 : o->_id, _at, o ? off : 0};
     if (!to) app_setup(&m, sizeof m);

@@ -947,7 +947,7 @@ diff --git a/air_metal.c b/air_metal.c
                   const unsigned src_origin[3], const unsigned size[3],
                   struct rwa_texture *dst, unsigned dst_slice, unsigned dst_level,
                   const unsigned dst_origin[3], char *why, size_t why_size)
-@@ -7949,6 +8414,22 @@
+@@ -7949,6 +8414,28 @@
     return 0;
  }
  
@@ -957,6 +957,12 @@ diff --git a/air_metal.c b/air_metal.c
 +                 struct rwa_texture *dst, unsigned dst_slice, unsigned dst_level,
 +                 const unsigned dst_origin[3], char *why, size_t why_size)
 +{
++   struct rwa_texture placed;
++   if (src->scanout) { /* another program may have drawn there: that memory has the newest texels */
++      placed = *src;
++      placed.res = src->scanout;
++      src = &placed;
++   }
 +   const int rc = copy_texture(src, src_slice, src_level, src_origin, size, dst, dst_slice, dst_level, dst_origin, why, why_size);
 +   if (!rc && dst->scanout) {
 +      struct pipe_context *pipe = dst->device->pipe;
@@ -970,7 +976,7 @@ diff --git a/air_metal.c b/air_metal.c
  /* a row of depths, 32-bit floats, for each y; `stencils` words later the stencils of the samples they are from */
  static void *
  resolve_state(struct rwa_device *device, bool most, bool stencil)
-@@ -8153,6 +8634,7 @@
+@@ -8153,6 +8640,7 @@
     u_box_1d((int)src_offset, (int)size, &box);
     src->device->pipe->resource_copy_region(src->device->pipe, dst->res, 0, (unsigned)dst_offset,
                                             0, 0, src->res, 0, &box);
@@ -978,7 +984,7 @@ diff --git a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -8167,6 +8649,7 @@
+@@ -8167,6 +8655,7 @@
     uint32_t word = value * 0x01010101u;
     dst->device->pipe->clear_buffer(dst->device->pipe, dst->res, (unsigned)offset,
                                     (unsigned)size, &word, 1);
@@ -986,7 +992,7 @@ diff --git a/air_metal.c b/air_metal.c
     return 0;
  }
  
-@@ -8187,6 +8670,8 @@
+@@ -8187,6 +8676,8 @@
        return -1;
     }
     level += texture->view_level;
@@ -995,7 +1001,7 @@ diff --git a/air_metal.c b/air_metal.c
     u_box_3d(origin[0], origin[1], layer_or_z(texture, slice, origin[2]), size[0], size[1], depth,
              &box);
     if (!buffer->map || offset + bytes_per_image * (depth - 1) + bytes_per_row * util_format_get_nblocksy(texture->res->format, size[1]) >
-@@ -8536,7 +9021,7 @@
+@@ -8536,7 +9027,7 @@
        return -1;
     }
  
@@ -1004,7 +1010,7 @@ diff --git a/air_metal.c b/air_metal.c
     for (unsigned k = 0; k < 32; k++) {
        if (!(compute->info.threadgroup_buffers & (1u << k)))
           continue;
-@@ -8547,13 +9032,7 @@
+@@ -8547,13 +9038,7 @@
           return -1;
        }
     }
@@ -1019,7 +1025,7 @@ diff --git a/air_metal.c b/air_metal.c
     /* (The frontend puts that buffer after the kernel's own threadgroup memory, where Gallium
      * puts the variable part: the two may both be there.) */
  
-@@ -8639,7 +9118,7 @@
+@@ -8639,7 +9124,7 @@
      */
     struct rwa_bound bound = { 0 };
     if (bind_stage(device, MESA_SHADER_COMPUTE, &compute->info, compute->own_sampler,
@@ -1028,7 +1034,7 @@ diff --git a/air_metal.c b/air_metal.c
                    bindings, table, table_count, name, &bound, why, why_size) != 0)
        return -1;
  
-@@ -8660,7 +9139,7 @@
+@@ -8660,7 +9145,7 @@
        struct pipe_constant_buffer cb = {
           .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words),
        };
@@ -1037,7 +1043,7 @@ diff --git a/air_metal.c b/air_metal.c
                                  &cb);
     }
  
-@@ -8681,7 +9160,7 @@
+@@ -8681,7 +9166,7 @@
        for (unsigned z = 0; z < groups[2]; z += RWA_FAR_GROUPS) {
           for (unsigned y = 0; y < groups[1]; y += RWA_FAR_GROUPS) {
              memcpy(compute->grid_words + RWA_FAR_WORD, (unsigned[]){ 0, y, z }, 12);
@@ -1046,7 +1052,7 @@ diff --git a/air_metal.c b/air_metal.c
                             &(struct pipe_constant_buffer){ .user_buffer = compute->grid_words, .buffer_size = sizeof(compute->grid_words) });
              grid.grid[1] = MIN2(groups[1] - y, RWA_FAR_GROUPS);
              grid.grid[2] = MIN2(groups[2] - z, RWA_FAR_GROUPS);
-@@ -8905,7 +9384,7 @@
+@@ -8905,7 +9390,7 @@
        if (!rc)
           pipe->resource_copy_region(pipe, at->texture->res, at->level + at->texture->view_level, 0, 0, at->slice,
                                      whole[i].res, 0, &box);
@@ -1055,7 +1061,7 @@ diff --git a/air_metal.c b/air_metal.c
     }
     return rc;
  }
-@@ -8970,6 +9449,7 @@
+@@ -8970,6 +9455,7 @@
        say(why, why_size, "nothing to add visibility results with");
        return -1;
     }
@@ -1063,7 +1069,7 @@ diff --git a/air_metal.c b/air_metal.c
     const struct pipe_shader_buffer on[2] = { { .buffer = device->visible_res, .buffer_size = 8 },
                                               { .buffer = buffer->res, .buffer_offset = (unsigned)offset, .buffer_size = 8 } };
     const struct pipe_grid_info grid = { .work_dim = 1, .block = { 1, 1, 1 }, .grid = { 1, 1, 1 } };
-@@ -10487,7 +10967,7 @@
+@@ -10487,7 +10973,7 @@
     /* SOFTPIPE ONLY: the attachments the fragment stage reads with a framebuffer fetch, copied
      * before each draw for it to read (sw_fbfetch_instr) */
     unsigned sw_fbfetch;
@@ -1072,7 +1078,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     /* the compiled state, made once: a render pipeline has a fixed shape, so unlike a
      * compute state there is no threadgroup size to recompile for
-@@ -10502,6 +10982,7 @@
+@@ -10502,6 +10988,7 @@
     unsigned samples_dropped, alpha_test; /* rwa_render_shape's */
     struct pipe_depth_stencil_alpha_state alpha_key; /* the last draw's depth and stencil state with the alpha test */
     void *alpha_dsa;
@@ -1080,7 +1086,7 @@ diff --git a/air_metal.c b/air_metal.c
     struct rwa_rast_entry {
        struct pipe_rasterizer_state key;
        void *cso;
-@@ -10691,6 +11172,12 @@
+@@ -10691,6 +11178,12 @@
     }
     if (device->software && sw_pair)
        software_pair_samplers(clone, sw_pair);
@@ -1093,7 +1099,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (device->software)
        software_widen_outputs(clone);
  
-@@ -10710,7 +11197,7 @@
+@@ -10710,7 +11203,7 @@
     blake3_hash key;
     bool cached = true;
     uint8_t pair[RWA_MAX_TEXTURES] = { 0 };
@@ -1102,7 +1108,7 @@ diff --git a/air_metal.c b/air_metal.c
        memcpy(pair, sw_pair, sizeof(pair));
     if (cached) {
        struct blob b;
-@@ -10725,7 +11212,7 @@
+@@ -10725,7 +11218,7 @@
           if (e->stage == nir->info.stage && memcmp(e->key, key, sizeof(blake3_hash)) == 0) {
              e->refs++;
              void *cso = e->cso;
@@ -1111,7 +1117,7 @@ diff --git a/air_metal.c b/air_metal.c
                 memcpy(sw_pair, e->sw_pair, sizeof(e->sw_pair));
              simple_mtx_unlock(&stage_cache_lock);
              ralloc_free(clone);
-@@ -11695,6 +12182,33 @@
+@@ -11695,6 +12188,33 @@
     return true;
  }
  
@@ -1145,7 +1151,7 @@ diff --git a/air_metal.c b/air_metal.c
  static bool
  clamp_compared(nir_builder *b, nir_tex_instr *tex, void *data)
  {
-@@ -11959,7 +12473,7 @@
+@@ -11959,7 +12479,7 @@
        .depth_clamp = draw->depth_clamp != 0,
        RWA_POINT_STATE(render),
     };
@@ -1154,7 +1160,7 @@ diff --git a/air_metal.c b/air_metal.c
        key.clip_halfz = 0;
     if (draw->line_width > 1.0f)
        key.line_width = draw->line_width;
-@@ -12302,6 +12816,7 @@
+@@ -12302,6 +12822,7 @@
     }
     render->device = device;
     render->mem_ctx = ralloc_context(NULL);
@@ -1162,7 +1168,7 @@ diff --git a/air_metal.c b/air_metal.c
     render->shape = *shape;
  
     struct rwa_render_info out = { 0 };
-@@ -12512,6 +13027,20 @@
+@@ -12512,6 +13033,20 @@
        goto fail;
     if (!no_fragment)
        legacy_fragment(fs, &render->finfo, shape, samples);
@@ -1183,7 +1189,7 @@ diff --git a/air_metal.c b/air_metal.c
     const bool rest = !no_fragment && cut_blends(fs, shape);
     if (!no_fragment && shape->stand_ins >> 16)
        NIR_PASS(_, fs, nir_shader_intrinsics_pass, fetch_halves, nir_metadata_control_flow, (void *)shape);
-@@ -12534,7 +13063,9 @@
+@@ -12534,7 +13069,9 @@
     double t_cso = cost_now_ms();
     if (device->software)
        render->sw_fbfetch = fbfetch_mask(fs);
@@ -1194,7 +1200,7 @@ diff --git a/air_metal.c b/air_metal.c
     render->fs_cso = make_stage_cso(device, fs, render->frag_sw_pair, why, why_size);
     render->times_ms[3] = cost_now_ms() - t_cso;
     if (!render->fs_cso)
-@@ -12582,7 +13113,7 @@
+@@ -12582,7 +13119,7 @@
                                 &out.color_write_masks, why, why_size))
        goto fail;
     render->samples_dropped = no_fragment ? 0 : shape->samples_dropped;
@@ -1203,7 +1209,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (shape->logic_operation && shape->logic_operation <= 16) {
        static const uint8_t ops[16] = {
           PIPE_LOGICOP_CLEAR, PIPE_LOGICOP_SET, PIPE_LOGICOP_COPY, PIPE_LOGICOP_COPY_INVERTED,
-@@ -12956,7 +13487,7 @@
+@@ -12956,7 +13493,7 @@
        pipe->delete_vertex_elements_state(pipe, render->velem);
     }
     if (render->vbuf)
@@ -1212,7 +1218,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     for (unsigned i = 0; i < RWA_MAX_SAMPLERS; i++) {
        if (render->frag_own_sampler[i])
-@@ -13518,7 +14049,7 @@
+@@ -13518,7 +14055,7 @@
     pipe->bind_vertex_elements_state(pipe, velem);
     pipe->set_vertex_buffers(pipe, nvb, vbs);
     for (unsigned k = 0; k < nvb; k++)
@@ -1221,7 +1227,7 @@ diff --git a/air_metal.c b/air_metal.c
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
     struct pipe_sampler_view *fetch_views[8] = { 0 };   /* (softpipe's framebuffer fetch, below) */
-@@ -13550,7 +14081,7 @@
+@@ -13550,7 +14087,7 @@
        u_sampler_view_default_template(&vt, copy, copy->format);
        fetch_views[i] = pipe->create_sampler_view(pipe, copy, &vt);
        fetch_boxes[i] = box;
@@ -1230,7 +1236,7 @@ diff --git a/air_metal.c b/air_metal.c
        if (!fetch_views[i]) {
           say(why, why_size, "no view of colour attachment %u's copy for its framebuffer fetch", i);
           goto unbind;
-@@ -13565,6 +14096,11 @@
+@@ -13565,6 +14102,11 @@
     memset(device->sw_fetch, 0, sizeof(device->sw_fetch));
     if (bound_fragment != 0)
        goto unbind;
@@ -1242,7 +1248,7 @@ diff --git a/air_metal.c b/air_metal.c
     if (!render->generated_vertex &&
         bind_stage(device, MESA_SHADER_VERTEX, &render->vinfo, render->vert_own_sampler,
                    render->vert_compare_sampler, render->vert_sw_pair,
-@@ -13693,8 +14229,12 @@
+@@ -13693,8 +14235,12 @@
                 pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
              }
           }

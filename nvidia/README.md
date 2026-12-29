@@ -34,6 +34,7 @@ went through Windfall's own Metal compiler.
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
+| `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `shaders/` | The test shader, compiled with Mesa's NAK. `generate.sh` makes `collatz.hpp`, `generate-metal.sh` the Metal kernels' and their texture; the build doesn't need Mesa |
 | `windfall_nvidia.cpp` | The command line tool, with its Linux backend |
@@ -134,6 +135,8 @@ With `serve FWDIR --monitor hdmi` the macOS desktop is on that monitor too (`scr
   `radeonsi/nvkmd_windfall.c` puts an ordinary linear image there.
 - The kernel tells `serve` which buffer WindowServer swapped in last, and where the pointer is (`WF_SEL_SCREEN`, about once a
   millisecond). `serve` shows that buffer from the next frame on. The pointer is the display engine's own.
+- On the Pi 5 the kernel only knows which IOSurface was swapped in last. There the renderer writes into a small shared file whose
+  frame is in which buffer (`include/windfall_desktop.h`). While no renderer runs, the card copies the Pi's own picture (`mirror.cpp`).
 - macOS offers the monitor's modes in System Settings and picks one. A picture smaller than the mode fills the screen.
 - Without a monitor there, or if the display engine refuses something, `serve` says why and goes on without it.
 
@@ -157,5 +160,9 @@ first connector with a monitor (`picture` also takes these). The EDID and what t
 firmware trains the link: up to four lanes of 5.4 Gbit/s, enough for 4K at 60 Hz, and less if the cable doesn't carry that. About every two
 seconds `serve` looks whether the monitor still has its link, and sets it up again after the monitor was off.
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, sound, and a monitor that
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, and a monitor that
 is first plugged in while `serve` runs.
+
+Sound ran on an RTX A2000 in a Pi 5 on December 28, 2026: macOS lists the monitor and the codec plays, but nobody has listened yet. Once a picture is on, `serve` tells the card's HD Audio codec what the monitor
+plays, through the firmware and in nouveau's order. The samples come from `windfall-amdgpu audio`, on the Pi 5 only: the codec takes
+the HD Audio specification's own verbs, and the program sends the infoframe for sound.
