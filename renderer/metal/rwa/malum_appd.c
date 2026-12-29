@@ -127,6 +127,7 @@ struct obj {
     uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
                               * for one that it has committed, but for one that waits for an event */
     int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
+    int carded;              /* ... the card wrote it at some time */
     uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
     uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
     unsigned built;          /* ... when it last was, in a count of all builds; 0 never */
@@ -446,7 +447,7 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -454,7 +455,7 @@ static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
     linear_old(o);
     if (!copies) return 0;
     pending = 1;
-    return rwa_buffer_in_part(o->buf, offset, offset + n, why, sizeof why);
+    return (o->hidden && !o->carded ? rwa_buffer_in_changed : rwa_buffer_in_part)(o->buf, offset, offset + n, why, sizeof why);
 }
 /* A copy on the card, for a source that it wrote: its bytes needn't come here first */
 static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offset, uint64_t n) {
@@ -462,6 +463,14 @@ static int buf_copy(struct obj *to, uint64_t at, struct obj *from, uint64_t offs
     if (buf_in(from, offset) || buf_in(to, at)) return -1;
     if (rwa_buffer_copy(from->buf, offset, to->buf, at, n, why, sizeof why)) return -1;
     buf_written(to);
+    pending = 1;
+    return 0;
+}
+/* ... and a fill. A small one of a buffer that the card doesn't write stays the CPU's: it may hold arguments that we read */
+static int buf_fill(struct obj *o, uint64_t offset, uint8_t value, uint64_t n) {
+    writing = "a fill";
+    if (buf_in(o, 0) || rwa_buffer_fill(o->buf, offset, n, value, why, sizeof why)) return -1;
+    buf_written(o);
     pending = 1;
     return 0;
 }
@@ -2764,6 +2773,8 @@ static int copy(const struct ma_copy *of) {
     case MA_FILL:
         if (!m->bytes) return 0;
         if (!db || m->bytes > db->size || m->dst_offset > db->size - m->bytes) return bad("a fill past its buffer's end");
+        if (copies && !(m->dst_offset & 3) && !(m->bytes & 3) && (db->dirty || (db->hidden && m->bytes >= 65536)))
+            return buf_fill(db, m->dst_offset, (uint8_t)m->value, m->bytes);
         memset(db->p + m->dst_offset, (int)m->value, m->bytes);
         return buf_changed_at(db, m->dst_offset, m->bytes);
     case MA_COPY_BT:
@@ -2992,7 +3003,7 @@ static struct {
     double every, next, began;
     int on, draws;
     uint32_t n, buffers;
-    struct clocked { char what[88]; uint32_t draws; uint64_t ns; } *at;
+    struct clocked { char what[88]; uint32_t draws, times; uint64_t ns, sent; } *at; /* sent: to the card, over PCIe */
 } times;
 static int by_time(const void *a, const void *b) {
     const uint64_t x = ((const struct clocked *)a)->ns, y = ((const struct clocked *)b)->ns;
@@ -3005,22 +3016,24 @@ static void times_report(void) {
         const uint64_t now = rwa_clock_read(dev, i + 1);
         struct clocked t = times.at[i];
         t.ns = now > was ? now - was : 0, was = now, all += t.ns;
+        t.sent = times.at[i + 1].sent - t.sent, t.times = 1;
         uint32_t k = 0;
         while (k < kinds && strcmp(times.at[k].what, t.what)) k++;
         if (k == kinds) times.at[kinds++] = t;
-        else times.at[k].ns += t.ns, times.at[k].draws += t.draws;
+        else times.at[k].ns += t.ns, times.at[k].draws += t.draws, times.at[k].times++, times.at[k].sent += t.sent;
     }
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
            times.n >= TIMES - 1 ? " (cut off)" : "");
     for (uint32_t k = 0; k < kinds && k < 40; k++)
-        printf("  %8.2f ms %6u draws  %s\n", (double)times.at[k].ns / 1e6, times.at[k].draws, times.at[k].what);
+        printf("  %8.2f ms %5u times %6u draws %8llu KB sent  %s\n", (double)times.at[k].ns / 1e6, times.at[k].times, times.at[k].draws,
+               (unsigned long long)(times.at[k].sent >> 10), times.at[k].what);
 }
 static void times_step(const char *what) {
     if (times.n >= TIMES - 1) return;
     struct clocked *t = &times.at[times.n];
     snprintf(t->what, sizeof t->what, "%s", what);
-    t->draws = 0, t->ns = 0;
+    t->draws = 0, t->ns = 0, t->sent = rwa_sent_bytes();
     rwa_clock_mark(dev, times.n++);
 }
 static void times_see(const struct ma_cmd *c) {
@@ -3035,6 +3048,7 @@ static void times_see(const struct ma_cmd *c) {
     if (times.every < 0) return;
     const double now = now_ms();
     if (c->type == MA_BEGIN && times.on && (now > times.began + 500 || times.n >= TIMES - 1)) {
+        times.at[times.n].sent = rwa_sent_bytes();
         rwa_clock_mark(dev, times.n++);
         times_report();
         times.on = 0, times.next = now_ms() + times.every;
@@ -3074,7 +3088,15 @@ static void times_see(const struct ma_cmd *c) {
         times_step(what);
         break;
     }
-    case MA_COPY_BB: case MA_FILL: times_step("copies between buffers"); break;
+    case MA_COPY_BB: {
+        const struct ma_copy *m = (const void *)c;
+        const struct obj *to = get(m->dst, K_BUFFER);
+        snprintf(what, sizeof what, "copies into buffer %u of %zu KB%s%s", m->dst, to ? to->size >> 10 : 0, to && to->hidden ? ", private" : "",
+                 to && to->carded ? ", the card writes it too" : "");
+        times_step(to && to->size >= 1u << 20 ? what : "copies into small buffers");
+        break;
+    }
+    case MA_FILL: times_step("fills of buffers"); break;
     case MA_COPY_BT: case MA_COPY_TB: times_step("copies between buffers and textures"); break;
     case MA_COPY_TT: case MA_MIPS: case MA_RESOLVE: times_step("copies between textures"); break;
     case MA_TEX_WRITE: case MA_TEX_READ: times_step("texels from and to the app"); break;
