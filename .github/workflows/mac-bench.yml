@@ -16,9 +16,9 @@ jobs:
       - name: Start in the background and wait
         run: |
           ls -a ~ ~/Library/Preferences >before.txt
-          docs/charts/mac-bench.sh start charts video ai >start.txt 2>&1 &
-          for i in $(seq 240); do sleep 10; grep -q '=== .*Finished' ~/mac-bench/run.log 2>/dev/null && break; done
-          cat ~/mac-bench/run.log
+          docs/charts/mac-bench.sh start video charts >start.txt 2>&1 &
+          for i in $(seq 60); do sleep 10; grep -q '=== .*Finished' ~/mac-bench/run.log 2>/dev/null && break; done
+          docs/charts/mac-bench.sh stop || true; cat ~/mac-bench/run.log; tail -n 40 ~/mac-bench/tmp/*.err
       - name: Report
         if: always()
         run: docs/charts/mac-bench.sh report

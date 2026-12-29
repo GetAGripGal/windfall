@@ -80,7 +80,7 @@ memory_gb() { echo $(($(sysctl -n hw.memsize) / 1073741824)); }
 
 # watched NAME COMMAND...: run it with its output in results/NAME.txt, and sample the power beside it
 watched() {
-  local name=$1 pid= status; shift
+  local name=$1 pid='' status; shift
   if [ -x bin/macmon ]; then bin/macmon pipe -s 0 -i 1000 >"tmp/$name.power" 2>/dev/null & pid=$!; fi
   "$@" 2>"tmp/$name.err" | tee "tmp/$name.out"
   status=${PIPESTATUS[0]}
@@ -130,7 +130,7 @@ skipped() { echo "Skipped: $2" | tee "$OUT/$1.failed.txt"; }
 
 # bench NAME REPO PREFIX GB ARGS...: llama-bench on a model from Hugging Face, whose files start with PREFIX there
 bench() {
-  local name=$1 repo=$2 prefix=$3 gb=$4 folder= list path size sum file first= files=(); shift 4
+  local name=$1 repo=$2 prefix=$3 gb=$4 folder='' list path size sum file first='' files=(); shift 4
   [ -e "done/$name" ] && { echo "$name: done before"; return; }
   say "$name ($gb GB)"
   if [ $((gb * 10)) -gt $(($(memory_gb) * 8)) ]; then skipped "$name" "too big for this Mac's memory."; return; fi
