@@ -15,8 +15,9 @@ uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as t
 bool Screen::fits(uint32_t width, uint32_t height) const { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(mib_) << 20; }
 uint32_t Screen::pitch() const { return pitch_of(width_); }
 
-Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, bool far) : c_(compute), d_(display), mib_(bufferMiB) {
-    const auto area = c_.show_area(uint64_t(kBuffers) * mib_ << 20, kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4, far);
+Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, bool far, uint32_t buffers)
+    : c_(compute), d_(display), mib_(bufferMiB), count_(buffers) {
+    const auto area = c_.show_area(uint64_t(count_) * mib_ << 20, kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4, far);
     buffers_ = area.pictures, glyph_ = area.rest;
 }
 Display::Picture Screen::picture(uint32_t slot) const { return {buffers_ + (uint64_t(slot) * mib_ << 20), width_, height_, pitch_of(width_)}; }
@@ -119,7 +120,7 @@ bool Screen::begin(ScreenHost host, Port port) {
 void Screen::tick() {
     if (!now_.clock) return;
     const ScreenHost::State s = host_.state(glyph_);
-    if (s.slot && s.slot <= kBuffers && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
+    if (s.slot && s.slot <= count_ && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
     changed_ |= d_.changed();
     // Asking whether there is a monitor takes 50 ms over HDMI, three frames, so while one shows a picture, that's done only when

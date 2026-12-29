@@ -271,25 +271,25 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](https://github.com/geerlingguy/windfall/issues/319) |
+| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) |
 | [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
 
-In the trial, the RTX 3060 draws the whole macOS desktop and all apps' windows, on its own HDMI port. It isn't part of Windfall yet, needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
+In [the trial](hosts/mac-desktop), the RTX 3060 draws the whole macOS desktop and all apps' windows, on its own HDMI port: at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | M4's own GPU (10 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [55821](https://browser.geekbench.com/v7/gpu/548253) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 555.1 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 45.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 170 <sup>2</sup> | 211 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 211 |
 | Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 100 |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
-<sup>2</sup> In a window, where each frame goes from the card back to the Mac.
+<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170.
 
 ## Install
 

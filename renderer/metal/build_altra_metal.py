@@ -3,6 +3,9 @@
 
 --addon: AddonDesktop.bundle instead, for a host with the add-on slot (include/addon_slot.h): the host's own plug-in
 loads it and asks addon_desktop_device() for a device. Its classes get other names, because Malum's plug-in has the same.
+
+MALUM_ARM64E=apple: the arm64e slice from Apple's own compiler, with signed pointers. The other way, the arm64 code relabelled,
+is enough for processors that don't check them (the Altra's, the Pi's), not for Apple's.
 """
 import glob
 import os
@@ -152,6 +155,7 @@ exports:
       - _class_getInstanceVariable
       - _ivar_getOffset
       - _method_getImplementation
+      - _method_getTypeEncoding
       - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
@@ -235,6 +239,7 @@ exports:
       - _IOSurfaceGetID
       - _IOSurfaceLookupFromMachPort
       - _IOSurfaceGetSeed
+      - _IOSurfaceGetUseCount
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress
@@ -390,6 +395,22 @@ def make_universal(arm64_path: Path, arm64e_path: Path, out_path: Path) -> None:
     out_path.write_bytes(hdr)
 
 
+def apple_arm64e(source: Path, out: Path) -> None:
+    clang = subprocess.check_output(["xcrun", "-f", "clang"], text=True).strip()
+    res_inc = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip() + "/include"
+    obj = out.with_suffix(".arm64e.o")
+    subprocess.run([
+        clang, "-target", "arm64e-apple-macos26.0", "-x", "objective-c",
+        "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-I", str(SRC_M.parents[2] / "include"), "-isystem", res_inc,
+        "-O2", "-fno-stack-protector", "-fno-builtin", "-fno-objc-arc",
+        *(["-DTARGET_ALTRA=1", "-DWINDFALL_ADDON=1", "-fvisibility=hidden"] if ADDON else []),
+        "-c", str(source), "-o", str(obj),
+    ], check=True)
+    subprocess.run(["xcrun", "ld", "-arch", "arm64e", "-platform_version", "macos", "26.0", "26.0", "-bundle", str(obj),
+                    *(str(TBD / name) for name in TBDS), "-o", str(out)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "-i", NAME, str(out)], check=True)
+
+
 def plain_calls() -> list[str]:
     """Plain objc_msgSend calls, as PectinMetal has them, where clang is new enough to make stubs of them."""
     flags = ("-fno-objc-msgsend-selector-stubs", "-fno-objc-msgsend-class-selector-stubs")
@@ -461,7 +482,10 @@ size_t strlen(const char *s);
         "-o", str(arm64_bin),
     ], check=True)
 
-    convert_arm64_to_arm64e_chained(arm64_bin, arm64e_bin)
+    if os.environ.get("MALUM_ARM64E") == "apple":
+        apple_arm64e(patched_m, arm64e_bin)
+    else:
+        convert_arm64_to_arm64e_chained(arm64_bin, arm64e_bin)
     cd_arm64 = compute_cdhash(arm64_bin.read_bytes()).hex()
     cd_arm64e = compute_cdhash(arm64e_bin.read_bytes()).hex()
 

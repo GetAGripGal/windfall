@@ -97,7 +97,7 @@ int main(int argc, char **argv)
       fprintf(stderr, "cannot open %s\n", argv[1]);
       return 1;
    }
-   static uint8_t buf[64u << 20];
+   static uint8_t buf[128u << 20];
    unsigned presents = 0, records = 0;
    int hello = 0;
    for (;;) {

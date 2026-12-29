@@ -939,6 +939,32 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     free(baked);
 }
 
+#if TARGET_ALTRA
+/* as on_tex, but the card makes RGB of it, in the order of the draws: nothing has to wait */
+static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len) {
+    char why[600] = "";
+    struct tex *e = tex_find(m->id);
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != 70 || e->rt || e->sw)) {
+        tex_drop(e);
+        e = NULL;
+    }
+    if (!e) {
+        evict();
+        e = tex_make(m->id, m->w, m->h, 70, 0, why, sizeof why);
+    }
+    if (!e) {
+        note("video texture create", why);
+        return;
+    }
+    e->last_use = frame_no;
+    const struct rwa_video how = {.width = m->w, .height = m->h, .luma_pitch = m->ypitch, .chroma_at = m->ypitch * m->h,
+                                  .chroma_pitch = m->cpitch, .luma_scale = m->scale, .luma_zero = m->zero, .red = m->red,
+                                  .green_cb = m->green_cb, .green_cr = m->green_cr, .blue = m->blue};
+    if (rwa_texture_video(e->t, &how, bytes, len, why, sizeof why)) note("video", why);
+    dirty_since_finish = 1;
+}
+#endif
+
 #if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
 #define DESK_FRAMES 1
 #include "malum_desk_frames.h"
@@ -1867,8 +1893,47 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
 #if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) || defined(WINDFALL_NVK))
 #include "malum_vga.h"
 #endif
+#if TARGET_ALTRA && (defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
+/* A stock Mac's desktop that the card draws: straight on the card's monitor, if a display has its size and `desktop` runs. */
+#define DESK_DIRECT
+#include "malum_direct.h"
+static uint32_t desk_surface; /* the framebuffer whose pixels the monitor got last */
+#define DESK_BACK_MS 100 /* a large change goes back to macOS this often at most, for Screen Sharing and screenshots */
+#endif
 
 /* shown_ahead: set when the mirror got the frame before the GPU finished it */
+#ifdef DESK_DIRECT
+/* A display's 10-bit picture, kept as half floats, for the CPU: the card makes 10-bit texels of it first, so half as many bytes
+ * cross the dock (4K: 33 MB, not 66). What lies outside of 0-1, a display's HDR highlights, is cut off. 0: read it the other way */
+static int desk_read10(struct tex *e, unsigned x, unsigned y, unsigned w, unsigned h) {
+    static struct { struct rwa_texture *t; unsigned w, h; } to[2]; /* two displays of different sizes take turns */
+    static int off;
+    static unsigned next;
+    char why[300] = "";
+    if (off || (e->fmt != 550 && e->fmt != 554)) return 0;
+    unsigned i = 0;
+    while (i < 2 && (!to[i].t || to[i].w != e->w || to[i].h != e->h)) i++;
+    if (i == 2) {
+        i = next++ & 1;
+        if (to[i].t) rwa_texture_destroy(to[i].t);
+        const struct rwa_texture_shape sh = {.pixel_format = 90 /* RGB10A2Unorm */, .type = 2, .width = e->w, .height = e->h, .depth = 1,
+                                             .array_length = 1, .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};
+        to[i].t = rwa_texture_create(dev, &sh, why, sizeof why);
+        to[i].w = e->w, to[i].h = e->h;
+    }
+    const unsigned at[3] = {x, y, 0}, size[3] = {w, h, 1};
+    uint8_t *out = fb_map + (size_t)y * MG_FB_STRIDE + (size_t)x * 4;
+    if (!to[i].t || rwa_texture_copy(e->t, 0, 0, at, size, to[i].t, 0, 0, at, why, sizeof why) ||
+        rwa_texture_read(to[i].t, 0, 0, at, size, out, MG_FB_STRIDE, why, sizeof why)) {
+        printf("10-bit pictures go to the CPU as half floats: %s\n", why);
+        off = 1;
+        return 0;
+    }
+    malum_xr_from_rgb10(out, MG_FB_STRIDE, e->fmt, w, h);
+    return 1;
+}
+#endif
+
 static void on_present(const struct mg_present *m, struct mg_reply *rep, int *shown_ahead) {
     (void)shown_ahead;
     char why[300] = "";
@@ -1962,6 +2027,24 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     const unsigned shown = m->dw ? 0 : scanout_copy(e, m->slot, x, y, w, h);
     rep->slot = shown;
     int to_cpu = m->dw || !scanout_only; /* else WindowServer keeps its old pixels: the screen is the card's */
+#ifdef DESK_DIRECT
+    static uint32_t behind[8]; /* WindowServer's framebuffers (surfaces) that lack pixels which the monitor got */
+    static double back_at;
+    if (!m->dw && m->slot && to_cpu) {
+        unsigned at = 0, room = 8;
+        for (; at < 8 && behind[at] != m->surface; at++)
+            if (!behind[at]) room = at;
+        const int direct_now = direct_texture(e->t, e->w, e->h, 1);
+        if (direct_now) desk_surface = m->surface;
+        if (direct_now && m->surface && (at < 8 || room < 8) && (uint64_t)w * h * 8 > (uint64_t)e->w * e->h && now_ms() - back_at < DESK_BACK_MS) {
+            to_cpu = 0;
+            behind[at < 8 ? at : room] = m->surface;
+        } else {
+            if (at < 8) x = y = 0, w = e->w, h = e->h, behind[at] = 0;
+            if ((uint64_t)w * h * 8 > (uint64_t)e->w * e->h) back_at = now_ms();
+        }
+    }
+#endif
 #if defined(GALLIUM_RADEONSI) || defined(WINDFALL_NVK)
     if (shown && to_cpu && vga_setup(e)) { /* the VGA gets the frame from the card, after the reply */
         to_cpu = 0;
@@ -1997,6 +2080,10 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     tm_pscan = t3 - t2;
     /* straight into the shared frame: a 16 MB half-float screen is a copy saved per frame */
     unsigned f3[3] = {x, y, 0}, fs3[3] = {w, h, 1};
+#ifdef DESK_DIRECT
+    if (to_cpu && !m->dw && m->slot && desk_read10(e, x, y, w, h)) {
+    } else
+#endif
     if (to_cpu && malum_xr(e->fmt)) { /* the client expects its own format's texels */
         const unsigned cb = malum_xr_bpp(e->fmt);
         uint16_t *px = malloc((size_t)w * h * 8);
@@ -2309,9 +2396,12 @@ static void rq_end(pthread_t t) {
 }
 #define read_full(fd, buf, n) rq_read(buf, n)
 
-/* MALUM_GPU_RECORD=FILE keeps the requests, for replay on Linux; stops at 8 GB */
+/* MALUM_GPU_RECORD=FILE keeps the requests, for replay on Linux; stops at 8 GB. With MALUM_GPU_RECORD_SMALL=1 the texels of pictures
+ * over 4 MB, such as a moving wallpaper's, are left out as holes in the file: they replay as zeros. Holes may take room on the disk
+ * all the same, so the file ends at 32 GB with them. The process's number is added to FILE then: a crashed renderer's stays */
 static FILE *rec_file;
-static long long rec_left = 8ll << 30;
+static int rec_small;
+static long long rec_left = 8ll << 30, rec_room = 32ll << 30;
 #endif
 
 static int write_full(int fd, const void *buf, size_t n) {
@@ -2403,10 +2493,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
 #ifdef DESK_FRAMES
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | MG_CAP_VIDEO;
         if (!frames_offer((client_caps & MG_CAP_FRAMES) != 0)) client_caps &= ~MG_CAP_FRAMES;
 #else
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_VIDEO;
 #endif
         memset(same_len, 0, sizeof same_len); /* MG_SAME starts again with each client */
         printf("client hello (texture release %s, unchanged constants %s)\n", client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
@@ -2463,6 +2553,18 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len == sizeof(struct mg_frame)) on_frame((const struct mg_frame *)buf);
         break;
 #endif
+    case MG_VIDEO:
+        if (h->len >= sizeof(struct mg_video)) on_video((const struct mg_video *)buf, buf + sizeof(struct mg_video), h->len - sizeof(struct mg_video));
+        break;
+    case MG_WHOLE: {
+#ifdef DESK_DIRECT
+        uint32_t surface;
+        if (h->len != sizeof surface) return -1;
+        memcpy(&surface, buf, sizeof surface);
+        if (surface && surface == desk_surface) direct_whole();
+#endif
+        break;
+    }
     case MG_MIPS: {
         uint64_t id;
         if (h->len != sizeof id) return -1;
@@ -2572,10 +2674,12 @@ static int serve(int rfd, int fd, int keeper) {
         if (h.type < 16) tm_req_n[h.type]++, tm_req_bytes[h.type] += sizeof h + h.len;
         if (rec_file) {
             fwrite(&h, sizeof h, 1, rec_file);
-            fwrite(buf, 1, h.len, rec_file);
-            rec_left -= (long long)(sizeof h + h.len);
+            const size_t kept = rec_small && (h.type == MG_TEX || h.type == MG_VIDEO) && h.len > 4u << 20 ? 4096 : h.len;
+            fwrite(buf, 1, kept, rec_file);
+            if (kept < h.len && fseeko(rec_file, (off_t)(h.len - kept), SEEK_CUR)) rec_left = -1;
+            rec_left -= (long long)(sizeof h + kept), rec_room -= (long long)(sizeof h + h.len);
             if (h.type == MG_PRESENT) fflush(rec_file); /* launchd's bootout kills the job: keep whole frames on disk */
-            if (rec_left < 0 || ferror(rec_file)) {
+            if (rec_left < 0 || rec_room < 0 || ferror(rec_file)) {
                 fclose(rec_file);
                 rec_file = NULL;
                 printf("recording ended\n");
@@ -2709,7 +2813,12 @@ int main(int argc, char **argv) {
     }
     printf("device: %s\n", rwa_device_name(dev));
 #if TARGET_ALTRA
-    if (getenv("MALUM_GPU_RECORD")) rec_file = fopen(getenv("MALUM_GPU_RECORD"), "wb");
+    rec_small = getenv("MALUM_GPU_RECORD_SMALL") != NULL;
+    if (getenv("MALUM_GPU_RECORD")) {
+        char path[1024];
+        snprintf(path, sizeof path, rec_small ? "%s.%d" : "%s", getenv("MALUM_GPU_RECORD"), (int)getpid());
+        rec_file = fopen(path, "wb");
+    }
 #endif
 #if TARGET_ALTRA
     for (int i = 3; i < argc; i++) /* more libraries, e.g. SkyLight's: WindowServer draws with those shaders too */

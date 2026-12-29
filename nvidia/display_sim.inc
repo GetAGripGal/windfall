@@ -22,6 +22,8 @@ uint32_t dpBusy = 0; // so many trainings are put off
 uint32_t soundOn = 0, soundMuted = 0x300, soundTold = 0, sounds = 0; // displays, as bits
 bool hdmiOn = false, picture = false, flushed = true;
 uint32_t pictures = 0, flips = 0;
+uint64_t flipNotifier = 0;               // of the flip under way
+bool framesPass = true;                  // false: a flip waits for next_frame()
 uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
 bool testPicture = true, pointerBuffer = false, pointerOpen = false;
 uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
@@ -343,17 +345,30 @@ uint64_t place(uint32_t id, uint32_t highAt, uint32_t lowAt, uint32_t name, uint
     }
     return named(id, c.used[name], hugePages).first + (uint64_t(c.used[offset]) << 8);
 }
+uint64_t flip_notifier(DisplayChannel &c) { // where the window's flips are told
+    return gb ? direct(c, 0x650, 0x654) : named(1, c.used[0x21c], false).first + c.used[0x220];
+}
+void next_frame() { // the monitor's: a flip under way takes place
+    if (!flipNotifier) return;
+    CHECK(!(vram<uint32_t>(flipNotifier) >> 30)); // cleared before
+    set_vram(flipNotifier ^ 16, 2u << 30);
+    set_vram(flipNotifier, 1u << 30);
+    pictureAt = place(1, 0x658, 0x670, 0x240, 0x260, true);
+    flips++;
+    flipNotifier = 0;
+}
 void display_update(DisplayChannel &c, uint32_t id, uint32_t v) {
     CHECK(v == 1);
     c.waits = true;
     const bool together = id ? c.next[0x370] & 1 : c.next[0x21c] & 1;
     if (id && !c.next[0x370]) { // the window alone: another picture like the last
-        const uint32_t before = std::exchange(c.used[gb ? 0x670 : 0x260], c.next[gb ? 0x670 : 0x260]);
-        if (gb) c.used[0x658] = c.next[0x658];
+        const uint64_t last = flip_notifier(c);
+        for (const uint32_t place : {gb ? 0x658u : 0x260u, gb ? 0x670u : 0x220u, 0x650u, 0x654u})
+            if (c.next.count(place)) c.used[place] = c.next[place];
         c.used[0x370] = c.used[0x374] = 0;
-        CHECK(picture && before && c.used == c.next && !c.next[0x374]);
-        pictureAt = gb ? direct(c, 0x658, 0x670) : uint64_t(c.next[0x260]) << 8;
-        flips++;
+        CHECK(picture && pictureAt && c.used == c.next && !c.next[0x374] && flip_notifier(c) != last && !flipNotifier);
+        flipNotifier = flip_notifier(c);
+        if (framesPass) next_frame();
         c.waits = false;
         return;
     }

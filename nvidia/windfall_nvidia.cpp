@@ -18,8 +18,9 @@
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware
 //                         --monitor (macOS) also shows the desktop on the card's HDMI, DisplayPort, or whichever has a monitor
 //                         On a stock Mac that monitor is black until `desktop` runs; --mode picks its mode, or it is the first that fits
-//   desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]
+//   desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]
 //                         a stock Mac, beside `serve --monitor`: a second display of the Mac's on that monitor, until Ctrl-C
+//                         --only yes: the Mac's own displays are off meanwhile
 //   monitor [--seconds N] beside `serve`, no root needed: the card's power, temperature and clocks, a line each second until Ctrl-C, and
 //                         then the average and the highest power
 // On macOS WINDFALL_PCI can be left out. On Linux start, compute and serve need WINDFALL_HUGE: a directory with a hugetlbfs of 2 MiB pages, about
@@ -607,9 +608,10 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         screen.reset();
     };
     if (port) {
-        // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600
+        // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600. One more of them
+        // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
-        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT);
+        screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
         // A host that draws the desktop itself, into RAM (the Pi 5)
         if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode, frames), true; });
@@ -647,7 +649,11 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (!file) fail("%s: %s", MacScreen::kPath, strerror(errno));
         host.hold = [] {};
         host.shown = [file](uint32_t rate) { file->millihertz = rate; };
-        host.state = [file](uint64_t) { return ScreenHost::State{file->slot(Screen::kBuffers), 0, 0, false}; };
+        host.state = [file, &screen](uint64_t) {
+            ScreenHost::State s{file->slot(screen->buffers()), 0, 0, false};
+            s.pointer = file->pointer_now(s.x, s.y) && s.slot != MacScreen::kBlack;
+            return s;
+        };
         host.taken = [file](uint32_t slot) { MacScreen::put(file->taken, slot); };
         host.choose = [&](const std::vector<windfall::Mode> &modes) {
             const auto fit = [&](const windfall::Mode &m) {
@@ -659,6 +665,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         };
         if (!screen->begin(host, *port)) return false;
         file->vram = uint64_t(screen->vram_mib()) << 20, file->step = screen->buffer_bytes();
+        file->buffers = screen->buffers();
         file->width = screen->width(), file->height = screen->height(), file->pitch = screen->pitch();
         file->serial = uint32_t(screen->monitor().maker) << 16 | screen->monitor().product, file->product = bus.info.id >> 16;
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
@@ -855,7 +862,7 @@ int monitor(double seconds) {
 }
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -866,16 +873,17 @@ int main(int argc, char **argv) try {
 #ifdef WINDFALL_MAC
     if (command == "desktop" && argc % 2 == 0) {
         double fps = 60, seconds = 0;
-        bool left = false, cpu = false;
+        bool left = false, cpu = false, only = false;
         for (int i = 2; i < argc; i += 2) {
             if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--seconds")) seconds = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--left")) left = !strcmp(argv[i + 1], "yes");
+            else if (!strcmp(argv[i], "--only")) only = !strcmp(argv[i + 1], "yes");
             else if (!strcmp(argv[i], "--copy")) cpu = !strcmp(argv[i + 1], "cpu");
             else return usage();
         }
         if (!(fps >= 1 && fps <= 240)) return usage();
-        return run_desktop(fps, seconds, left, cpu);
+        return run_desktop(fps, seconds, left, cpu, only);
     }
 #endif
     if (command == "check" && argc == 4) return check_files(argv[2], argv[3]);

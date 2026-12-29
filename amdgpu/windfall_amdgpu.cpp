@@ -21,6 +21,7 @@
 
 #include "atom_bios.hpp"
 #include "desktop_mac.hpp"
+#include "direct_frames.hpp"
 #include "dp_link.hpp"
 #include "gfx10.hpp"
 #include "gfx11.hpp"
@@ -1194,88 +1195,16 @@ int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint
     return navi_flip(d, !d.second);
 }
 
-// The frames of one program that fills the monitor, straight from its VRAM (include/rx_scanout.h, the RV_RXD paths; the
-// other side is renderer/metal/rwa/malum_direct.h). The desktop is back when the program ends or shows nothing for a second.
-struct NaviDirect {
-    const RvRxsFile *f = nullptr;
-    RvRxsAck *ack = nullptr;
-    uint64_t gen = 0, taken = 0, pending = 0, head = 0, shown = 0;
-    double newest = -1; // when the last frame came
-    bool on = false;
-
-    static void *map(const char *path, bool write) {
-        const int fd = ::open(path, write ? O_RDWR | O_CREAT | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW, 0644);
-        struct stat st{};
-        void *p = MAP_FAILED;
-        if (fd >= 0 && (!write || !ftruncate(fd, RV_RXS_FILE_BYTES)) && !fstat(fd, &st) && st.st_size >= RV_RXS_FILE_BYTES)
-            p = mmap(nullptr, RV_RXS_FILE_BYTES, write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-        if (fd >= 0) ::close(fd);
-        return p == MAP_FAILED ? nullptr : p;
+bool navi_direct(void *cookie, bool alone, uint64_t *shown, bool *waiting) {
+    static windfall_desktop::DirectFrames direct;
+    static windfall_desktop::DirectScreen screen;
+    NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
+    if (!screen.width) {
+        screen = {d.screen.width, d.screen.height, d.screen.pitch * 4, 0, [&d] { return !d.calls->flip_pending(d.bus, d.screen); },
+                  [&d](uint32_t, uint64_t mc) { d.calls->flip(d.bus, d.screen, mc); }, [&d] { navi_home(&d), d.frames = 0; }};
     }
-    void say(uint64_t &field, uint64_t v) { __atomic_store_n(&field, v, __ATOMIC_SEQ_CST); }
-    bool live(const windfall::amdgpu::Gfx10Screen &s, double now) {
-        if (!f || f->magic != RV_RXS_MAGIC || f->version != RV_RXS_VERSION || !__atomic_load_n(&f->active, __ATOMIC_ACQUIRE)) return false;
-        if (f->width != s.width || f->height != s.height || f->pitch != s.pitch * 4 || f->format) return false;
-        const uint64_t h = __atomic_load_n(&f->head, __ATOMIC_ACQUIRE);
-        if (h != head) head = h, newest = now;
-        return newest >= 0 && now - newest < 1 && f->pid > 0 && !kill(f->pid, 0);
-    }
-    bool step(NaviDesktop &d) {
-        timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        const double now = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9;
-        if (!ack) {
-            if (!(ack = static_cast<RvRxsAck *>(map(RV_RXD_ACK_PATH, true)))) return false;
-            memset(ack, 0, sizeof *ack);
-            ack->reserved[0] = d.screen.width | uint64_t(d.screen.height) << 32;
-            ack->version = RV_RXS_VERSION, ack->magic = RV_RXS_ACK_MAGIC;
-        }
-        __atomic_store_n(&ack->beat, mach_absolute_time(), __ATOMIC_RELEASE);
-        if (!f) {
-            if (!(f = static_cast<const RvRxsFile *>(map(RV_RXD_PATH, false)))) return false;
-            head = f->head; // an earlier program's
-        }
-        const bool latched = !d.calls->flip_pending(d.bus, d.screen);
-        if (!live(d.screen, now)) {
-            if (on) { // the next frame of the desktop fills both of its surfaces
-                navi_home(&d);
-                d.frames = 0, on = false;
-            } else if (gen && latched) { // nothing of the program's is on screen any more
-                gen = taken = pending = 0;
-                say(ack->pending, 0), say(ack->taken, 0), say(ack->generation, 0);
-            }
-            return false;
-        }
-        const uint64_t g0 = __atomic_load_n(&f->generation, __ATOMIC_ACQUIRE);
-        if (g0 != gen) {
-            taken = pending = 0;
-            say(ack->pending, 0), say(ack->taken, 0), say(ack->generation, g0);
-            gen = g0;
-            return on;
-        }
-        if (pending && latched) {
-            taken = pending, pending = 0, ++shown;
-            say(ack->taken, taken), say(ack->pending, 0);
-        }
-        if (pending || !latched || head <= taken) return on;
-        const RvRxsFrame &r = f->ring[head % RV_RXS_RING];
-        const uint32_t index = r.index;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&r.seq, __ATOMIC_ACQUIRE) != head || index >= RV_RXS_BUFFERS) return on;
-        say(ack->pending, head);
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&f->owner[index], __ATOMIC_SEQ_CST) != head) { // it is being written again
-            say(ack->pending, 0);
-            return on;
-        }
-        d.calls->flip(d.bus, d.screen, f->mc[index]);
-        pending = head;
-        return on = true;
-    }
-} g_direct;
-bool navi_direct(void *cookie, uint64_t *shown) {
-    const bool on = g_direct.step(*static_cast<NaviDesktop *>(cookie));
-    *shown = g_direct.shown;
+    const bool on = direct.step(screen, mach_absolute_time(), alone);
+    *shown = direct.shown, *waiting = direct.waiting;
     return on;
 }
 #endif
@@ -2869,6 +2798,7 @@ struct Video {
     double fps = 30;
     bool mono = true; // 1 bit per pixel, MSB first (ffmpeg -pix_fmt monob); else 8-bit gray
     double seconds = 0; // desktop: stop after this long (0: until Ctrl-C)
+    bool only = false;  // desktop: the Mac's other displays are off meanwhile
 };
 
 volatile sig_atomic_t g_stop = 0;
@@ -3185,7 +3115,7 @@ void usage() {
     fprintf(stderr,
             "usage: sudo windfall-amdgpu [options] info|modeset|pattern|off\n"
             "       sudo windfall-amdgpu play FILE|- [--size WxH] [--fps N] [--gray]\n"
-            "       sudo windfall-amdgpu desktop [--fps N] [--left] [--seconds S] [--cpu-copy] [--capture-main | --scanout [--full-frames]]\n"
+            "       sudo windfall-amdgpu desktop [--fps N] [--left] [--only] [--seconds S] [--cpu-copy] [--capture-main | --scanout [--full-frames]]\n"
             "       sudo windfall-amdgpu snapshot FILE.ppm   (what CRTC 0 shows)\n"
             "                                         (macOS: extend the desktop onto the card; frames go by GPU DMA\n"
             "                                          after gfx-init, else or with --cpu-copy by CPU stores)\n"
@@ -3398,13 +3328,35 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
     if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
         dmadesk::g_navi = &desk.screen;
         target.copy_rects = dmadesk::navi_copy_rects;
+        target.ready = [](void *c) {
+            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            return !d.calls->flip_pending(d.bus, d.screen);
+        };
         target.gpu_stats = dmadesk::stats;
     }
     target.home = dmadesk::navi_home;
     target.direct = dmadesk::navi_direct;
+    // The pointer over a program's own frames, if the CPU reaches the memory that its picture gets
+    constexpr uint32_t kSide = windfall_desktop::Target::kPointerSide;
+    static_assert(kSide == windfall::amdgpu::kGfx10CursorSide);
+    uint64_t in[2] = {kSide * kSide * 4 + 4096, 0}, at = 0;
+    uint32_t n = 1;
+    if (target.copy_rects && IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &at, &n) == KERN_SUCCESS && at + in[0] <= dev.vramSize) {
+        static uint64_t mc;
+        static volatile uint32_t *pixels;
+        at = (at + 4095) & ~4095ull;
+        mc = screen.home - (16u << 20) + at; // `home` is 16 MiB into VRAM, as above
+        pixels = reinterpret_cast<volatile uint32_t *>(dev.vram + at);
+        target.pointer = [](void *c, bool on, int32_t x, int32_t y, const uint32_t *image) {
+            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            for (uint32_t i = 0; image && i < kSide * kSide; ++i) pixels[i] = image[i];
+            if (image) flushVram(d.bus);
+            d.calls->cursor(d.bus, d.screen, on ? mc : 0, x, y);
+        };
+    }
     target.name = name, target.product = dev.deviceId;
     if (monitorId) target.serial = monitorId;
-    target.seconds = video.seconds;
+    target.seconds = video.seconds, target.only = video.only;
     return windfall_desktop::run(target, video.fps, left);
 }
 #endif
@@ -3736,6 +3688,7 @@ int main(int argc, char **argv) {
         else if (a == "--card" && i + 1 < argc) cardFile = argv[++i];
         else if (a == "--tiling" && i + 1 < argc) tilingRec = argv[++i];
         else if (a == "--left") left = true;
+        else if (a == "--only") video.only = true;
         else if (a == "--gen" && i + 1 < argc) pcieGen = atoi(argv[++i]);
         else if (a == "--pcie-gen" && i + 1 < argc) pcieGen = atoi(argv[++i]);
         else if (a == "--no-pcie-retrain") pcieGen = -1;
@@ -3964,7 +3917,7 @@ int main(int argc, char **argv) {
             target.copy_rects = dmadesk::copy_rects;
             target.gpu_stats = dmadesk::stats;
         }
-        target.seconds = video.seconds;
+        target.seconds = video.seconds, target.only = video.only;
         target.capture_main = captureMain;
         const int r = windfall_desktop::run(target, video.fps, left);
         atom::destroy(ctx);

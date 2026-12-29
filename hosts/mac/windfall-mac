@@ -8,6 +8,7 @@
 #                                  --monitor any|hdmi|dp [--mode 1280x720@60]: also the monitor on it, for `desktop`
 #   ./windfall-mac stop            stops an Nvidia card: before the dock is switched off, too
 #   ./windfall-mac desktop         after start --monitor any: a second display of the Mac's on the Nvidia card's monitor, until Ctrl-C
+#                                  --only yes: the only one, the Mac's own displays are off meanwhile
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
@@ -22,7 +23,8 @@ NVIDIA_LOG=/tmp/windfall-nvidia.log
 die() { echo "$*" >&2; exit 1; }
 sip_off() { csrutil status | grep -q 'status: disabled'; }
 
-nvidia_card() { ioreg -rn WindfallAccelerator | grep -q '"model" = "NVIDIA'; }
+# shellcheck source=card.sh
+source "$HERE/card.sh"
 nvidia_tool() { pgrep -f "^$HERE/windfall-nvidia serve"; }
 
 fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
@@ -54,7 +56,7 @@ Shut down, hold the power button until the startup options appear, open Options 
     ;;
 start)
     if nvidia_card; then # no VBIOS and no root; the tool looks after the card's firmware as long as the card runs
-        ! nvidia_tool >/dev/null || die "The card is running already"
+        ! pgrep -qf 'windfall-nvidia serve' || die "The card is running already (from another folder? ps -ax | grep 'nvidia serve')"
         fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
         ! ioreg -rn WindfallAccelerator | grep -q '"model" = "NVIDIA.*Blackwell' ||
             fetch_firmware nvidia/gb202/gsp firmware-nvidia/gb202 firmware-nvidia-gb202.sha256
@@ -102,18 +104,14 @@ draw)
     if [ "${2:-}" = --direct ]; then export WINDFALL_DIRECT=1; set -- draw "${@:3}"; fi
     [ $# -ge 2 ] || die "usage: $0 draw [--direct] PROGRAM [ARGUMENTS]"
     [ -x "$HERE/malum_gpud" ] || die "this package was built without the renderer (package.sh --3d)"
-    renderer="$HERE/malum_gpud"
+    the_renderer "$HERE/gpu.card"
+    renderer="$HERE/$renderer_name"
     if nvidia_card; then
-        renderer="$HERE/malum_gpud-nvidia"
         [ -x "$renderer" ] || die "this package was built without the renderer for Nvidia cards"
-        [ -z "${WINDFALL_DIRECT:-}" ] || die "--direct doesn't work with Nvidia cards yet"
         nvidia_tool >/dev/null || die "The card isn't running: $0 start"
-        settings=(RWA_ZINK=any)
     else
         [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start VBIOS' again after the dock was off, or
 'WINDFALL_ROM=VBIOS $HERE/windfall-amdgpu describe --card $HERE/gpu.card --fw $HERE/firmware'"
-        settings=(AC_WINDFALL_CARD="$HERE/gpu.card" AC_WINDFALL_HEAP_MB=8 AC_WINDFALL_HIGH_MB=4096
-            AC_WINDFALL_GTT_MB="${AC_WINDFALL_GTT_MB:-160}" AC_WINDFALL_GTT_STEP_MB=16 RWA_RADEONSI=/dev/null)
     fi
     if ! pgrep -qf "$renderer --apps"; then # one renderer for each program, on the card
         mkdir -p "$HERE/shader-cache"

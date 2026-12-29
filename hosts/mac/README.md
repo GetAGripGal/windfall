@@ -41,7 +41,7 @@ card's firmware wants somebody to answer it.
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
 - `./windfall-nvidia monitor` shows the card's power, temperature and clocks each second while it runs.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
-- 3D works in single programs, as below, but not `draw --direct`. The first two runs of a program stutter while its shaders are compiled.
+- 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` and vkQuake ran full screen on a 30 Hz monitor. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
 
 An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files. **Not tried on a Mac yet**: it works on an Ampere Altra.
@@ -66,6 +66,11 @@ An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set 
 ```
 
 Its DisplayPort outputs are untested on a Mac.
+
+`./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
+is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
+
+The Mac's own GPU draws all of that. In a trial, an RTX 3060 draws the whole desktop itself: [../mac-desktop](../mac-desktop/README.md).
 
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
@@ -102,9 +107,9 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-layers --out card.ppm` has Core Animation, which also draws the macOS
   desktop, draw windows, shadows and text on the card, off screen. Without `draw` it runs on the Mac's own GPU; `--compare` tells the two pictures apart.
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
-  while `windfall-amdgpu desktop` runs. macOS doesn't draw the pointer, menus or alerts over it.
+  while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
 
-An RTX 3060 runs vkQuake at 170 fps at 1920x1080 and 105 fps at 2560x1440, and Godot's demo at 105 fps at 1280x720, less in the first two runs
+An RTX 3060 runs vkQuake at 304 fps at 1920x1080 with `--direct`, in a window at 170 fps and at 2560x1440 at 105 fps, and Godot's demo at 105 fps at 1280x720, less in the first two runs
 while shaders compile. The CPU reaches only 204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes
 through the Mac's memory, and what each draw reads stays on the card. The driver's half of each draw runs in a CPU thread
 of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_THREADS=0` turns that thread off (Godot: 81 fps).
@@ -118,6 +123,7 @@ pass, and how much went over the dock for it. It also says why a command buffer'
   [test.sh](test.sh) runs it against a made-up card on any computer.
 - [dext/](dext/): the driver around it: BARs, host window, bus mastering (off until `gfx-init` hands over the ring; an Nvidia card
   has it from the start, because its firmware works from the host window).
+- [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).

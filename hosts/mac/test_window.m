@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
         for (NSUInteger i = 0; i < NSScreen.screens.count; ++i) {
             NSScreen *s = NSScreen.screens[i];
             const CGDirectDisplayID id = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-            if (strcmp(where, "card") ? atoi(where) == (int)i : CGDisplayVendorNumber(id) == 0x1002 && id > newest)
+            if (strcmp(where, "card") ? atoi(where) == (int)i : (CGDisplayVendorNumber(id) == 0x1002 || CGDisplayVendorNumber(id) == 0x10de) && id > newest)
                 screen = s, newest = id;
         }
         if (!screen) return fail("screen", nil);
