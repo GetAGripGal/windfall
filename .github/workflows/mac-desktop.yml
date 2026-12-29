@@ -28,11 +28,12 @@ jobs:
         run: |
           export WINDFALL_PROBE_STDERR=1
           codesign -dv /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer 2>&1 | grep -E 'flags|Platform'
-          found=()
-          for f in /usr/bin/* /usr/libexec/* /usr/sbin/*; do
-            if [ -f "$f" ] && codesign -dv "$f" 2>&1 | grep -q 'flags=.*library-validation'; then found+=("$f"); fi
+          lib=$PWD/build/mac-desktop/windfall-probe.dylib
+          for f in /usr/bin/symbols /usr/bin/atos /usr/bin/vmmap /usr/bin/heap /usr/sbin/DevToolsSecurity /usr/libexec/msutil; do
+            echo "== $f"; codesign -dv "$f" 2>&1 | grep flags
+            (DYLD_INSERT_LIBRARIES=$lib perl -e 'alarm 5; exec @ARGV' "$f" -help 2>&1 </dev/null || echo "exit $?") | head -4 | cut -c1-300
           done
-          echo "${#found[@]} programs"; printf '%s\n' "${found[@]}"
+          log show --last 1m --style compact --predicate 'eventMessage CONTAINS "windfall-probe"' | cut -c1-400 | tail -30
       - name: As a service, for one start (launchctl debug)
         run: |
           sudo tee /Library/LaunchDaemons/org.windfall.probetest.plist >/dev/null <<'PLIST'
