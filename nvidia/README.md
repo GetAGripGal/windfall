@@ -70,7 +70,8 @@ went through Windfall's own Metal compiler.
 
 Blackwell only. On an RTX PRO 6000 Blackwell Max-Q (2026-12-29, `video-test`) all four decoders (NVDEC) and three encoders (NVENC) work:
 H.264 and 8-bit HEVC decode byte for byte like ffmpeg, and encoding works in both up to 4K (43 dB or better against the source). HEVC with 10
-bits comes out wrong, so `serve` leaves it to the CPU. ffmpeg through VideoToolbox, one stream, in macOS on
+bits needs a bit that no header names (`reserved7` in `nvdec.hpp`), found by trying on the card: with it the first ten pictures of a test stream
+are ffmpeg's. That hasn't run through VideoToolbox yet. ffmpeg through VideoToolbox, one stream, in macOS on
 the Ampere Altra:
 
 | | Frames per second |
@@ -85,12 +86,11 @@ While video keeps the engines busy for more than a third of the time, `serve` as
 the firmware left it slow when nothing else ran, and decoding was about half as fast. Playing a film or recording in real time mostly needs less than that.
 
 `serve` offers them to VideoToolbox through the same plug-in as on AMD cards (`windfall video`, see
-[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC with 8 bits. Pictures go
+[the package](../package/README.md#video-encoding-and-decoding)): H.264 and HEVC, which it also decodes with 10 bits. Pictures go
 through shared memory; the service turns them into the engines' tiles and back. A channel that fails takes only its engine away.
 
 `video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]` needs no macOS around it. It decodes the streams, each to `STREAM.yuv`
-(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`; with ffmpeg's P010 pictures in `STREAM.want` it also looks for the
-missing 10-bit setting), then encodes pictures of its own, decodes them again and compares.
+(compare that with `ffmpeg -i STREAM -pix_fmt nv12 -f rawvideo -`, or `p010le` for 10 bits), then encodes pictures of its own, decodes them again and compares.
 
 ## Test on a card
 
@@ -121,6 +121,12 @@ sudo ./windfall-nvidia.mac compute FWDIR
 
 It takes its memory from the kernel's host window, which nothing else uses while this card is in. macOS can't reset the card
 yet: if a run ends with "NOT stopped cleanly" or is killed, restart the machine before the next one.
+
+On the Raspberry Pi 5 the [package](../package/README.md#nvidia-cards) has the tool (`nvidia/build.sh pi5`). The Pi's PCIe doesn't
+see the CPU's caches, so there the tool writes them back before the card reads its memory and drops them before it reads the
+card's answers (`Bus::sync`). Its host window is made of pieces of 4 to 128 MiB,
+because RAM in one large piece isn't always there. `ioreg -rk WindfallState` shows what became of the card, without root. The
+simulator runs both cases. An RTX A2000 12GB starts in 2 to 4 s there (2026-12-28).
 
 On a stock Mac with the card in a dock, [hosts/mac](../hosts/mac/README.md)'s driver extension stands in for the kernel part
 (`nvidia/build.sh mac`). `compute` and `serve` passed on the RTX 3060 in an M4 Mac mini's USB4 dock on 2026-12-28, and the card started

@@ -131,11 +131,10 @@ void VideoService::encode(int fd, const vcn::Format &f) {
 void VideoService::decode(int fd, const vcn::CodedFormat &f) {
     DecodeSession session(engines_, memory_, streams_++, f);
     SharedMemory shared(session.layout().output, session.layout().bitstream);
-    const bool ok = f.bits == 8 && shared.at && session.open(); // 10 bits: the references are read as 8-bit samples
+    const bool ok = shared.at && session.open();
     wire::Reply r = shared.reply;
     r.ok = ok;
-    if (f.bits != 8) printf("Video: 10 bits aren't decoded right on this card yet\n"), r = {};
-    else if (!ok) printf("Video: no room to decode %ux%u\n", f.width, f.height), r = {};
+    if (!ok) printf("Video: no room to decode %ux%u\n", f.width, f.height), r = {};
     if (!wire::send_all(fd, &r, sizeof r) || !ok || !wire::send_file(fd, shared.file)) return;
     printf("Video: decoding %s, %ux%u, %u bits, %u surfaces\n", f.hevc ? "HEVC" : "H.264", f.width, f.height, f.bits, f.slots);
     fflush(stdout);

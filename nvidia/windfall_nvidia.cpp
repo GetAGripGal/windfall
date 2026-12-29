@@ -340,7 +340,7 @@ void compute(CardBus &bus, Gsp &gsp, const StaticInfo &info) {
 #ifdef __linux__ // it shares no host memory: there would be nobody to use it
     timed("VRAM shared", [&] { handoff = c.share(0, 0, 0); });
 #else
-    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used()); });
+    timed("VRAM and host memory shared", [&] { handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory()); });
 #endif
     timed("Metal kernels", [&] { test_metal_kernels(bus, c, handoff, host); });
     timed("two channels at once", [&] { test_two_channels(bus, c, {c.handoff(1), c.handoff(2)}, host); });
@@ -524,7 +524,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         engines = std::make_unique<VideoEngines>(c, bus);
         if (!engines->works()) engines.reset();
     });
-    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used());
+    Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
     try {
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
@@ -677,6 +677,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         const Memory &m = gsp.log_buffer(i);
         if (!m.cpu) continue;
         try {
+            bus.sync(m.cpu, m.size);
             write_file(std::string(logs) + "/" + Gsp::log_name(i) + ".bin", m.cpu, m.size);
         } catch (const Error &e) {
             printf("%s\n", e.what());
@@ -689,7 +690,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
 #endif
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | desktop [--fps N] [--seconds N] [--left yes] [--copy gpu|cpu]\n");
     return 2;
 }
 
@@ -718,6 +719,9 @@ int main(int argc, char **argv) try {
         CardBus bus;
         return print_identity(bus);
     }
+#ifdef WINDFALL_MALUM
+    if (command == "ready" && argc == 2) return KextBus::state();
+#endif
     if (command == "save-rom" && argc == 3) {
         CardBus bus;
         const auto rom = read_rom(bus);

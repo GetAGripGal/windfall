@@ -9,7 +9,7 @@ root=$(cd "$here/../.." && pwd)
 out=${1:?usage: hosts/pi5/build.sh OUT}
 mkdir -p "$out"
 objs=
-for src in "$here/pcie1.cpp" "$here/kpi.cpp" "$root/kernel/windfall_accel.cpp" "$root/kernel/atom_bios.cpp"; do
+for src in "$here/pcie1.cpp" "$here/kpi.cpp" "$root/kernel/windfall_accel.cpp" "$here/windfall_accel_nvidia.cpp" "$root/kernel/atom_bios.cpp"; do
     obj="$out/$(basename "$src" .cpp).o"
     # -fPIC -fno-plt: every import through one table of addresses. x18 is the kernel's.
     clang++ --target=aarch64-none-elf -std=c++20 -ffreestanding -nostdinc++ -Oz -fno-unroll-loops -ffunction-sections \

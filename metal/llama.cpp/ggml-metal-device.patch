@@ -748,3 +748,41 @@ index 8f525b8..8ec0010 100644
  typedef decltype(kernel_rms_norm_fuse_impl<float4, 1>) kernel_rms_norm_fuse_t;
  
  template [[host_name("kernel_rms_norm_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 1>;
+diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
+--- a/ggml/src/ggml-metal/kernels/dequantize.h
++++ b/ggml/src/ggml-metal/kernels/dequantize.h
+@@ -238,7 +238,9 @@
+     const float md = -16.h * xb->d;
+     const ushort mask = il ? 0x00F0 : 0x000F;
+ 
+-    const uint32_t qh = *((device const uint32_t *)xb->qh);
++    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
++    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
++    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     const int x_mv = il ? 4 : 0;
+ 
+@@ -270,7 +272,8 @@
+     const float md = -16.h * xb->d;
+     const ushort mask = (il/4) ? 0x00F0 : 0x000F;
+ 
+-    const uint32_t qh = *((device const uint32_t *)xb->qh);
++    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
++    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     const int x_mv = (il/4) ? 4 : 0;
+ 
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -131,7 +131,9 @@
+     float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+ 
+     device const uint16_t * qs =  ((device const uint16_t *)qb_curr + 3 + il/2);
+-           const uint32_t   qh = *((device const uint32_t *)qb_curr->qh);
++    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
++    device const uint16_t * qh2 = (device const uint16_t *)qb_curr->qh;
++           const uint32_t   qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     for (int i = 0; i < 8; i+=2) {
+         acc[0] += yl[i + 0] * ((qs[i / 2] & 0x000F) | ((qh >> (i+0+il        ) << 4 ) & 0x00010));

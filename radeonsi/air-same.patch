@@ -1,0 +1,47 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -3569,6 +3569,33 @@
+    return -1;
+ }
+ 
++/* The same for a buffer that the card never writes: `last` is what it has, so pages that stay the same needn't be sent. Games
++ * copy all their objects to the card in every frame, moved or not. */
++int
++rwa_buffer_in_changed(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size)
++{
++   if (!buffer->copied || !buffer->res || buffer->written)
++      return rwa_buffer_in_part(buffer, from, to, why, why_size);
++   from = MAX2(from, buffer->valid);
++   to = MIN2(to, buffer->size);
++   const uint8_t *now = buffer->map;
++   for (size_t end; from < to; from = end) {
++      bool differs = false;
++      for (end = from; end < to; differs = true) {
++         const size_t next = MIN2((end / RWA_PAGE + 1) * RWA_PAGE, to);
++         const bool same = !memcmp(now + end, buffer->last + end, next - end);
++         if (same && !differs)
++            end = next;
++         if (same)
++            break;
++         end = next;
++      }
++      if (differs && rwa_buffer_in_part(buffer, from, end, why, why_size))
++         return -1;
++   }
++   return 0;
++}
++
+ /* A group of 64 threads for each page of 4 KB compares the card's copy with `seen`, brings that up to date, and leaves 1
+  * in the page's word if they differed. */
+ static void *
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -149,6 +149,8 @@
+ /* right after the caller wrote these bytes itself, in order with the card's work: only they are sent, uncompared */
+ uint64_t rwa_buffer_sent(const struct rwa_buffer *buffer);
+ int rwa_buffer_in_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
++/* ... of a buffer that the card never wrote: only the pages that differ from what it has */
++int rwa_buffer_in_changed(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+ int rwa_buffer_out(struct rwa_buffer *buffer, char *why, size_t why_size);
+ /* only the bytes from `from` to `to`: the caller's memory stays behind elsewhere */
+ int rwa_buffer_out_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);

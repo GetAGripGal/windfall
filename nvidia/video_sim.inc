@@ -78,6 +78,7 @@
         if (hevc) {
             const auto s = at<v::nvdec_hevc_pic_s>(setup, 0);
             width = s.pic_width_in_luma_samples, height = s.pic_height_in_luma_samples, sample = s.bit_depth_luma > 8 ? 2 : 1;
+            CHECK(s.reserved7 == (sample == 2 ? 4 : 0) && at<uint32_t>(setup, sizeof s + 8) == 16);
             pitch = s.framestride[0] * sample, bytes = s.stream_len, slot = s.curr_pic_idx;
             touch(address(0x588), uint64_t(s.v3.HevcSliceEdgeOffset) << 8), touch(address(0x590), 0x10000), touch(address(0x4c8), pitch * 8);
         } else {
@@ -243,6 +244,18 @@ void run_video(const Files &files) {
             CHECK(luma[200 * 139 + 199] == Card::shade(203, 141, 0x77) && chroma[200 * 69 + 199] == Card::shade(203, 70, 0x78) && luma[0] == Card::shade(4, 2, 0x77));
             p.slot = 9;
             CHECK(!d.decode(2, p));
+            for (const uint32_t bits : {8u, 10u}) {
+                g.hevc = 1, g.bits = bits;
+                const uint32_t sample = bits / 8 + (bits > 8);
+                windfall::video::DecoderClient h(nullptr, 0);
+                CHECK(h.open(g, path.c_str()) && h.put(0, slices));
+                vcn::Picture q;
+                q.bytes = 128, memset(q.hevc.slots, 0x7f, 16), q.hevc.lumaBits = q.hevc.chromaBits = uint8_t(bits - 8);
+                CHECK(h.decode(0, q));
+                Bytes y(200 * sample * 140), uv(200 * sample * 70);
+                for (uint32_t part = 0; part < 3; part++) h.get(0, {4, 2, 200, 140}, y.data(), 200 * sample, uv.data(), 200 * sample, part, 3);
+                CHECK(y[0] == Card::shade(4 * sample, 2, 0x77) && y.back() == Card::shade(204 * sample - 1, 141, 0x77) && uv.back() == Card::shade(204 * sample - 1, 70, 0x78));
+            }
             f.width = f.height = 4096; // more than there is memory
             CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
         }
