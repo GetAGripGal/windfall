@@ -79,6 +79,7 @@ static struct card {
    uint64_t vram_address, vram_visible; /* the GPU's address of VRAM; how much of it the CPU sees */
    uint64_t host_address, host_bytes;
    uint8_t *vram, *host;
+   uint64_t first;               /* where VRAM starts that the CPU may read: before it, a read spoils others for a moment */
 
    simple_mtx_t lock; /* the heaps */
    struct util_vma_heap heap[3]; /* enum place: offsets in VRAM, and in the host window from WF_HOST_OFFSET */
@@ -128,6 +129,7 @@ static bool card_open(uint64_t info[9], uint32_t *device)
       goto fail;
    card.vram = (uint8_t *)(uintptr_t)address;
    card.vram_visible = MIN2(size, info[4] + info[5]);
+   card.first = info[4];
    card.high = info[1] < info[2] << 20 ? info[1] : 0;
    vram_fixup_install(card.vram, size);
    if (IOConnectMapMemory64(card.conn, WF_MAP_HOST_WINDOW | (card.coherent ? 0 : WF_MAP_CACHED), mach_task_self_, &address, &size, 1))
@@ -627,7 +629,7 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
 #ifdef __APPLE__
    if (!card.coherent) { /* what the CPU wrote to VRAM is there before the card starts: a read can't pass it */
       __asm__ volatile("dsb sy" ::: "memory");
-      (void)*(volatile uint32_t *)card.vram;
+      (void)*(volatile uint32_t *)(card.vram + card.first);
       __asm__ volatile("dsb sy" ::: "memory");
    }
 #endif

@@ -174,7 +174,8 @@ public:
         const uint64_t zero = 0;
         uint64_t sequence = 0;
         uint32_t n = 1;
-        const kern_return_t error = IOConnectCallMethod(connection_, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &sequence, &n, nullptr, nullptr);
+        kern_return_t error;
+        for (int tries = 0; (error = IOConnectCallMethod(connection_, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry, &sequence, &n, nullptr, nullptr)) != KERN_SUCCESS && tries < 10; tries++) delay_us(1000);
         if (error != KERN_SUCCESS) fail("the kernel doesn't take the copies (0x%x)", unsigned(error));
         return sequence;
     }

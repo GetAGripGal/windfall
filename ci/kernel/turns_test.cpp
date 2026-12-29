@@ -745,7 +745,13 @@ void own_channels(Client &root) {
     uint32_t lost = 1; // its channel
     while (channels[lost].steps.empty()) ++lost;
     CHECK(!broken.done(first), "the endless one ended");
-    uint32_t &flag = vram[(ringAt + lost * kStride + kNvFence + WF_NV_LOST) / 4];
+    uint32_t &flag = vram[(ringAt + lost * kStride + kNvFence + WF_NV_LOST) / 4], &fence = vram[(ringAt + lost * kStride + kNvFence) / 4];
+    // for a moment the card's memory reads as something else
+    const uint32_t before = fence;
+    flag = fence = 0xbad0ac01;
+    CHECK(!broken.done(first), "a fence that no one wrote");
+    CHECK(!broken.push(1, 1, seq), "PUSH thinks the channel is lost");
+    flag = 0, fence = before;
     flag = 1;
     CHECK(broken.done(first), "a client waits for a channel that is lost");
     CHECK(broken.push(1, 1, seq) == kIOReturnNotReady, "PUSH on a lost channel");
