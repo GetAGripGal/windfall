@@ -216,6 +216,7 @@ public:
         p = Picture();
         p.slot = uint32_t(slot), p.bytes = finish(slices);
         p.references = std::min(sps.references, 16u);
+        p.flags = (s.reference ? Picture::REFERENCE : 0) | (s.idr ? Picture::IDR | Picture::KEY : 0);
         describe(s, poc, p);
         if (s.reference) mark(s, most, poc, uint32_t(slot));
         else previousFrameNum_ = s.frameNum;
@@ -545,7 +546,7 @@ class HevcStream final : public Stream {
         Crop crop;
     };
     struct Pps {
-        bool present = false, ownLists = false;
+        bool present = false, ownLists = false, control = false;
         uint32_t sps, flags = 0, extraBits, active[2], qpDeltaDepth = 0, columns = 1, rows = 1, mergeLevel;
         int32_t qp, cb, cr, beta = 0, tc = 0;
         std::vector<uint32_t> widths, heights; // not uniform: all but the last
@@ -620,6 +621,7 @@ private:
         b.skip(pps.extraBits);
         const uint32_t kind = b.ue(); // B, P, I
         if (kind > 2) return BAD;
+        const size_t skipped = b.at();
         if (pps.flags & 2) b.flag();
         int32_t poc = 0;
         uint32_t setBits = 0, deltaPocs = 0;
@@ -667,6 +669,7 @@ private:
             }
         }
         if (!b.good()) return BAD;
+        const uint32_t headerBits = uint32_t(b.at() - skipped);
         if (!layer && !(type >= 6 && type <= 9) && !(type < 16 && type % 2 == 0)) prevPoc_ = poc;
 
         // 8.3.2: which pictures stay, and which of them this one uses
@@ -719,6 +722,8 @@ private:
         order_ = poc, cut_ = starts;
         p.slot = uint32_t(slot), p.bytes = finish(slices), p.references = std::max(n, std::min(sps.pictures, 16u));
         m.slot = uint8_t(slot), m.poc = poc, m.setBits = setBits, m.deltaPocs = uint8_t(deltaPocs);
+        p.flags = Picture::REFERENCE | (idr ? Picture::IDR : 0) | (irap ? Picture::KEY : 0) | (pps.control ? Picture::DEBLOCKING_CONTROL : 0);
+        p.headerBits = headerBits;
         describe(sps, pps, p);
         refs_.push_back({uint32_t(slot), poc, false});
         return READY;
@@ -886,7 +891,7 @@ private:
             p.flags |= 1u << 13 | 1u << 14; // inferred
         }
         keep(15);
-        if (b.flag()) {
+        if ((p.control = b.flag())) {
             keep(16);
             if (!keep(17)) p.beta = b.se(), p.tc = b.se();
         }
