@@ -2,6 +2,7 @@
  * malum_xr.h: every 10-bit code there and back, and known values.
  * cc -Irenderer/metal renderer/test/test_xr.c -lm && ./a.out */
 #include "malum_xr.h"
+#include "malum_xr_alpha.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -49,6 +50,18 @@ int main(void) {
     uint32_t rows[6] = {894, 0, 0, 384, 0, 0};
     malum_xr_to_half(half, 16, rows, 12, 554, 1, 2);
     CHECK(half[2] == 0x3c00 && (half[10] & 0x7fff) == 0);
+
+    /* alpha from a second plane: a half-transparent white, an opaque red and one that was never drawn, with pitches */
+    const uint32_t color[2][4] = {{894u << 20 | 894u << 10 | 894u, 894u << 20 | 384u << 10 | 384u, 0, 0}, {384u << 20 | 894u << 10 | 384u, 0, 0, 0}};
+    const uint8_t alpha[2][5] = {{128, 255, 0, 9, 9}, {255, 0, 0, 9, 9}};
+    uint64_t joined[6];
+    malum_xr_with_alpha(joined, color, sizeof color[0], alpha[0], sizeof alpha[0], 3, 2);
+    malum_xr_to_half(half, 24, joined, 24, 552, 3, 2);
+    CHECK(half[0] == 0x3c00 && half[1] == 0x3c00 && half[2] == 0x3c00 && fabsf(malum_half_to_f(half[3]) - 128 / 255.0f) < 0.001f);
+    CHECK(half[4] == 0x3c00 && !(half[5] & 0x7fff) && !(half[6] & 0x7fff) && half[7] == 0x3c00);
+    CHECK(!(half[8] & 0x7fff) && !(half[9] & 0x7fff) && !(half[10] & 0x7fff) && !(half[11] & 0x7fff));
+    CHECK(!(half[12] & 0x7fff) && half[13] == 0x3c00 && half[15] == 0x3c00);
+    CHECK(!malum_xr_solid(alpha[0], 5, 3, 2) && malum_xr_solid(alpha[0] + 1, 5, 1, 1));
 
     puts(bad ? "FAIL" : "extended-range formats: ok");
     return bad;

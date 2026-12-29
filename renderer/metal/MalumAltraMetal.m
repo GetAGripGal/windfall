@@ -4047,6 +4047,21 @@ sent:
 }
 #endif
 
+#if TARGET_ALTRA
+#include "malum_xr_alpha.h"
+/* such a texture's texels with the alpha of its second plane: malloc'd, or NULL if every texel is opaque or there is no such plane */
+static uint64_t *malum_gpu_alpha(const RavynV3DMTLTexture *t) {
+    const size_t w = t->_width, h = t->_height;
+    if ((t->_pixelFormat != 550u && t->_pixelFormat != 551u) || !t->_alphaContents || !w || !h || t->_alphaPitch < w ||
+        t->_pitch < w * 4 || (h - 1) * t->_alphaPitch + w > t->_alphaLen || (h - 1) * t->_pitch + w * 4 > t->_bytesLen || w * h * 8 > MG_TEX_MAX)
+        return NULL;
+    if (malum_xr_solid(t->_alphaContents, t->_alphaPitch, w, h)) return NULL;
+    uint64_t *out = malloc(w * h * 8);
+    if (out) malum_xr_with_alpha(out, t->_contents, t->_pitch, t->_alphaContents, t->_alphaPitch, w, h);
+    return out;
+}
+#endif
+
 static int malum_gpu_texture(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
     if (t->_level) return malum_gpu_own(t);
@@ -4099,8 +4114,15 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
         m.pitch = m.w * 4;
         m.len = m.pitch * m.h;
     }
-    int bad = !framed && malum_gpu_msg(MG_TEX, &m, sizeof m, rgb ? (const void *)rgb : t->_contents, m.len);
+    uint64_t *clear = framed || rgb ? NULL : malum_gpu_alpha(t);
+    if (clear) {
+        m.fmt += 2;
+        m.pitch = m.w * 8;
+        m.len = m.pitch * m.h;
+    }
+    int bad = !framed && malum_gpu_msg(MG_TEX, &m, sizeof m, clear ? (const void *)clear : rgb ? (const void *)rgb : t->_contents, m.len);
     free(rgb);
+    free(clear);
     if (bad) return 0;
 #else
     if (malum_gpu_msg(MG_TEX, &m, sizeof m, t->_contents, t->_bytesLen)) return 0;
