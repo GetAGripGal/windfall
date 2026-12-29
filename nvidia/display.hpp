@@ -48,6 +48,7 @@ public:
     void pointer_image(uint64_t vram) { pointerImage_ = vram; }
     bool pointer(bool on, int32_t x, int32_t y); // its top left corner, in the picture's pixels. False: not now
     void hide();
+    bool sound() const { return soundDisplay_; } // the monitor plays sound, and the card's HD Audio function knows of it
     bool lost(const Output &output); // a DisplayPort monitor is there, but receives no link: it was off, or away. show() brings it back
     DpLink link() const { return link_; } // DisplayPort's, while a picture is on; otherwise 0 lanes
     uint32_t line(); // the line that head 0 is sending now: it changes while a picture is on
@@ -77,6 +78,8 @@ private:
     bool train(const Output &output, uint32_t target, DpLink link);
     void start_link(const Output &output, const Mode &mode);
     void end_link();
+    void start_sound(const Output &output);
+    void end_sound();
 
     Compute &c_;
     bool started_ = false, opened_ = false, prepared_ = false; // prepared: the core has the settings that stay
@@ -86,6 +89,8 @@ private:
     int sor_ = -1; // that has the picture
     DpLink link_;
     uint32_t linkDisplay_ = 0;
+    uint32_t soundDisplay_ = 0; // that has sound on
+    bool soundOnPort_ = false;  // over DisplayPort
     uint32_t portsInUse_ = 0; // DisplayPort connectors with a monitor, by id
     bool moreWatermark_ = false;
     uint64_t pointerImage_ = 0;

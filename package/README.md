@@ -24,7 +24,10 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 ## Nvidia cards
 
 An RTX A2000 12GB gives the Pi Metal compute (2026-12-28). Other cards with a GA102 to GA107 chip, such as the RTX 30 series and the
-RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop and apps, on the Pi's own HDMI port. The card's ports, sound and video encoder stay off, so leave `mirror` and `desktop` off.
+RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
+`sudo windfall nvidia start --monitor any` shows the desktop on the card's own ports too (2026-12-28, an HDMI monitor on the A2000's
+Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you name](#apps-drawn-by-the-card) and the desktop
+(`sudo windfall desktop on`), but neither has run on a Pi yet. The video encoder stays off. `mirror` is for AMD cards.
 
 - The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
   If the card has no Metal device, `ioreg -rk WindfallState` shows what the module made of it.
@@ -32,10 +35,15 @@ RTX A4000, should too, but haven't been tried on a Pi. The Pi's own GPU keeps dr
   again until there is internet. It logs to `/var/log/windfall.log`.
 - `sudo windfall nvidia stop` and `start` stop and start the card. `start --clocks max` keeps its clocks high, also after
   restarts; a plain `start` goes back.
+- `sudo windfall nvidia start --monitor any` also shows the desktop on the first monitor on the card's HDMI or DisplayPort (`hdmi` or
+  `dp`: only there). The card copies each picture out of the Pi's RAM. Without a monitor on the Pi, the desktop takes the size of the
+  card's, up to 2560x1440 unless `--mode 3840x2160` asks for more: 4K takes about 40 ms a picture over the Pi's one PCIe lane.
 - `sudo windfall nvidia compute` is the card's own test, with the job stopped.
 - If the log says "NOT stopped cleanly", or `windfall-nvidia` was killed, cut the card's power before the next start: nothing
   on the Pi can reset it.
-- Without Homebrew's `rust`, `bindgen` and `cbindgen` on the Mac that builds the package, Metal leaves the card alone.
+- Without Homebrew's `rust`, `bindgen` and `cbindgen` on the Mac that builds the package, Metal leaves the card alone. The
+  renderer for apps also needs `libclc`, `spirv-llvm-translator`, `spirv-tools`, `bison` and `flex`.
+- The Pi's PCIe doesn't snoop the CPU's caches, so host memory isn't coherent for the renderer (`radeonsi/mesa-snoop.patch`).
 
 ## The mirror
 
@@ -93,8 +101,9 @@ Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, a monitor that lists sound in its EDID shows up as a sound output while it is connected: stereo at
-48 kHz, over HDMI, DisplayPort or a passive adapter. Two parts do that, and both start by themselves:
+On a Navi card, or an Nvidia card that shows the desktop on its own port (the RTX A2000's codec plays, but nobody has listened yet), a monitor that
+lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
+passive adapter. Two parts do that, and both start by themselves:
 
 - `/Library/Audio/Plug-Ins/HAL/WindfallSound.driver`, a Core Audio plug-in, hands the samples over
 - `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to
@@ -108,7 +117,9 @@ none.
 ## The desktop drawn by the card
 
 It is drawn by radeonsi (tested on the RX 460, RX 580, RX 6700 XT and PRO W7700). A Polaris card needs `card.rec`, a
-[recording](../README.md#card-recording) of the same card model; a Navi card needs none. `pipelines.bin` is optional:
+[recording](../README.md#card-recording) of the same card model; a Navi card needs none. An Nvidia card needs none either: Mesa's Zink and
+NVK draw there, and `windfall nvidia stop` refuses while the desktop is on. The desktop is then only on the card's own monitor (`windfall nvidia start --monitor any`): the Pi's
+screen keeps its last picture. Without a monitor on the card at the start, the Pi's GPU goes on drawing. `pipelines.bin` is optional:
 it lists the shaders to build at boot, as an earlier run logged them, and without it the first session stutters. Before the restart, let `/var/log/windfall-desktop.log` reach "warmed" (no
 such line without `pipelines.bin`).
 
