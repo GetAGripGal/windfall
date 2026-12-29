@@ -178,7 +178,8 @@ void run_video(const Files &files) {
         VideoArena arena(window, host.cpu, host.size, Compute::kVramBase + handoff[6], handoff[7]);
         for (const bool hevc : {false, true}) {
             vcn::CodedFormat f;
-            f.hevc = hevc, f.width = 208, f.height = 144, f.bits = hevc ? 10 : 8, f.slots = 3;
+            f.hevc = hevc, f.width = 208, f.height = hevc ? 144 : 560, // the taller one in several parts
+                f.bits = hevc ? 10 : 8, f.slots = 3;
             DecodeSession d(engines, arena, 0, f);
             CHECK(d.open());
             std::vector<uint8_t> out(d.layout().output);

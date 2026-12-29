@@ -168,22 +168,35 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     }
     const video::DecodeLayout &l = decoder_.layout();
     const uint64_t from = decoder_.surface(vram_.address, p.slot), to = host_.address + pictureAt_;
-    const uint64_t before = card_us();
-    if (!timed([&] { return engines_.copy(which_, to, from, l.lumaTiles) && engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles); }))
-        return problem_ = "the copy engine doesn't answer", false;
-    copy_ += card_us() - before;
-    engines_.sync(h + pictureAt_, l.lumaTiles + l.chromaTiles);
     const uint32_t width = f_.width * out_.sample, height = vcn::align(f_.height, 16);
-    for (const uint32_t plane : {0u, 1u}) {
-        const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles;
-        uint8_t *rows = out + uint64_t(plane * height) * out_.pitch;
-        in_bands(f_.height >> plane, [&](uint32_t first, uint32_t end) {
-            const uint8_t *from = tiles + uint64_t(first) * l.pitch;
-            uint8_t *to = rows + uint64_t(first) * out_.pitch;
-            if (f_.hevc || !engines_.blackwell()) video::convert_plane<true>(const_cast<uint8_t *>(from), l.pitch, to, out_.pitch, width, end - first);
-            else video::rows_of_avc(from, l.pitch, to, out_.pitch, width, end - first, plane);
-        });
+    const auto unpack = [&](uint32_t plane, uint32_t first, uint32_t end) {
+        const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles + uint64_t(first) * l.pitch;
+        uint8_t *rows = out + (uint64_t(plane * height) + first) * out_.pitch;
+        if (f_.hevc || !engines_.blackwell()) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, end - first);
+        else video::rows_of_avc(tiles, l.pitch, rows, out_.pitch, width, end - first, plane);
+    };
+    const uint64_t before = card_us();
+    if (engines_.blackwell()) { // on wide links a copy takes no time to speak of
+        if (!timed([&] { return engines_.copy(which_, to, from, l.lumaTiles) && engines_.copy(which_, to + l.lumaTiles, from + l.chroma, l.chromaTiles); }))
+            return problem_ = "the copy engine doesn't answer", false;
+        engines_.sync(h + pictureAt_, l.lumaTiles + l.chromaTiles);
+        for (const uint32_t plane : {0u, 1u}) in_bands(f_.height >> plane, [&](uint32_t first, uint32_t end) { unpack(plane, first, end); });
+    } else { // the Pi 5's one lane needs 15 ms for a 4K picture: meanwhile what has arrived is unpacked
+        constexpr uint32_t kLines = 256;
+        Beside beside;
+        for (const uint32_t plane : {0u, 1u})
+            for (uint32_t first = 0, lines = f_.height >> plane; first < lines; first += kLines) {
+                const uint32_t end = std::min(first + kLines, lines);
+                const uint64_t at = uint64_t(first) * l.pitch, bytes = uint64_t(vcn::align(end - first, 16)) * l.pitch, start = plane * l.lumaTiles + at;
+                if (!timed([&] { return engines_.copy(which_, to + start, from + plane * l.chroma + at, uint32_t(bytes)); }))
+                    return problem_ = "the copy engine doesn't answer", false;
+                beside.add([&unpack, this, tiles = h + pictureAt_ + start, plane, first, end, bytes] {
+                    engines_.sync(tiles, bytes);
+                    unpack(plane, first, end);
+                });
+            }
     }
+    copy_ += card_us() - before;
     return true;
 }
 

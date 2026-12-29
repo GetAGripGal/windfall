@@ -193,10 +193,9 @@ uint32_t test_video(Bus &bus, Compute &c, VideoEngines &engines, const VideoMemo
         if (const size_t n = engines.check(c); n != before) printf("%zu channels are off the card now\n", n), fflush(stdout), bad += error.empty();
     };
     bool own = false;
-    for (const std::string &name : files) { // encode:HEVC,WIDTH,HEIGHT,PRESET,BITRATE,PICTURES[,EXPERIMENT] is one test of the encoder instead of the usual ones
+    for (const std::string &name : files) { // encode:HEVC,WIDTH,HEIGHT,PRESET,BITRATE,PICTURES is one test of the encoder instead of the usual ones
         Case k{name.c_str(), 0, 0, 0, 0, 0, 0};
-        video::experiment = 0;
-        if (sscanf(name.c_str(), "encode:%u,%u,%u,%u,%u,%u,%u", &k.hevc, &k.width, &k.height, &k.preset, &k.bitrate, &k.frames, &video::experiment) >= 6 && k.frames)
+        if (sscanf(name.c_str(), "encode:%u,%u,%u,%u,%u,%u", &k.hevc, &k.width, &k.height, &k.preset, &k.bitrate, &k.frames) == 6 && k.frames)
             own = true, run(name, [&] { return round_trip(k, bus, engines, memory, ""); });
         else run(name, [&] { return decode_file(name, bus, engines, memory); });
     }

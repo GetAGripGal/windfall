@@ -9,7 +9,6 @@
 
 namespace windfall::nvidia::video {
 
-inline uint32_t experiment = 0; // TEMPORARY, for video-test: 1 whole blocks for the input's size, 2 for the reference's too, 4 width in 64s
 constexpr uint32_t kFrameNumBits = 8, kPocBits = 8;
 constexpr uint32_t references(const vcn::Format &f) { return f.preset ? 2 : 1; } // pictures that one may refer to
 
@@ -234,11 +233,10 @@ private:
 
     void avc(uint8_t *setup, bool key) const {
         nvenc_h264_drv_pic_setup_s s{};
-        start(s, f_.width, f_.height);
+        // GA10x's engine stops at a reference that isn't whole blocks wide (seen on an RTX A2000); Blackwell's takes any
+        const uint32_t unit = magic_ >> 16 == 0xc7b7 ? 16 : 1;
+        start(s, vcn::align(f_.width, unit), vcn::align(f_.height, unit));
         s.rate_control.iSizeRatioX = s.rate_control.iSizeRatioY = f_.bitrate != 0;
-        const uint32_t unit = experiment & 4 ? 64 : 16;
-        if (experiment & 1) s.input_cfg.frame_width_minus1 = uint16_t(vcn::align(f_.width, unit) - 1), s.input_cfg.frame_height_minus1 = uint16_t(vcn::align(f_.height, 16) - 1);
-        if (experiment & 2) s.refpic_cfg.frame_width_minus1 = uint16_t(vcn::align(f_.width, unit) - 1), s.refpic_cfg.frame_height_minus1 = uint16_t(vcn::align(f_.height, 16) - 1);
         s.outputpic_cfg = s.refpic_cfg;
         s.sps_data.profile_idc = f_.profile, s.sps_data.level_idc = vcn::h264_level(f_), s.sps_data.chroma_format_idc = 1;
         s.sps_data.pic_order_cnt_type = 2, s.sps_data.log2_max_frame_num_minus4 = kFrameNumBits - 4;
