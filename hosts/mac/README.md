@@ -40,7 +40,7 @@ card's firmware wants somebody to answer it.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
-- 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` ran full screen at the monitor's 30 Hz. The first two runs of a program stutter while its shaders are compiled.
+- 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` and vkQuake ran full screen on a 30 Hz monitor. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
 
 ## A display on the card
@@ -101,7 +101,7 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
 
-An RTX 3060 runs vkQuake at 170 fps at 1920x1080 and 105 fps at 2560x1440, and Godot's demo at 105 fps at 1280x720, less in the first two runs
+An RTX 3060 runs vkQuake at 304 fps at 1920x1080 with `--direct`, in a window at 170 fps and at 2560x1440 at 105 fps, and Godot's demo at 105 fps at 1280x720, less in the first two runs
 while shaders compile. The CPU reaches only 204 MiB of its memory in the dock, and writes there at 0.66 GB/s, so what the CPU writes goes
 through the Mac's memory, and what each draw reads stays on the card. The driver's half of each draw runs in a CPU thread
 of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_THREADS=0` turns that thread off (Godot: 81 fps).
