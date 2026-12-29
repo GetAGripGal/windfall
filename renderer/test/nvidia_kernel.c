@@ -268,7 +268,8 @@ int IOConnectCallMethod(unsigned c, uint32_t sel, const uint64_t *in, uint32_t n
     switch (sel) {
     case WF_SEL_INFO: {
         const uint64_t v[9] = {0, visible_bytes, vram_bytes >> 20, VRAM_BASE, client_offset, client_bytes, seq, WF_ABI_VERSION,
-                               WF_CAP_HOST_WINDOW | (getenv("WINDFALL_NVIDIA_NO_SNOOP") ? 0 : WF_CAP_COHERENT) | WF_CAP_IDS | WF_CAP_NVIDIA | WF_CAP_CHANNELS | (blackwell ? WF_CAP_NVIDIA_BLACKWELL : 0)};
+                               WF_CAP_HOST_WINDOW | (getenv("WINDFALL_NVIDIA_NO_SNOOP") ? 0 : WF_CAP_COHERENT) | WF_CAP_IDS | WF_CAP_NVIDIA |
+                                  WF_CAP_CHANNELS | (blackwell ? WF_CAP_NVIDIA_BLACKWELL : 0)};
         memcpy(out, v, sizeof v);
         break;
     }

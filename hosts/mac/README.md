@@ -44,6 +44,8 @@ card's firmware wants somebody to answer it.
 - 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` and vkQuake ran full screen on a 30 Hz monitor. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
 
+An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files. **Not tried on a Mac yet**: it works on an Ampere Altra.
+
 ## A display on the card
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the

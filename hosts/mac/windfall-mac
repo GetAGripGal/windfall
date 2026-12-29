@@ -58,6 +58,8 @@ start)
     if nvidia_card; then # no VBIOS and no root; the tool looks after the card's firmware as long as the card runs
         ! pgrep -qf 'windfall-nvidia serve' || die "The card is running already (from another folder? ps -ax | grep 'nvidia serve')"
         fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
+        ! ioreg -rn WindfallAccelerator | grep -q '"model" = "NVIDIA.*Blackwell' ||
+            fetch_firmware nvidia/gb202/gsp firmware-nvidia/gb202 firmware-nvidia-gb202.sha256
         nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "${@:2}" >"$NVIDIA_LOG" 2>&1 </dev/null &
         tool=$!
         for _ in $(seq 60); do
