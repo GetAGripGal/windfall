@@ -279,17 +279,19 @@ public:
         q.what = DECODE, q.slot = slot;
         return ask(q, &p, sizeof p);
     }
-    // The decoded picture: luma, then pairs of chroma; P010 if the stream has 10 bits. Any thread.
-    void get(uint32_t slot, const Crop &c, uint8_t *luma, size_t lumaPitch, uint8_t *chroma, size_t chromaPitch) const {
+    bool in_memory() const { return pictures(); } // not in VRAM, so several threads fetch a picture faster than one
+    // The decoded picture: luma, then pairs of chroma; P010 if the stream has 10 bits. Any thread; several may each fetch a part of it.
+    void get(uint32_t slot, const Crop &c, uint8_t *luma, size_t lumaPitch, uint8_t *chroma, size_t chromaPitch, uint32_t part = 0, uint32_t parts = 1) const {
+        const auto start = [&](uint32_t rows, uint32_t i) { return uint32_t(uint64_t(rows) * i / parts); };
         const uint64_t at = opened_.pictures[slot] + c.x * layout_.sample;
         const auto copy = [&](uint8_t *to, uint64_t from, size_t bytes) {
             if (pictures()) memcpy(to, pictures() + from, bytes);
             else Link::copy(to, from, bytes);
         };
         barrier();
-        for (uint32_t y = 0; y < c.height; ++y)
+        for (uint32_t y = start(c.height, part); y < start(c.height, part + 1); ++y)
             copy(luma + y * lumaPitch, at + uint64_t(c.y + y) * layout_.pitch, c.width * layout_.sample);
-        for (uint32_t y = 0; y < c.height / 2; ++y)
+        for (uint32_t y = start(c.height / 2, part); y < start(c.height / 2, part + 1); ++y)
             copy(chroma + y * chromaPitch, at + uint64_t(height_ + c.y / 2 + y) * layout_.pitch, c.width * layout_.sample);
     }
 

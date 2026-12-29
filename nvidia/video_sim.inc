@@ -150,6 +150,11 @@ void run_video(const Files &files) {
     }
     using namespace windfall;
     current = "video";
+    for (uint32_t lines = 1; lines < 4400; lines++) {
+        uint32_t next = 0; // one after another here
+        in_bands(lines, [&](uint32_t first, uint32_t end) { CHECK(first == next && first % 16 == 0 && end > first); next = end; });
+        CHECK(next == lines);
+    }
     Card card(NONE, files);
     card.load = files.load, card.unload = files.unload;
     const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};

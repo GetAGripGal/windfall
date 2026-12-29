@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "video.hpp"
+#include "parallel.hpp"
 
 #include <cstring>
 
@@ -166,8 +167,12 @@ bool DecodeSession::decode(const uint8_t *slices, const vcn::Picture &p, uint8_t
     for (const uint32_t plane : {0u, 1u}) {
         const uint8_t *tiles = h + pictureAt_ + plane * l.lumaTiles;
         uint8_t *rows = out + uint64_t(plane * height) * out_.pitch;
-        if (f_.hevc) video::convert_plane<true>(const_cast<uint8_t *>(tiles), l.pitch, rows, out_.pitch, width, f_.height >> plane);
-        else video::rows_of_avc(tiles, l.pitch, rows, out_.pitch, width, f_.height >> plane, plane);
+        in_bands(f_.height >> plane, [&](uint32_t first, uint32_t end) {
+            const uint8_t *from = tiles + uint64_t(first) * l.pitch;
+            uint8_t *to = rows + uint64_t(first) * out_.pitch;
+            if (f_.hevc) video::convert_plane<true>(const_cast<uint8_t *>(from), l.pitch, to, out_.pitch, width, end - first);
+            else video::rows_of_avc(from, l.pitch, to, out_.pitch, width, end - first, plane);
+        });
     }
     return true;
 }
@@ -192,7 +197,9 @@ uint32_t EncodeSession::encode(const uint8_t *picture, bool key, uint8_t *out, b
     // Whole blocks of 16 pixels and lines: the edge goes on to their end
     const uint32_t width = f_.width, height = f_.height, wide = vcn::align(width, 16);
     const auto plane = [&](uint8_t *tiles, const uint8_t *rows, uint32_t lines, uint32_t want, uint32_t step) {
-        video::convert_plane<false>(tiles, l.pitch, const_cast<uint8_t *>(rows), in_.pitch, width, lines);
+        in_bands(lines, [&](uint32_t first, uint32_t end) {
+            video::convert_plane<false>(tiles + uint64_t(first) * l.pitch, l.pitch, const_cast<uint8_t *>(rows) + uint64_t(first) * in_.pitch, in_.pitch, width, end - first);
+        });
         for (uint32_t y = 0; y < want; ++y)
             for (uint32_t x = y < lines ? width : 0; x < wide; ++x) {
                 const uint32_t fromX = x < width ? x : width - step + x % step, fromY = std::min(y, lines - 1);
