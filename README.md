@@ -300,8 +300,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | Untested | ✅ |
-| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | Untested | vkQuake and Godot |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | Untested | [Trial](hosts/mac-desktop) |
 | [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
@@ -316,12 +316,12 @@ In [the trial](hosts/mac-desktop), the RTX 3060 and the RTX PRO 6000 draw the wh
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [77418](https://browser.geekbench.com/v7/gpu/559022) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 1209.5 | 8164 | 555.1 | 10170.2 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 97.7 | 327.5 | 45.9 | 284.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | Untested | 269 <sup>3</sup> | 211 | Untested |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | Untested | 136 | 100 | Untested |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 254 <sup>2</sup> | 269 <sup>3</sup> | 211 | Untested |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 92 | 136 | 100 | Untested |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
-<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170.
+<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 163 on the RTX A2000.
 
 <sup>3</sup> In a window.
 

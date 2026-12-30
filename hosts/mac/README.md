@@ -46,7 +46,9 @@ card's firmware wants somebody to answer it.
 
 An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
-from 1890 to about 1300 MHz. It reached 62 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
+from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
+a window, Godot's demo at 92 at 1280x720. A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
+second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
 
 An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files (2026-12-29, 2a0942b):
 
@@ -87,7 +89,7 @@ The second display has the monitor's own rate, 60 Hz at least. While another mon
 a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
 at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
-Its DisplayPort outputs are untested on a Mac. An RTX PRO 6000's DisplayPort works with `--monitor dp`.
+Its DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000 and an RTX A2000 work with `--monitor dp`.
 
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
