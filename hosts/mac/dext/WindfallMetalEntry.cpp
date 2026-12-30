@@ -31,7 +31,7 @@ IOService *WindfallMetalEntry::Driver() { return ivars->driver; }
 
 kern_return_t IMPL(WindfallMetalEntry, Start) { return Start(provider, SUPERDISPATCH); }
 
-// A sandboxed app may open an IOAccelerator, but not the driver's own service
+// Metal gives the plug-in this service, not the driver's, and it opens what it gets
 kern_return_t IMPL(WindfallMetalEntry, NewUserClient) {
     IOService *service = nullptr;
     const kern_return_t r = Create(this, "UserClientProperties", &service);
@@ -73,7 +73,7 @@ void metal_entry(IOService *driver, MetalEntry &entry, bool running, const char 
             r = entry.service->Terminate(0);
             OSSafeReleaseNULL(entry.service);
         }
-        os_log(OS_LOG_DEFAULT, "windfall: %s Metal's list (0x%x)", running ? "in" : "out of", r);
+        os_log(OS_LOG_DEFAULT, "windfall: %{public}s Metal's list (0x%x)", running ? "in" : "out of", r);
     }
     IOLockUnlock(entry.lock);
 }

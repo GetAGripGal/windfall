@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         list(MTLCopyAllDevices());
-        printf("   opens the driver: %s, the entry: %s\n", opens(wf_find_accelerator()),
+        printf("   sandbox: %s, opens the driver: %s, the entry: %s\n", getenv("APP_SANDBOX_CONTAINER_ID") ? "yes" : "no", opens(wf_find_accelerator()),
                opens(IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("WindfallMetalEntry"))));
     }
 }

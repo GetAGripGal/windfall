@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 WINDFALL_STAND_IN=1 "$HERE/../build.sh" >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
 
 cd "$OUT"
-xcrun clang -fobjc-arc -Wall -Wextra -Werror -I"$PROJECT/include" "$HERE/program.m" -framework Foundation -framework IOKit -framework Metal -o plain
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$PROJECT/include" "$HERE/program.m" -framework Foundation -framework IOKit -framework Metal -o plain
 cp plain hardened; codesign -fs - -o runtime hardened
 A=Sandboxed.app/Contents; mkdir -p $A/MacOS; cp plain $A/MacOS/Sandboxed; plutil -create xml1 $A/Info.plist
 plutil -insert CFBundleExecutable -string Sandboxed $A/Info.plist
@@ -60,6 +60,7 @@ WINDFALL_DEFAULT_DEVICE=1 expect 1 "run, as the default" "$PACKAGE/windfall-mac"
 echo "== stopped"; ./plain stop; sleep 2; everyone 0
 wait $watcher || true
 echo "== a program that was open all the time"; cat watch.log
+for what in Added Removed; do grep -q "told: Windfall stand-in MTLDeviceWas$what" watch.log || { echo "FAILED: it wasn't told ($what)"; failures=$((failures + 1)); }; done
 echo "== started again"; ./plain start; sleep 2; everyone 1
 echo "== list off"; "$PACKAGE/windfall-mac" list off; everyone 0
 [ "$(pgrep -x WindowServer)" = "$desktop" ] || { echo "FAILED: the desktop restarted"; failures=$((failures + 1)); }
