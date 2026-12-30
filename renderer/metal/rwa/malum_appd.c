@@ -2827,9 +2827,9 @@ static int codes_io(struct obj *t, int out, uint32_t level, uint32_t slice, cons
 /* the same of the words the app wrote, where the texture still has them */
 static int words_io(struct obj *t, int out, const uint32_t origin[3], const uint32_t size[3], uint8_t *mem, uint64_t row) {
     struct obj *r = get(t->root, K_TEXTURE);
-    if (!r || !r->words || !size[1]) return 0;
+    if (!r || !r->words || !size[1] || !size[2]) return 0;
     const size_t texel = codes_bytes(r->blocks, 0), line = size[0] * texel, pitch = r->shape.width * texel;
-    if (origin[0] + size[0] > r->shape.width || origin[1] + size[1] > r->shape.height) return 0;
+    if ((uint64_t)origin[0] + size[0] > r->shape.width || (uint64_t)origin[1] + size[1] > r->shape.height) return 0;
     for (uint32_t y = 0; y < size[1]; y++) {
         uint8_t *kept = r->words + (origin[1] + y) * pitch + origin[0] * texel, *theirs = mem + y * row;
         memcpy(out ? theirs : kept, out ? kept : theirs, line);
@@ -2909,13 +2909,15 @@ static int copy(const struct ma_copy *of) {
                                       m->dst_level, m->dst_origin, m->size, m->value, 1, why, sizeof why);
     case MA_COPY_TB:
         if (!st || !db || !db->buf) return bad("a copy without its ends");
-        if (codes_plain(st->blocks))
+        if (codes_plain(st->blocks)) {
+            const uint64_t line = (uint64_t)m->size[0] * codes_bytes(st->blocks, 0), row = m->size[1] == 1 ? line : m->row;
             return m->dst_offset > db->size ? bad("a copy past a buffer's end")
-                   : (uint64_t)m->row * m->size[1] <= db->size - m->dst_offset &&
-                             words_io(st, 1, m->src_origin, m->size, db->p + m->dst_offset, m->row)
+                   : row >= line && m->size[1] && row <= (db->size - m->dst_offset) / m->size[1] &&
+                             words_io(st, 1, m->src_origin, m->size, db->p + m->dst_offset, row)
                        ? 0
                                             : codes_io(st, 1, m->src_level, m->src_slice + st->slice, m->src_origin, m->size,
                                                        db->p + m->dst_offset, m->row, m->image, db->size - m->dst_offset);
+        }
         if (st->blocks) return bad("these blocks can't be read back");
         return rwa_buffer_aspect_copy(db->buf, m->dst_offset, m->row, m->image, st->tex, m->src_slice + st->slice,
                                       m->src_level, m->src_origin, m->size, m->value, 0, why, sizeof why);

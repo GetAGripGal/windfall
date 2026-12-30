@@ -249,6 +249,23 @@ static void right_blocks(void) {
     c->src_origin[0] = 4, c->dst_level = 3;
     move(MA_COPY_TT, OVER, VIEW, 2, 2)->src_level = 3, move(MA_COPY_TB, VIEW, OUT, 1, 1);
 }
+/* formats of codes: sizes multiplied before anyone looked */
+static void codes_far(void) {
+    struct ma_tex_io *m = texels(MA_TEX_READ, CODES, SIDE, 1, 64, 0);
+    m->origin[0] = 0xfffffff0u;
+}
+static void codes_no_image(void) {
+    struct ma_copy *c = move(MA_COPY_TB, CODES, LAST, SIDE, SIDE);
+    c->size[2] = 0, c->row = 0, c->dst_offset = 4090;
+}
+static void codes_no_row(void) {
+    struct ma_copy *c = move(MA_COPY_TB, CODES, LAST, SIDE, SIDE);
+    c->row = 0, c->dst_offset = 4090;
+}
+/* one row needs no stride, and gives the words that came */
+static void right_row(void) {
+    move(MA_COPY_BT, IN, CODES, SIDE, SIDE), move(MA_COPY_TB, CODES, OUT, SIDE, 1)->row = 0, wants();
+}
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -315,6 +332,10 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(block_view, "a view of BC7 blocks as texels as large"),
     F(block_line, "blocks in a 1D texture"),
     RIGHT(right_blocks, "a copy of a BC7 block to a level of 2x2"),
+    F(codes_far, "a read of them from an origin 16 texels before 2^32"),
+    MAY(codes_no_image, "a copy of none of their images, near a buffer's end"),
+    F(codes_no_row, "a copy of them with rows of 0 bytes, near a buffer's end"),
+    RIGHT(right_row, "a copy of one row of them with a stride of 0"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
