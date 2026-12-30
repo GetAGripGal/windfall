@@ -124,11 +124,12 @@ threadgroup counts.
   idle before each.
 - **Another name for one program.** `WINDFALL_NAME` replaces the device's name.
   Blender 4.2's Cycles skips every card without "AMD", "Intel" or "Apple" in its
-  name, and on an Arm Mac only "Apple" works: with the others its CPU and GPU
-  code disagree on where values are in memory, and the first kernel reads from a
-  wrong address. So `WINDFALL_NAME="Apple (NVIDIA RTX A4000)"`, without "M1",
-  "M2" or "M3". Cycles accepts the card and its kernels compile, but no picture
-  has come out of it yet.
+  name. `WINDFALL_NAME="AMD (NVIDIA RTX A4000)"` rendered correct pictures on an
+  RTX A4000, but on an Arm Mac only with one line of Cycles' kernel source changed:
+  in `kernel/types.h`, line 766 packs the path state on the GPU for "Apple" only,
+  while the CPU's side always packs it there. Without that, the first kernel reads
+  from a wrong address. "Apple" would need no change, but its kernels don't all
+  compile yet.
 - **One process at a time.** VRAM is allocated inside the process. Two
   processes using the device would overlap. Kernel-side allocation is part of
   stage 4d.
