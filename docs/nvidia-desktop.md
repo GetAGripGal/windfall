@@ -34,7 +34,7 @@ What the runs in macOS found:
 - What the first of those runs had wrong: icons without their picture, two programs that lost the card, and two crashes. The points on several color targets, deep threadgroups and small stacks below are about them. Of 13 Metal tests that had gone wrong only on this card, 9 are exact now.
 - While a WebGL page animated, the desktop took 33 ms a frame. About half of its renderer's work was uploading textures: the CPU wrote them into VRAM at 0.6 GB/s, which macOS maps as Device memory. They now go through host memory and the card's copy engine, and the desktop takes 16.7 to 17.7 ms a frame beside the page (`nvidia-apps-3`, 2026-12-27).
 - Constants that the card itself has just written, texels of a cube view, and stores to a thread's memory in another size were wrong. All three are fixed, with checks of their own (`late`, `faced`, `punned`), and the three Metal tests that showed them are exact on the card.
-- **Open:** four of those 13 Metal tests still differ: one bit in `sinpi`/`tanpi`, 127 for 128 in a blend, BC5 texels by up to 0.028, and writes to an RGB9E5 texture, which are refused.
+- **Open:** four of those 13 Metal tests still differ: one bit in `sinpi`/`tanpi` (computed without the card's own sine since, not run again), 127 for 128 in a blend, BC5 texels by up to 0.028, and writes to an RGB9E5 texture, which are refused.
 - **Open:** swapping the renderer under a running WindowServer froze the screen for up to 5 minutes (3 to 7 seconds with [PR 236](https://github.com/geerlingguy/windfall/pull/236)) and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
 
 ## The path
