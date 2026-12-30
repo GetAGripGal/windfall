@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
-| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | Untested | Untested | ✅ |
+| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | Untested | ✅ |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
 
