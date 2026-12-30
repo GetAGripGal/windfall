@@ -740,6 +740,17 @@ bool init_display(const Gpu &g, bool never) {
     return true;
 }
 
+// The highest pixel clock, in kHz, that set_display_clocks() can serve now. Without the SMU's display clocks, a mode has to do
+// with the boot voltage
+uint32_t fastest_pixels([[maybe_unused]] const Gpu &g) {
+#if !DCN32
+    uint64_t on = 0;
+    if (!g.rd(REG(MP0, MP0_SMN_C2PMSG_81)) || !smu_features(g, on) || !(on >> FEATURE_DPM_DCEFCLK_BIT & 1))
+        return (kDisplayPllMHz * 4 / did_quarters(kBootDid) - 1) * 100 / 103 * 1000;
+#endif
+    return ~0u;
+}
+
 // The display and pixel pipe clocks are one PLL's, divided (dcn20_update_clocks_update_dentist). Navi 22's
 // firmware leaves 166 MHz; on Navi 32 Linux goes no lower than 150. DIDs count from 8 in steps of 1/4 from 2, and from 64 in steps of 1/2 from 16.
 bool set_display_clocks(const Gpu &g, [[maybe_unused]] uint32_t pipe, uint32_t khz, uint32_t others) {

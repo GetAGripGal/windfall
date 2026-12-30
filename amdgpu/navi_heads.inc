@@ -66,6 +66,7 @@ struct NaviHeads final : displays::Heads {
 
     std::vector<displays::Output> monitors(uint32_t leave) override {
         std::vector<displays::Output> all;
+        const uint32_t most = fastest_pixels(g);
         for (size_t i = 0; i < ports.size(); ++i) {
             Port &p = ports[i];
             if (leave >> i & 1 || !monitor_there(g, p)) continue;
@@ -77,6 +78,7 @@ struct NaviHeads final : displays::Heads {
             o.name = std::string(p.displayPort ? "DisplayPort" : "HDMI") + " (connector " + std::to_string(i) + ")";
             memcpy(o.edid, edid.data(), sizeof o.edid);
             o.modes = usable_modes(o.monitor);
+            std::erase_if(o.modes, [&](const windfall::Mode &m) { return m.clock > most; });
             all.push_back(std::move(o));
         }
         return all;

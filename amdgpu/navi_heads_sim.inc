@@ -38,6 +38,15 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
     auto found = heads->monitors(0);
     if (found.size() != 2 || found[0].id != 1 || !found[0].displayPort || found[1].id != 2 || found[1].displayPort || found[0].hdmi || heads->monitors(1).size() != 1)
         return fail("they are not found");
+#if !DCN32 // without the SMU's display clocks, a DisplayPort monitor must not wait for a mode that never comes
+    const uint64_t features = std::exchange(c.features, 0);
+    const auto slow = heads->monitors(0);
+    c.features = features;
+    for (size_t i = 0; i < 2; ++i)
+        if (slow.size() != 2 || slow[i].modes.empty() || slow[i].modes.size() >= found[i].modes.size() ||
+            std::any_of(slow[i].modes.begin(), slow[i].modes.end(), [](const windfall::Mode &m) { return m.clock > 170000; }))
+            return fail("modes that need the SMU");
+#endif
     const auto mode = [&](size_t i, uint32_t w) -> const windfall::Mode & {
         for (const windfall::Mode &m : found[i].modes)
             if (m.hdisplay == w) return m;

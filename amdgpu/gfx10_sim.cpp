@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if GFX10_1
