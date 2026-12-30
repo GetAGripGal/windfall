@@ -171,6 +171,8 @@ static void resolve_slice(void) { resolves(STENCIL)->slice = 30000; }
 static void resolve_samples(void) { resolves(DEPTHS)->slice = 30000; }
 static void resolve_to_slice(void) { resolves(DEPTHS)->depth_slice = 30000; }
 static void resolve_to_level(void) { resolves(DEPTHS)->depth_level = 9; }
+/* textures larger than Metal has */
+static void slices_16_bits(void) { texture(VIEW, RGBA8, 3, 4, 4, ANY)->layers = 65537, clears(VIEW, 0, 60000); }
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -216,6 +218,7 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(resolve_to_level, "a resolve into level 9 of 1"),
     RIGHT(right_read_only, "a clear of a texture made to be read"),
     RIGHT(right_slice, "a pass over a view of the last of 4 slices in an extended-range format"),
+    F(slices_16_bits, "a texture of 65537 slices, and a clear of the 60001st"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
