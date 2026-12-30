@@ -303,6 +303,16 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Decode H.264 | 94.6 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 | 236.3 |
 | Decode HEVC | 94.7 | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 43.2 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 |
 
+### Blender
+
+Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh)'s settings on 2026-12-30. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
+
+| | Samples per minute | Whole render |
+|---|---:|---:|
+| Ampere Altra's CPU, 128 cores | 1280 | 6.0 s |
+| RX 9070 XT, M4 Mac mini | 1176 | 6.5 s |
+| M4 Mac mini's CPU | 182 | 42.2 s |
+
 ### Apple silicon Macs
 
 macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives the Mac Metal compute on it ([how to install it](#apple-silicon-mac-thunderbolt-or-usb4-dock)). Tested on an M4 Mac mini.

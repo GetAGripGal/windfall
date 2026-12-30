@@ -25,6 +25,7 @@ A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red
 | Qwen3-Next 80B A3B | UD-IQ3_XXS on the card and the Mac's own GPU together ([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)). The system is `m4both` |
 | Godot | The third-person shooter demo in a 1280x720 window, without vsync |
 | vkQuake | 1920x1080, full screen, without vsync |
+| Blender | [`blender-bench.sh`](blender-bench.sh) with Blender 4.2.0 (`card DIR NAME`, `apple DIR` or `cpu DIR`): [our own scene](../../renderer/test/blender/scene.py), 1920x1080, 128 samples, without denoising, adaptive sampling or Cycles' light tree, which cards don't have. It fails if the card didn't render, or if its picture isn't the CPU's |
 | 4K H.264 and HEVC | [`video-bench.sh`](video-bench.sh), with its two clips from Big Buck Bunny, which `video-bench.sh fetch DIR` downloads from [this release](https://github.com/geerlingguy/windfall/releases/tag/video-clips-1). With a card, set `WRAP="windfall video"`. The charts show the CPUs' `medium` presets |
 
 For a stock Mac's own GPU, [`mac-bench.sh`](mac-bench.sh) runs all of these except the games over SSH. It keeps everything in one folder.
