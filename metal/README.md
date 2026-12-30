@@ -52,7 +52,9 @@ threadgroup counts.
   CPU: unaligned accesses and the `DC ZVA` that `memset` and `memcpy` use fault
   on it. Apps get a host copy from `-contents` instead. Before a command buffer
   uses a buffer, the copy goes to VRAM with aligned stores if its hash changed
-  since the two last matched. After the GPU writes a range, that range is read
+  since the two last matched. From 32 MiB on it is looked at in pieces of 16 MiB,
+  and pieces that stay the same are watched for writes instead of hashed
+  (`host_changes.h`). After the GPU writes a range, that range is read
   back. Stage 5 (GART, system-memory buffers) removes the copies.
 - **Shared buffers stay on the card until the app looks.** Until something calls
   a shared buffer's `-contents`, the CPU can't see its memory, so what the GPU
