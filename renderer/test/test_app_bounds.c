@@ -272,6 +272,15 @@ static void number_again(void) {
     view(OVER, ASTC, 2, 0, 0), frees(OVER), over(OVER, RGBA8, SIDE, SIDE, OUT, 64, 0);
     move(MA_COPY_BT, IN, VIEW, SIDE, 4)->row = 1ull << 40;
 }
+/* a function that is no code */
+static void no_code(void) {
+    struct ma_stitch *s = add(MA_STITCH, sizeof *s + 64);
+    s->code_len = 64, snprintf(s->name, sizeof s->name, "none"), memset(s + 1, 0x5a, 64);
+}
+static void cut_code(void) {
+    struct ma_stitch *s = add(MA_STITCH, sizeof *s + 1024);
+    s->code_len = 1024, snprintf(s->name, sizeof s->name, "add"), memcpy(s + 1, air[0], 1024);
+}
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -343,6 +352,8 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(codes_no_row, "a copy of them with rows of 0 bytes, near a buffer's end"),
     RIGHT(right_row, "a copy of one row of them with a stride of 0"),
     MAY(number_again, "a view of a texture whose number is another's now"),
+    F(no_code, "a function to stitch that is no code"),
+    F(cut_code, "a function to stitch whose code is cut off"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
