@@ -125,6 +125,13 @@ bool check_video_server(Card &c, const windfall::amdgpu::Bus &bus, const std::st
         m = {Card::kRam + at, bytes, reinterpret_cast<volatile uint8_t *>(c.ram.data()) + at};
         return true;
     };
+    host.copy = [&](const std::vector<windfall::amdgpu::HostMemory> &from, uint64_t bytes, uint64_t to) {
+        for (const auto &m : from) {
+            const uint64_t n = std::min(bytes, m.bytes);
+            memcpy(const_cast<uint8_t *>(bus.vram) + to, const_cast<const uint8_t *>(m.cpu), n), to += n, bytes -= n;
+        }
+        return !bytes;
+    };
     host.release = [&](uint64_t offset) { if (!taken.erase(offset)) c.bad("VRAM is given back twice", offset); };
     std::thread server([&] { result = serve_video(host, path.c_str()); });
     const auto wait = [](const std::function<bool()> &what) {

@@ -4,8 +4,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
+#include <deque>
 #include <fcntl.h>
 #include <list>
 #include <mutex>
@@ -58,6 +60,8 @@ bool same_user(int fd) {
 }
 
 class Server {
+    struct Stream;
+
 public:
     explicit Server(const VideoHost &h) : host_(h) {}
 
@@ -76,27 +80,75 @@ public:
         if (asked && q.what == video::OPEN_DECODER && vcn::usable(q.coded)) decode(fd, s, q.coded);
         if (asked && q.what == video::OPEN && vcn::usable(q.format)) {
             video::Reply r = open(s, q.format);
-            const auto from = Clock::now();
-            uint32_t frames = 0;
-            uint64_t bytes = 0;
-            double busy = 0; // seconds in the encoder
             if (r.ok)
                 printf("Video: %s, %ux%u at %.2f fps, %u kbit/s\n", q.format.hevc ? "HEVC" : "H.264", q.format.width, q.format.height,
-                       double(q.format.fpsNum) / q.format.fpsDen, q.format.bitrate / 1000);
-            const auto answer = [&] { return send_all(fd, &r, sizeof r) && r.ok && (!r.shared || video::send_file(fd, s.file)); };
-            while (answer() && receive_all(fd, &q, sizeof q) && q.version == video::kVersion &&
-                   q.what == video::ENCODE && q.slot < video::kSlots) {
-                const auto began = Clock::now();
-                r = encode(s, q);
-                busy += std::chrono::duration<double>(Clock::now() - began).count();
-                frames += r.ok, bytes += r.bytes;
-            }
-            const double seconds = std::chrono::duration<double>(Clock::now() - from).count();
-            if (frames) printf("Video: %u frames in %.1f s, %.2f ms each to encode, %llu KiB\n", frames, seconds, busy * 1000 / frames,
-                               static_cast<unsigned long long>(bytes >> 10));
+                       double(q.format.fpsNum) / q.format.fpsDen, q.format.bitrate / 1000), fflush(stdout);
+            if (send_all(fd, &r, sizeof r) && r.ok && (!r.shared || video::send_file(fd, s.file))) encode_all(fd, s);
         }
         end(s);
         close(fd);
+    }
+
+    // This thread brings the pictures to the card, a second one has them encoded and answers: a program that asks for the next one early
+    // keeps the block busy.
+    void encode_all(int fd, Stream &s) {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<std::pair<video::Request, bool>> jobs; // and whether the picture got there
+        uint32_t onTheWay = 0;
+        bool over = false, gone = false;
+        const auto from = Clock::now();
+        const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+        uint32_t frames = 0;
+        uint64_t bytes = 0;
+        double busy = 0, bringing = 0; // seconds
+        std::thread encoder([&] {
+            for (;;) {
+                std::pair<video::Request, bool> job;
+                {
+                    std::unique_lock lock(mutex);
+                    changed.wait(lock, [&] { return over || !jobs.empty(); });
+                    if (jobs.empty()) return;
+                    job = jobs.front(), jobs.pop_front();
+                }
+                const auto began = Clock::now();
+                const video::Reply r = job.second ? encode(s, job.first) : video::Reply{};
+                busy += since(began), frames += r.ok, bytes += r.bytes;
+                const bool sent = send_all(fd, &r, sizeof r);
+                {
+                    const std::lock_guard lock(mutex);
+                    --onTheWay, gone |= !sent || !r.ok;
+                }
+                changed.notify_all();
+                if (!r.ok) shutdown(fd, SHUT_RD); // the program gets the answers so far, and no more pictures come
+            }
+        });
+        for (video::Request q; receive_all(fd, &q, sizeof q) && q.version == video::kVersion && q.what == video::ENCODE && q.slot < video::kSlots;) {
+            {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&] { return gone || onTheWay < video::kSlots; });
+                if (gone) break;
+                ++onTheWay;
+            }
+            const auto began = Clock::now();
+            const bool there = !s.shared || bring(s, q.slot);
+            bringing += since(began);
+            {
+                const std::lock_guard lock(mutex);
+                jobs.push_back({q, there});
+            }
+            changed.notify_all();
+        }
+        {
+            const std::lock_guard lock(mutex);
+            over = true;
+            if (gone) jobs.clear();
+        }
+        changed.notify_all();
+        encoder.join();
+        if (frames)
+            printf("Video: %u frames in %.1f s, %.2f ms each to bring there and %.2f to encode, %llu KiB\n", frames, since(from),
+                   bringing * 1000 / frames, busy * 1000 / frames, static_cast<unsigned long long>(bytes >> 10));
     }
 
     // The block without streams, for idleMs: off. Returns whether it hangs.
@@ -111,6 +163,7 @@ public:
     }
 
 private:
+    using Pieces = std::vector<windfall::amdgpu::HostMemory>;
     struct Stream {
         std::unique_ptr<vcn::Encoder> encoder;
         std::unique_ptr<vcn::Decoder> decoder;
@@ -119,6 +172,7 @@ private:
         video::Reply offsets;
         uint8_t *shared = nullptr; // decoded pictures for the program, which may only read them; with VideoHost::everything all buffers
         size_t sharedBytes = 0;
+        uint64_t inputs[video::kSlots]{}; // with VideoHost::everything: the encoder's pictures in VRAM
         uint64_t room = 0; // for a coded picture, in ram_
         int file = -1;
         bool begun = false;
@@ -151,14 +205,17 @@ private:
     }
 
     video::Reply open(Stream &s, const vcn::Format &f) {
-        const std::scoped_lock lock(ramMutex_, mutex_);
+        const std::scoped_lock lock(inputMutex_, ramMutex_, mutex_);
         if (!ready()) return {};
         s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
         const vcn::Layout &l = s.encoder->layout();
         // Only the card uses the references, and there is little VRAM that the CPU reaches where everything else is in RAM
         bool ok = take(s, vcn::kSessionBytes, false, s.session) && take(s, l.references, host_.everything, s.references) &&
                   take(s, vcn::kFeedbackBytes, false, s.feedback);
-        if (host_.everything && !(ok && share(s, l.input, l.bitstream, l.bitstream))) return printf("Video: no room for %ux%u\n", f.width, f.height), video::Reply{};
+        // The card gets a copy of each picture: HEVC's encoder reads it so often that it is 3 times slower with the original in RAM
+        for (uint32_t i = 0; ok && host_.everything && i < video::kSlots; ++i) ok = take(s, l.input, true, s.inputs[i]);
+        if (host_.everything && !(ok && reach(inputRam_, l.input, kMostInput) && share(s, l.input, l.bitstream, 0, l.bitstream)))
+            return printf("Video: no room for %ux%u\n", f.width, f.height), video::Reply{};
         for (uint32_t i = 0; ok && !host_.everything && i < video::kSlots; ++i)
             ok = take(s, l.input, false, s.offsets.pictures[i]) && take(s, l.bitstream, false, s.offsets.bitstream[i]);
         if (!ok) return printf("Video: not enough VRAM for %ux%u\n", f.width, f.height), video::Reply{};
@@ -168,22 +225,23 @@ private:
         return s.offsets;
     }
 
+    bool bring(Stream &s, uint32_t slot) { // a picture from the program's shared memory to VRAM
+        const vcn::Layout &l = s.encoder->layout();
+        uint8_t *const picture = s.shared + s.offsets.pictures[slot];
+        fill_edges(picture, s.encoder->format(), l);
+        const std::lock_guard lock(inputMutex_);
+        store(inputRam_, 0, picture, l.input);
+        return host_.copy(inputRam_, l.input, s.inputs[slot]) || (printf("Video: a picture did not get to the card\n"), false);
+    }
     video::Reply encode(Stream &s, const video::Request &q) {
         std::unique_lock ram(ramMutex_, std::defer_lock);
-        vcn::Encoder::Buffers b{};
-        if (s.shared) {
-            ram.lock();
-            const vcn::Layout &l = s.encoder->layout();
-            uint8_t *const picture = s.shared + s.offsets.pictures[q.slot];
-            fill_edges(picture, s.encoder->format(), l);
-            store(0, picture, l.input);
-        }
+        if (s.shared) ram.lock();
         std::unique_lock lock(mutex_);
         video::Reply r;
         if (stuck_ || !block_) return r;
-        b = buffers(s, q.slot);
-        if (s.shared && !(b.input = block_->share(ram_))) return r;
-        if (s.shared) b.bitstream = b.input + s.encoder->layout().input;
+        vcn::Encoder::Buffers b = buffers(s, q.slot);
+        if (s.shared && !(b.bitstream = block_->share(ram_))) return r;
+        if (s.shared) b.input = block_->address(s.inputs[q.slot]);
         if (q.key) s.encoder->force_key();
         r.key = s.encoder->next_is_key();
         feedback(s, 1) = 0;
@@ -192,7 +250,7 @@ private:
         r.ok = r.bytes && r.bytes <= s.encoder->layout().bitstream;
         if (!r.ok) printf("Video: the encoder made no picture (status 0x%x, %u bytes)\n", uint32_t(feedback(s, 1)), r.bytes), r.bytes = 0;
         lock.unlock();
-        if (r.ok && s.shared) fetch(s.shared + s.offsets.bitstream[q.slot], r.bytes, s.encoder->layout().input);
+        if (r.ok && s.shared) fetch(s.shared + s.offsets.bitstream[q.slot], r.bytes);
         return r;
     }
 
@@ -232,21 +290,21 @@ private:
     }
     // Room in RAM for a picture, on its way to the program's shared memory. Large contiguous pieces are hard to get once macOS
     // has run for a while.
-    bool reach(uint64_t bytes) {
+    bool reach(Pieces &pieces, uint64_t bytes, uint64_t most) const {
         constexpr uint64_t kLargest = 4u << 20, kSmallest = 1u << 20;
         uint64_t have = 0;
-        for (const auto &m : ram_) have += m.bytes;
-        for (uint64_t piece = kLargest; have < bytes + 4096;) {
+        for (const auto &m : pieces) have += m.bytes;
+        for (uint64_t piece = kLargest; have < bytes;) {
             windfall::amdgpu::HostMemory m;
-            if (!host_.memory || have + piece > kMostRam || piece < kSmallest) return false;
-            if (host_.memory(piece, m)) ram_.push_back(m), have += m.bytes;
+            if (!host_.memory || have + piece > most || piece < kSmallest) return false;
+            if (host_.memory(piece, m)) pieces.push_back(m), have += m.bytes;
             else piece /= 2;
         }
-        return block_->share(ram_);
+        return true;
     }
     // Calls piece(where, bytes) for each contiguous part of a range of that RAM
-    template <class F> void ram(size_t from, size_t bytes, F &&piece) const {
-        for (const auto &m : ram_) {
+    template <class F> static void parts(const Pieces &pieces, size_t from, size_t bytes, F &&piece) {
+        for (const auto &m : pieces) {
             if (from >= m.bytes) {
                 from -= m.bytes;
                 continue;
@@ -257,13 +315,13 @@ private:
         }
     }
     void fetch(uint8_t *to, size_t bytes, size_t from = 0) const {
-        ram(from, bytes, [&](volatile uint8_t *at, size_t n) {
+        parts(ram_, from, bytes, [&](volatile uint8_t *at, size_t n) {
             windfall::amdgpu::discard_cache(at, n);
             memcpy(to, const_cast<const uint8_t *>(at), n), to += n;
         });
     }
-    void store(size_t to, const uint8_t *from, size_t bytes) const { // only where PCIe is coherent
-        ram(to, bytes, [&](volatile uint8_t *at, size_t n) { memcpy(const_cast<uint8_t *>(at), from, n), from += n; });
+    static void store(const Pieces &pieces, size_t to, const uint8_t *from, size_t bytes) { // only where PCIe is coherent
+        parts(pieces, to, bytes, [&](volatile uint8_t *at, size_t n) { memcpy(const_cast<uint8_t *>(at), from, n), from += n; });
         std::atomic_thread_fence(std::memory_order_seq_cst); // the block's start of a frame flushes it
     }
     // The encoder takes multiples of 16: the picture's last pixels again, and not what was there before
@@ -278,11 +336,11 @@ private:
         plane(picture + size_t(l.height) * l.pitch, f.height / 2, l.height / 2, 2);
     }
     // Shared memory for a program's pictures, by way of that RAM. With VideoHost::everything also for the coded ones, of which
-    // `least` bytes have to fit in the RAM behind a picture
-    bool share(Stream &s, uint64_t picture, uint64_t bitstream = 0, uint64_t least = 0) {
-        s.room = std::min(bitstream, kMostRam - 4096 - std::min(picture, kMostRam - 4096));
+    // `least` bytes have to fit in the RAM behind `front`: a picture that the block writes there, or 0
+    bool share(Stream &s, uint64_t picture, uint64_t bitstream, uint64_t front, uint64_t least) {
+        s.room = std::min(bitstream, kMostRam - 4096 - std::min(front, kMostRam - 4096));
         if (s.room < least) return printf("Video: larger than this computer's way to the card takes\n"), false;
-        if (!reach(picture + s.room)) return printf("Video: decoded pictures stay in VRAM, which the CPU reads slowly\n"), false;
+        if (!reach(ram_, front + s.room + 4096, kMostRam) || !block_->share(ram_)) return printf("Video: decoded pictures stay in VRAM, which the CPU reads slowly\n"), false;
         const std::string name = "/windfall.video." + std::to_string(getpid());
         shm_unlink(name.c_str());
         const int own = shm_open(name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -309,7 +367,7 @@ private:
         const vcn::CodedLayout &l = s.decoder->layout();
         bool ok = take(s, vcn::kSessionBytes, false, s.session) && take(s, vcn::kCodedMessageBytes, false, s.message) &&
                   take(s, l.context, true, s.context) && take(s, uint64_t(l.reference) * f.slots, true, s.references);
-        const bool shared = ok && (host_.everything ? share(s, l.output, l.bitstream, std::min(l.bitstream, 4u << 20)) : share(s, l.output));
+        const bool shared = ok && (host_.everything ? share(s, l.output, l.bitstream, l.output, std::min(l.bitstream, 4u << 20)) : share(s, l.output, 0, l.output, 0));
         if (host_.everything && !shared) return printf("Video: no room to decode %ux%u\n", f.width, f.height), video::Reply{};
         for (uint32_t i = 0; ok && !host_.everything && i < video::kSlots; ++i)
             ok = (shared || take(s, l.output, false, s.offsets.pictures[i])) && take(s, l.bitstream, false, s.offsets.bitstream[i]);
@@ -326,7 +384,7 @@ private:
         if (s.shared) ram.lock();
         if (s.offsets.shared == video::EVERYTHING) {
             if (p.bytes > s.room) return printf("Video: a coded picture is too large (%u bytes)\n", p.bytes), false;
-            store(s.decoder->layout().output, s.shared + s.offsets.bitstream[slot], p.bytes);
+            store(ram_, s.decoder->layout().output, s.shared + s.offsets.bitstream[slot], p.bytes);
         }
         std::unique_lock lock(mutex_);
         if (stuck_ || !block_) return false;
@@ -354,11 +412,14 @@ private:
     }
 
     static constexpr uint64_t kMostRam = 32u << 20; // as much as the block's page table has room for
+    static constexpr uint64_t kMostInput = 64u << 20; // 8K
     const VideoHost &host_;
     std::mutex ramMutex_; // taken first: one decoded picture at a time, until it is copied. The block goes on with other work
     std::mutex mutex_;    // the block, and everything below
     std::unique_ptr<windfall::amdgpu::VideoBlock> block_;
-    std::vector<windfall::amdgpu::HostMemory> ram_; // with ramMutex_ too
+    Pieces ram_; // with ramMutex_ too: what the block reaches
+    std::mutex inputMutex_; // before both of those
+    Pieces inputRam_;       // pictures on their way to the encoder, by host_.copy
     unsigned streams_ = 0;
     uint32_t handle_ = 0; // of the last decoding session
     bool stuck_ = false;

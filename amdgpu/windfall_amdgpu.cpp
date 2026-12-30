@@ -53,6 +53,7 @@
 #include <unistd.h>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -631,22 +632,37 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     uint32_t n = 7;
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !info[0]) die("the GPU is not running");
     if (!host.allocate(4096, false, fill)) die("no VRAM for the video service");
-    host.clear = [&bus, fbMc = info[3], fill](uint64_t offset, uint64_t bytes) { // the command processor's DMA_DATA, 16 MiB at a time
+    std::mutex dma; // one list of commands at a time
+    // The command processor's DMA_DATA, 16 MiB at a time: zeros, or the start of these pieces of RAM
+    const auto fill_vram = [&bus, &dma, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes) {
+        const std::lock_guard lock(dma);
         auto *ib = reinterpret_cast<volatile uint32_t *>(bus.vram + fill);
         uint32_t dwords = 0;
-        for (uint64_t done = 0; done < bytes; dwords += 7) {
-            const uint64_t n = std::min<uint64_t>(bytes - done, 16u << 20), to = fbMc + offset + done;
+        size_t piece = 0;
+        for (uint64_t done = 0, before = 0; done < bytes; dwords += 7) {
+            uint64_t n = std::min<uint64_t>(bytes - done, 16u << 20), source = 0;
+            const uint64_t to = fbMc + offset + done;
+            if (from) {
+                if (piece == from->size()) return false;
+                const windfall::amdgpu::HostMemory &m = (*from)[piece];
+                source = m.bus + (done - before), n = std::min(n, before + m.bytes - done);
+                if (done + n == before + m.bytes) before += m.bytes, ++piece;
+            }
             if (dwords + 7 + 8 > 1024) return false;
-            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, 2u << 29 | 3u << 20, 0, 0, uint32_t(to), uint32_t(to >> 32), uint32_t(n)};
+            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, (from ? 3u : 2u) << 29 | 3u << 20, uint32_t(source), uint32_t(source >> 32),
+                                   uint32_t(to), uint32_t(to >> 32), uint32_t(n)};
             for (int i = 0; i < 7; ++i) ib[dwords + i] = p[i];
             done += n;
         }
+        if (from) ib[dwords - 6] = 1u << 31 | 3u << 29 | 3u << 20; // the last one: CP_SYNC, so that all of it is there
         for (; dwords % 8; ++dwords) ib[dwords] = 3u << 30 | 0x3fffu << 16 | 0x10u << 8; // NOP
         __asm__ volatile("dsb sy" ::: "memory");
         (void)ib[0];
         const uint32_t fence = accel_submit(nullptr, fbMc + fill, dwords);
         return fence && accel_wait(nullptr, fence);
     };
+    host.clear = [&](uint64_t offset, uint64_t bytes) { return fill_vram(nullptr, offset, bytes); };
+    host.copy = [&](const std::vector<windfall::amdgpu::HostMemory> &from, uint64_t bytes, uint64_t to) { return fill_vram(&from, to, bytes); };
     if (kernel_caps() & WF_CAP_HOSTALLOC)
         host.memory = [](uint64_t bytes, windfall::amdgpu::HostMemory &m) {
             uint64_t out[2] = {};
