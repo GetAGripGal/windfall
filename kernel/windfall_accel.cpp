@@ -1167,6 +1167,7 @@ void model_name(char *out, uint16_t device, uint8_t revision) {
         prefix = "NVIDIA ";
         if (device == 0x2503 || device == 0x2504) suffix = "GeForce RTX 3060";
         if (device == 0x2206 || device == 0x2216 || device == 0x220a) suffix = "GeForce RTX 3080";
+        if (device == 0x2208) suffix = "GeForce RTX 3080 Ti";
         if (device == 0x2531 || device == 0x2571) suffix = "RTX A2000";
         if (device == 0x24b0) suffix = "RTX A4000";
     }

@@ -103,6 +103,8 @@ target triple = "air64_v29-apple-macosx27.2.0"
 
 ;   struct Sums { device uint *b [[id(0), raster_order_group(0)]]; };
 ;   fragment void ordered(float4 p [[position]], constant Sums &s [[buffer(25)]]) { uint i = uint(p.y) * 64 + uint(p.x); s.b[i] = s.b[i] * 3 + 1; }
+;   matrices: arrays of simdgroup matrices in a thread's memory, of which it has two elements each: stored and loaded at an index,
+;   cleared and copied, by byte offsets, and one of them walked by a pointer (o[i] is an element of each)
 ;;; add
 define void @add(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
   %x = getelementptr inbounds i32, ptr addrspace(1) %b, i32 %i
@@ -1955,3 +1957,93 @@ define void @wide(ptr addrspace(2) %s) {
 !14 = !{i32 0, i32 8, i32 0, !"uint4", !"b", !"air.indirect_argument", !15, i32 8, i32 8, i32 0, !"uint", !"o", !"air.indirect_argument", !16}
 !15 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"b"}
 !16 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
+;;; matrices
+%struct.Halves = type { <64 x half>, [3 x <64 x half>] }
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+define void @matrices(ptr addrspace(1) %b, i32 %i) {
+entry:
+  %m = alloca [2 x [8 x <64 x float>]], align 256
+  %n = alloca [16 x <64 x float>], align 256
+  %h = alloca %struct.Halves, align 128
+  %w = alloca [4 x <64 x float>], align 256
+  call void @llvm.memset.p0.i64(ptr %n, i8 0, i64 4096, i1 false)
+  %hundred = mul i32 %i, 100
+  br label %fill
+fill:
+  %k = phi i32 [ 0, %entry ], [ %k1, %fill ]
+  %vi = add i32 %hundred, %k
+  %v = uitofp i32 %vi to float
+  %u = fadd float %v, 5.000000e-01
+  %x0 = insertelement <2 x float> undef, float %v, i64 0
+  %x1 = insertelement <2 x float> %x0, float %u, i64 1
+  %x = shufflevector <2 x float> %x1, <2 x float> poison, <64 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+  %row = lshr i32 %k, 3
+  %col = and i32 %k, 7
+  %rowl = zext i32 %row to i64
+  %coll = zext i32 %col to i64
+  %to = getelementptr inbounds [2 x [8 x <64 x float>]], ptr %m, i64 0, i64 %rowl, i64 %coll
+  store <64 x float> %x, ptr %to, align 256
+  %k1 = add i32 %k, 1
+  %more = icmp ult i32 %k1, 16
+  br i1 %more, label %fill, label %walk
+walk:
+  %p = phi ptr [ %w, %fill ], [ %pn, %walk ]
+  %l = phi i32 [ 0, %fill ], [ %l1, %walk ]
+  %lv = uitofp i32 %l to float
+  %y0 = insertelement <2 x float> undef, float %lv, i64 0
+  %y1 = insertelement <2 x float> %y0, float 2.000000e+00, i64 1
+  %y = shufflevector <2 x float> %y1, <2 x float> poison, <64 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+  store <64 x float> %y, ptr %p, align 256
+  %pn = getelementptr inbounds <64 x float>, ptr %p, i64 1
+  %l1 = add i32 %l, 1
+  %on = icmp ult i32 %l1, 4
+  br i1 %on, label %walk, label %out
+out:
+  %n3 = getelementptr inbounds [16 x <64 x float>], ptr %n, i64 0, i64 3
+  %m1 = getelementptr inbounds i8, ptr %m, i64 2048
+  call void @llvm.memcpy.p0.p0.i64(ptr %n3, ptr %m1, i64 512, i1 false)
+  %ih = uitofp i32 %i to half
+  %z0 = insertelement <2 x half> undef, half %ih, i64 0
+  %z1 = insertelement <2 x half> %z0, half 0xH3800, i64 1
+  %z = shufflevector <2 x half> %z1, <2 x half> poison, <64 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+  store <64 x half> %z, ptr %h, align 128
+  %h1 = getelementptr inbounds i8, ptr %h, i64 256
+  store <64 x half> %z, ptr %h1, align 128
+  %j = and i32 %i, 15
+  %jl = zext i32 %j to i64
+  %at = shl i64 %jl, 8
+  %fp = getelementptr inbounds i8, ptr %m, i64 %at
+  %f = load <64 x float>, ptr %fp, align 256
+  %r0 = extractelement <64 x float> %f, i64 0
+  %odd = and i32 %i, 3
+  %oddl = zext i32 %odd to i64
+  %which = add i64 %oddl, 2
+  %gp = getelementptr inbounds [16 x <64 x float>], ptr %n, i64 0, i64 %which
+  %g = load <64 x float>, ptr %gp, align 256
+  %r1 = extractelement <64 x float> %g, i64 1
+  %hp = getelementptr inbounds %struct.Halves, ptr %h, i64 0, i32 1, i64 1
+  %hv = load <64 x half>, ptr %hp, align 128
+  %hs = shufflevector <64 x half> %hv, <64 x half> poison, <2 x i32> <i32 0, i32 1>
+  %ha = extractelement <2 x half> %hs, i64 0
+  %hb = extractelement <2 x half> %hs, i64 1
+  %hc = fadd half %ha, %hb
+  %r2 = fpext half %hc to float
+  %wp = getelementptr inbounds [4 x <64 x float>], ptr %w, i64 0, i64 %oddl
+  %wv = load <64 x float>, ptr %wp, align 256
+  %r3 = extractelement <64 x float> %wv, i64 0
+  %o0 = insertelement <4 x float> undef, float %r0, i64 0
+  %o1 = insertelement <4 x float> %o0, float %r1, i64 1
+  %o2 = insertelement <4 x float> %o1, float %r2, i64 2
+  %o3 = insertelement <4 x float> %o2, float %r3, i64 3
+  %il = zext i32 %i to i64
+  %bp = getelementptr inbounds <4 x float>, ptr addrspace(1) %b, i64 %il
+  store <4 x float> %o3, ptr addrspace(1) %bp, align 16
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @matrices, !11, !12}
+!11 = !{}
+!12 = !{!13, !14}
+!13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
+!14 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}

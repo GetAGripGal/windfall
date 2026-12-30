@@ -13,7 +13,8 @@
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
 | RTX A4000 | GA104 | 24b0 | ✅ | ✅ | ➖ |
-| RTX 3080, 3080 Ti, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2208, 2204, 2203 | Untested | Untested | ➖ |
+| RTX 3080 Ti | GA102 | 2208 | ✅ | Untested | ➖ |
+| RTX 3080, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
 | RTX 5060, 5060 Ti | GB206 | 2d05, 2d04 | Untested | Untested | ➖ |
@@ -39,6 +40,10 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   HDMI adapter at 1920x1080 and 60 Hz, video, vkQuake (87 fps) and Godot's demo (9 fps, 12 with FSR 2). In a long Llama run it stays at its
   140 W limit and 84 to 85 °C. The desktop moved from the adapter to a
   DisplayPort monitor (MSI G241) by itself when the first was unplugged, and sound was heard there.
+- **RTX 3080 Ti, Raspberry Pi 5:** the same, on 2026-12-29: all 165 checks of `windfall-metal-test`, the desktop on HDMI at 1920x1080 and
+  60 Hz and on a DisplayPort monitor (MSI G241), with sound heard there, video, ray tracing, vkQuake (92 fps) and Godot's demo (9 fps, 12
+  with FSR 2). Llama 3.2 3B ran for 7 minutes at about 303 W and 67 °C without getting slower, from a 650 W power supply that feeds only
+  the card. On automatic clocks it idles at 22 to 35 W, and with `--clocks max` at over 100 W.
 - **RTX A2000 12GB, Ampere Altra:** the desktop and apps' windows from boot (1920x1080 at 60 Hz on Mini DisplayPort, through a passive HDMI
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
@@ -137,7 +142,7 @@ GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and 
 and encoding works in both up to 4K. The H.264 encoder stops at a reference picture that isn't whole blocks wide, so its size is
 rounded up. ffmpeg through VideoToolbox, the charts' 4K clips:
 
-An RTX A4000 is as fast there (39.3, 43.4, 36.6 and 36.5 in the order of this table):
+An RTX A4000 (39.3, 43.4, 36.6 and 36.5 in the order of this table) and an RTX 3080 Ti (39.3, 43.2, 34.9 and 35.3) are as fast there:
 
 | 4K, RTX A2000, Pi 5 | Frames per second | On the card, for each frame |
 |---|---|---|
