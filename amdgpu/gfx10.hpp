@@ -46,6 +46,8 @@ struct Gfx10Power {
 uint32_t gfx10_memsize(const Bus &bus);
 // Waits until the card's own boot firmware has finished (needed before posting).
 bool gfx10_wait_boot(const Bus &bus);
+// Whether the card's security processor runs: a start needs a reset then. Only for a card that is posted.
+bool gfx10_started(const Bus &bus);
 // Prints the IP discovery table and the PSP, SMU, RLC and CP state. Reads registers and VRAM only.
 int gfx10_status(const Bus &bus);
 // The requested one of the monitor's modes (hz 0: its fastest rate). Without a request (width 0) UEFI's mode again, or

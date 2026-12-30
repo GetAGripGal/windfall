@@ -23,7 +23,10 @@ int gfx11_firmware_check(const char *fwDir);
 int gfx11_ring_test(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power = {});
 // Resets the whole card through its SMU if its PSP runs; a bus reset does not stop the PSP on this chip. Afterwards the
 // card needs its PCI configuration restored, and posting.
-int gfx11_reset(const Bus &bus);
+// restore: gives the card its PCI configuration back. With it, 0 means that the card is as after power-on.
+int gfx11_reset(const Bus &bus, const std::function<bool()> &restore = {});
+// Whether the card's security processor runs: a start needs a reset then. Only for a card that is posted.
+bool gfx11_started(const Bus &bus);
 // The same start and tests; then fills in what the kernel needs to take over the ring.
 int gfx11_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out);
 // These do what their gfx10 counterparts do; the custom profile is Navi 22's alone.

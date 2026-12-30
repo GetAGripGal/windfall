@@ -454,7 +454,7 @@ public:
     // --- Bus
     uint32_t rd32(uint32_t r) override {
         tick(1);
-        if (fault == GONE) return 0xffffffff;
+        if (fault == GONE || time < silentUntil) return 0xffffffff;
         if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : model.boot0;
         if (gb) CHECK(!(r >= 0x300000 && r < 0x400000) && r != 0x118128 && r != 0x118234 && r != 0x625f04 && !(r >= 0x840000 && r < 0x842000));
         else CHECK(r != 0xad00bc && r >> 12 != 0x8f2 && r != 0x8a1d5c && r != 0x8a1d58);
@@ -527,6 +527,25 @@ public:
     }
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
+    // Everything that ran is gone, and the card is silent for a while. The fault went with it.
+    bool reset() override {
+        resets++;
+        if (resetFails) return false;
+        silentUntil = time + (gb ? 3000000 : 300000);
+        if (resetDoesNothing) return true;
+        fault = NONE;
+        vramPages.clear(), tables.clear(), contexts.clear(), objects.clear(), channels.clear(), other.clear(), functions.clear(), waiting.clear();
+        gsp = Falcon{0x110000}, sec2 = Falcon{0x840000};
+        flushPage = kOldFlushPage, first = unlocked = started = window = root = 0;
+        fspMemory.assign(1024, 0xcc), memset(fsp, 0, sizeof fsp), flushHigh = fspControl = fspAt = 0;
+        wprLow = wprHigh = libos = arguments = commands = status = 0;
+        elements = calls = promoted = launches = 0, now = nullptr;
+        rmState = kOff, frtsRan = handedOver = sequencing = busy = golden = stale = false, bar1Stale = true;
+        order.clear(), lines.clear();
+        return true;
+    }
+    bool resetFails = false, resetDoesNothing = false;
+    int resets = 0;
     void barrier() override {}
     // Without snooping the CPU works on copies of the card's memory. A line goes one way in sync(), as in a cache.
     void sync(const void *p, size_t size) override {
@@ -1644,7 +1663,7 @@ public:
     uint64_t flushPage = kOldFlushPage, first = 0, unlocked = 0;
     uint32_t flushHigh = 0, fsp[4] = {}, fspControl = 0, fspAt = 0;
     Bytes fspMemory = Bytes(1024, 0xcc);
-    uint64_t next_ = 0x90000000000, time = 0, started = 0;
+    uint64_t next_ = 0x90000000000, time = 0, started = 0, silentUntil = 0;
     uint64_t wprLow = 0, wprHigh = 0, wprEnd = 0, vgaAt = 0, libos = 0, arguments = 0, commands = 0, status = 0;
     uint32_t vga = 0, fuses = 1, elements = 0, calls = 0;
     int rmState = kOff;
@@ -2630,6 +2649,40 @@ void run_case(Fault fault, const Case &c, const Files &files) {
     printf("%-36s %s%s\n", c.name, error.empty() ? "started" : error.c_str(), clean ? "" : " (not clean)");
 }
 
+// What `windfall-nvidia` does on a Mac after a server that didn't stop, or whose card lost its state in the Mac's sleep
+void run_recovery(const char *name, Fault fault, bool works, const Files &files, bool resetFails = false, bool resetDoesNothing = false) {
+    current = name;
+    Card card(fault, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.resetFails = resetFails, card.resetDoesNothing = resetDoesNothing;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    try {
+        if (fault != LOADED) {
+            Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+            gsp.start();
+            CHECK(!gsp.stop());
+        }
+        CHECK(reset_card(card) == works && card.resets == 1);
+        if (works) {
+            Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+            gsp.start();
+            CHECK(gsp.static_info().vram == model.vram);
+            CHECK(gsp.stop() && !card.wprHigh);
+        }
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    printf("%-36s %s\n", name, works ? "starts again after a reset" : "still needs its power switched");
+}
+void run_recoveries(const Files &files) {
+    run_recovery("a server that was killed", LOADED, true, files);
+    run_recovery("a reset after a silent stop", SILENT_STOP, true, files);
+    run_recovery("a reset after protected VRAM", KEEPS_WPR, true, files);
+    run_recovery("a reset that fails", LOADED, false, files, true);
+    run_recovery("a reset that does nothing", LOADED, false, files, false, true);
+}
+
 struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
@@ -2653,7 +2706,8 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
              [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
-             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
     a->nvidia = true, a->vramBytes = bus.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
     handoff[2] = bus.bar1_rd32(handoff[9] + WF_NV_GP_PUT); // the tests before this one used the channel
     const uint64_t at = handoff[6];
@@ -2688,7 +2742,8 @@ void test_copies_in_order(Card &card, Compute &compute, const Compute::Handoff &
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
              [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
-             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
     a->nvidia = true, a->vramBytes = card.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
     in15[2] = card.bar1_rd32(handoff[9] + WF_NV_GP_PUT);
     int client = 0;
@@ -3054,6 +3109,7 @@ int main(int argc, char **argv) {
             return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         }
         for (int f = 0; f < kFaults && ga106; f++) run_case(Fault(f), kCases[f], files);
+        if (ga106) run_recoveries(files);
         if (ga106) check_broken_files(files);
         check_qmd();
         if (ga106)
@@ -3101,6 +3157,7 @@ int main(int argc, char **argv) {
         if (only == "--ga106") return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
+        run_recoveries(files);
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
         run_video(files);
         displays();

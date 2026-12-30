@@ -5,6 +5,7 @@
 // Usage: gfx11_sim DIR   (DIR receives the firmware files)
 #include "dp_sim.hpp"
 #include "gfx11.hpp"
+#include "stock_mac.hpp"
 #include "modes.hpp"
 #define VCN5 0
 #include "vcn_sim.hpp"
@@ -92,6 +93,11 @@ struct Card {
 #include "navi_video_sim.inc"
 #undef CARD_PART
     Card(const Card &) = delete;
+    void power_on(const std::map<uint32_t, uint32_t> &regs, const std::vector<uint32_t> &bar, const std::map<uint64_t, uint32_t> &rest) {
+        reg = regs, vram = bar, high = rest;
+        boot.clear(), loaded.clear(), rptr = 0, features = driver = 0, dispatches = copies = 0;
+        toc = tmr = smu = autoload = tables = btc = powered = reset = false;
+    }
 
     void bad(const char *what, uint64_t v) {
         ++problems;
@@ -429,7 +435,7 @@ struct Card {
         reg[REG(MMHUB, MMMC_VM_FB_OFFSET)] = uint32_t(kFbPa >> 24);
         reg[REG(GC, CP_ME_CNTL)] = CP_ME_CNTL__ME_HALT_MASK | CP_ME_CNTL__PFP_HALT_MASK;
         reg[REG(GC, CP_MEC_RS64_CNTL)] = CP_MEC_RS64_CNTL__MEC_HALT_MASK;
-        reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
+        reg[REG(MP0, MP0_SMN_C2PMSG_33)] = reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
         reg[REG(DMU, HPD3_DC_HPD_INT_STATUS)] = 0x12, reg[REG(DMU, DC_I2C_ARBITRATION)] = 1;
         reg[REG(DMU, DMCUB_CNTL2)] = 1, reg[REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL)] = 0x1002;
         reg[REG(DMU, DCN_VM_FB_LOCATION_BASE)] = uint32_t(kFbMc >> 24); // as UEFI leaves it
@@ -544,6 +550,27 @@ int main(int argc, char **argv) {
                    !windfall::amdgpu::gfx11_reset(bus) && card.reset;
         if (f >= NO_FAN) pass = pass && !card.features; // no clocks above the boot clocks without every limit
         check(kFaultNames[f], pass);
+    }
+    { // On a stock Mac: started, stopped before the Mac sleeps, and started again
+        Card card{NONE};
+        const windfall::amdgpu::Bus bus{&card, card_rd, card_wr, reinterpret_cast<volatile uint8_t *>(card.vram.data()), kBar, 0x7470, 0};
+        const auto regs = card.reg;
+        const auto vram = card.vram;
+        const auto high = card.high;
+        bool pass = !windfall::amdgpu::gfx11_started(bus) && !windfall::amdgpu::gfx11_ring_test(bus, argv[1], vbios, {false, 150, 2000, 0}) &&
+                    windfall::amdgpu::gfx11_started(bus) && windfall::amdgpu::gfx11_ring_test(bus, argv[1], vbios); // no second start
+        std::vector<uint64_t> asked;
+        const auto ask = [&](uint64_t how) {
+            asked.push_back(how);
+            if (how != WF_RESET_RESTORE) return how == WF_RESET_STOP;
+            if (!card.reset) return false;
+            card.power_on(regs, vram, high);
+            return true;
+        };
+        pass = pass && windfall::amdgpu::to_power_on(bus, {ask, windfall::amdgpu::gfx11_started, windfall::amdgpu::gfx11_wait_boot, windfall::amdgpu::gfx11_reset}) && asked == std::vector<uint64_t>{WF_RESET_STOP, WF_RESET_RESTORE};
+        pass = pass && !windfall::amdgpu::gfx11_started(bus) && !windfall::amdgpu::gfx11_ring_test(bus, argv[1], vbios, {false, 150, 2000, 0});
+        pass = pass && !windfall::amdgpu::to_power_on(bus, {[](uint64_t how) { return how == WF_RESET_STOP; }, windfall::amdgpu::gfx11_started, windfall::amdgpu::gfx11_wait_boot, windfall::amdgpu::gfx11_reset}); // no configuration back
+        check("stopped and started again", pass && !card.problems);
     }
     { // Looking at a card that is only posted must not touch its graphics engine.
         Card card{NONE};
