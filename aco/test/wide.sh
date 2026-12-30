@@ -70,12 +70,27 @@ define void @memory(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {
   store float %v, ptr addrspace(1) %q, align 4
   ret void
 }
-!air.kernel = !{!1, !2, !3, !5}
+; a buffer's address plus a thread's offset plus one that is the same for all threads
+define void @uniform(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {
+  %n = zext i32 %i to i64
+  %x = load i64, ptr addrspace(1) %a, align 8
+  %y = mul i64 %n, %x
+  %pp = getelementptr inbounds i8, ptr addrspace(1) %a, i64 8
+  %u = load i64, ptr addrspace(1) %pp, align 8
+  %b = getelementptr inbounds i8, ptr addrspace(1) %a, i64 %y
+  %p = getelementptr inbounds float, ptr addrspace(1) %b, i64 %u
+  %v = load float, ptr addrspace(1) %p, align 4
+  %q = getelementptr inbounds float, ptr addrspace(1) %o, i64 %n
+  store float %v, ptr addrspace(1) %q, align 4
+  ret void
+}
+!air.kernel = !{!1, !2, !3, !5, !9}
 !0 = !{}
 !1 = !{ptr @straight, !0, !4}
 !2 = !{ptr @loop, !0, !4}
 !3 = !{ptr @select, !0, !4}
 !5 = !{ptr @memory, !0, !4}
+!9 = !{ptr @uniform, !0, !4}
 EOF
     grep -E '^!(4|6|7|8) = ' "$HERE/atomics.ll"
 } > "$OUT/wide.ll"
@@ -95,5 +110,12 @@ for gfx in "${levels[@]}"; do
             else echo "$kernel (GFX$gfx${wide:+, wide}): FAIL, offset kept: $found"; FAILED=1; fi
         done
     done
+done
+# LEA.HI with a uniform register as its third source: the card stops there ("Illegal Instruction Encoding")
+for gfx in "${levels[@]}"; do
+    case $gfx in sm*) ;; *) continue ;; esac
+    "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/wide.air" --kernel uniform --local 32,4,1 --wide --disasm -o "$OUT/k.paco" > "$OUT/code"
+    lea="$(grep -cE ' = lea.*\.hi ' "$OUT/code" || true)" bad="$(od -An -v -tx4 -w4 "$OUT/k.paco" | grep -c 'e11$' || true)"
+    if [ "$lea" != 0 ] && [ "$bad" = 0 ]; then echo "uniform (GFX$gfx): PASS"; else echo "uniform (GFX$gfx): FAIL, $lea LEA.HI, $bad of them refused"; FAILED=1; fi
 done
 exit "$FAILED"
