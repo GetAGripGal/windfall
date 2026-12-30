@@ -50,9 +50,9 @@ card's firmware wants somebody to answer it.
 An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
 from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
-a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 23 tokens/s with
-`-ot per_layer_token_embd=CPU`, as it is larger than the card's memory; that was measured on wrong text and is being rechecked
-([issue 382](https://github.com/geerlingguy/windfall/issues/382)). A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
+a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 33 tokens/s with `GGML_METAL_BF16=1` and
+`-ot per_layer_token_embd=CPU`, as it is larger than the card's memory. Larger models run on the card and the M4's GPU together
+([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)). A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
 Chess, SuperTuxKart, UZDoom and 0 A.D. draw right on it, too ([3D](#3d-unfinished)). UZDoom is slower than on the M4's own GPU.
 

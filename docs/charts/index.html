@@ -166,7 +166,7 @@
   var RECHECK_NAMES = { wrong: 'wrong text', check: 'rechecking' };
   var RECHECK = {
     qwen4iq2: {
-      wrong: ['RTX A2000 m4mini', 'RTX A4000 altra'],
+      wrong: ['RTX A4000 altra'],
       check: ['RX 9070 XT m4mini', 'RX 9070 XT altra', 'RX 9070 XT pi5', 'PRO W7700 pi5', 'RX 6700 XT pi5', 'RTX PRO 6000 Max-Q altra',
         'RTX PRO 6000 Max-Q m4mini', 'RTX 3060 pi5', 'RTX 3080 Ti pi5', 'RTX A4000 pi5']
     },
@@ -259,8 +259,8 @@
       source: '12 GB, 2026-12-29, PCIe Gen 4 x16, Windfall 2d62a9b, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit about half of the time. Qwen4 with -ncmoe 33 -t 24. Qwen4 and Godot ran once.' },
     { card: 'RTX A2000', system: 'm4mini', geekbench: 77418, gb: 559022,
       llama3b_pp: 1209.5, llama3b_tg: 97.7, llama1b_pp: 3232.6, llama1b_tg: 152.7,
-      qwen4iq2_pp: [352, 'best of 3 rounds'], qwen4iq2_tg: [23.2, 'best of 3 rounds'], godot: 92, vkquake: 254,
-      source: '12 GB, 2026-12-30, in a USB4 dock, Windfall PR 358, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit. vkQuake reaches 163 fps in a window. Qwen4 with PR 363 (2047d32), its per-layer embeddings on the Mac\'s CPU because the model needs more than 12 GB; the other two rounds gave 333 and 350 tokens/s for prompts and 23.1 for text.' },
+      qwen4iq2_pp: 310.35, qwen4iq2_tg: 32.73, godot: 92, vkquake: 254,
+      source: '12 GB, 2026-12-30, in a USB4 dock, Windfall PR 358, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit. vkQuake reaches 163 fps in a window. Qwen4 with PR 379 (06565bf) and GGML_METAL_BF16=1 (without it 304 and 21.9), its per-layer embeddings on the Mac\'s CPU because the model needs more than 12 GB.' },
     { card: 'RTX A2000', system: 'pi5', geekbench: 61830, gb: 555409,
       llama3b_pp: 1185.3, llama3b_tg: 89.1, llama1b_pp: 3070, llama1b_tg: 132.3, godot: 9, vkquake: 72,
       h264_enc: 35.1, hevc_enc: 35.5, h264_dec: 38.7, hevc_dec: 42.8,
