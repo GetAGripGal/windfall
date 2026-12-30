@@ -88,7 +88,17 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in, and it runs.
 6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. Until that is written for NVK, WindowServer gets each frame through the CPU. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 
-## Order of work
+## WindowServer goes on while the card draws
+
+On the Ampere Altra, with the RTX A4000. Other cards need `WINDFALL_AHEAD=1` in `serve`'s environment; without it nothing changes for them.
+
+1. **Unchanged pictures cross once.** Core Animation makes a new Metal texture over the same memory for each frame and drops it afterwards. For a scrolling window that was about 30 pictures, 11 to 14 MB a frame. WindowServer's plug-in now hashes such memory once per command buffer, and the renderer keeps up to 512 of these textures (192 MiB), named by their content (`renderer/metal/malum_kept.h`).
+2. **The answer to a present comes before the card has drawn it** (`renderer/metal/rwa/malum_ahead.h`). WindowServer is at most one frame ahead. A frame may come in several presents: Core Animation ends its command buffer in the middle of one when a window's round corners need what is below them. Frames that read an app's own card memory still wait, as the app may draw into it after the answer.
+3. **The monitor shows only finished frames.** The renderer and `serve` share a small file (`include/windfall_ahead.h`): which buffers are unfinished, and which one the monitor reads. The renderer writes first and then looks, and `serve` does the same, so one of the two always sees the other.
+4. **Errors arrive one frame later.** The counts of a frame that was answered early go into the next answer. A frame that fails late is never shown, and the next one waits for its own result.
+
+To compare on a running desktop: `touch /private/var/run/windfall-nvidia.wait` makes WindowServer wait for each frame again, within a second, and deleting it ends that. The pictures of point 1 stay on either way.
+
 
 Each step has its own check, and the riskiest parts that need no macOS come first.
 

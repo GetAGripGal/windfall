@@ -136,7 +136,89 @@ define void @plain(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
   ret void
 }
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8}
+; if (i & 1) o[i] = i, through a pointer that is null otherwise; args.a[i] = 5
+define void @maybe(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %a = load ptr addrspace(1), ptr addrspace(2) %args, align 8
+  %n = zext i32 %i to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %n
+  %b = trunc i32 %i to i1
+  %q = select i1 %b, ptr addrspace(1) %o, ptr addrspace(1) null
+  %r = getelementptr inbounds i32, ptr addrspace(1) %q, i64 %n
+  store i32 %i, ptr addrspace(1) %r, align 4
+  store i32 5, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+; k = args.b[i]; o[i] = k == 3 || k == 7 || k == 12 || k == 40 ? args.a[k] : 1: LLVM makes a switch of the comparisons
+define void @cases(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %pb = getelementptr inbounds %args, ptr addrspace(2) %args, i64 0, i32 1
+  %a = load ptr addrspace(1), ptr addrspace(2) %args, align 8
+  %b = load ptr addrspace(2), ptr addrspace(2) %pb, align 8
+  %n = zext i32 %i to i64
+  %q = getelementptr inbounds i32, ptr addrspace(2) %b, i64 %n
+  %k = load i32, ptr addrspace(2) %q, align 4
+  %c3 = icmp eq i32 %k, 3
+  br i1 %c3, label %yes, label %not3
+not3:
+  %c7 = icmp eq i32 %k, 7
+  br i1 %c7, label %yes, label %not7
+not7:
+  %c12 = icmp eq i32 %k, 12
+  br i1 %c12, label %yes, label %not12
+not12:
+  %c40 = icmp eq i32 %k, 40
+  br i1 %c40, label %yes, label %end
+yes:
+  %kn = zext i32 %k to i64
+  %pa = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %kn
+  %x = load i32, ptr addrspace(1) %pa, align 4
+  br label %end
+end:
+  %y = phi i32 [ 1, %not12 ], [ %x, %yes ]
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  store i32 %y, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+; struct part { float w; thread float *extra; } parts[2]; extra points at one of two other thread arrays, or nowhere:
+; o[i] = parts[i & 1].extra ? parts[i & 1].extra[i & 3] : 0
+%part = type { float, ptr }
+define void @extras(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %x = alloca [4 x i32], align 4
+  %y = alloca [4 x i32], align 4
+  %parts = alloca [2 x %part], align 8
+  %b0 = and i32 %i, 1
+  %b1 = and i32 %i, 3
+  %n = zext i32 %i to i64
+  %n0 = zext i32 %b0 to i64
+  %n1 = zext i32 %b1 to i64
+  %x1 = getelementptr inbounds [4 x i32], ptr %x, i64 0, i64 %n1
+  %y1 = getelementptr inbounds [4 x i32], ptr %y, i64 0, i64 %n1
+  store i32 7, ptr %x1, align 4
+  store i32 9, ptr %y1, align 4
+  %e0 = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 0, i32 1
+  %e1 = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 1, i32 1
+  %big = icmp ugt i32 %i, 100
+  %some = select i1 %big, ptr null, ptr %y
+  store ptr %x, ptr %e0, align 8
+  store ptr %some, ptr %e1, align 8
+  %e = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 %n0, i32 1
+  %extra = load ptr, ptr %e, align 8
+  %none = icmp eq ptr %extra, null
+  br i1 %none, label %end, label %yes
+yes:
+  %q = getelementptr inbounds i32, ptr %extra, i64 %n1
+  %v = load i32, ptr %q, align 4
+  br label %end
+end:
+  %r = phi i32 [ 0, %0 ], [ %v, %yes ]
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  store i32 %r, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16, !17}
+!15 = !{ptr @maybe, !10, !11}
 !0 = !{ptr @store, !10, !11}
 !1 = !{ptr @read, !10, !11}
 !2 = !{ptr @vectors, !10, !11}
@@ -151,3 +233,5 @@ define void @plain(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
 !12 = !{i32 0, !"air.indirect_buffer", !"air.buffer_size", i32 32, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 32, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"args", !"air.arg_name", !"args"}
 !13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
 !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+!16 = !{ptr @cases, !10, !11}
+!17 = !{ptr @extras, !10, !11}

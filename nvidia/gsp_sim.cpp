@@ -25,6 +25,7 @@
 #include "video_test.hpp"
 #include "parallel.hpp"
 #include "../video/client.hpp"
+#include "windfall_ahead.h"
 #include "windfall_desktop.h"
 
 #include <algorithm>
@@ -1762,6 +1763,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     host.wanted = [&] { return pick; };
     host.hold = [&] { held++; };
     host.shown = [&](uint32_t r) { CHECK(held); held--, rate = r; };
+    wf_ahead ahead{};
+    host.next = [&](uint32_t reads, uint32_t shown, uint32_t swapped) { return wf_ahead_next(&ahead, reads, shown, swapped); };
     host.state = [&](uint64_t g) { glyph = g; return state; };
     try {
         gsp.start();
@@ -1803,6 +1806,42 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             card.pointerRoom = 4;
             ticks(1);
             CHECK(card.pointerAt == (300u << 16 | 77)); // later, not lost
+            // Frames that WindowServer swaps in before they are drawn: each is shown once it is finished
+            uint32_t at = state.slot;
+            const auto shown = [&] { return card.pictureAt == base + (at - 1) * step; };
+            for (uint32_t i = 0; i < 200; i++) {
+                const uint32_t next = 1 + at % 3, old = at;
+                ticks(1);
+                CHECK(wf_ahead_busy(&ahead, at) && !wf_ahead_busy(&ahead, next)); // free to be drawn into
+                wf_ahead_begin(&ahead, next);
+                state.slot = next;
+                ticks(3);
+                CHECK(shown() && !wf_ahead_busy(&ahead, next));
+                card.framesPass = i % 2;
+                wf_ahead_done(&ahead, next);
+                ticks(1);
+                at = next;
+                CHECK(i % 2 == 0 || shown());
+                ticks(2);
+                CHECK(wf_ahead_busy(&ahead, next) && wf_ahead_busy(&ahead, old) == !(i % 2)); // until the next frame begins
+                if (i % 2 == 0) {
+                    card.framesPass = true, card.next_frame();
+                    ticks(1);
+                    CHECK(shown() && !wf_ahead_busy(&ahead, old));
+                }
+            }
+            { // the next is swapped in before the monitor turned to a late one, and goes into the buffer that is shown
+                const uint32_t second = 1 + at % 3, first = at;
+                wf_ahead_begin(&ahead, second), state.slot = second, ticks(2);
+                CHECK(shown());
+                wf_ahead_begin(&ahead, first), wf_ahead_done(&ahead, second), wf_ahead_whole(&ahead, second), state.slot = first;
+                ticks(1), at = second;
+                CHECK(shown());
+                ticks(1);
+                CHECK(!wf_ahead_busy(&ahead, first));
+                wf_ahead_done(&ahead, first), ticks(1), at = first;
+                CHECK(shown());
+            }
             card.pictureWidth = 800, card.pictureHeight = 600;
             pick = {2, 0, 800, 600};
             ticks(16);
