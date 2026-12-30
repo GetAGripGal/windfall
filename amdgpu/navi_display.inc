@@ -860,6 +860,8 @@ void connect_link(const Gpu &g, const Port &port) {
 #elif DCN20
     update(g, FRONT(DIG, DIG_FE_CNTL), 7, port.pipe); // DIG_SOURCE_SELECT
     g.wr(DCN_REG(DIG, DIG_BE_CNTL, port.phy), port.hpd << 28 | 3u << 16 | 1u << (8 + front_of(port)));
+    // The clock channel's bits come from the link's own block (dcn10_link_encoder_enable_tmds_output_with_clk_pattern_wa)
+    g.wr(DCN_REG(DIG, DIG_CLOCK_PATTERN, port.phy), 0x1f);
 #else
     const uint32_t front = FRONT(DIG, DIG_FE_CNTL);
     g.wr(front, (g.rd(front) & ~7u) | 0x100 | port.pipe); // DIG_SOURCE_SELECT; bit 8 as amdgpu leaves it
@@ -1279,7 +1281,8 @@ int display_status(const Bus &bus) {
     ROW(DIG, DIG_FE_CNTL);
     ROW(DIG, HDMI_CONTROL);
     for (unsigned i = 0; i < kLinks; ++i)
-        printf("  Link %u: DIG_BE_CNTL %08x, DIG_BE_EN_CNTL %08x\n", i, g.rd(DCN_REG(DIG, DIG_BE_CNTL, i)), g.rd(DCN_REG(DIG, DIG_BE_EN_CNTL, i)));
+        printf("  Link %u: DIG_BE_CNTL %08x, DIG_BE_EN_CNTL %08x, DIG_CLOCK_PATTERN %08x\n", i, g.rd(DCN_REG(DIG, DIG_BE_CNTL, i)),
+               g.rd(DCN_REG(DIG, DIG_BE_EN_CNTL, i)), g.rd(DCN_REG(DIG, DIG_CLOCK_PATTERN, i)));
 #undef ROW
     return 0;
 }
