@@ -93,22 +93,22 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
     </tr>
     <tr align="center">
-      <td align="left">Same picture on several monitors <sup>2</sup></td>
-      <td>Untested</td>
+      <td align="left"><strong>Multi-display</strong>: a desktop of its own on every port, the card's and the host's <sup>7</sup></td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
       <td>✅</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>Untested</td>
       <td>➖</td>
     </tr>
     <tr align="center">
-      <td align="left">Several monitors at once, each with its own desktop <sup>7</sup></td>
-      <td>➖</td>
-      <td>➖</td>
+      <td align="left">Mirroring: the same picture on several displays <sup>2</sup></td>
+      <td>Untested</td>
+      <td>✅</td>
       <td>➖</td>
       <td>➖</td>
       <td>➖</td>
@@ -268,7 +268,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
 <sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
-<sup>7</sup> On the Raspberry Pi 5, with the desktop drawn by the card and a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port.
+<sup>7</sup> Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port.
 
 ## Benchmark results
 
