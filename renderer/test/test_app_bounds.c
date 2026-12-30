@@ -1,0 +1,206 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * An app that asks its renderer for what lies outside: regions past a texture, rows past a buffer's end, slices, levels and
+ * sizes that nothing has. Metal calls that the app's fault and says no more. Here the renderer refuses the command, goes on, and
+ * leaves the memory beside the app's buffers alone. Each fault gets a renderer of its own, on llvmpipe, which then has to do
+ * ordinary work. Built and run by test_app_copies.sh, where the renderer has the address sanitizer.
+ * DON'T run it on a graphics card with a renderer without these checks: what is outside there may be anything's.
+ *   test_app_bounds GPUD DIR [NAME]      DIR has add.air, corner.air, plain.air and tile.air; NAME: only faults that begin so
+ */
+#define ARENA_BYTES (1u << 20)
+#include "app_side.h"
+
+enum { ARENA = 1, IN = 10, OUT, SMALL, LAST, UNMADE, ADD = 50, DRAWS, TILES };
+enum { PLAIN = 20, SECOND, LEVELS, SLICES, BLOCKS, SAMPLES, DEPTH, DEPTHS, STENCIL, COLOR, CODES, TEXELS, OVER, VIEW };
+/* Metal's numbers of pixel formats, and of usages */
+enum { RGBA8 = 70, R32 = 55, RGBA32 = 125, BC1 = 130, BC7 = 152, ASTC = 204, D32 = 252, S8 = 253, D32S8 = 260, BGRA10_XR = 552 };
+enum { ANY = 0, READ = 1, TARGET = 5, VIEWS = 16 };
+#define SIDE 16u
+#define BYTES 65536u
+/* buffers in the app's memory with some of it on each side; the last one ends where the memory does */
+static const uint64_t at[] = {65536, 196608, 327680, ARENA_BYTES - 4096}, size[] = {BYTES, BYTES, 256, 4096};
+static uint8_t air[4][65536];
+static uint32_t bytes[4], surface;
+static uint8_t want[16]; /* what a right request leaves at the beginning of OUT */
+static uint8_t beside(uint64_t i) { return (uint8_t)(i * 7 + (i >> 8)); } /* what all memory has before */
+
+static void memory(void) {
+    struct ma_arena *a = add(MA_ARENA, sizeof *a);
+    a->id = ARENA, a->surface = surface, a->size = ARENA_BYTES;
+    for (uint32_t i = 0; i < 4; i++) {
+        struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+        b->id = IN + i, b->arena = ARENA, b->offset = at[i], b->size = size[i];
+    }
+}
+static struct ma_texture *texture(uint32_t id, uint32_t format, uint32_t type, uint32_t w, uint32_t h, uint32_t usage) {
+    struct ma_texture *t = add(MA_TEXTURE, sizeof *t);
+    *t = (struct ma_texture){t->h, id, format, type, w, h, 1, 1, 1, type == 4 ? 4 : 1, usage, 0, 0, 0, 0, 0, 0, 0, 0};
+    return t;
+}
+static struct ma_copy *move(uint32_t type, uint32_t src, uint32_t dst, uint32_t w, uint32_t h) {
+    struct ma_copy *c = add(type, sizeof *c);
+    c->src = src, c->dst = dst, c->size[0] = w, c->size[1] = h, c->size[2] = 1, c->row = 256, c->image = 256ull * h;
+    return c;
+}
+static struct ma_tex_io *texels(uint32_t type, uint32_t id, uint32_t w, uint32_t h, uint32_t stride, uint32_t n) {
+    struct ma_tex_io *m = add(type, sizeof *m + n);
+    m->tex = id, m->stride = stride, m->size[0] = w, m->size[1] = h, m->size[2] = 1;
+    return m;
+}
+
+static void wants(void) { for (uint32_t i = 0; i < 16; i++) want[i] = beside(at[0] + i); } /* IN's first bytes */
+/* ---- the faults: what an app says, each after a request that made the textures it needs ---- */
+/* copies and writes past a texture's edges */
+static void far_origin(void) { move(MA_COPY_BT, IN, PLAIN, 16, 1)->dst_origin[0] = 0xfffffff8u; }
+static void far_row(void) { move(MA_COPY_BT, IN, PLAIN, 4, 4)->dst_origin[1] = 1u << 20; }
+static void far_out(void) { move(MA_COPY_TB, PLAIN, OUT, 4, 4)->src_origin[1] = 1u << 20; }
+static void far_slice(void) { move(MA_COPY_BT, IN, SLICES, 4, 4)->dst_slice = 30000; }
+static void far_write(void) { texels(MA_TEX_WRITE, PLAIN, 16, 1, 64, 64)->origin[0] = 0xfffffff8u; }
+static void wide_copy(void) { move(MA_COPY_TT, PLAIN, SECOND, SIDE, SIDE)->dst_origin[1] = 1u << 20; }
+static void slice_copy(void) { move(MA_COPY_TT, PLAIN, SLICES, SIDE, SIDE)->dst_slice = 4; }
+static void stencil_slice(void) {
+    struct ma_copy *c = move(MA_COPY_BT, IN, STENCIL, SIDE, SIDE);
+    c->dst_slice = 30000, c->value = 2;
+}
+static void samples_far(void) { move(MA_COPY_TB, SAMPLES, OUT, 8, 1)->src_origin[0] = 0xfffffffcu; }
+static void samples_slice(void) { move(MA_COPY_TB, SAMPLES, OUT, 8, 1)->src_slice = 30000; }
+static void samples_wide(void) { texels(MA_TEX_WRITE, SAMPLES, 4096, 2, 128, 256); }
+/* a copy that Metal doesn't have */
+static void samples_color(void) { move(MA_COPY_TT, DEPTHS, COLOR, SIDE, SIDE); }
+static void samples_depth(void) { move(MA_COPY_TT, SAMPLES, DEPTH, SIDE, SIDE); }
+static void samples_both(void) { move(MA_COPY_TT, SAMPLES, DEPTHS, SIDE, SIDE); }
+/* rows past a buffer's end */
+static void last_row(void) {
+    struct ma_copy *c = move(MA_COPY_BT, LAST, PLAIN, SIDE, 2);
+    c->src_offset = 4096 - 8, c->row = 64;
+}
+static void last_row_out(void) {
+    struct ma_copy *c = move(MA_COPY_TB, PLAIN, LAST, SIDE, 2);
+    c->dst_offset = 4096 - 8, c->row = 64;
+}
+static void huge_row(void) {
+    struct ma_copy *c = move(MA_COPY_BT, IN, PLAIN, SIDE, SIDE);
+    c->src_offset = 16, c->row = 0x1111111111111111;
+}
+static void huge_image(void) {
+    struct ma_copy *c = move(MA_COPY_BT, IN, SLICES, SIDE, SIDE);
+    c->size[2] = 4, c->src_offset = 16, c->image = 0x5555555555555555;
+}
+/* the last row may end where the buffer does */
+static void right_last_row(void) {
+    move(MA_COPY_BT, IN, PLAIN, SIDE, SIDE), wants();
+    move(MA_COPY_TB, PLAIN, LAST, SIDE, SIDE)->dst_offset = 4096 - 15 * 256 - 64;
+    struct ma_copy *c = move(MA_COPY_BB, LAST, OUT, 0, 0);
+    c->src_offset = 4096 - 15 * 256 - 64, c->bytes = 16;
+}
+
+static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
+#define F(name, what) {#name, what, name, 0, 0}
+#define RIGHT(name, what) {#name, what, name, 0, 1} /* one that only looks like a fault: done, and `want` is there */
+    F(far_origin, "a copy to an origin 8 texels before 2^32"),
+    F(far_row, "a copy to row 2^20 of 16"),
+    F(far_out, "a copy from row 2^20 of 16"),
+    F(far_slice, "a copy to slice 30000 of 4"),
+    F(far_write, "a write at an origin 8 texels before 2^32"),
+    F(wide_copy, "a copy between textures to row 2^20"),
+    F(slice_copy, "a copy between textures to slice 4 of 4"),
+    F(stencil_slice, "a copy to slice 30000 of a stencil"),
+    F(samples_far, "a copy of samples from an origin 4 texels before 2^32"),
+    F(samples_slice, "a copy of samples from slice 30000"),
+    F(samples_wide, "a write of 4096 texels a row into 16 of 4 samples"),
+    F(samples_color, "a copy of 4 samples of depth to a color"),
+    F(samples_depth, "a copy of 4 samples of color to a depth"),
+    F(samples_both, "the same to 4 samples of depth"),
+    F(last_row, "a copy whose rows begin 8 bytes before the buffer's end"),
+    F(last_row_out, "a copy into the last 8 bytes of a buffer"),
+    F(huge_row, "a copy whose 16 rows end past 2^64, near the first"),
+    F(huge_image, "the same with 4 images"),
+    RIGHT(right_last_row, "a copy whose last row ends where the buffer does"),
+};
+
+static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
+static void setup(void) {
+    len = 0, memory();
+    texture(PLAIN, RGBA8, 2, SIDE, SIDE, TARGET), texture(SECOND, RGBA8, 2, SIDE, SIDE, TARGET);
+    texture(LEVELS, RGBA8, 2, SIDE, SIDE, TARGET)->levels = 5;
+    texture(SLICES, RGBA8, 3, SIDE, SIDE, TARGET)->layers = 4;
+    texture(BLOCKS, BC7, 2, SIDE, SIDE, READ);
+    texture(SAMPLES, RGBA8, 4, SIDE, SIDE, TARGET), texture(DEPTH, D32, 2, SIDE, SIDE, TARGET);
+    texture(DEPTHS, D32, 4, SIDE, SIDE, TARGET), texture(STENCIL, D32S8, 2, SIDE, SIDE, TARGET);
+    texture(COLOR, R32, 2, SIDE, SIDE, TARGET | VIEWS), texture(CODES, BGRA10_XR + 2, 2, SIDE, SIDE, TARGET);
+    texture(TEXELS, RGBA8, 2, SIDE, SIDE, READ);
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + bytes[0]);
+    k->id = ADD;
+    code(&k->code, "add", bytes[0], NULL, 0);
+    memcpy(k + 1, air[0], bytes[0]);
+    struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + bytes[1] + bytes[2]);
+    r->id = DRAWS, r->colors = 1, r->samples = 1, r->color[0] = (struct ma_blend){.format = RGBA8, .mask = 15};
+    code(&r->code, "corner", bytes[1], "plain", bytes[2]);
+    struct ma_tile_pipe *t;
+    memcpy(r + 1, air[1], bytes[1]), memcpy((uint8_t *)(r + 1) + bytes[1], air[2], bytes[2]);
+    t = add(MA_TILE_PIPE, sizeof *t + bytes[3]);
+    t->id = TILES, t->format[0] = RGBA8;
+    code(&t->code, "tile", bytes[3], NULL, 0);
+    memcpy(t + 1, air[3], bytes[3]);
+}
+/* what no buffer has, as it was */
+static int alone(const uint8_t *mem) {
+    for (uint64_t i = 0, k = 0; i < ARENA_BYTES; i++) {
+        if (k < 4 && i == at[k]) { i += size[k++] - 1; continue; }
+        if (mem[i] != beside(i)) return printf("  byte %llu, beside the app's buffers, has changed\n", (unsigned long long)i), 0;
+    }
+    return 1;
+}
+/* texels into a texture, to another, a kernel, and back */
+static int ordinary(struct side *s) {
+    uint8_t *in = s->mem + at[0], *out = s->mem + at[1];
+    for (uint32_t i = 0; i < 256 * SIDE; i++) in[i] = (uint8_t)(i * 31 + 5), out[i] = 0;
+    begin();
+    move(MA_COPY_BT, IN, PLAIN, SIDE, SIDE), move(MA_COPY_TT, PLAIN, SECOND, SIDE, SIDE), move(MA_COPY_TB, SECOND, OUT, SIDE, SIDE);
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 0;
+    for (uint32_t y = 0; y < SIDE; y++)
+        if (memcmp(in + 256 * y, out + 256 * y, 4 * SIDE)) return printf("  ordinary copies are wrong after it\n"), 0;
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    static const char *names[4] = {"add", "corner", "plain", "tile"};
+    int failed = 0, ran = 0, right = 0, ended = 0, took = 0, id = (getpid() % 100000) * 4 + 1;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc < 3) return fprintf(stderr, "usage: %s GPUD DIR [NAME]\n", argv[0]), 2;
+    for (int i = 0; i < 4; i++) {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
+        FILE *f = fopen(path, "rb");
+        bytes[i] = f ? (uint32_t)fread(air[i], 1, sizeof air[i], f) : 0;
+        if (!bytes[i]) return perror(path), 1;
+        fclose(f);
+    }
+    for (int copies = 0; copies < 2; copies++)
+        for (size_t i = 0; i < sizeof faults / sizeof *faults; i++) {
+            const struct fault *f = &faults[i];
+            if (argc > 3 && strncmp(f->name, argv[3], strlen(argv[3]))) continue;
+            struct side s;
+            start(&s, argv[1], id, copies);
+            for (uint64_t k = 0; k < ARENA_BYTES; k++) s.mem[k] = beside(k);
+            surface = (uint32_t)id + 1, setup();
+            int rc = post(&s), ok = 0;
+            if (rc) printf("a broken test: nothing to start with\n");
+            else {
+                printf("%s, %s: %s\n", copies ? "copies" : "in place", f->name, f->what);
+                begin(), f->say(), add(MA_END, sizeof(struct ma_cmd));
+                rc = post(&s);
+                ok = f->right ? !rc && !memcmp(s.mem + at[1], want, sizeof want) : rc != 2 && (rc || f->may);
+                ok = ok && ordinary(&s) && alone(s.mem);
+                printf("  %s: %s\n", rc == 2 ? "it ended the renderer" : rc ? "refused" : "done", ok ? "PASS" : "FAIL");
+                ended += rc == 2, took += !rc && !f->may && !f->right;
+            }
+            failed += !ok, ran += !f->right, right += f->right;
+            kill(s.pid, 9), waitpid(s.pid, NULL, 0), unshare(id), unshare(id + 1);
+            munmap(s.ctl, MA_DATA + (size_t)MA_DATA_SIZE), munmap(s.mem, ARENA_BYTES);
+        }
+    printf("%d wrong and %d right requests, each to a renderer of its own: %d ended it, %d wrong ones were done, %d failed in all: %s\n",
+           ran, right, ended, took, failed, failed || !(ran + right) ? "FAIL" : "PASS");
+    return failed || !(ran + right);
+}
