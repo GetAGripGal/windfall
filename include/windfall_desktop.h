@@ -8,7 +8,7 @@
 
 #define WF_DESKTOP_PATH "/private/tmp/windfall-nvidia.desktop"
 #define WF_DESKTOP_MAGIC 0x44464e57u /* "WNFD" */
-#define WF_DESKTOP_VERSION 3u
+#define WF_DESKTOP_VERSION 4u
 #define WF_DESKTOP_BUFFERS 24u /* at most: four for each display */
 #define WF_DESKTOP_DISPLAYS 6u /* four on the card, then two on the host's own ports */
 
@@ -22,6 +22,9 @@ struct wf_desktop {
         uint32_t surface;        /* the IOSurface whose frame is there, finished; 0: none. Written last */
         uint32_t width, height;
     } buffer[WF_DESKTOP_BUFFERS];
+    /* by WindowServer's plug-in: for each of the host's displays (first those of its own ports, then the card's), the number + 1 of
+     * the one that it mirrors, or 0. macOS draws no frames for it then: it shows the other one's */
+    uint32_t follows[WF_DESKTOP_DISPLAYS];
 };
 
 /* renderer: a buffer for a frame of this surface: one that no monitor shows and that isn't another surface's newest frame, or else

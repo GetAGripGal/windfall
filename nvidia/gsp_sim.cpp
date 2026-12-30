@@ -2099,6 +2099,32 @@ void run_rates(const Files &files) {
         view.rate = 120000;
         ticks(32);
         CHECK(card.clockHz == 148500000 && screens.lit() == 1);
+
+        // It mirrors another display: that one's frame and pointer, on the monitor's own mode
+        const Mirror::View own = view;
+        Mirror::View other = view;
+        const auto shows = [&](uint32_t buffer) { return card.pictureAt == (uint64_t(screens.vram_mib()) + 32 * buffer) << 20; };
+        const auto follow = [&](uint32_t w, uint32_t h, uint32_t buffer, uint32_t surface) {
+            wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, w, h);
+            card.pictureWidth = w, card.pictureHeight = h;
+            other.width = w, other.height = h, other.rate = 60000, other.surface = surface;
+            view = own.mirroring(other);
+        };
+        const uint32_t sets = card.pictures;
+        follow(1280, 720, 0, 20);
+        ticks(32);
+        CHECK(shows(0) && card.clockHz == 148500000 && card.pictures == sets);
+        follow(640, 480, 2, 21); // smaller: enlarged
+        ticks(40);
+        CHECK(shows(2) && screens.screen(0).width() == 640 && card.clockHz == 148500000);
+        follow(1920, 1200, 0, 22); // larger than all modes: the last frame that fits stays
+        ticks(64);
+        CHECK(shows(2) && screens.lit() == 1 && screens.screen(0).width() == 640);
+        card.pictureWidth = 1280, card.pictureHeight = 720;
+        view = own; // on its own again
+        draw(1, 23);
+        ticks(40);
+        CHECK(shows(1) && screens.screen(0).width() == 1280);
         display.stop();
         compute.stop();
     } catch (const Error &e) {

@@ -20,6 +20,12 @@ public:
         int32_t x = 0, y = 0; // in the display's pixels, also while it enlarges a smaller picture
         uint32_t pointerWidth = 0, pointerHeight = 0, pointerPitch = 0;
         uint32_t surface = 0; // the IOSurface that WindowServer swapped in last; 0: unknown
+        uint32_t modeWidth = 0, modeHeight = 0; // of a display that mirrors another one: its own size, while the rest is the other's
+        View mirroring(const View &other) const {
+            View v = other;
+            v.modeWidth = width, v.modeHeight = height, v.rate = rate;
+            return v;
+        }
     };
     // Whether the card draws the desktop itself (windfall_desktop.h), and into which of Screen's buffers it drew the surface
     struct Drawn { bool runs = false; uint32_t slot = 0, width = 0, height = 0; }; // slot: from 1; 0: none, so what is shown stays

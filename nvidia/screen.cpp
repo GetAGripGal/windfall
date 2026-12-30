@@ -202,11 +202,13 @@ void Screen::tick() {
         return;
     }
     const ScreenHost::Pick pick = host_.wanted();
-    const bool resized = (pick.width != width_ || pick.height != height_) && fits(pick.width, pick.height);
+    const Mode want = pick.index < modes_.size() ? modes_[pick.index] : now_;
+    const bool small = pick.width > want.hdisplay || pick.height > want.vdisplay; // the last frame that fits stays
+    const bool resized = (pick.width != width_ || pick.height != height_) && !small && fits(pick.width, pick.height);
     if (pick.serial == served_ && !resized) return;
     served_ = pick.serial;
     if (resized) width_ = pick.width, height_ = pick.height;
-    const Mode want = pick.index < modes_.size() ? modes_[pick.index] : now_;
+    if (small) printf("%ux%u frames don't fit the mode %ux%u\n", pick.width, pick.height, want.hdisplay, want.vdisplay), fflush(stdout);
     if ((resized || !same(want, now_)) && !set(want)) printf("%ux%u frames don't fit the mode %ux%u\n", width_, height_, want.hdisplay, want.vdisplay), fflush(stdout);
 }
 

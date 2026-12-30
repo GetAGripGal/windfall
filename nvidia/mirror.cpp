@@ -100,7 +100,9 @@ bool Mirror::look(View &v) {
 // Another size of the host's: the monitor's mode of that size, at the rate nearest to the host's, or else the first that is large enough
 ScreenHost::Pick Mirror::wanted() {
     if (View v; !sequence_ && look(v) && v.width && v.height) {
-        const uint32_t w = host_.own ? displayWidth_ : v.width, h = host_.own ? displayHeight_ : v.height;
+        uint32_t w = host_.own ? displayWidth_ : v.width, h = host_.own ? displayHeight_ : v.height;
+        if (v.modeWidth) w = v.modeWidth, h = v.modeHeight;
+        if (v.modeWidth && (v.width > w || v.height > h)) w = v.width, h = v.height; // the card's display engine only enlarges
         if (v.width != width_ || v.height != height_ || w != modeWidth_ || h != modeHeight_ || (v.rate && v.rate != rate_)) {
             width_ = v.width, height_ = v.height, modeWidth_ = w, modeHeight_ = h, serial_++;
             if (v.rate) rate_ = v.rate;

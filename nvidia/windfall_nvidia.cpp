@@ -582,20 +582,31 @@ struct Frames {
         d.slot = wf_desktop_find(file, surface, &d.width, &d.height);
         return d;
     }
+    int follows(int display) const { // which of the host's displays that one mirrors, or -1
+        const uint32_t n = file && uint32_t(display) < WF_DESKTOP_DISPLAYS ? __atomic_load_n(&file->follows[display], __ATOMIC_SEQ_CST) : 0;
+        return n <= WF_DESKTOP_DISPLAYS && int(n) - 1 != display ? int(n) - 1 : -1;
+    }
 };
+
+bool look_at(CardBus &bus, int display, Mirror::View &v) {
+    uint64_t o[8] = {};
+    const uint32_t n = bus.scanout(o, display);
+    if (n < 4 || !(display < 0 ? o[0] : o[1])) return false; // one of several may have no picture in RAM
+    v = {.picture = o[0], .width = uint32_t(o[1]), .height = uint32_t(o[1] >> 32), .pitch = uint32_t(o[2]), .flips = uint32_t(o[3]), .swaps = n >= 8 && o[7],
+         .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
+         .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
+         .surface = n >= 8 ? uint32_t(o[7]) : 0};
+    if (!o[0]) v.rate = std::exchange(v.flips, 0);
+    return true;
+}
 
 // display: which one of the host's, where there may be several; or -1. place: which one here, from 0
 std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, Frames &all, int display = -1, uint32_t place = 0, bool own = false) {
     Mirror::Host host;
-    host.look = [&bus, display](Mirror::View &v) {
-        uint64_t o[8] = {};
-        const uint32_t n = bus.scanout(o, display);
-        if (n < 4 || !(display < 0 ? o[0] : o[1])) return false; // one of several may have no picture in RAM
-        v = {.picture = o[0], .width = uint32_t(o[1]), .height = uint32_t(o[1] >> 32), .pitch = uint32_t(o[2]), .flips = uint32_t(o[3]), .swaps = n >= 8 && o[7],
-             .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
-             .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
-             .surface = n >= 8 ? uint32_t(o[7]) : 0};
-        if (!o[0]) v.rate = std::exchange(v.flips, 0);
+    host.look = [&bus, &all, display](Mirror::View &v) {
+        if (!look_at(bus, display, v)) return false;
+        Mirror::View other;
+        if (const int o = all.follows(display); o >= 0 && look_at(bus, o, other)) v = v.mirroring(other);
         return true;
     };
     host.drawn = [&all](uint32_t surface) { return all.drawn(surface); };
@@ -610,12 +621,14 @@ std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mo
 
 std::unique_ptr<HostMonitors> make_host_monitors(Compute &c, CardBus &bus, uint32_t count, Frames &all) {
     HostMonitors::Host host;
-    host.target = [&bus](uint32_t display, HostMonitors::Target &t) {
+    host.target = [&bus, &all](uint32_t display, HostMonitors::Target &t) {
         uint64_t o[5] = {};
         const kern_return_t error = bus.scanout_target(display, o);
         if (error == kIOReturnNotReady || error == kIOReturnUnsupported) return HostMonitors::Answer::NoMonitor;
         if (error != KERN_SUCCESS) return HostMonitors::Answer::Wait;
         t = {o[0], uint32_t(o[1]), uint32_t(o[1] >> 32), uint32_t(o[2]), uint32_t(o[3]), uint32_t(o[4])};
+        Mirror::View other;
+        if (const int i = all.follows(int(display)); i >= 0 && look_at(bus, i, other)) t.surface = other.surface;
         return HostMonitors::Answer::Yes;
     };
     host.flip = [&bus](uint32_t display, uint32_t index) { return bus.scanout_flip(display, index); };
