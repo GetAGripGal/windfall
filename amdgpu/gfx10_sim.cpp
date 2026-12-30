@@ -10,6 +10,7 @@
 #include "card.hpp"
 #include "dp_sim.hpp"
 #include "gfx10.hpp"
+#include "stock_mac.hpp"
 #include "modes.hpp"
 
 #include <algorithm>
@@ -176,7 +177,7 @@ struct Card {
             const uint32_t number = cmd == 0x80000 ? 1 : cmd == 0x10000000 ? 2 : cmd == 0x10000 ? 3 : 4; // make_firmware's
             if (image[0] != 0x1a6e0000u + number) bad("the bootloader got the wrong image", image[0]);
         }
-        reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
+        reg[REG(MP0, MP0_SMN_C2PMSG_33)] = reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
         if (cmd == 0x20000) {
             std::vector<uint32_t> want{0x100000, 0x80000, 0x10000000, 0x10000, 0x20000};
             if (GFX10_1) want.erase(want.begin() + 2); // no SPL table
@@ -632,7 +633,7 @@ struct Card {
         reg[REG(GC, GCMC_VM_FB_OFFSET)] = uint32_t(kFbPa >> 24);
         reg[REG(GC, CP_ME_CNTL)] = CP_ME_CNTL__ME_HALT_MASK | CP_ME_CNTL__PFP_HALT_MASK | CP_ME_CNTL__CE_HALT_MASK;
         reg[REG(GC, CP_MEC_CNTL)] = CP_MEC_CNTL__MEC_ME1_HALT_MASK | CP_MEC_CNTL__MEC_ME2_HALT_MASK;
-        reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
+        reg[REG(MP0, MP0_SMN_C2PMSG_33)] = reg[REG(MP0, MP0_SMN_C2PMSG_35)] = 0x80000000;
 #if GFX10_1
         reg[REG(GC, UTCL1_UTCL0_INVREQ_DISABLE)] = 0x11000fff, reg[REG(GC, GCRD_SA_TARGETS_DISABLE)] = 0x240fff;
 #endif
@@ -1097,6 +1098,34 @@ int main(int argc, char **argv) {
         if (f == NONE && !check_card(bus, argv[1])) c.bad("the card's description is wrong", 0);
         const bool ok = !c.problems && (goes_on(Fault(f)) ? r == 0 && c.dispatches == 2 : r != 0);
         printf("SIM %s: %s\n", ok ? "PASS" : "FAIL", kFaultNames[f]);
+        failed += !ok;
+    }
+    { // On a stock Mac: started, stopped before the Mac sleeps, and started again
+        Card c{NONE};
+        windfall::amdgpu::Bus bus{&c, card_rd, card_wr, reinterpret_cast<volatile uint8_t *>(c.vram.data()), kBar, 0x73df, 0xc1};
+        bus.hostBus = kHost, bus.hostBytes = kHostBytes;
+        windfall::amdgpu::Gfx10Vbios vbios{};
+        vbios.capability = 0x400, vbios.powerPlay = sku.data(), vbios.board = board.data();
+        const auto regs = c.reg;
+        const auto vram = c.vram;
+        const auto high = c.high;
+        const auto start = [&] { return !windfall::amdgpu::gfx10_ring_test(bus, argv[1], vbios, {false, 150, 0, 0}); };
+        windfall::amdgpu::StockMac mac{{}, windfall::amdgpu::gfx10_started, windfall::amdgpu::gfx10_wait_boot};
+        bool ok = !windfall::amdgpu::gfx10_started(bus) && start() && windfall::amdgpu::gfx10_started(bus);
+        mac.ask = [](uint64_t) { return true; }; // a reset that does nothing
+        ok = ok && !windfall::amdgpu::to_power_on(bus, mac);
+        mac.ask = [&](uint64_t how) {
+            c.reg = regs, c.vram = vram, c.high = high, c.boot.clear(), c.loaded.clear(), c.rptr = 0;
+            c.toc = c.tmr = c.smu = c.autoload = c.powerTable = c.btc = false, c.allowed = c.features = c.driver = 0;
+            return how == WF_RESET_BUS;
+        };
+        ok = ok && windfall::amdgpu::to_power_on(bus, mac) && !windfall::amdgpu::gfx10_started(bus) && start() && !c.problems;
+        // Polaris: only its memory size tells
+        std::map<uint32_t, uint32_t> polaris{{0x150a, 8192}};
+        const windfall::amdgpu::Bus old{&polaris, [](void *p, uint32_t r) { return (*static_cast<std::map<uint32_t, uint32_t> *>(p))[r]; }, nullptr, nullptr, 0, 0x67df, 0xe7};
+        ok = ok && !windfall::amdgpu::to_power_on(old, {[](uint64_t) { return true; }}) && !windfall::amdgpu::to_power_on(old, {[](uint64_t) { return false; }});
+        ok = ok && windfall::amdgpu::to_power_on(old, {[&](uint64_t how) { polaris.clear(); return how == WF_RESET_BUS; }});
+        printf("SIM %s: stopped and started again\n", ok ? "PASS" : "FAIL");
         failed += !ok;
     }
     return failed ? 1 : 0;

@@ -55,6 +55,7 @@
 #elif defined(WINDFALL_MALUM)
 #include <fcntl.h>
 #include <pwd.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -894,8 +895,21 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 #endif
 
 int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode, [[maybe_unused]] bool drawn) {
+#ifdef WINDFALL_MAC
+    // A card that another windfall-nvidia still runs looks like one that was left running, and that one gets a reset. Held until the end
+    // windfall-mac finds this program by the PID in it, also while the Mac shuts down, when pgrep doesn't work any more
+    const int only = open("/tmp/windfall-nvidia.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (only < 0 || flock(only, LOCK_EX | LOCK_NB)) fail("another windfall-nvidia runs the card (/tmp/windfall-nvidia.lock: %s)", strerror(errno));
+    if (ftruncate(only, 0) || dprintf(only, "%d\n", int(getpid())) < 0) fail("/tmp/windfall-nvidia.lock: %s", strerror(errno));
+#endif
+#ifdef WINDFALL_MAC
+    CardBus bus(true);
+    if (bus.replugged) return printf("the card was silent, so macOS looks for it anew\n"), WF_EXIT_REPLUGGED;
+#else
     CardBus bus;
+#endif
     if (print_identity(bus)) return 1;
+    if (identify(bus).wpr2High && reset_card(bus)) printf("the card wasn't stopped the last time, so it was reset\n");
     const Generation generation = identify(bus).generation;
     const Firmware fw = read_firmware(dir, generation);
     std::vector<uint8_t> rom;
@@ -929,7 +943,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
     } catch (const Error &e) {
         printf("FAILED: %s\n", e.what());
     }
-    const bool clean = gsp.stop();
+    bool clean = gsp.stop();
     for (int i = 0; logs && i < 3; i++) {
         const Memory &m = gsp.log_buffer(i);
         if (!m.cpu) continue;
@@ -940,6 +954,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
             printf("%s\n", e.what());
         }
     }
+    if (!clean && (clean = reset_card(bus))) printf("it did not stop by itself, so it was reset\n");
     printf(clean ? "stopped, the card is as it was\n" : "NOT stopped cleanly: reset the card (or restart the machine) before the next start\n");
     printf(good && clean ? "PASS\n" : "FAIL\n");
     return good && clean ? 0 : 1;

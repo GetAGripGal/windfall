@@ -115,6 +115,19 @@ void wait_booted(Bus &bus) {
     }
 }
 
+bool reset_card(Bus &bus) {
+    if (!bus.reset()) return false;
+    const uint64_t end = bus.now_us() + 10000000; // its boot firmware starts over, and a Blackwell card's takes some seconds
+    do {
+        bus.delay_us(100000);
+        try {
+            if (const Identity id = identify(bus); id.name && id.booted) return !id.wpr2High;
+        } catch (const Error &) { // it doesn't answer yet
+        }
+    } while (bus.now_us() < end);
+    return false;
+}
+
 std::vector<uint8_t> read_rom(Bus &bus) {
     // The flash can start with a header of its own, which says where the PCI option ROM is.
     uint32_t start = 0;

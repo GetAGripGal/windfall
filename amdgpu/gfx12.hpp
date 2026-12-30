@@ -19,7 +19,10 @@ int gfx12_ring_test(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, 
 int gfx12_run_kernel(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path, const char *check);
 int gfx12_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out);
 bool gfx12_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path);
-int gfx12_reset(const Bus &bus);
+// restore: gives the card its PCI configuration back. With it, 0 means that the card is as after power-on.
+int gfx12_reset(const Bus &bus, const std::function<bool()> &restore = {});
+// Whether the card's security processor runs: a start needs a reset then. Only for a card that is posted.
+bool gfx12_started(const Bus &bus);
 int gfx12_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const ModeRequest &want, wf_display *follow = nullptr);
 int gfx12_display_port(const Bus &bus, const Gfx10Vbios &vbios);
 bool gfx12_sound_connected(const Bus &bus, bool &dp);

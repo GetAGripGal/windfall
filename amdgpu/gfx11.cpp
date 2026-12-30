@@ -1335,7 +1335,12 @@ int gfx11_ring_test(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, 
     return ok ? 0 : 1;
 }
 
-int gfx11_reset(const Bus &bus) {
+bool gfx11_started(const Bus &bus) {
+    Gpu g(bus);
+    return open_gpu(g, false) && g.psp_runs();
+}
+
+int gfx11_reset(const Bus &bus, const std::function<bool()> &restore) {
     Gpu g(bus);
     if (!open_gpu(g, false)) return 1;
     if (!g.psp_runs()) return printf("The PSP does not run: no reset needed\n"), 0;
@@ -1348,8 +1353,14 @@ int gfx11_reset(const Bus &bus) {
     const uint32_t v = g.rd(response);
     sleep_us(500000); // SMU13_MODE1_RESET_WAIT_TIME_IN_MS
     const bool ok = answered && (v == PPSMC_Result_OK || v == 0xffffffff);
-    printf("Mode 1 reset: %s (response 0x%x). The card's PCI configuration is lost now: scan its bus again\n", ok ? "sent" : "NOT TAKEN", v);
-    return ok ? 0 : 1;
+    printf("Mode 1 reset: %s (response 0x%x).%s\n", ok ? "sent" : "NOT TAKEN", v,
+           restore ? "" : " The card's PCI configuration is lost now: scan its bus again");
+    if (!ok || !restore) return ok ? 0 : 1;
+    if (!restore()) return printf("The card did not get its PCI configuration back\n"), 1;
+    if (!gfx11_wait_boot(bus)) return printf("The card's own boot firmware did not finish after the reset\n"), 1;
+    if (g.psp_runs()) return printf("The PSP still runs after the reset\n"), 1;
+    printf("The card is as after power-on\n");
+    return 0;
 }
 
 int gfx11_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out) {
