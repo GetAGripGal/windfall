@@ -3831,7 +3831,7 @@ int main(int argc, char **argv) {
     int profile = -1;
     int pcieGen = 0;
     int fanPct = -1;
-    bool noPm = false, mclkHigh = false, ppStep = false;
+    bool noPm = false, mclkHigh = false, ppStep = false, ppPll = false;
     uint32_t powerLimitW = 0, sclkMaxMHz = 0, mclkMaxMHz = 0;
     uint64_t ppFeature = 0; // Polaris: amdgpu's PP_FEATURE_MASK; Navi 22: SMU feature bits
     int mclkLevel = -1;
@@ -3872,6 +3872,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-pm") noPm = true;
         else if (a == "--mclk-high") mclkHigh = true;
         else if (a == "--pp-step") ppStep = true;
+        else if (a == "--pp-step-pll") ppStep = ppPll = true;
         else if (a == "--no-mclk-high") {} // the default now; Malum's scripts still pass it
         else if (a == "--power-limit" && i + 1 < argc) powerLimitW = uint32_t(strtoul(argv[++i], nullptr, 10));
         else if (a == "--sclk-max" && i + 1 < argc) sclkMaxMHz = uint32_t(strtoul(argv[++i], nullptr, 10));
@@ -3974,7 +3975,7 @@ int main(int argc, char **argv) {
     }
 
     if (navi14) {
-        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep},
+        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep, ppPll},
                                  sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
