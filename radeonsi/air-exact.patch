@@ -1,0 +1,288 @@
+Last bits and rules of Metal, measured in metal2vulkan's cases on an M3 Max (Windfall issues 138 and 147): sinpi, cospi and tanpi
+without the card's own sine, unpacked colors as the nearest floats, a sampler's level bounds in steps of 1/64, and sums over a SIMD
+group that count only the pixels that a later discard leaves.
+--- a/air_intrinsics.c
++++ b/air_intrinsics.c
+@@ -335,18 +335,42 @@
+    return w[1] ? nir_pack_64_2x32_split(b, w[0], w[1]) : w[0];
+ }
+ 
+-/* the nearest of the 4096 steps Apple's sRGB conversions work in, as the float nearest n / 4095 */
++/* the float nearest to n / (2^bits - 1), for a whole number n below 2^bits. A card's division would be a product with the
++ * reciprocal, whose last bit is wrong for half of the bytes. */
+ static nir_def *
+-unorm12(nir_builder *b, nir_def *x)
++norm_of(nir_builder *b, nir_def *n, unsigned bits)
+ {
+    const unsigned was = b->fp_math_ctrl;
+-   nir_def *n = nir_u2f32(b, round_norm(b, x, 12));
++   const double less = 1.0 / (1u << bits);
+    b->fp_math_ctrl |= nir_fp_no_fast_math;
+-   nir_def *r = nir_fadd(b, nir_fmul_imm(b, n, 1.0 / 4096), nir_fmul_imm(b, n, 1.0 / 4095 - 1.0 / 4096));
++   nir_def *r = nir_fadd(b, nir_fmul_imm(b, n, less), nir_fmul_imm(b, n, 1.0 / ((1u << bits) - 1) - less));
+    b->fp_math_ctrl = was;
+    return r;
+ }
+ 
++/* the fields of `bits` bits in a word, the first one lowest, as numbers up to 1 */
++static nir_def *
++unpack_norm(nir_builder *b, nir_def *w, unsigned bits, bool sn)
++{
++   nir_def *f[4];
++   const unsigned count = 32 / bits;
++   for (unsigned i = 0; i < count; i++) {
++      if (sn) /* (the lowest number is -1 too) */
++         f[i] = nir_imax(b, nir_ibitfield_extract_imm(b, w, i * bits, bits), nir_imm_int(b, 1 - (1 << (bits - 1))));
++      else
++         f[i] = nir_ubitfield_extract_imm(b, w, i * bits, bits);
++   }
++   nir_def *n = nir_vec(b, f, count);
++   return norm_of(b, sn ? nir_i2f32(b, n) : nir_u2f32(b, n), bits - sn);
++}
++
++/* the nearest of the 4096 steps Apple's sRGB conversions work in, as the float nearest n / 4095 */
++static nir_def *
++unorm12(nir_builder *b, nir_def *x)
++{
++   return norm_of(b, nir_u2f32(b, round_norm(b, x, 12)), 12);
++}
++
+ /* `width` bits of x from bit `at` on, at any width of x: NIR's own operations take 32 bits */
+ static nir_def *
+ extract_bits(nir_builder *b, nir_def *x, nir_def *at, nir_def *width, bool is_signed)
+@@ -507,17 +531,35 @@
+    return r;
+ }
+ 
++/* The sine or the cosine of pi * r, for r from -1/4 to 1/4, within a bit of it on every card. (A card's own sine takes pi * r
++ * already rounded, and an eighth of a turn's sine and cosine may differ.) */
++static nir_def *
++small_of_pi(nir_builder *b, nir_def *r, bool cosine)
++{
++   static const float s[] = { -0x1.4abbcep+2f, 0x1.466bbcp+1f, -0x1.32cb24p-1f, 0x1.4be696p-4f };
++   static const float c[] = { -0x1.3bd3ccp+2f, 0x1.03c1d8p+2f, -0x1.55c704p+0f, 0x1.d9f9e8p-3f };
++   const float *k = cosine ? c : s;
++   nir_def *r2 = nir_fmul(b, r, r), *p = nir_imm_float(b, k[3]);
++   for (int i = 2; i >= 0; i--)
++      p = air_fma(b, p, r2, nir_imm_float(b, k[i]));
++   if (cosine)
++      return air_fma(b, r2, p, nir_imm_float(b, 1));
++   /* (pi in two floats) */
++   p = nir_fmul(b, r, air_fma(b, r2, p, nir_imm_float(b, -0x1.777a5cp-24f)));
++   return air_fma(b, r, nir_imm_float(b, 0x1.921fb6p+1f), p);
++}
++
+ /* sinpi, cospi or tanpi, by the nearest quarter turn, so that zeros and poles are where they belong */
+ static nir_def *
+ of_pi(nir_builder *b, nir_def *x, char k, bool half)
+ {
+    const uint32_t was = b->fp_math_ctrl;
+-   b->fp_math_ctrl |= nir_fp_preserve_sz_inf_nan;
++   b->fp_math_ctrl |= nir_fp_no_fast_math;
+    if (x->bit_size == 32) /* (an even number, whose double can be too large) */
+       x = nir_bcsel(b, nir_iand(b, nir_fge_imm(b, nir_fabs(b, x), 0x1p24), nir_flt_imm(b, nir_fabs(b, x), INFINITY)), nir_imm_float(b, 0), x);
+    nir_def *turn = nir_fround_even(b, nir_fmul_imm(b, x, 2.0));
+-   nir_def *at = nir_fmul_imm(b, nir_fsub(b, x, nir_fmul_imm(b, turn, 0.5)), M_PI);
+-   nir_def *sn = nir_fsin(b, at), *cs = nir_fcos(b, at);
++   nir_def *at = nir_fsub(b, x, nir_fmul_imm(b, turn, 0.5));
++   nir_def *sn = small_of_pi(b, at, false), *cs = small_of_pi(b, at, true);
+    nir_def *quarter = nir_fmul_imm(b, nir_ffract(b, nir_fmul_imm(b, turn, 0.25)), 4.0);
+    nir_def *odd = nir_ior(b, nir_feq_imm(b, quarter, 1.0), nir_feq_imm(b, quarter, 3.0));
+    nir_def *back = nir_fge_imm(b, quarter, 2.0), *mid = nir_ior(b, nir_feq_imm(b, quarter, 1.0), nir_feq_imm(b, quarter, 2.0));
+@@ -527,7 +569,7 @@
+    s = nir_bcsel(b, back, nir_fneg(b, s), s); /* (-0 for an odd number) */
+    c = nir_bcsel(b, mid, nir_fneg(b, c), c);
+    c = half ? c : nir_bcsel(b, nir_feq_imm(b, c, 0.0), zero, c); /* (a half's is -0 for 0.5, 2.5, ...) */
+-   nir_def *r = k == 's' ? s : k == 'c' ? c : nir_fdiv(b, s, c);
++   nir_def *r = k == 's' ? s : k == 'c' ? c : air_divide(b, s, c);
+    r = nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), INFINITY), r, nir_imm_floatN_t(b, NAN, x->bit_size));
+    b->fp_math_ctrl = was;
+    return r;
+@@ -1221,14 +1263,9 @@
+                    air_nir_bit_size(c, in->base.type));
+    } else if (!strcmp(op, "unpack") && n->num >= 2 &&
+               !strcmp(n->part[1], "unorm4x8")) {
+-      /* four unsigned bytes of a word, each divided by 255. Component 0 is the
+-       * LOW byte, which is both GLSL's unpackUnorm4x8 and Metal's
+-       * unpack_unorm4x8_to_float, so NIR's opcode is the operation and not an
+-       * approximation of it. ir3 has no instruction for it and does not need
+-       * one: it sets lower_unpack_unorm_4x8, and nir_opt_algebraic turns it
+-       * into four extract_u8 and a divide.
+-       */
+-      r = nir_unpack_unorm_4x8(&c->b, a[0]);
++      /* four unsigned bytes of a word, each divided by 255, component 0 the low byte: GLSL's unpackUnorm4x8 and Metal's
++       * unpack_unorm4x8_to_float */
++      r = unpack_norm(&c->b, a[0], 8, false);
+       if (n->num >= 3 && !strcmp(n->part[2], "srgb")) { /* alpha is linear */
+          nir_def *rgb = unorm12(&c->b, nir_format_srgb_to_linear(&c->b, nir_trim_vector(&c->b, r, 3)));
+          r = nir_vector_insert_imm(&c->b, nir_pad_vec4(&c->b, rgb), nir_channel(&c->b, r, 3), 3);
+@@ -1241,9 +1278,7 @@
+       /* the other unpacks Metal has, component 0 the low field as above (VideoToolbox's
+        * VTMTSComputeFunction1x1, which a poster extension runs at launch) */
+       nir_def *w = nir_u2u32(&c->b, a[0]);
+-      r = !strcmp(n->part[1], "unorm2x16") ? nir_unpack_unorm_2x16(&c->b, w)
+-        : !strcmp(n->part[1], "snorm2x16") ? nir_unpack_snorm_2x16(&c->b, w)
+-                                           : nir_unpack_snorm_4x8(&c->b, w);
++      r = unpack_norm(&c->b, w, strstr(n->part[1], "x8") ? 8 : 16, n->part[1][0] == 's');
+       if (air_nir_bit_size(c, in->base.type) == 16)
+          r = air_f2fN(&c->b, r, 16);
+    } else if (!strcmp(op, "unpack") && n->num >= 2 &&
+@@ -1253,16 +1288,16 @@
+       const bool sn = n->part[1][0] == 's';
+       if (!strcmp(n->part[1] + 1, "norm4x16")) {
+          nir_def *xy = nir_unpack_64_2x32_split_x(&c->b, a[0]), *zw = nir_unpack_64_2x32_split_y(&c->b, a[0]);
+-         xy = sn ? nir_unpack_snorm_2x16(&c->b, xy) : nir_unpack_unorm_2x16(&c->b, xy);
+-         zw = sn ? nir_unpack_snorm_2x16(&c->b, zw) : nir_unpack_unorm_2x16(&c->b, zw);
++         xy = unpack_norm(&c->b, xy, 16, sn);
++         zw = unpack_norm(&c->b, zw, 16, sn);
+          r = nir_vec4(&c->b, nir_channel(&c->b, xy, 0), nir_channel(&c->b, xy, 1), nir_channel(&c->b, zw, 0),
+                       nir_channel(&c->b, zw, 1));
+       } else {
+          nir_def *w = nir_u2u32(&c->b, a[0]);
+          if (!strcmp(n->part[1] + 1, "norm1x16"))
+-            r = sn ? nir_unpack_snorm_2x16(&c->b, w) : nir_unpack_unorm_2x16(&c->b, w);
++            r = unpack_norm(&c->b, w, 16, sn);
+          else
+-            r = sn ? nir_unpack_snorm_4x8(&c->b, w) : nir_unpack_unorm_4x8(&c->b, w);
++            r = unpack_norm(&c->b, w, 8, sn);
+          r = nir_trim_vector(&c->b, r, air_nir_components(in->base.type));
+       }
+       if (air_nir_bit_size(c, in->base.type) == 16)
+@@ -1285,9 +1320,7 @@
+       static const unsigned width[4] = { 10, 10, 10, 2 }, shift[4] = { 0, 10, 20, 30 };
+       nir_def *ch[4];
+       for (unsigned i = 0; i < 4; i++)
+-         ch[i] = nir_fmul_imm(&c->b, nir_u2f32(&c->b, nir_ubitfield_extract(&c->b, w,
+-                     nir_imm_int(&c->b, shift[i]), nir_imm_int(&c->b, width[i]))),
+-                     1.0 / ((1u << width[i]) - 1));
++         ch[i] = norm_of(&c->b, nir_u2f32(&c->b, nir_ubitfield_extract_imm(&c->b, w, shift[i], width[i])), width[i]);
+       r = nir_vec(&c->b, ch, 4);
+       if (air_nir_bit_size(c, in->base.type) == 16)
+          r = air_f2fN(&c->b, r, 16);
+@@ -1297,7 +1330,7 @@
+       for (unsigned i = 0; i < 4; i++) {
+          const unsigned width = i < 3 ? 10 : 2;
+          nir_def *v = nir_ishr_imm(&c->b, nir_ishl_imm(&c->b, w, 32 - 10 * i - width), 32 - width);
+-         ch[i] = nir_fmax(&c->b, nir_fdiv_imm(&c->b, nir_i2f32(&c->b, v), (1u << (width - 1)) - 1), nir_imm_float(&c->b, -1));
++         ch[i] = nir_fmax(&c->b, norm_of(&c->b, nir_i2f32(&c->b, v), width - 1), nir_imm_float(&c->b, -1));
+       }
+       r = nir_vec(&c->b, ch, 4);
+       if (air_nir_bit_size(c, in->base.type) == 16)
+@@ -1315,8 +1348,7 @@
+       nir_def *w = nir_u2u32(&c->b, a[0]), *ch[3];
+       static const unsigned width[3] = { 5, 6, 5 }, shift[3] = { 0, 5, 11 };
+       for (unsigned i = 0; i < 3; i++)
+-         ch[i] = nir_fdiv_imm(&c->b, nir_u2f32(&c->b, nir_iand_imm(&c->b, nir_ushr_imm(&c->b, w, shift[i]), (1u << width[i]) - 1)),
+-                              (1u << width[i]) - 1);
++         ch[i] = norm_of(&c->b, nir_u2f32(&c->b, nir_iand_imm(&c->b, nir_ushr_imm(&c->b, w, shift[i]), (1u << width[i]) - 1)), width[i]);
+       r = nir_vec(&c->b, ch, 3);
+       if (air_nir_bit_size(c, in->base.type) == 16)
+          r = air_f2fN(&c->b, r, 16);
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -5133,6 +5133,11 @@
+       /* Metal always filters a cube across the edges of its faces. */
+       .seamless_cube_map = true,
+    };
++   /* Metal keeps these bounds in steps of 1/64, rounded down: a bound of 2.505 is 2.5, whose nearest level is 2. */
++   if (out->min_lod < 1024 && out->max_lod < 1024) {
++      out->min_lod = floorf(out->min_lod * 64) / 64;
++      out->max_lod = floorf(out->max_lod * 64) / 64;
++   }
+    /* Metal's nearest level of a level clamped to a half is the lower one, AMD's the upper one. */
+    if (st->mip_filter == RWA_MIP_NEAREST) {
+       if (out->min_lod - floorf(out->min_lod) == 0.5f)
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -10356,6 +10356,82 @@
+    return progress;
+ }
+ 
++static bool
++unmarked(nir_src *src, void *data)
++{
++   (void)data;
++   return !nir_def_instr(src->ssa)->pass_flags;
++}
++
++/* Moves the last reduction that can go, with what is computed from it, from right before an `if` to right after it */
++static bool
++reduce_after(nir_function_impl *impl, nir_if *nif)
++{
++   nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(&nif->cf_node));
++   nir_block *after = nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
++   nir_foreach_instr_reverse(reduce, before) {
++      if (reduce->type != nir_instr_type_intrinsic)
++         continue;
++      const nir_intrinsic_op op = nir_instr_as_intrinsic(reduce)->intrinsic;
++      if (op != nir_intrinsic_reduce) {
++         if (nir_intrinsic_writes_external_memory(nir_instr_as_intrinsic(reduce)) || op == nir_intrinsic_barrier ||
++             op == nir_intrinsic_demote || op == nir_intrinsic_demote_if)
++            return false;
++         continue;
++      }
++      nir_foreach_block(block, impl)
++         nir_foreach_instr(instr, block)
++            instr->pass_flags = 0;
++      reduce->pass_flags = 1;
++      bool stays = false;
++      for (nir_instr *instr = nir_instr_next(reduce); instr; instr = nir_instr_next(instr)) {
++         if (!nir_foreach_src(instr, unmarked, NULL)) {
++            instr->pass_flags = 1;
++            stays |= instr->type != nir_instr_type_alu;
++         }
++      }
++      stays |= nir_def_instr(nif->condition.ssa)->pass_flags;
++      nir_foreach_block_in_cf_node(block, &nif->cf_node)
++         nir_foreach_instr(instr, block)
++            stays |= !nir_foreach_src(instr, unmarked, NULL);
++      nir_foreach_phi(phi, after)
++         stays |= !nir_foreach_src(&phi->instr, unmarked, NULL);
++      if (stays)
++         continue;
++      nir_cursor to = nir_after_phis(after);
++      for (nir_instr *instr = reduce, *next; instr; instr = next) {
++         next = nir_instr_next(instr);
++         if (instr->pass_flags) {
++            nir_instr_move(to, instr);
++            to = nir_after_instr(instr);
++         }
++      }
++      return true;
++   }
++   return false;
++}
++
++/* Metal's compiler computes a reduction over the SIMD group as late as it can, also past a discard further down that doesn't
++ * need it, and then only the threads that are left count. An atomic or a store on the way keeps it where it is. */
++static bool
++reduce_after_discards(nir_shader *nir)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
++   bool progress = false;
++   foreach_list_typed(nir_cf_node, node, node, &impl->body) {
++      bool discards = false;
++      if (node->type == nir_cf_node_if) {
++         nir_foreach_block_in_cf_node(block, node)
++            nir_foreach_instr(instr, block)
++               discards |= instr->type == nir_instr_type_intrinsic &&
++                           nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_demote;
++      }
++      while (discards && reduce_after(impl, nir_cf_node_as_if(node)))
++         progress = true;
++   }
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
+ /*
+  * Metal's discard_fragment, carried out at the end. The frontend says demote (air_intrinsics.c,
+  * discard_op: the thread lives on as a helper), and the a6xx-family encoder turns ir3's DEMOTE into
+@@ -11404,6 +11480,8 @@
+          return NULL;
+       }
+    }
++   if (stage == MESA_SHADER_FRAGMENT && reduce_after_discards(c.nir))
++      NIR_PASS(_, c.nir, nir_opt_dce);
+    if (stage == MESA_SHADER_FRAGMENT && getenv("AIR_DEFER_DEMOTE") && defer_demote(c.nir)) {
+       NIR_PASS(_, c.nir, nir_lower_vars_to_ssa);
+       NIR_PASS(_, c.nir, nir_opt_dce);
