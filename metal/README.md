@@ -128,8 +128,7 @@ threadgroup counts.
   RTX A4000, but on an Arm Mac only with one line of Cycles' kernel source changed:
   in `kernel/types.h`, line 766 packs the path state on the GPU for "Apple" only,
   while the CPU's side always packs it there. Without that, the first kernel reads
-  from a wrong address. "Apple" would need no change, but its kernels don't all
-  compile yet.
+  from a wrong address. "Apple" would need no change; no render has been tried with it.
 - **One process at a time.** VRAM is allocated inside the process. Two
   processes using the device would overlap. Kernel-side allocation is part of
   stage 4d.
