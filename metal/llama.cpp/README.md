@@ -7,6 +7,7 @@ environment variables:
 
 - `GGML_METAL_DEVICE_NAME=<text>`: use the first Metal device whose name
   contains the text, for example `RX 460`.
+  Several, separated by commas, are one device each, in that order: see [Two GPUs at once](#two-gpus-at-once).
 - `GGML_METAL_SIMDGROUP_REDUCTION=1`: use the kernels that need 32-wide
   `simd_*` operations, which WindfallMetal provides.
 - `GGML_METAL_SIMDGROUP_MM=1`: use the matrix-matrix kernels (`kernel_mul_mm_*`,
@@ -61,6 +62,23 @@ GGML_METAL_DEVICE_NAME="RX 460" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_NO_R
 `pi-round.sh` (copied to the Pi as `~/pi-round.sh`) runs the usual test
 steps there; its `llama-mm` step adds the `GGML_METAL_SIMDGROUP_MM` change to
 an already patched checkout and rebuilds it.
+
+## Two GPUs at once
+
+**Not run on a card yet.** On a stock Mac with a card in a dock ([hosts/mac](../../hosts/mac/README.md)), llama.cpp can put some of a
+model's layers on the card and the rest on the Mac's own GPU, for a model that is too large for one of them:
+
+```
+GGML_METAL_DEVICE_NAME="RTX A2000,Apple M4" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_SIMDGROUP_MM=1 \
+GGML_METAL_NVIDIA=1 GGML_METAL_NO_RESIDENCY=1 \
+  ./windfall-mac run llama-bench -m MODEL -ngl 99 -ts 1/1
+```
+
+- `-ts` is each device's share of the layers, in the order of the names. `llama-bench` wants a slash between them, other programs a comma.
+- The other settings on this page reach only GPUs that aren't Apple's, except `GGML_METAL_ADD_NORM`.
+- Where the layers change GPU, the results go through the Mac's memory: a few kilobytes for each token written.
+- Text can't come faster than from the faster GPU alone if the model fits there. Prompts longer than one batch (`-ub`) keep both busy, but
+  not with `-ot`, `-ncmoe` or a MoE cache.
 
 ## Chat in a browser
 
