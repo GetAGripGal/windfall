@@ -6,7 +6,7 @@
  * operations at a target's edge, and a 1D array filled with 0 bytes per row. And samplers that come and go, for mesa-samplers.patch. It also says how far a linear depth
  * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
  * and how far BC5 texels are from the exact steps between their two ends, and from weights in steps of 1/64, as Apple has them.
- * A powr is 2^(y * log2(x)) with every NaN in it.
+ * A powr is 2^(y * log2(x)) with every NaN in it, and each sampler of an array is the one bound there.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
  */
 #import <Foundation/Foundation.h>
@@ -47,6 +47,12 @@ static NSString *const source = @""
     "CHOSEN(0) CHOSEN(1) CHOSEN(2) CHOSEN(3)\n"
     "kernel void powers(device float4 *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
     "    b[i].zw = float2(fast::powr(b[i].x, b[i].y), precise::powr(b[i].x, b[i].y));\n"
+    "}\n"
+    "kernel void choose(texture2d<float> t [[texture(0)]], array<sampler, 8> s [[sampler(0)]], device float2 *b [[buffer(0)]]) {\n"
+    "    constexpr sampler own(filter::linear);\n"
+    "    const float2 at(1.25, 0.5);\n"
+    "    b[0] = float2(t.sample(s[2], at, level(0)).x, t.sample(s[5], at, level(0)).x);\n"
+    "    b[1].x = t.sample(own, float2(0.5), level(0)).x;\n"
     "}\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
@@ -150,6 +156,19 @@ int main(void) {
         [e setComputePipelineState:[dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"powers"] error:&error]];
         [e setBuffer:pairs offset:0 atIndex:0];
         [e dispatchThreads:MTLSizeMake(121, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        id<MTLBuffer> found = [dev newBufferWithLength:512 options:MTLResourceStorageModeShared];
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:2 height:1 mipmapped:NO];
+        id<MTLTexture> two = [dev newTextureWithDescriptor:td];
+        [two replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:(float[2]){3, 7} bytesPerRow:8];
+        for (NSUInteger i = 0; i < 8; i++) { /* the third repeats, the others clamp */
+            MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+            sd.sAddressMode = i == 2 ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+            [e setSamplerState:[dev newSamplerStateWithDescriptor:sd] atIndex:i];
+        }
+        [e setComputePipelineState:[dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"choose"] error:&error]];
+        [e setBuffer:found offset:0 atIndex:0];
+        [e setTexture:two atIndex:0];
+        [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
         [e endEncoding];
         static const float low[3] = {0, 2.505f, 2.52f};
         id<MTLBuffer> pixels = [dev newBufferWithLength:3 * 256 * 48 options:MTLResourceStorageModeShared];
@@ -305,6 +324,8 @@ int main(void) {
             }
             say(k == 2 ? "fast powr" : "precise powr", powers, 121);
         }
+        const float *saw = found.contents;
+        say("samplers of an array, and the function's own", (saw[0] != 3) + (saw[1] != 7) + (saw[2] != 5), 3);
         const float *g = sums.contents;
         long off = 0;
         double most = 0;
