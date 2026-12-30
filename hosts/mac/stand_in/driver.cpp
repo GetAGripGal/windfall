@@ -88,6 +88,10 @@ kern_return_t IMPL(WindfallDriver, Stop) {
     return Stop(provider, SUPERDISPATCH);
 }
 
+#ifdef WF_POWER_STATE
+kern_return_t IMPL(WindfallDriver, SetPowerState) { return SetPowerState(powerFlags, SUPERDISPATCH); }
+#endif
+
 kern_return_t IMPL(WindfallDriver, NewUserClient) {
     IOService *service = nullptr;
     const kern_return_t r = Create(this, "UserClientProperties", &service);

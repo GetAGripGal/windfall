@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Lists Windfall's card in one program's Metal on a stock Mac: this library adds the device to what MTLCopyAllDevices returns.
- * ("windfall-mac list on" puts it in every program's list, through Metal itself.)
+ * ("windfall-mac list on" puts it in the list of every app, through Metal itself.)
  *   DYLD_INSERT_LIBRARIES=windfall-metal-devices.dylib PROGRAM       ("windfall-mac run" does it)
  * WINDFALL_3D=1 adds the device that also draws instead (AddonDesktop.bundle, with the renderer that "windfall-mac draw"
  * starts). WINDFALL_DEFAULT_DEVICE=1 also makes it the system default device. macOS ignores the variable for its own programs;

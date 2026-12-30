@@ -31,6 +31,7 @@ if [ -n "${WINDFALL_STAND_IN:-}" ]; then
     SOURCES=("$OBJ"/*.iig.cpp "$HERE"/dext/WindfallMetalEntry.cpp "$HERE"/dext/WindfallUserClient.cpp "$HERE"/stand_in/driver.cpp)
     plutil -replace IOKitPersonalities.Windfall.IOPCIMatch -string 0x10591af4 "$OBJ/Info.plist"
     sed -i '' 's/0x00001002/0x00001af4/' "$OBJ/driver.entitlements"
+    ! grep -q SetPowerState "$HERE/dext/WindfallDriver.iig" || FLAGS+=(-DWF_POWER_STATE)
 fi
 OBJECTS=()
 for src in "${SOURCES[@]}"; do

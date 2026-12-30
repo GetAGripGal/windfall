@@ -304,7 +304,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
-| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| [The card in apps' list of GPUs](hosts/mac#the-card-in-the-list-of-every-app), however they are started, for computing | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.

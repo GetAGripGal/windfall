@@ -13,7 +13,7 @@
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
-#   ./windfall-mac list on|off     the card in every program's list of Metal devices while it runs, for computing: also in apps opened from the Finder
+#   ./windfall-mac list on|off     the card in the list of Metal devices of apps while it runs, for computing, however they are started. Not in macOS's own
 #   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
 #   ./windfall-mac uninstall       then turn SIP back on (csrutil enable, in Recovery)
@@ -135,11 +135,11 @@ list)
         sudo cp -R "$HERE/WindfallMetal.bundle" "$PLUGIN"
         sudo chown -R root:wheel "$PLUGIN"
         sudo xattr -dr com.apple.quarantine "$PLUGIN" 2>/dev/null || true
-        echo "Programs list the card while it runs. Take it out again with '$0 list off'"
+        echo "Apps list the card while it runs. Take it out again with '$0 list off'"
         ;;
     off)
         sudo rm -rf "$PLUGIN"
-        echo "Programs that you open from now on don't list the card"
+        echo "Apps that you open from now on don't list the card"
         ;;
     *) die "usage: $0 list on|off" ;;
     esac
@@ -166,7 +166,7 @@ old-displays) # too many of them, and all displays stall every 5 seconds (old_di
 status)
     csrutil status
     systemextensionsctl list | grep -i windfall || echo "The extension is not installed"
-    [ ! -d "$PLUGIN" ] || echo "Every program lists the card while it runs (list off ends that)"
+    [ ! -d "$PLUGIN" ] || echo "Apps list the card while it runs (list off ends that)"
     if ! ioreg -rn WindfallAccelerator | grep -q .; then echo "No card has the driver (is the dock on and connected?)"
     elif nvidia_card; then
         if nvidia_tool >/dev/null; then echo "The card is running (log: $NVIDIA_LOG)"; else echo "The driver has the card; it is not started yet"; fi

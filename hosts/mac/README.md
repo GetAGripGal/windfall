@@ -123,18 +123,18 @@ copies macOS's list to a file beside it, and needs your password.
 - `status` says "No card has the driver" although the dock is connected: check the card's own power cables first.
 - The M4 mini maps 256 MiB of the RX 9070 XT's memory, which is enough: Metal can use 15.2 GiB of it.
 - Log: `log stream --predicate 'eventMessage CONTAINS "windfall:"'`.
-- Without [`list on`](#the-card-in-every-program), Metal lists the card to no app. `./windfall-mac run PROGRAM` adds it to one program's list, by a library that macOS loads
+- Without [`list on`](#the-card-in-the-list-of-every-app), Metal lists the card to no app. `./windfall-mac run PROGRAM` adds it to one program's list, by a library that macOS loads
   into it ([metal_devices.m](metal_devices.m)). macOS ignores the library in its own programs. Apps with the
   hardened runtime take it while SIP is off: Geekbench 7 lists the card. llama.cpp works this way, with [Windfall's patch](../../metal/llama.cpp):
   `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99`.
 
-## The card in every program
+## The card in the list of every app
 
-**No card has run this yet**: it passes on GitHub's Macs (macOS 26 and 27, SIP off) with a stand-in for the card.
+**Works on an RTX A2000** on the M4 mini, macOS 27, since 2026-12-30, with SIP off; other cards are untested. Ordinary, hardened and sandboxed programs
+list the card and compute on it, also when opened from the Finder and several at once, and Geekbench 7 lists it.
 
-`./windfall-mac list on` installs Windfall's Metal plug-in for the whole Mac. From then on, while the card runs, every program lists it, also apps
-opened from the Finder and sandboxed ones. It asks for your password, because the plug-in goes into `/Library/GPUBundles`. `list off` or
-`uninstall` takes it out again.
+`./windfall-mac list on` installs Windfall's Metal plug-in for the whole Mac. From then on, while the card runs, apps list it however they are started.
+It asks for your password, because the plug-in goes into `/Library/GPUBundles`. `list off` or `uninstall` takes it out again.
 
 - The card is for computing here; it can't draw a window. The Mac's own GPU stays the default, but the card is first in the list, so a
   program that takes the first GPU, or an external one, and wants to draw with it fails. Then run `list off`.
