@@ -259,7 +259,7 @@ static int kindred(struct side *s) {
         for (uint32_t k = 0; k < 3; k++) {
             struct ma_copy *m = add(k == 0 ? MA_COPY_BT : k == 1 ? MA_COPY_TT : MA_COPY_TB, sizeof *m);
             m->src = k ? KINDRED + 2 * i + k - 1 : BUF0 + BIG, m->dst = k == 2 ? BUF0 + BIG : KINDRED + 2 * i + k;
-            m->dst_offset = k == 2 ? 256 : 0, m->row = m->image = 4 * bytes[i];
+            m->dst_offset = k == 2 ? 256 : 0, m->row = m->image = i & 1 ? 0 : 4 * bytes[i]; /* 0 for one row, as for a 1D texture */
             m->size[0] = 4, m->size[1] = m->size[2] = 1;
         }
         add(MA_END, sizeof(struct ma_cmd));
