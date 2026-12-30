@@ -618,7 +618,7 @@ static int unseen(struct side *s, int copied) {
 /* frames that the card's monitor shows (app_direct.h): with MA_SHOW_KEEP the app's memory keeps an older one, the card draws
  * on into its own, and the texels come back when a frame isn't shown, or on request */
 static int kept(struct side *s, uint32_t later) { /* later: results may come after the answer */
-    enum { PLACE = 4096, LOOK = 3, CLEAR = 4 }; /* besides MA_SHOW's `how` */
+    enum { PLACE = 4096, LOOK = 8, CLEAR, BRING }; /* besides MA_SHOW's `how` */
     static const struct { int how, monitor, fill, from; uint32_t reply; int app, card, below; } steps[] = {
         /* step, monitor, the value drawn (-1: nothing) from this row on, the reply; then the app's first row, the card's first and last */
         {LOOK, 1, 10, 0, 0, 10, 10, 10},
@@ -641,6 +641,12 @@ static int kept(struct side *s, uint32_t later) { /* later: results may come aft
         {MA_SHOW_KEEP, 3, 90, 0, MA_SHOWN | MA_SHOWN_KEEPS, 70, 90, 90}, /* to the desktop, not the monitor */
         {MA_SHOW_KEEP, 3, 100, H / 2, MA_SHOWN | MA_SHOWN_KEEPS, 70, 90, 100},
         {MA_SHOW_KEEP, 0, -1, 0, 0, 90, 90, 100}, /* the desktop's renderer has gone */
+        {MA_SHOW_HOLD, 1, 110, 0, MA_SHOWN_KEEPS, 90, 110, 110}, /* a large one for a window: the app asks for its rows later */
+        {LOOK, 1, 120, H / 2, 0, 90, 110, 120},
+        {BRING, 1, -1, 0, 0, 110, 110, 120},
+        {BRING, 1, -1, 0, 0, 110, 110, 120}, /* nothing is left of it */
+        {MA_SHOW_HOLD, 1, -1, 0, 0, 110, 110, 120}, /* not drawn */
+        {LOOK, 1, 130, 0, 0, 130, 130, 130},
     };
     uint8_t *mem = s->mem + at[WINDOW] + 128;
     for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++) {
@@ -660,6 +666,10 @@ static int kept(struct side *s, uint32_t later) { /* later: results may come aft
             struct ma_show *m = add(MA_SHOW, sizeof *m);
             m->tex = LINEAR, m->how = (uint32_t)steps[i].how;
         }
+        for (uint32_t half = 0; steps[i].how == BRING && half < 2; half++) {
+            struct ma_bring *m = add(MA_BRING, sizeof *m);
+            m->tex = LINEAR, m->row = half * (H / 2), m->rows = half ? H - H / 2 : H / 2;
+        }
         add(MA_END, sizeof(struct ma_cmd));
         if (post(s)) return 1;
         const uint32_t number = s->ctl->later;
@@ -669,6 +679,7 @@ static int kept(struct side *s, uint32_t later) { /* later: results may come aft
         struct ma_shown reply = {0, 0, 0};
         if (steps[i].how < LOOK) memcpy(&reply, s->data, sizeof reply);
         const uint8_t app = mem[0];
+        if (steps[i].how == BRING && mem[STRIDE * (H - 1)] != steps[i].below) return printf("kept frames, step %u: the last row is %u\n", i, mem[STRIDE * (H - 1)]), 1;
         len = 0;
         struct ma_tex_io *r = add(MA_TEX_READ, sizeof *r);
         r->tex = LINEAR, r->stride = W * 4, r->size[0] = W, r->size[1] = H, r->size[2] = 1;

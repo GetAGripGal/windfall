@@ -181,6 +181,7 @@ struct app_arena {
 };
 static struct {
     AppLock lock;     /* everything below, and the control surface; held while the renderer works */
+    uint32_t asking;  /* threads that wait for it */
     AppLock mem_lock; /* the arenas */
     AppLock setup_lock; /* the setup bytes, which an app adds to while the renderer works; no other lock is taken inside */
     int state;        /* 0 not tried, 1 connected, -1 gone */
@@ -311,7 +312,9 @@ static int app_run_later(const uint8_t *b, size_t len, char *err, size_t errlen,
     int rc = 0;
     len = (len + 7) & ~7ul; /* commands count in 8 bytes: a remainder would wrap `left` below, endlessly */
     if (errlen) err[0] = 0;
+    __atomic_add_fetch(&gApp.asking, 1, __ATOMIC_ACQ_REL);
     os_unfair_lock_lock(&gApp.lock);
+    __atomic_sub_fetch(&gApp.asking, 1, __ATOMIC_ACQ_REL);
     /* taken, not read in place: the app may make the next command buffer's objects meanwhile */
     os_unfair_lock_lock(&gApp.setup_lock);
     uint8_t *const setup = gApp.setup;
@@ -1387,7 +1390,9 @@ static AppLock gOrderLock;
     int _off, _skip; /* !executionEnabled, skipRender */
     uint32_t _until, _waited; /* of the last command buffer that ran */
     id _back;        /* finishes, in order, command buffers whose results are still on their way (ma_ctl.later) */
-    uint32_t _coming; /* how many are in it */
+    id _out;         /* ... and then the frames that the app has heard of, whose pictures are still to come back */
+    uint32_t _outs;  /* how many are in it */
+    uint32_t _coming; /* ... and in both */
     uint32_t _ahead; /* ... of them, how many went on before the results behind an event they wait for were back */
     uint32_t _telling; /* rounds of scheduled handlers, and presents behind them, that are in _hear */
     void *_on[4];    /* the threads that _work, _tell, _back and _hear run on */
@@ -1422,6 +1427,7 @@ struct app_handlers { id *b; int n, ran; }; /* the OpenGL layer adds more than 1
     AppLock _handlers;
     id _present[4];
     int _npresent;
+    MalumAppTexture *_held;  /* a large frame: the app hears of it before its texels come back (-toHold) */
     MalumAppTexture *_shown; /* on the card's monitor from VRAM: its memory keeps an older picture */
     uint32_t _status, _done;
     uint32_t _commitNo, _waited; /* struct ma_begin */
@@ -2142,7 +2148,7 @@ APP_EXECUTE
     free(_refs);
     free(_wrote);
     free(_b);
-    _refs = NULL, _wrote = NULL, _b = NULL, _small = nil, _shown = nil;
+    _refs = NULL, _wrote = NULL, _b = NULL, _small = nil, _shown = nil, _held = nil;
     _nrefs = _refroom = 0, _npresent = 0, _n = _room = 0;
 }
 - (void)dealloc {
@@ -2423,7 +2429,7 @@ static void app_tell(MalumAppCommands *cb, struct app_handlers *l) {
         if ([o respondsToSelector:@selector(gpuAddress)]) b = (MalumAppBuffer *)o;
         else if ([o respondsToSelector:@selector(iosurfacePlane)]) {
             MalumAppTexture *t = (MalumAppTexture *)o;
-            if ((!in && _shown && [t root] == _shown) || [t root]->_kept) continue;
+            if ((!in && ((_shown && [t root] == _shown) || (_held && [t root] == _held))) || [t root]->_kept) continue;
             if (t->_surface) {
                 if (_whole && (_wrote[i] & 2)) {
                     if (in || _undrawn == 2) continue;
@@ -2463,6 +2469,29 @@ static MalumAppTexture *app_drawn(id drawable) {
 - (MalumAppTexture *)toShow {
     MalumAppTexture *t = _npresent == 1 ? app_drawn(_present[0]) : nil;
     return t && (t->_kept || app_direct()) ? t : nil;
+}
+/* A large frame for a window, 58 MB at 4K with 16-bit floats, takes 26 ms to come back over USB4. Metal calls the completed handlers
+ * once the GPU is done, and Blender quits on time only then: its texels come back after that, and then it is presented */
+#define APP_HELD (24u << 20)
+#define APP_BROUGHT (8u << 20) /* at once */
+- (MalumAppTexture *)toHold {
+    MalumAppTexture *t = _npresent == 1 ? app_drawn(_present[0]) : nil;
+    return t && t->_surface && !t->_kept && !app_direct() && !t->_stride2 && t->_linear->_len >= APP_HELD ? t : nil;
+}
+- (void)bring {
+    MalumAppTexture *t = _held;
+    const uint32_t h = (uint32_t)t->_h, some = (uint32_t)(APP_BROUGHT / (t->_linear->_len / h + 1) + 1);
+    char err[400];
+    int rc = 0;
+    for (uint32_t y = 0; y < h && rc >= 0; y += some) {
+        /* the queue's next work goes first: the lock would mostly come back to this thread */
+        uint32_t asking;
+        for (int i = 0; i < 40 && (asking = __atomic_load_n(&gApp.asking, __ATOMIC_ACQUIRE)); i++)
+            os_sync_wait_on_address_with_timeout(&gApp.asking, asking, 4, 0, 32, 50000);
+        const struct ma_bring m = {{MA_BRING, sizeof m}, t->_id, y, h - y < some ? h - y : some};
+        if ((rc = app_run((const uint8_t *)&m, sizeof m, err, sizeof err, NULL, 0))) app_log("app: a frame that did not come back: %s", err);
+    }
+    if (rc >= 0) [t copySurface:0], __atomic_store_n(&t->_filled, 1, __ATOMIC_RELEASE);
 }
 /* MoltenVK never tells the command buffer: it calls the drawable's own present once that is scheduled, when its pixels are
  * there (-execute). From the second frame on they stay on the card, as with presentDrawable:. */
@@ -2520,6 +2549,7 @@ static void app_hook_present(void) {
 - (void)runFrom:(size_t)from to:(size_t)to later:(uint32_t *)later {
     if (_idle) return;
     MalumAppTexture *show = to == _n ? [self toShow] : nil;
+    MalumAppTexture *hold = to == _n && from != to && !show ? [self toHold] : nil;
     if (from == to && !show) return;
     _whole = !from && to == _n; /* else other work may come between its parts, and see or change the surface */
     [self copyIn:1];
@@ -2528,8 +2558,8 @@ static void app_hook_present(void) {
     const struct ma_cmd end = {MA_END, sizeof end};
     _waited = 0;
     char err[400];
-    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : 0, show && show->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW};
-    const size_t more = show ? sizeof shows : 0;
+    const struct ma_show shows = {{MA_SHOW, sizeof shows}, show ? show->_id : hold ? hold->_id : 0, hold ? MA_SHOW_HOLD : show && show->_surface ? MA_SHOW_KEEP : MA_SHOW_NOW};
+    const size_t more = show || hold ? sizeof shows : 0;
     uint8_t *b = malloc(to - from + more + sizeof begin + 8);
     uint8_t *at = b + sizeof begin;
     memcpy(b, &begin, sizeof begin);
@@ -2537,7 +2567,9 @@ static void app_hook_present(void) {
     memcpy(at + (to - from), &shows, more);
     memcpy(at + (to - from) + more, &end, 8);
     struct ma_shown shown = {0, 0, 0};
-    int rc = app_run_later(b, to - from + more + sizeof begin + 8, err, sizeof err, show ? &shown : NULL, show ? sizeof shown : 0, later);
+    int rc = app_run_later(b, to - from + more + sizeof begin + 8, err, sizeof err, more ? &shown : NULL, more ? sizeof shown : 0, later);
+    _held = !rc && shown.how & MA_SHOWN_KEEPS ? hold : nil;
+    if (rc > 0 && hold) app_show(hold, MA_SHOW_BACK); /* something was refused: as without it */
     _shown = shown.how & MA_SHOWN ? show : nil;
     if (show) app_shown(show, &shown), __atomic_store_n(&show->_sent, 1, __ATOMIC_RELEASE);
     /* the renderer is gone, or it refused a pass or could not write the texels back */
@@ -2598,6 +2630,11 @@ static void app_hook_present(void) {
     if (![a->event wait:a->value ms:0]) _early = 1;
     return YES;
 }
+/* until nothing of its queue is on its way any more */
+- (void)drain {
+    dispatch_sync(_queue->_back, ^{ });
+    if (__atomic_load_n(&_queue->_outs, __ATOMIC_ACQUIRE)) dispatch_sync(_queue->_out, ^{ });
+}
 - (void)execute {
     _thread = _queue->_on[0] = pthread_self();
     _until = _commitNo;
@@ -2613,7 +2650,7 @@ static void app_hook_present(void) {
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
     /* what an earlier command buffer of this queue waited for, this one may count on: another queue's picture in its surface, too */
     if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE) && (ma_order_behind(&_order) ||
-        (__atomic_load_n(&_queue->_ahead, __ATOMIC_ACQUIRE) && ma_order_shared(&_order)))) dispatch_sync(_queue->_back, ^{ });
+        (__atomic_load_n(&_queue->_ahead, __ATOMIC_ACQUIRE) && ma_order_shared(&_order)))) [self drain];
     size_t at = 0;
     unsigned last = _nacts; /* the signals after all of its work, which wait for the results */
     while (last && _acts[last - 1].kind && _acts[last - 1].at == _n) last--;
@@ -2624,14 +2661,14 @@ static void app_hook_present(void) {
         if (_acts[i].kind == 2) continue;
         if (_acts[i].kind) {
             /* it also says that the queue's earlier command buffers, and what this one waited for, are done */
-            if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) dispatch_sync(_queue->_back, ^{ });
+            if (__atomic_load_n(&_queue->_coming, __ATOMIC_ACQUIRE)) [self drain];
             if (_early) [self settle:i];
             [_acts[i].event raise:_acts[i].value until:_until];
         } else {
             /* another queue's work may have to signal it, and must not wait for what this queue does after it */
             int stall = ![self reach:&_acts[i] ms:20];
             if (stall) {
-                dispatch_sync(_queue->_back, ^{ }); /* others stop waiting for this queue: nothing of it may still be on its way */
+                [self drain]; /* others stop waiting for this queue: nothing of it may still be on its way */
                 ma_order_stall(&_queue->_stalled, 1);
             }
             /* the app may signal it only once this is scheduled */
@@ -2685,38 +2722,66 @@ static void app_hook_present(void) {
     for (unsigned i = first; i < _nacts; i++)
         if (_acts[i].kind == 1) [_acts[i].event raise:_acts[i].value until:_until];
     if (_pends) [self pending:-1];
-    ma_order_done(&_order); /* before the app hears of it, or presents */
+    const int held = _held != nil; /* not to be read again once it is sent out */
+    if (!held) ma_order_done(&_order); /* before the app hears of it, or presents */
     if (late) [self schedule];
     /* Metal presents once the scheduled handlers have returned, its own and the earlier ones', and calls the completed ones then */
+    if (_npresent && !held && __atomic_load_n(&_queue->_outs, __ATOMIC_ACQUIRE)) dispatch_sync(_queue->_out, ^{ }); /* the earlier frames */
     const int behind = __atomic_load_n(&_queue->_telling, __ATOMIC_ACQUIRE);
     if (behind) __atomic_add_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
-    for (int i = 0; i < _npresent && !behind; i++) [_present[i] present];
+    for (int i = 0; i < _npresent && !behind && !held; i++) [_present[i] present];
     _end = app_now();
     if (!_ran) _ran = _end; /* an empty one takes no time */
     __atomic_store_n(&_status, _error ? 5 : 4, __ATOMIC_RELEASE);
-    [self busy:-1];
+    if (!held) [self busy:-1];
     if (_slot) _slot = 0, [_queue close];
     _thread = 0; /* as in -execute */
+    if (held) __atomic_add_fetch(&_queue->_coming, 1, __ATOMIC_ACQ_REL), __atomic_add_fetch(&_queue->_outs, 1, __ATOMIC_ACQ_REL);
     if (!behind) {
         [self complete];
+        if (held) [self sendOut];
         return;
     }
     dispatch_async(_queue->_hear, ^{
         _queue->_on[3] = pthread_self();
-        for (int i = 0; i < _npresent; i++) [_present[i] present];
+        for (int i = 0; i < _npresent && !held; i++) [_present[i] present];
         [self complete];
         __atomic_sub_fetch(&_queue->_telling, 1, __ATOMIC_ACQ_REL);
         _queue->_on[3] = 0;
     });
+    if (held) [self sendOut];
+}
+/* the app has heard of it: now its picture, which other work may wait for, and the present */
+- (void)sendOut {
+    dispatch_async(_queue->_out, ^{
+        MalumAppQueue *q = _queue;
+        [self bring];
+        ma_order_done(&_order);
+        [self busy:-1];
+        __atomic_add_fetch(&q->_telling, 1, __ATOMIC_ACQ_REL);
+        dispatch_async(q->_hear, ^{
+            q->_on[3] = pthread_self();
+            for (int i = 0; i < _npresent; i++) [_present[i] present];
+            __atomic_sub_fetch(&q->_telling, 1, __ATOMIC_ACQ_REL);
+            q->_on[3] = 0;
+            dispatch_async(q->_tell, ^{ [self end]; });
+        });
+        __atomic_sub_fetch(&q->_outs, 1, __ATOMIC_ACQ_REL);
+        __atomic_sub_fetch(&q->_coming, 1, __ATOMIC_ACQ_REL);
+    });
+}
+- (void)end {
+    [self letGo];
+    __atomic_store_n(&_done, 1, __ATOMIC_RELEASE);
+    os_sync_wake_by_address_all(&_done, 4, 0);
 }
 - (void)complete {
+    const int held = _held != nil;
     dispatch_async(_queue->_tell, ^{
         _queue->_on[1] = pthread_self();
         app_tell(self, &_completed);
         _queue->_on[1] = 0;
-        [self letGo];
-        __atomic_store_n(&_done, 1, __ATOMIC_RELEASE);
-        os_sync_wake_by_address_all(&_done, 4, 0);
+        if (!held) [self end];
     });
 }
 - (void)enqueue {
@@ -2850,7 +2915,7 @@ static void app_hook_present(void) {
 
 @implementation MalumAppQueue
 - (const char *)protocols { return "MTLCommandQueue"; }
-- (void)dealloc { [_work release]; [_back release]; [_hear release]; [_tell release]; free(_line); [super dealloc]; }
+- (void)dealloc { [_work release]; [_back release]; [_out release]; [_hear release]; [_tell release]; free(_line); [super dealloc]; }
 /* waits while as many as the queue may have are not finished; not in a handler, which would wait for itself */
 - (void)open {
     void *const me = pthread_self();
@@ -2898,6 +2963,7 @@ static void app_hook_present(void) {
     if (_on[0] == pthread_self() || _on[1] == pthread_self() || _on[2] == pthread_self() || _on[3] == pthread_self()) return;
     dispatch_sync(_work, ^{ });
     dispatch_sync(_back, ^{ });
+    dispatch_sync(_out, ^{ });
     dispatch_sync(_hear, ^{ });
     dispatch_sync(_tell, ^{ });
 }
@@ -3529,6 +3595,7 @@ static void app_hook_layer(void) {
     q->_work = dispatch_queue_create("org.malum.gpu.queue", nil);
     /* completion handlers on their own queue: one may wait for a later command buffer, as on a GPU */
     q->_back = dispatch_queue_create("org.malum.gpu.back", nil);
+    q->_out = dispatch_queue_create("org.malum.gpu.frames", nil);
     q->_hear = dispatch_queue_create("org.malum.gpu.scheduled", nil);
     q->_tell = dispatch_queue_create("org.malum.gpu.done", nil);
     return q;
