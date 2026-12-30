@@ -90,6 +90,24 @@ static BOOL app_apple_family(NSInteger f) {
     last = f == 1009 || (f == 1008 && last == 1009) ? f : 0;
     return godot && f <= 1007;
 }
+/* To find out what a program needs: WINDFALL_APP_FAMILIES=2002,5001 has it see these families too, and tells of each one that it asks
+ * for. They promise more than works here, so it is only for tests */
+static BOOL app_test_family(NSInteger f, BOOL known) {
+    const char *p = getenv("WINDFALL_APP_FAMILIES");
+    if (!p) return known;
+    BOOL listed = NO;
+    while (*p && !listed) {
+        NSInteger v = 0;
+        while (*p >= '0' && *p <= '9') v = v * 10 + *p++ - '0';
+        listed = v == f;
+        if (*p) p++;
+    }
+    char b[96];
+    const int n = snprintf(b, sizeof b, "windfall: asked for GPU family %ld: %s\n", (long)f,
+                           known ? "yes" : listed ? "yes, by WINDFALL_APP_FAMILIES" : "no");
+    (void)!write(2, b, (size_t)n);
+    return known || listed;
+}
 /* a property of one of Metal's descriptors, which may lack it */
 static NSUInteger app_u(id o, const char *name, NSUInteger otherwise) {
     SEL s = sel_registerName(name);
@@ -3294,7 +3312,7 @@ RAVYN_RESOLVE_FALLBACK
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
  * WebKit and Godot are the exceptions (app_webgl, app_apple_family) */
 - (BOOL)supportsFamily:(NSInteger)f {
-    return f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f);
+    return app_test_family(f, f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f));
 }
 /* macOS GPU family 1, versions 1 and 2, that every Mac has. By them wgpu (Veloren) knows a Mac, border colors and depth clipping */
 - (BOOL)supportsFeatureSet:(NSUInteger)f { return f == 10000 || f == 10001; }
