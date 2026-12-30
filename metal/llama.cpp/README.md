@@ -7,7 +7,7 @@ environment variables:
 
 - `GGML_METAL_DEVICE_NAME=<text>`: use the first Metal device whose name
   contains the text, for example `RX 460`.
-  Several, separated by commas, are one device each, in that order: see [Two GPUs at once](#two-gpus-at-once).
+  Several, separated by commas, are one device each, in that order: see [Multi-GPU acceleration](#multi-gpu-acceleration).
 - `GGML_METAL_SIMDGROUP_REDUCTION=1`: use the kernels that need 32-wide
   `simd_*` operations, which WindfallMetal provides.
 - `GGML_METAL_SIMDGROUP_MM=1`: use the matrix-matrix kernels (`kernel_mul_mm_*`,
@@ -63,7 +63,7 @@ GGML_METAL_DEVICE_NAME="RX 460" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_NO_R
 steps there; its `llama-mm` step adds the `GGML_METAL_SIMDGROUP_MM` change to
 an already patched checkout and rebuilds it.
 
-## Two GPUs at once
+## Multi-GPU acceleration
 
 **Not run on a card yet.** On a stock Mac with a card in a dock ([hosts/mac](../../hosts/mac/README.md)), llama.cpp can put some of a
 model's layers on the card and the rest on the Mac's own GPU, for a model that is too large for one of them:
