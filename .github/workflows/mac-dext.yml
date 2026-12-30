@@ -4,32 +4,35 @@
 name: Mac extension
 on:
   pull_request:
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md']
   push:
     branches: [master]
     tags: ['v[0-9]*'] # whatever has changed: paths don't count for tags
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml']
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md']
   workflow_dispatch:
+# A pull request's new push stops the checks of the one before it. On master a run finishes, and of the merges that came in
+# meanwhile only the newest is checked. A tag has a group of its own, so nothing stops a release. See also closed.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -S error hosts/mac/windfall-mac hosts/mac/*.sh
       - name: The driver's logic against a made-up card, and the keeper's against a made-up Mac
         run: hosts/mac/test.sh
-  old-displays:
+  extension:
     runs-on: macos-26
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Only disconnected displays that Windfall made are forgotten
         run: hosts/mac/test_old_displays.sh
-  extension:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
       - name: Windfall.app with the driver extension
         run: hosts/mac/build.sh
       - name: Does the keeper stop the card when the Mac shuts down?
@@ -51,8 +54,9 @@ jobs:
           name: windfall-extension
           path: build/mac/Windfall.app
   package:
-    needs: extension
+    needs: [test, extension] # the long job, so only once the quick ones pass
     runs-on: macos-26
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
@@ -102,7 +106,7 @@ jobs:
         run: tar xzf windfall-mac.tar.gz && hosts/mac/stand_in/try.sh windfall-mac
   release:
     if: github.ref_type == 'tag'
-    needs: [test, old-displays, package, list]
+    needs: [test, package, list]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
