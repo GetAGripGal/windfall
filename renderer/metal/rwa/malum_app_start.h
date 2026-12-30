@@ -100,7 +100,7 @@ static void run_renderer(const char *card, const char *self, char *const args[],
  * that have opened it already and wait on a pipe for their app's surface. MALUM_APP_SPARES=N keeps another number, 0 none;
  * without MALUM_APP_CARD there are none: the CPU's renderer starts fast, and its machine may have little memory.
  */
-#define WAITING 1
+#define WAITING 2
 #define WAITING_MAX 8
 static int waiting[WAITING_MAX], waiting_count = -1; /* the pipes' ends to write to, or -1 */
 static pid_t spare_child;                        /* the last one started */

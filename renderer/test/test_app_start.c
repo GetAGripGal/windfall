@@ -95,7 +95,9 @@ int main(int argc, char **argv) {
     unsetenv("TEST_NO_CARD");
     int st;
     start_spares("/proc/self/exe");
-    expect("a waiting renderer takes the app", waiting[0] >= 0 && start(surface) == 70 && waiting[0] < 0);
+    expect("a waiting renderer takes the app, another the next one",
+           waiting[1] >= 0 && start(surface) == 70 && start(surface) == 70 && waiting[0] < 0);
+    waiting_count = 1;
     start_spares("/proc/self/exe");
     kill(spare_child, SIGKILL);
     wait(&st);
