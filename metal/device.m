@@ -3268,6 +3268,8 @@ static WindfallTexture *new_texture(id device, WindfallHeap *heap, MTLTextureDes
 WF_FORWARDING("MTLHeap", "MTLAllocation")
 @end
 
+#include "argument_encoder.h"
+
 /* ------------------------------------------------------------------------- */
 /* Command queue, command buffer, blit encoder                               */
 /* ------------------------------------------------------------------------- */
@@ -5544,6 +5546,8 @@ static int is_private(NSUInteger options) {
     };
     return s;
 }
+/* Metal's own version asks the device for private objects */
+- (id)newArgumentEncoderWithArguments:(NSArray *)list { return new_argument_encoder(self, list); }
 /* Metal's validation ends a program that builds a mesh pipeline if a count of 1 isn't supported */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
 - (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)desc maxCommandCount:(NSUInteger)count
