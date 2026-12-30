@@ -1,7 +1,7 @@
-ACO: spilling registers in much less memory and time. Which spilled values are live at the same time was kept as a hash set
-for each value, and which belong together as lists that were all searched for every new pair. Blender's kernels for lights
-took more than 28 GB and over 5 minutes to compile. Now a pair is a bit, and each value knows its list. The result is the
-same. Mesa's license (MIT).
+ACO: spill with much less memory. The pairs of spilled variables that can't share a place are bits, in pages that exist only where
+one is set, and affinities are found by an index. What a block knows of spilled and renamed variables goes when no other block needs
+it. aco_util.h: past 4 GiB in one buffer, align() cut the place off to 32 bits, and maps were written over live ones.
+
 --- a/src/amd/compiler/aco_spill.cpp
 +++ b/src/amd/compiler/aco_spill.cpp
 @@ -10,7 +10,9 @@
@@ -14,7 +14,22 @@ same. Mesa's license (MIT).
  #include <map>
  #include <optional>
  #include <set>
-@@ -62,6 +64,58 @@
+@@ -50,9 +52,13 @@
+    Instruction* instr;
+ };
+ 
++/* A block's own, on the heap: they go when no other block needs them any more (release_blocks) */
++using spill_map = std::unordered_map<Temp, uint32_t>;
++using rename_map = std::map<Temp, Temp>;
++
+ struct loop_info {
+    uint32_t index;
+-   aco::unordered_map<Temp, uint32_t> spills;
++   spill_map spills;
+    IDSet live_in;
+ };
+ 
+@@ -62,21 +68,76 @@
     float score() { return static_cast<float>(last_use) / static_cast<float>(num_uses); }
  };
  
@@ -73,7 +88,18 @@ same. Mesa's license (MIT).
  struct spill_ctx {
     RegisterDemand target_pressure;
     Program* program;
-@@ -75,8 +129,9 @@
+    aco::monotonic_buffer_resource memory;
+ 
+-   std::vector<aco::map<Temp, Temp>> renames;
+-   std::vector<aco::unordered_map<Temp, uint32_t>> spills_entry;
+-   std::vector<aco::unordered_map<Temp, uint32_t>> spills_exit;
++   std::vector<rename_map> renames;
++   std::vector<spill_map> spills_entry;
++   std::vector<spill_map> spills_exit;
+ 
+    std::vector<bool> processed;
++   std::vector<bool> released;
++   std::vector<std::vector<unsigned>> release_after; /* the blocks whose maps nothing needs after this one */
     std::vector<loop_info> loop;
  
     std::vector<use_info> ssa_infos;
@@ -85,9 +111,30 @@ same. Mesa's license (MIT).
     std::vector<bool> is_reloaded;
     aco::unordered_map<Temp, remat_info> remat;
     std::set<Instruction*> unused_remats;
-@@ -107,31 +162,26 @@
+@@ -97,45 +158,85 @@
+    spill_ctx(const RegisterDemand target_pressure_, Program* program_, unsigned extra_vgprs_,
+              unsigned max_lds_spill_slots_)
+        : target_pressure(target_pressure_), program(program_), memory(),
+-         renames(program->blocks.size(), aco::map<Temp, Temp>(memory)),
+-         spills_entry(program->blocks.size(), aco::unordered_map<Temp, uint32_t>(memory)),
+-         spills_exit(program->blocks.size(), aco::unordered_map<Temp, uint32_t>(memory)),
+-         processed(program->blocks.size(), false), ssa_infos(program->peekAllocationId()),
++         renames(program->blocks.size()),
++         spills_entry(program->blocks.size()),
++         spills_exit(program->blocks.size()),
++         processed(program->blocks.size(), false),
++         released(program->blocks.size(), false), ssa_infos(program->peekAllocationId()),
+          remat(memory), wave_size(program->wave_size), sgpr_spill_slots(0), vgpr_spill_slots(0),
+          extra_vgprs(extra_vgprs_), resume_idx(0), max_lds_spill_slots(max_lds_spill_slots_)
+-   {}
++   {
++      find_releases();
++   }
  
-    void add_affinity(uint32_t first, uint32_t second)
+-   void add_affinity(uint32_t first, uint32_t second)
++   /* A block's maps are for the blocks after it, and for a loop's header and what leads back to it until the loop ends:
++    * with thousands of spilled variables, those of all blocks together take gigabytes. */
++   void find_releases()
     {
 -      unsigned found_first = affinities.size();
 -      unsigned found_second = affinities.size();
@@ -99,8 +146,47 @@ same. Mesa's license (MIT).
 -            else if (entry == second)
 -               found_second = i;
 -         }
--      }
++      const std::vector<Block>& blocks = program->blocks;
++      std::vector<unsigned> loop_end(blocks.size()), open;
++      for (unsigned i = 0; i < blocks.size(); i++) {
++         if (blocks[i].kind & block_kind_loop_header)
++            open.push_back(i);
++         while (!open.empty() && (i + 1 == blocks.size() || blocks[i + 1].loop_nest_depth <
++                                                               blocks[open.back()].loop_nest_depth)) {
++            loop_end[open.back()] = i;
++            open.pop_back();
++         }
++      }
++      release_after.resize(blocks.size());
++      for (unsigned i = 0; i < blocks.size(); i++) {
++         unsigned last = i;
++         auto needs = [&](unsigned succ)
++         { last = MAX2(last, blocks[succ].kind & block_kind_loop_header ? loop_end[succ] : succ); };
++         if (blocks[i].kind & block_kind_loop_header)
++            needs(i);
++         for (unsigned succ : blocks[i].linear_succs)
++            needs(succ);
++         for (unsigned succ : blocks[i].logical_succs)
++            needs(succ);
++         release_after[last].push_back(i);
++      }
++   }
++
++   void release_blocks(unsigned block_idx)
++   {
++      for (unsigned i : release_after[block_idx]) {
++         renames[i] = rename_map();
++         spills_exit[i] = spill_map();
++         /* end_unused_spill_vgprs needs these */
++         if (!(program->blocks[i].kind & block_kind_top_level))
++            spills_entry[i] = spill_map();
++         released[i] = true;
+       }
 -      if (found_first == affinities.size() && found_second == affinities.size()) {
++   }
++
++   void add_affinity(uint32_t first, uint32_t second)
++   {
 +      assert(first != second);
 +      const uint32_t found_first = affinity_of[first];
 +      const uint32_t found_second = affinity_of[second];
@@ -134,7 +220,12 @@ same. Mesa's license (MIT).
        }
     }
  
-@@ -151,17 +201,17 @@
+-   uint32_t add_to_spills(Temp to_spill, aco::unordered_map<Temp, uint32_t>& spills)
++   uint32_t add_to_spills(Temp to_spill, spill_map& spills)
+    {
+       const uint32_t spill_id = allocate_spill_id(to_spill.regClass());
+       for (auto pair : spills)
+@@ -151,17 +252,17 @@
  
     void add_interference(uint32_t first, uint32_t second)
     {
@@ -157,7 +248,29 @@ same. Mesa's license (MIT).
        is_reloaded.push_back(false);
        return next_spill_id++;
     }
-@@ -1500,14 +1550,14 @@
+@@ -1177,7 +1278,7 @@
+    uint32_t loop_header_idx = ctx.loop.back().index;
+ 
+    /* preserve original renames at end of loop header block */
+-   aco::map<Temp, Temp> renames = std::move(ctx.renames[loop_header_idx]);
++   rename_map renames = std::move(ctx.renames[loop_header_idx]);
+ 
+    /* add coupling code to all loop header predecessors */
+    for (unsigned t : ctx.loop.back().live_in)
+@@ -1193,8 +1294,10 @@
+    /* Add the new renames to each block */
+    for (std::pair<Temp, Temp> rename : renames) {
+       /* If there is already a rename, don't overwrite it. */
+-      for (unsigned idx = loop_header_idx; idx <= block_idx; idx++)
+-         ctx.renames[idx].insert(rename);
++      for (unsigned idx = loop_header_idx; idx <= block_idx; idx++) {
++         if (!ctx.released[idx])
++            ctx.renames[idx].insert(rename);
++      }
+    }
+ 
+    /* propagate new renames through loop: i.e. repair the SSA */
+@@ -1500,14 +1603,14 @@
  add_interferences(spill_ctx& ctx, std::vector<bool>& is_assigned, std::vector<uint32_t>& slots,
                    std::vector<bool>& slots_used, unsigned id)
  {
@@ -176,7 +289,7 @@ same. Mesa's license (MIT).
  }
  
  unsigned
-@@ -1551,7 +1601,7 @@
+@@ -1551,7 +1654,7 @@
  
     /* assign slots for ids with affinities first */
     for (std::vector<uint32_t>& vec : ctx.affinities) {
@@ -185,7 +298,7 @@ same. Mesa's license (MIT).
           continue;
  
        for (unsigned id : vec) {
-@@ -1562,7 +1612,7 @@
+@@ -1562,7 +1665,7 @@
        }
  
        unsigned slot = find_available_slot(
@@ -194,7 +307,7 @@ same. Mesa's license (MIT).
  
        for (unsigned id : vec) {
           assert(!is_assigned[id]);
-@@ -1576,13 +1626,13 @@
+@@ -1576,13 +1679,13 @@
  
     /* assign slots for ids without affinities */
     for (unsigned id = 0; id < ctx.interferences.size(); id++) {
@@ -210,7 +323,16 @@ same. Mesa's license (MIT).
  
        slots[id] = slot;
        is_assigned[id] = true;
-@@ -1629,20 +1679,19 @@
+@@ -1594,7 +1697,7 @@
+ void
+ end_unused_spill_vgprs(spill_ctx& ctx, Block& block, std::vector<Temp>& vgpr_spill_temps,
+                        const std::vector<uint32_t>& slots,
+-                       const aco::unordered_map<Temp, uint32_t>& spills)
++                       const spill_map& spills)
+ {
+    std::vector<bool> is_used(vgpr_spill_temps.size());
+    for (std::pair<Temp, uint32_t> pair : spills) {
+@@ -1629,20 +1732,19 @@
     std::vector<uint32_t> slots(ctx.interferences.size());
     std::vector<bool> is_assigned(ctx.interferences.size());
  
@@ -240,7 +362,7 @@ same. Mesa's license (MIT).
  
     /* for each spill slot, assign as many spill ids as possible */
     assign_spill_slots_helper(ctx, RegType::sgpr, is_assigned, slots, &ctx.sgpr_spill_slots);
-@@ -1658,8 +1707,8 @@
+@@ -1658,8 +1760,8 @@
              if (!is_assigned[vec[i]])
                 continue;
              assert(ctx.is_reloaded[vec[i]] == ctx.is_reloaded[vec[j]]);
@@ -251,7 +373,7 @@ same. Mesa's license (MIT).
              assert(slots[vec[i]] == slots[vec[j]]);
           }
        }
-@@ -1719,7 +1768,7 @@
+@@ -1719,7 +1821,7 @@
                 /* never reloaded, so don't spill */
              } else if (!is_assigned[spill_id]) {
                 UNREACHABLE("No spill slot assigned for spill id");
@@ -260,7 +382,7 @@ same. Mesa's license (MIT).
                 spill_vgpr(ctx, block, instructions, *it, slots);
              } else {
                 ctx.program->config->spilled_sgprs += (*it)->operands[0].size();
-@@ -1765,7 +1814,7 @@
+@@ -1765,7 +1867,7 @@
  
              if (!is_assigned[spill_id]) {
                 UNREACHABLE("No spill slot assigned for spill id");
@@ -269,3 +391,26 @@ same. Mesa's license (MIT).
                 reload_vgpr(ctx, block, instructions, *it, slots);
              } else {
                 uint32_t spill_slot = slots[spill_id];
+@@ -1949,8 +2051,10 @@
+    get_rematerialize_info(ctx);
+ 
+    /* create spills and reloads */
+-   for (unsigned i = 0; i < program->blocks.size(); i++)
++   for (unsigned i = 0; i < program->blocks.size(); i++) {
+       spill_block(ctx, i);
++      ctx.release_blocks(i);
++   }
+ 
+    /* assign spill slots and DCE rematerialized code */
+    assign_spill_slots(ctx, extra_vgprs);
+--- a/src/amd/compiler/aco_util.h
++++ b/src/amd/compiler/aco_util.h
+@@ -267,7 +267,7 @@
+ 
+    void* allocate(size_t size, size_t alignment)
+    {
+-      buffer->current_idx = align(buffer->current_idx, alignment);
++      buffer->current_idx = align64(buffer->current_idx, alignment); /* align() has 32 bits */
+       if (buffer->current_idx + size <= buffer->data_size) {
+          uint8_t* ptr = &buffer->data[buffer->current_idx];
+          buffer->current_idx += size;
