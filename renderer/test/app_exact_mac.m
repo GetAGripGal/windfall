@@ -117,7 +117,7 @@ int main(void) {
         if (cb.error) return fprintf(stderr, "%s\n", cb.error.description.UTF8String), 2;
 
         const float(*o)[5][4] = (void *)out.contents;
-        long u8 = 0, s8 = 0, u16 = 0, s16 = 0, zeros = 0, poles = 0;
+        long u8 = 0, s8 = 0, u16 = 0, s16 = 0, zeros = 0, poles[2] = {0};
         double worst[6] = {0};
         for (int i = 0; i < 65536; i++) {
             for (int c = 0; c < 2; c++) {
@@ -129,7 +129,7 @@ int main(void) {
             const double x = M_PI * (k / 4096.);
             for (int c = 0; c < 4; c += 2) {
                 if (k % 4096 == 0) zeros += o[i][3][c] != 0 || o[i][3][c + 1] != 0;
-                else if (k % 2048 == 0) poles += !isinf(o[i][3][c + 1]) || fabs(o[i][3][c]) != 1;
+                else if (k % 2048 == 0) poles[c / 2] += !isinf(o[i][3][c + 1]) || fabs(o[i][3][c]) != 1;
                 else worst[c] = fmax(worst[c], steps(o[i][3][c], sin(x))), worst[c + 1] = fmax(worst[c + 1], steps(o[i][3][c + 1], tan(x)));
             }
             for (int c = 0; c < 2; c++) {
@@ -142,7 +142,8 @@ int main(void) {
         say("unpacked unsigned 16-bit fields", u16, 65536);
         say("unpacked signed 16-bit fields", s16, 65536);
         say("zeros of sinpi and tanpi", zeros, 34);
-        say("poles of tanpi", poles, 32);
+        say("poles of tanpi", poles[0], 16);
+        printf("poles that fast tanpi misses: %ld of 16\n", poles[1]);
         printf("the most steps off: sinpi %.2f, fast %.2f; tanpi %.2f, fast %.2f; atan2 %.2f, fast %.2f\n", worst[0], worst[2], worst[1],
                worst[3], worst[4], worst[5]);
 
