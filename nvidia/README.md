@@ -6,7 +6,7 @@
 
 | Card | Chip | PCI ID (10de:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
 |---|---|---|:---:|:---:|:---:|
-| RTX 3060 12GB | GA106 | 2503, 2504 | Untested | ✅ | ✅ |
+| RTX 3060 12GB | GA106 | 2503, 2504 | ✅ | ✅ | ✅ |
 | RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | ➖ |
 | RTX A2000 6GB | GA106 | 2531 | Untested | Untested | ➖ |
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
@@ -44,6 +44,10 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   60 Hz and on a DisplayPort monitor (MSI G241), with sound heard there, video, ray tracing, vkQuake (92 fps) and Godot's demo (9 fps, 12
   with FSR 2). Llama 3.2 3B ran for 7 minutes at about 303 W and 67 °C without getting slower, from a 650 W power supply that feeds only
   the card. On automatic clocks it idles at 22 to 35 W, and with `--clocks max` at over 100 W.
+- **RTX 3060, Raspberry Pi 5:** the same, on 2026-12-30: all 165 checks of `windfall-metal-test`, the desktop on HDMI at 1920x1080 and
+  60 Hz, sound on a DisplayPort monitor (MSI G241), video, ray tracing, mesh shaders, vkQuake (82 fps) and Godot's demo (10 fps, 12 with
+  FSR 2). Llama 3.2 3B ran for 12 minutes at about 144 W and 64 °C without getting slower.
+  On automatic clocks it idles at about 6 W with the desktop on its port, and with `--clocks max` at 31 W.
 - **RTX A2000 12GB, Ampere Altra:** the desktop and apps' windows from boot (1920x1080 at 60 Hz on Mini DisplayPort, through a passive HDMI
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
@@ -142,7 +146,7 @@ GA10x cards have one decoder and one encoder of an older kind (classes C7B0 and 
 and encoding works in both up to 4K. The H.264 encoder stops at a reference picture that isn't whole blocks wide, so its size is
 rounded up. ffmpeg through VideoToolbox, the charts' 4K clips:
 
-An RTX A4000 (39.3, 43.4, 36.6 and 36.5 in the order of this table) and an RTX 3080 Ti (39.3, 43.2, 34.9 and 35.3) are as fast there:
+An RTX A4000 (39.3, 43.4, 36.6 and 36.5 in the order of this table), an RTX 3080 Ti (39.3, 43.2, 34.9 and 35.3) and an RTX 3060 (39.3, 43.2, 36.3 and 35.2) are as fast there:
 
 | 4K, RTX A2000, Pi 5 | Frames per second | On the card, for each frame |
 |---|---|---|
