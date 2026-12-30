@@ -2986,7 +2986,9 @@ static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
                    ? -1
                    : answer(tmp, n);
     }
-    if ((size_t)(end - (const uint8_t *)(m + 1)) < (size_t)m->stride * rows) return bad("cut-off texels");
+    /* rows of 0 bytes would be read as full ones, and a volume's slices follow each other */
+    const size_t came = (size_t)(end - (const uint8_t *)(m + 1)), slice = (size_t)m->stride * rows;
+    if (!slice || slice > came || m->size[2] > came / slice) return bad("cut-off texels");
     if (!keeps_words(t)) tex_dirty(t);
     if (copies) pending = 1;
     if (codes_plain(t->blocks)) {

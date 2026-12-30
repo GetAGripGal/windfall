@@ -196,6 +196,15 @@ static void buffer_gone(void) {
     over(OVER, RGBA8, SIDE, SIDE, IN, 64, 0), frees(IN), frees(OUT), frees(SMALL), frees(LAST), frees(ARENA);
     texels(MA_TEX_READ, OVER, SIDE, SIDE, 64, 0), memory();
 }
+/* the bytes that come with a write are fewer than it says */
+static void write_no_stride(void) {
+    texture(VIEW, RGBA8, 2, 4352, 4096, READ);
+    texels(MA_TEX_WRITE, VIEW, 4352, 4096, 0, 0);
+}
+static void write_images(void) {
+    texture(VIEW, RGBA8, 7, 256, 256, READ)->depth = 300;
+    texels(MA_TEX_WRITE, VIEW, 256, 256, 1024, 1024 * 256)->size[2] = 300;
+}
 /* blocks cut in pieces, or taken for texels */
 static void block_cut(void) { move(MA_COPY_BT, IN, BLOCKS, 2, 2); }
 static void block_inside(void) {
@@ -270,6 +279,8 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(short_buffer, "the same for a texture buffer"),
     F(short_blocks, "the same in ASTC"),
     MAY(buffer_gone, "a texture over a buffer whose memory is gone"),
+    F(write_no_stride, "a write of 71 MB with 0 bytes a row and none behind it"),
+    F(write_images, "a write of 300 planes with the bytes of one"),
     F(block_cut, "a copy of a quarter of a BC7 block"),
     F(block_inside, "a copy of one to where none begins"),
     F(block_write, "a write of one there"),
