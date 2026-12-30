@@ -149,7 +149,38 @@ define void @maybe(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
   ret void
 }
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15}
+; k = args.b[i]; o[i] = k == 3 || k == 7 || k == 12 || k == 40 ? args.a[k] : 1: LLVM makes a switch of the comparisons
+define void @cases(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %pb = getelementptr inbounds %args, ptr addrspace(2) %args, i64 0, i32 1
+  %a = load ptr addrspace(1), ptr addrspace(2) %args, align 8
+  %b = load ptr addrspace(2), ptr addrspace(2) %pb, align 8
+  %n = zext i32 %i to i64
+  %q = getelementptr inbounds i32, ptr addrspace(2) %b, i64 %n
+  %k = load i32, ptr addrspace(2) %q, align 4
+  %c3 = icmp eq i32 %k, 3
+  br i1 %c3, label %yes, label %not3
+not3:
+  %c7 = icmp eq i32 %k, 7
+  br i1 %c7, label %yes, label %not7
+not7:
+  %c12 = icmp eq i32 %k, 12
+  br i1 %c12, label %yes, label %not12
+not12:
+  %c40 = icmp eq i32 %k, 40
+  br i1 %c40, label %yes, label %end
+yes:
+  %kn = zext i32 %k to i64
+  %pa = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %kn
+  %x = load i32, ptr addrspace(1) %pa, align 4
+  br label %end
+end:
+  %y = phi i32 [ 1, %not12 ], [ %x, %yes ]
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  store i32 %y, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16}
 !15 = !{ptr @maybe, !10, !11}
 !0 = !{ptr @store, !10, !11}
 !1 = !{ptr @read, !10, !11}
@@ -165,3 +196,4 @@ define void @maybe(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
 !12 = !{i32 0, !"air.indirect_buffer", !"air.buffer_size", i32 32, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 32, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"args", !"air.arg_name", !"args"}
 !13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
 !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+!16 = !{ptr @cases, !10, !11}

@@ -56,6 +56,7 @@ nir atomics '@global_atomic_amd .*base=0, atomic_op=iadd' 1
 nir atomics '@global_atomic_swap_amd .*base=4, atomic_op=cmpxchg' 1 # adds a float
 nir atomics '@global_atomic_swap_amd .*base=8, atomic_op=cmpxchg' 1
 nir list '64 .*pack_64_2x32_split' 4                              # whole addresses go round the loop
+summary cases '0x2, follows addresses'
 nir maybe '^ *if ' 1                                              # around the store through a pointer that may be null
 nir maybe '@(store_ssbo|store_global)' 2
 nir copies '32x4 .*@load_global_amd .*access=none' 1
