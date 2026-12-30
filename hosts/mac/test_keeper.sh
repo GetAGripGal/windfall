@@ -34,6 +34,13 @@ calls "$init
 stop"
 echo "PASS: start and stop"
 
+mkdir "$dir/bin"
+printf '#!/bin/sh\necho "\t\t-\torg.windfall.mac.driver (0.1/816.23.47)\tWindfall\t[terminating for upgrade via delegate]"\n' >"$dir/bin/systemextensionsctl"
+chmod +x "$dir/bin/systemextensionsctl"
+! PATH="$dir/bin:$PATH" ./windfall-mac start vbios >"$dir/said" 2>&1 || { echo "FAILED: started with the old driver"; exit 1; }
+grep "the driver from before the update" "$dir/said"
+echo "PASS: an update that isn't finished"
+
 for _ in 1 2 3; do
     ./windfall-mac start vbios --pm-limit 100 >/dev/null
     SECONDS=0

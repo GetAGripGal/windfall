@@ -140,6 +140,8 @@ copies macOS's list to a file beside it, and needs your password.
 - **While it is installed, any program on the Mac can control the card.** A driver extension can't ask whether a client is
   root. The card reaches only the memory the driver gave it: the Mac's IOMMU stops everything else.
 - Unplugging the dock ends the programs that use the card. Run `./windfall-mac stop` first.
+- After an update of the extension, macOS keeps the old driver running for as long as it has the card, although it lists the new one as active.
+  Switch the dock's power off and on, or restart the Mac. `install`, `start` and `status` say so.
 - Only one driver can have the card. Uninstall tinygrad's TinyGPU extension first; with SIP off,
   `sudo systemextensionsctl uninstall 9YG3G8543N org.tinygrad.tinygpu.driver2` does it.
 - `status` says "No card has the driver" although the dock is connected: check the card's own power cables first.

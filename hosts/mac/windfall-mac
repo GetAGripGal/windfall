@@ -44,6 +44,11 @@ fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
     done <"$HERE/$3"
 }
 
+# After an update macOS keeps the old driver running for as long as it has the card, and lists the new one as active all the same
+old_driver() { systemextensionsctl list 2>/dev/null | grep 'org\.windfall\.mac\.driver.*terminating for upgrade' >/dev/null; }
+REPLUG="macOS still runs the driver from before the update, until it lets go of the card.
+Stop the card if it runs ('$0 stop'), then switch the dock's power off and on, or restart the Mac."
+
 get_firmware() {
     if ! nvidia_card; then fetch_firmware amdgpu firmware firmware.sha256; return; fi
     fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
@@ -132,9 +137,12 @@ Shut down, hold the power button until the startup options appear, open Options 
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
     "$APP/Contents/MacOS/Windfall" install
+    for _ in 1 2 3; do old_driver || break; sleep 1; done
+    ! old_driver || echo "$REPLUG"
     ;;
 start)
     args=("${@:2}")
+    ! old_driver || die "$REPLUG"
     ! keeper >/dev/null || die "The card is running already: '$0 stop' first"
     if nvidia_card; then # no VBIOS; windfall-nvidia looks after the card's firmware as long as the card runs
         ! pgrep -qf 'windfall-nvidia serve' || die "The card is running already (from another folder? ps -ax | grep 'nvidia serve')"
@@ -231,6 +239,7 @@ status)
         if nvidia_tool >/dev/null; then echo "The card is running (log: $NVIDIA_LOG)"; else echo "The driver has the card; it is not started yet"; fi
     elif "$HERE/windfall-amdgpu" gfx-ready; then echo "The card is running"
     else echo "The driver has the card; it is not started yet"; fi
+    ! old_driver || echo "$REPLUG"
     if keeper >/dev/null; then echo "It is stopped before the Mac sleeps or restarts (log: $KEEPER_LOG)"; fi
     ;;
 uninstall)
