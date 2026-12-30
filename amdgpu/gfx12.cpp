@@ -900,6 +900,7 @@ bool hold_memory(const Gpu &g, bool on) {
 
 #define DCN32 1 // what it shares with Navi 32's
 #define DCN41 1
+#define DCN20 0
 #define OFFSET(name) reg##name
 #include "navi_display.inc"
 #define VCN5 1

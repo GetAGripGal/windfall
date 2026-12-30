@@ -425,7 +425,7 @@ package/build.sh           # the Pi 5 package on a Mac: everything here and the 
 metal/build.sh             # WindfallMetal.bundle on a Mac (metal/build-zig.sh without Apple's SDK)
 ci/kernel/build.sh         # the kernel module for every host configuration, against stub KPIs
 ci/pm_sim.sh [ROM]         # power management against a simulated register file and a VBIOS dump
-ci/gfx10_sim.sh            # Navi 22 bring-up against a simulated card
+ci/gfx10_sim.sh            # Navi 22 and Navi 14 bring-up against simulated cards
 ci/gfx11_sim.sh            # the same for Navi 32
 ci/gfx12_sim.sh            # the same for Navi 48
 ci/video_stream.sh         # what the video decoder reads from a stream's headers

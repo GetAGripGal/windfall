@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Sound with the picture on DCN 3.0, 3.2 and 4.0.1; part of navi_display.inc. The samples come from the card's second PCI
+// Sound with the picture on DCN 2.0, 3.0, 3.2 and 4.0.1; part of navi_display.inc. The samples come from the card's second PCI
 // function, an HD Audio controller that `windfall-amdgpu audio` drives; this is the display engine's half: the clock,
 // what that controller says of the monitor, and the packets on the link. Stereo only.
 // After Linux v6.18 (MIT, Copyright Advanced Micro Devices, Inc.): dce_audio.c, dcn30_afmt.c,
@@ -7,6 +7,11 @@
 
 // The first sound endpoint's registers, behind an index: the pin that the HD Audio controller shows.
 constexpr uint32_t kHotPlug = 0x54, kSpeakers = 0x25, kDescriptors = 0x28, kSink = 0x3a;
+#if DCN20 // the packets' registers belong to the front end
+#define AFMT_OF(name, i) DCN_REG(DIG, name, i)
+#else
+#define AFMT_OF(name, i) DCN_REG(AFMT, name, i)
+#endif
 uint32_t endpoint(const Gpu &g, uint32_t index) {
     g.wr(REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX), index);
     return g.rd(REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA));
@@ -37,7 +42,7 @@ void stop_sound(const Gpu &g, uint32_t pipe) {
     if (!sound_is_on(g, pipe)) return;
     const uint32_t i = uint32_t(sound_front(g)); // the link may be another by now
     announce_sound(g, false);
-    update(g, DCN_REG(AFMT, AFMT_AUDIO_PACKET_CONTROL, i), 1, 0); // AUDIO_SAMPLE_SEND
+    update(g, AFMT_OF(AFMT_AUDIO_PACKET_CONTROL, i), 1, 0); // AUDIO_SAMPLE_SEND
     update(g, DCN_REG(DP, DP_SEC_CNTL, i), 0x1111, 0);
     update(g, DCN_REG(DIG, HDMI_INFOFRAME_CONTROL0, i), 1u << 4, 0);
     update(g, DCN_REG(DIG, AFMT_CNTL, i), 1, 0);
@@ -96,17 +101,19 @@ void start_sound(const Gpu &g, const Port &port, uint32_t khz, const windfall::M
         set_endpoint(g, kSink + 4 + i, i < 4 ? v : v & 0xffff);
     }
     // The packets (afmt3_se_audio_setup, afmt3_setup_hdmi_audio, afmt3_setup_dp_audio)
-    const uint32_t clock = FRONT(DIG, AFMT_CNTL), packets = FRONT(AFMT, AFMT_AUDIO_PACKET_CONTROL);
+    const uint32_t clock = FRONT(DIG, AFMT_CNTL), packets = AFMT_OF(AFMT_AUDIO_PACKET_CONTROL, front_of(port));
     update(g, clock, 0, 1); // AFMT_AUDIO_CLOCK_EN
     if (!wait_reg(g, clock, 1u << 8, 1u << 8, 10)) printf("The sound's clock does not start\n");
-    update(g, FRONT(AFMT, AFMT_MEM_PWR), 3u << 4, 0);
-    update(g, FRONT(AFMT, AFMT_AUDIO_SRC_CONTROL), 7, 0);
-    update(g, FRONT(AFMT, AFMT_AUDIO_PACKET_CONTROL2), 0x1000ff01, 3u << 8); // two channels
+#if !DCN20
+    update(g, AFMT_OF(AFMT_MEM_PWR, front_of(port)), 3u << 4, 0);
+#endif
+    update(g, AFMT_OF(AFMT_AUDIO_SRC_CONTROL, front_of(port)), 7, 0);
+    update(g, AFMT_OF(AFMT_AUDIO_PACKET_CONTROL2, front_of(port)), 0x1000ff01, 3u << 8); // two channels
     update(g, packets, 0, 1u << 26);                                         // 60958_CS_UPDATE
-    update(g, FRONT(AFMT, AFMT_60958_0), 0x30f00000, 1u << 20);              // channel numbers
-    update(g, FRONT(AFMT, AFMT_60958_1), 0x00f00000, 2u << 20);
-    g.wr(FRONT(AFMT, AFMT_60958_2), 0x876543);
-    update(g, FRONT(AFMT, AFMT_INFOFRAME_CONTROL0), 0, 1u << 7); // AUDIO_INFO_UPDATE
+    update(g, AFMT_OF(AFMT_60958_0, front_of(port)), 0x30f00000, 1u << 20);              // channel numbers
+    update(g, AFMT_OF(AFMT_60958_1, front_of(port)), 0x00f00000, 2u << 20);
+    g.wr(AFMT_OF(AFMT_60958_2, front_of(port)), 0x876543);
+    update(g, AFMT_OF(AFMT_INFOFRAME_CONTROL0, front_of(port)), 0, 1u << 7); // AUDIO_INFO_UPDATE
     if (port.dp) {
         const uint32_t send = FRONT(DP, DP_SEC_CNTL);
         g.wr(FRONT(DP, DP_SEC_AUD_N), 0x8000);
