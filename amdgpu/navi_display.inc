@@ -663,7 +663,8 @@ void write_pipe(const Gpu &g, uint32_t pipe, const windfall::Mode &m, [[maybe_un
 #endif
     const uint32_t hub = DCN_REG(HUBP, DCHUBP_CNTL, pipe);
     const bool late = startup - double(ready + width + offset) / m.htotal <= vEnd; // VREADY_AT_OR_AFTER_VSYNC
-    g.wr(hub, (g.rd(hub) & ~(1u << 8)) | uint32_t(late) << 8);
+    // HUBP_VTG_SEL: the timing that its fetches follow. Left at pipe 0's, a second monitor ran dry on a W5500
+    g.wr(hub, (g.rd(hub) & ~0x1f0u) | uint32_t(late) << 8 | pipe << 4);
 }
 #undef P0
 #undef P
@@ -1326,6 +1327,9 @@ uint32_t clear_underflow(const Gpu &g, uint32_t pipe) {
     const uint32_t input = REG(DMU, ODM0_OPTC_INPUT_GLOBAL_CONTROL) + pipe * (OFFSET(ODM1_OPTC_INPUT_GLOBAL_CONTROL) - OFFSET(ODM0_OPTC_INPUT_GLOBAL_CONTROL));
     g.wr(input, g.rd(input) | 1u << 12); // OPTC_UNDERFLOW_CLEAR
     g.wr(input, g.rd(input) & ~(1u << 12));
+    const uint32_t hub = DCN_REG(HUBP, DCHUBP_CNTL, pipe); // HUBP_UNDERFLOW_CLEAR, for display_status
+    g.wr(hub, g.rd(hub) | 1u << 31);
+    g.wr(hub, g.rd(hub) & ~(1u << 31));
     return input;
 }
 

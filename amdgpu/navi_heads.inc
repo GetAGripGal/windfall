@@ -14,6 +14,7 @@ struct NaviHeads final : displays::Heads {
         uint64_t image = 0;    // the pointer's, in VRAM
         bool linked = true;    // as looked at last
         uint32_t changed = 0;  // outputs, since its caller last asked
+        uint32_t dry = 0;      // looks since the mode was set that found it short of pixels
     };
     const Bus &bus;
     const std::string fwDir;
@@ -107,6 +108,10 @@ struct NaviHeads final : displays::Heads {
             if (h.linked && !linked) h.changed |= id_of(h);
             h.linked = linked;
         }
+        if (looks / (1024 * kMost) % kMost == head && looks % (1024 * kMost) / kMost == 256 && h.on && g.rd(underflow_of(head)) >> 10 & 1) {
+            if (std::has_single_bit(++h.dry)) printf("Pipe %u RUNS DRY, found %u times\n", head, h.dry), fflush(stdout);
+            clear_underflow(g, head);
+        }
         return std::exchange(h.changed, 0);
     }
     uint32_t id_of(const Head &h) const {
@@ -132,7 +137,7 @@ struct NaviHeads final : displays::Heads {
             settle();
             displays::fail("%s takes no picture of %ux%u", o.name.c_str(), m.hdisplay, m.vdisplay);
         }
-        h.port = port, h.mode = m, h.monitor = o.monitor, h.on = true, h.linked = true;
+        h.port = port, h.mode = m, h.monitor = o.monitor, h.on = true, h.linked = true, h.dry = 0;
         if (!port.dp) h.link = {};
         show_picture(g, head, g.mc(p.vram));
         h.screen = screen_of(g, head, port.hpd);

@@ -21,10 +21,11 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
     const auto memory_held = [&] { return c.memory == 1000; };
 #endif
     const auto front = [&](uint32_t pipe, uint32_t link) { return DCN41 ? link : pipe; };
+    const auto own_timing = [&](uint32_t pipe) { return (c.reg[EACH(HUBP, DCHUBP_CNTL, pipe)] >> 4 & 0xf) == pipe; }; // HUBP_VTG_SEL
     // Whether the adapter's link gets this pipe's picture
     const auto feeds = [&](uint32_t pipe) {
         const uint32_t f = front(pipe, Card::kHdmiLink);
-        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe)
+        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe) && own_timing(pipe)
 #if !DCN32
                && (!GFX10_1 || c.reg[EACH(DIG, DIG_CLOCK_PATTERN, Card::kHdmiLink)] == 0x1f)
 #endif
