@@ -196,6 +196,28 @@ static void buffer_gone(void) {
     over(OVER, RGBA8, SIDE, SIDE, IN, 64, 0), frees(IN), frees(OUT), frees(SMALL), frees(LAST), frees(ARENA);
     texels(MA_TEX_READ, OVER, SIDE, SIDE, 64, 0), memory();
 }
+/* blocks cut in pieces, or taken for texels */
+static void block_cut(void) { move(MA_COPY_BT, IN, BLOCKS, 2, 2); }
+static void block_inside(void) {
+    struct ma_copy *c = move(MA_COPY_BT, IN, BLOCKS, 4, 2);
+    c->dst_origin[1] = 14;
+}
+static void block_write(void) { texels(MA_TEX_WRITE, BLOCKS, 4, 2, 16, 16)->origin[1] = 14; }
+static void block_texel(void) { move(MA_COPY_TT, PLAIN, BLOCKS, SIDE, SIDE); }
+static void block_other(void) {
+    texture(VIEW, BC1, 2, SIDE, SIDE, READ);
+    move(MA_COPY_TT, BLOCKS, VIEW, SIDE, SIDE);
+}
+static void block_view(void) { view(BLOCKS, RGBA32, 2, 0, 0); }
+static void block_line(void) { texture(VIEW, BC1, 0, SIDE, 1, READ), move(MA_COPY_BT, IN, VIEW, SIDE, 1); }
+/* one of a large texture is all of a small level */
+static void right_blocks(void) {
+    texture(OVER, BC7, 2, SIDE, SIDE, READ)->levels = 5, texture(VIEW, RGBA32, 2, 4, 4, READ);
+    move(MA_COPY_BT, IN, BLOCKS, 4, 4)->dst_origin[0] = 4, wants();
+    struct ma_copy *c = move(MA_COPY_TT, BLOCKS, OVER, 4, 4);
+    c->src_origin[0] = 4, c->dst_level = 3;
+    move(MA_COPY_TT, OVER, VIEW, 2, 2)->src_level = 3, move(MA_COPY_TB, VIEW, OUT, 1, 1);
+}
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -248,6 +270,14 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(short_buffer, "the same for a texture buffer"),
     F(short_blocks, "the same in ASTC"),
     MAY(buffer_gone, "a texture over a buffer whose memory is gone"),
+    F(block_cut, "a copy of a quarter of a BC7 block"),
+    F(block_inside, "a copy of one to where none begins"),
+    F(block_write, "a write of one there"),
+    F(block_texel, "a copy of RGBA8 texels to BC7 blocks"),
+    F(block_other, "a copy of BC7 blocks to BC1, half as large"),
+    F(block_view, "a view of BC7 blocks as texels as large"),
+    F(block_line, "blocks in a 1D texture"),
+    RIGHT(right_blocks, "a copy of a BC7 block to a level of 2x2"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
