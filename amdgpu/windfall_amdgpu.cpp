@@ -3258,6 +3258,7 @@ void usage() {
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
             "                                         [--tiling FILE]  (radeonsi: amdgpu's tiling tables from a recording)\n"
+            "                                         (Navi 14: also --pp-step, the SMU's features one by one)\n"
             "                                         (Navi 22: --no-pm, --power-limit, --sclk-max; --pp-feature takes SMU feature bits)\n"
             "                                         [--card FILE]    (Navi cards: writes the card's description, for radeonsi)\n"
             "                                         [--pcie-gen N | --no-pcie-retrain]  (default: the fastest PCIe speed)\n"
@@ -3967,7 +3968,7 @@ int main(int argc, char **argv) {
     int profile = -1;
     int pcieGen = 0;
     int fanPct = -1;
-    bool noPm = false, mclkHigh = false;
+    bool noPm = false, mclkHigh = false, ppStep = false;
     uint32_t powerLimitW = 0, sclkMaxMHz = 0, mclkMaxMHz = 0;
     uint64_t ppFeature = 0; // Polaris: amdgpu's PP_FEATURE_MASK; Navi 22: SMU feature bits
     int mclkLevel = -1;
@@ -4007,6 +4008,7 @@ int main(int argc, char **argv) {
         }
         else if (a == "--no-pm") noPm = true;
         else if (a == "--mclk-high") mclkHigh = true;
+        else if (a == "--pp-step") ppStep = true;
         else if (a == "--no-mclk-high") {} // the default now; Malum's scripts still pass it
         else if (a == "--power-limit" && i + 1 < argc) powerLimitW = uint32_t(strtoul(argv[++i], nullptr, 10));
         else if (a == "--sclk-max" && i + 1 < argc) sclkMaxMHz = uint32_t(strtoul(argv[++i], nullptr, 10));
@@ -4118,7 +4120,7 @@ int main(int argc, char **argv) {
     }
 
     if (navi14) {
-        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
+        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep},
                                  sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
         atom::destroy(ctx);
         return r;

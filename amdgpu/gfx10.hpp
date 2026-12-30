@@ -37,6 +37,7 @@ struct Gfx10Power {
     uint32_t maxMHz = 0;    // engine clock; 0: the card's own
     uint64_t features = 0;  // SMU feature bits instead of ours
     bool highMemory = false; // hold the memory at its highest clock
+    bool step = false;       // Navi 14: switch the SMU's features on one by one, to find one that stops it
 };
 
 // CONFIG_MEMSIZE in MiB: 0 before the card is posted.

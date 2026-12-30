@@ -919,6 +919,40 @@ bool umc_workaround(const Gpu &g) {
     return smu_call(g, "patterns' address", PPSMC_MSG_SetDriverDummyTableDramAddrHigh, uint32_t(g.mc(kDummyReads) >> 32)) &&
            smu_call(g, "patterns' address", PPSMC_MSG_SetDriverDummyTableDramAddrLow, uint32_t(g.mc(kDummyReads)));
 }
+// navi10_update_pcie_parameters: the power table names the card's own link (Gen 4 x8), the slot may have less (Pi 5: Gen 3 x1).
+bool limit_pcie(const Gpu &g, const PPTable_t &t) {
+    const uint32_t widthControl = g.smn(0x11140288), speedControl = g.smn(0x11140290); // smnPCIE_LC_LINK_WIDTH_CNTL, _SPEED_CNTL
+    const uint32_t lanes = widthControl >> 4 & 7, gen = speedControl >> 14 & 3;
+    printf("  PCIe link: Gen %u, width code %u (0x%x, 0x%x); the power table has", gen + 1, lanes, speedControl, widthControl);
+    for (uint32_t i = 0; i < NUM_LINK_LEVELS; ++i) printf(" Gen %u width code %u", t.PcieGenSpeed[i] + 1u, t.PcieLaneCount[i]);
+    printf("\n");
+    if (!lanes) return true; // not readable: leave the table alone
+    for (uint32_t i = 0; i < NUM_LINK_LEVELS; ++i)
+        if ((t.PcieGenSpeed[i] > gen || t.PcieLaneCount[i] > lanes) &&
+            !smu_call(g, "PCIe link", PPSMC_MSG_OverridePcieParameters, i << 16 | gen << 8 | lanes))
+            return false;
+    return true;
+}
+// Instead of EnableAllSmuFeatures: the last line printed names the feature after which the SMU stopped answering.
+bool step_features(const Gpu &g, uint64_t want) {
+    const auto one = [&](unsigned bit) {
+        const uint64_t m = f(bit);
+        uint64_t on = 0;
+        printf("  feature %u\n", bit);
+        fflush(stdout);
+        const bool ok = smu_call(g, "enable a feature", bit < 32 ? PPSMC_MSG_EnableSmuFeaturesLow : PPSMC_MSG_EnableSmuFeaturesHigh,
+                                 uint32_t(bit < 32 ? m : m >> 32));
+        sleep_us(200000); // it may stop only after its answer
+        if (!ok || !smu_features(g, on)) return false;
+        if (!(on & m)) printf("    did not come on (0x%llx)\n", (unsigned long long)on);
+        return true;
+    };
+    for (unsigned bit = 0; bit < 64; ++bit) // the limits come first
+        if (kSmuGuards & want & f(bit) && !one(bit)) return false;
+    for (unsigned bit = 0; bit < 64; ++bit)
+        if (want & ~kSmuGuards & f(bit) && !one(bit)) return false;
+    return true;
+}
 bool shows_picture(const Gpu &g) {
     for (uint32_t i = 0; i < kPipes; ++i)
         if (g.rd(DCN_REG(OTG, OTG_CONTROL, i)) >> 16 & 1) return true; // OTG_CURRENT_MASTER_EN_STATE
@@ -964,7 +998,10 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
               smu_call(g, "voltage calibration", PPSMC_MSG_RunDcBtc, 0) &&
               smu_call(g, "allowed features", PPSMC_MSG_SetAllowedFeaturesMaskHigh, uint32_t(want >> 32)) &&
               smu_call(g, "allowed features", PPSMC_MSG_SetAllowedFeaturesMaskLow, uint32_t(want)) &&
-              smu_call(g, "enable features", PPSMC_MSG_EnableAllSmuFeatures, 0) && smu_features(g, on);
+#if GFX10_1
+              limit_pcie(g, t) && (!power.step || step_features(g, want)) &&
+#endif
+              (power.step || smu_call(g, "enable features", PPSMC_MSG_EnableAllSmuFeatures, 0)) && smu_features(g, on);
     if (ok) printf("  features on: 0x%llx of 0x%llx\n", (unsigned long long)on, (unsigned long long)want);
     if (ok && (on & kSmuGuards) != kSmuGuards) {
         printf("  a power, temperature or fan limit did not come on\n");

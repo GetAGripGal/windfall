@@ -531,6 +531,11 @@ struct Card {
             break;
         case PPSMC_MSG_SetAllowedFeaturesMaskHigh: half(allowed, true); break;
         case PPSMC_MSG_SetAllowedFeaturesMaskLow: half(allowed, false); break;
+#if GFX10_1
+        case PPSMC_MSG_OverridePcieParameters: break;
+        case PPSMC_MSG_EnableSmuFeaturesLow: features |= allowed & arg; break;
+        case PPSMC_MSG_EnableSmuFeaturesHigh: features |= allowed & uint64_t(arg) << 32; break;
+#endif
         case PPSMC_MSG_EnableAllSmuFeatures:
             if (!powerTable || !btc) bad("features before the power table", allowed);
             if (allowed & 1ull << FEATURE_GFXOFF_BIT) bad("a feature nothing here supports", allowed);
