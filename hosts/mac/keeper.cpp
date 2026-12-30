@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // windfall-keeper: started by `windfall-mac start`, stays in the background as long as the card runs. It stops the card before
 // the Mac sleeps, starts it again afterwards, and stops it for good on SIGTERM, which also comes when the Mac restarts or shuts
-// down. While programs use the card, it keeps the Mac from going to sleep by itself.
+// down. It keeps the Mac from going to sleep by itself meanwhile; with WINDFALL_SLEEP=yes only while programs use the card.
 // Usage: windfall-keeper WINDFALL-MAC [ARGUMENTS of start]
 #include "keeper.hpp"
 
@@ -111,6 +111,9 @@ int main(int argc, char **argv) {
     const std::string script = argv[1];
     std::vector<std::string> start{script, "card-start"};
     for (int i = 2; i < argc; i++) start.push_back(argv[i]);
+    const char *const sleep = getenv("WINDFALL_SLEEP");
+    windfall::mac::KeeperTimes times;
+    if (!sleep || strcmp(sleep, "yes")) times.idle = windfall::mac::KeeperTimes::kAlways; // a card may not come back from it
     IOPMAssertionID assertion = kIOPMNullAssertionID;
     windfall::mac::Keeper keeper({
         [&] { return run(start, 120); },
@@ -122,11 +125,11 @@ int main(int argc, char **argv) {
         },
         card_work,
         [&](bool on) {
-            if (on) IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertionLevelOn, CFSTR("Windfall: programs use the graphics card"), &assertion);
+            if (on) IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertionLevelOn, CFSTR("Windfall: the graphics card in the dock is running"), &assertion);
             else IOPMAssertionRelease(assertion);
         },
         say,
-    });
+    }, times);
 
     Power power{&keeper, 0};
     IONotificationPortRef port = nullptr;

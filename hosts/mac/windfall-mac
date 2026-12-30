@@ -4,7 +4,8 @@
 # windfall-amdgpu, windfall-nvidia, windfall-keeper, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
 #   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery)
 #   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580.
-#                                  A program stays in the background: it stops the card while the Mac sleeps, and before a restart
+#                                  A program stays in the background: it stops the card before the Mac sleeps or restarts, and keeps
+#                                  the Mac from sleeping by itself. --sleep yes: only while programs use the card
 #   ./windfall-mac start           an Nvidia card. --clocks max: its fastest state;
 #                                  --monitor any|hdmi|dp [--mode 1280x720@60]: also the monitor on it, for `desktop`
 #   ./windfall-mac stop            stops the card: before the dock is switched off, too
@@ -160,7 +161,14 @@ Shut down, hold the power button until the startup options appear, open Options 
     ! old_driver || echo "$REPLUG"
     ;;
 start)
-    args=("${@:2}")
+    args=()
+    shift
+    while [ $# -gt 0 ]; do # --sleep is for the keeper, the rest for the card
+        if [ "$1" != --sleep ]; then args+=("$1"); shift; continue; fi
+        case "${2:-}" in yes|no) export WINDFALL_SLEEP=$2 ;; *) die "--sleep yes or --sleep no" ;; esac
+        shift 2
+    done
+    set -- start ${args[@]+"${args[@]}"}
     ! old_driver || die "$REPLUG"
     ! keeper >/dev/null || die "The card is running already: '$0 stop' first"
     if nvidia_card; then # no VBIOS; windfall-nvidia looks after the card's firmware as long as the card runs
@@ -259,7 +267,8 @@ status)
     elif "$HERE/windfall-amdgpu" gfx-ready; then echo "The card is running"
     else echo "The driver has the card; it is not started yet"; fi
     ! old_driver || echo "$REPLUG"
-    if keeper >/dev/null; then echo "It is stopped before the Mac sleeps or restarts (log: $KEEPER_LOG)"; fi
+    if keeper >/dev/null; then echo "It is stopped before the Mac sleeps or restarts (log: $KEEPER_LOG)"
+    elif tail -n 1 "$KEEPER_LOG" 2>/dev/null | grep -q 'did not come back'; then tail -n 1 "$KEEPER_LOG"; fi
     ;;
 uninstall)
     [ -d "$APP" ] || die "$APP is not there"
@@ -267,5 +276,5 @@ uninstall)
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,20s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

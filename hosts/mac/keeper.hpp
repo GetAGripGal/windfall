@@ -32,7 +32,8 @@ struct KeeperHost {
     std::function<void(const char *)> log;
 };
 struct KeeperTimes { // in milliseconds
-    int64_t look = 5000, idle = 60000;          // how often to look for work, and how long the Mac stays awake after some
+    static constexpr int64_t kAlways = -1;
+    int64_t look = 5000, idle = 60000;          // how often to look for work, and how long the Mac stays awake after some. kAlways: while the card runs
     int64_t dock = 60000, poll = 500;           // how long the card may take to come back after a sleep
     int64_t retries[4] = {0, 5000, 15000, 30000};
 };
@@ -71,7 +72,7 @@ public:
             }
             if (!running) {
                 host_.log("the Mac is awake again");
-                if (!bring_back(running)) return host_.log("the card does not start again: './windfall-mac start' tries once more"), 1;
+                if (!bring_back(running)) return host_.log("the card did not come back: switch the dock's power off and on, then './windfall-mac start'"), 1;
                 if (running) host_.log("the card is running again"), last = host_.work(), missing = 0;
                 continue;
             }
@@ -85,7 +86,7 @@ public:
             missing = 0;
             if (now != last) busy = Clock::now();
             last = now;
-            keep_awake(Clock::now() - busy < ms(times_.idle));
+            keep_awake(times_.idle == KeeperTimes::kAlways || Clock::now() - busy < ms(times_.idle));
         }
     }
 

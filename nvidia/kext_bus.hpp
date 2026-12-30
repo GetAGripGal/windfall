@@ -16,7 +16,8 @@ namespace windfall::nvidia {
 
 class KextBus final : public Bus {
 public:
-    KextBus() {
+    // `starts`: a card that is silent since the Mac slept is looked for anew by macOS, see `replugged`
+    explicit KextBus(bool starts = false) {
         const io_service_t service = wf_find_accelerator();
         if (!service) fail("the kernel has no " WF_SERVICE_CLASS ": was it made for this card?");
         const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &connection_);
@@ -27,6 +28,7 @@ public:
         if (IOConnectCallScalarMethod(connection_, WF_SEL_IDS, nullptr, 0, ids, &n) != KERN_SUCCESS) fail("the kernel doesn't tell which card it has");
         if (ids[5] < kRegisters) fail("the kernel has 0x%llx bytes of registers, not an Nvidia card's 16 MiB", (unsigned long long)ids[5]);
         regs_ = reinterpret_cast<volatile uint32_t *>(map(WF_MAP_REGS, kRegisters, "registers (as root?)"));
+        if (starts && rd32(0) == 0xffffffff && (replugged = replug())) return; // before anything needs an answer
         // The card shows its PCI configuration among its registers.
         configAt_ = identify(*this).config();
         info.id = config(0);
@@ -210,16 +212,12 @@ public:
         if (error != KERN_SUCCESS) log("the card can't be reset (0x" + hex(unsigned(error)) + ")");
         return error == KERN_SUCCESS;
     }
-    // For a card that is silent since the Mac slept: macOS looks for it anew. This connection leads nowhere afterwards
-    bool replug() {
-        const uint64_t how = WF_RESET_REPLUG;
-        return IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr) == KERN_SUCCESS;
-    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);
     }
     PciInfo info{};
+    bool replugged = false; // this connection leads nowhere, and the card comes back as a new one
 
 private:
     static constexpr uint64_t kRegisters = 16 << 20, kNoGaps = 2 << 20;
@@ -231,6 +229,12 @@ private:
     static uint32_t check(uint32_t reg) {
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
+    }
+    bool replug() {
+        const uint64_t how = WF_RESET_REPLUG;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr);
+        if (error != KERN_SUCCESS) log("macOS can't look for the silent card anew (0x" + hex(unsigned(error)) + ")");
+        return error == KERN_SUCCESS;
     }
     uint32_t config(uint32_t at) { return rd32(configAt_ + at); }
     mach_vm_address_t map(uint32_t type, uint64_t want, const char *what) {

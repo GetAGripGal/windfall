@@ -12,6 +12,23 @@ for check in address,undefined thread; do
     "$out/keeper"
 done
 "$out/test"
+if [ ! -e /usr/include/mach/mach.h ] && [ "$(uname)" != Darwin ]; then # the few types of it that the test needs
+    mkdir "$out/mach"
+    cat >"$out/mach/mach.h" <<'END'
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef int kern_return_t;
+typedef unsigned mach_port_t, task_port_t;
+typedef uint64_t mach_vm_address_t, mach_vm_size_t;
+#define KERN_SUCCESS 0
+#define MACH_PORT_NULL 0u
+#define mach_task_self() 0u
+END
+fi
+${CXX:-clang++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -I"$here/../../include" -I"$here/../../amdgpu" -I"$here/../../kernel" \
+    -I"$here/../../nvidia" "$here/test_silent.cpp" "$here/../../nvidia/gsp.cpp" -o "$out/silent"
+"$out/silent"
 # Each card that the driver has a name for is one that macOS gives it
 for device in $(sed -n '/^const char \*model/,/^}/s/.*case 0x\([0-9a-f]*\):.*/\1/p' "$here/dext/WindfallDriver.cpp"); do
     sed -n '/IOPCIMatch/{n;p;}' "$here/dext/Info.plist" | grep -q "0x$device" || { echo "FAILED: Info.plist lacks card $device"; exit 1; }

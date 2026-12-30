@@ -46,7 +46,7 @@ struct Mac {
                 [this]() -> std::optional<uint64_t> { if (lost) return {}; return work.load(); },
                 [this](bool on) { add(on ? '+' : '-'); }, [](const char *) {}};
     }
-    Mac(int fails = 0, int startMs = 0) : failingStarts(fails), startTime(startMs), keeper(host(), {10, 150, 400, 10, {0, 20, 40, 60}}) {
+    Mac(int fails = 0, int startMs = 0, int64_t idle = 150) : failingStarts(fails), startTime(startMs), keeper(host(), {10, idle, 400, 10, {0, 20, 40, 60}}) {
         thread = std::thread([this] { result = keeper.run(); ended = true; });
     }
     ~Mac() { if (thread.joinable()) keeper.quit(), thread.join(); }
@@ -94,6 +94,18 @@ int main() {
         CHECK(m.until("SXAS"));
         m.keeper.quit();
         CHECK(m.end() == 0 && m.so_far() == "SXASX");
+    }
+    { // always awake while the card runs, and not while it is stopped
+        Mac m(0, 0, KeeperTimes::kAlways);
+        CHECK(m.until("S+"));
+        Mac::pause(200);
+        CHECK(m.so_far() == "S+");
+        m.sleep();
+        CHECK(m.until("S+-XA"));
+        m.keeper.woke();
+        CHECK(m.until("S+-XAS+"));
+        m.keeper.quit();
+        CHECK(m.end() == 0 && m.so_far() == "S+-XAS+-X");
     }
     { // macOS asks for sleep twice without a full wake between, as in dark wake: each gets an answer, the card stays off
         Mac m;

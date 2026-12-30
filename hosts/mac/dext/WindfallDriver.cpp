@@ -66,7 +66,7 @@ Result reset_card(void *c, uint64_t how) {
         } while ((id == 0xffffffffu || !id || id == 0xffff0001u) && ++tries < 150);
         log_config(pci, "before the reset");
         const kern_return_t r = pci->Reset(kIOPCIDeviceResetTypeHotReset, kIOPCIDeviceResetOptionTerminate);
-        LOG("it answered after %u ms; bus reset, and macOS looks for the card anew (0x%x)", tries * 100, r);
+        LOG("%s after %u ms; bus reset, and macOS looks for the card anew (0x%x)", tries < 150 ? "it answered" : "still no answer", tries * 100, r);
         return r;
     }
     if (lost(pci)) {
