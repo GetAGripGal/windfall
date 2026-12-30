@@ -37,6 +37,10 @@ static struct ma_texture *texture(uint32_t id, uint32_t format, uint32_t type, u
     *t = (struct ma_texture){t->h, id, format, type, w, h, 1, 1, 1, type == 4 ? 4 : 1, usage, 0, 0, 0, 0, 0, 0, 0, 0};
     return t;
 }
+static void view(uint32_t of, uint32_t format, uint32_t type, uint32_t level, uint32_t slice) {
+    struct ma_view *v = add(MA_VIEW, sizeof *v);
+    *v = (struct ma_view){v->h, VIEW, of, format, level, 1, slice, 1, type};
+}
 static struct ma_copy *move(uint32_t type, uint32_t src, uint32_t dst, uint32_t w, uint32_t h) {
     struct ma_copy *c = add(type, sizeof *c);
     c->src = src, c->dst = dst, c->size[0] = w, c->size[1] = h, c->size[2] = 1, c->row = 256, c->image = 256ull * h;
@@ -46,6 +50,18 @@ static struct ma_tex_io *texels(uint32_t type, uint32_t id, uint32_t w, uint32_t
     struct ma_tex_io *m = add(type, sizeof *m + n);
     m->tex = id, m->stride = stride, m->size[0] = w, m->size[1] = h, m->size[2] = 1;
     return m;
+}
+static struct ma_pass *clears(uint32_t id, uint32_t level, uint32_t slice) {
+    struct ma_pass *p = add(MA_PASS, sizeof *p);
+    p->colors = 1, p->color[0] = (struct ma_target){id, level, slice, 1, {1, 0, 0, 1}};
+    return p;
+}
+static struct ma_draw *draws(uint32_t uniforms) {
+    struct ma_draw *d = add(MA_DRAW, sizeof *d);
+    d->pipe = DRAWS, d->prim = 3, d->count = 3, d->instances = 1, d->index_type = ~0u, d->line_width = 1;
+    d->viewport[2] = d->viewport[3] = SIDE, d->viewport[5] = 1;
+    for (int i = 0; i < 4; i++) d->v.buf[i] = d->f.buf[i] = (struct ma_bind){uniforms, 0, 0};
+    return d;
 }
 
 static void wants(void) { for (uint32_t i = 0; i < 16; i++) want[i] = beside(at[0] + i); } /* IN's first bytes */
@@ -93,10 +109,73 @@ static void right_last_row(void) {
     struct ma_copy *c = move(MA_COPY_BB, LAST, OUT, 0, 0);
     c->src_offset = 4096 - 15 * 256 - 64, c->bytes = 16;
 }
+/* clears of what is not there, or can't be cleared */
+static void clear_level(void) { clears(PLAIN, 9, 0); }
+static void clear_slice(void) { clears(PLAIN, 0, 30000); }
+static void clear_layers(void) { clears(SLICES, 0, 1)->layers = 0xffffffffu; }
+static void clear_blocks(void) { clears(BLOCKS, 0, 0); }
+static void clear_row(void) { texture(VIEW, RGBA8, 9, SIDE, 1, ANY), clears(VIEW, 0, 0); }
+static void clear_no_color(void) { view(COLOR, D32, 2, 0, 0), clears(VIEW, 0, 0); }
+static void clear_depth_level(void) {
+    struct ma_pass *p = clears(PLAIN, 0, 0);
+    p->depth = DEPTH, p->clear_depth = 1, p->depth_level = 9;
+}
+static void clear_color_depth(void) {
+    struct ma_pass *p = clears(PLAIN, 0, 0);
+    p->depth = COLOR, p->clear_depth = 1;
+}
+static void beside_depth(void) {
+    struct ma_pass *p = clears(PLAIN, 0, 0);
+    p->depth = DEPTH, p->depth_slice = 30000;
+}
+/* only Metal's validation asks for MTLTextureUsageRenderTarget */
+static void right_read_only(void) {
+    clears(TEXELS, 0, 0), move(MA_COPY_TB, TEXELS, OUT, SIDE, SIDE);
+    for (int i = 0; i < 16; i++) want[i] = i % 4 % 3 ? 0 : 255;
+}
+/* a pass that keeps what is there, over a view of the last slice */
+static void right_slice(void) {
+    texture(OVER, BGRA10_XR + 2, 3, SIDE, SIDE, TARGET | VIEWS)->layers = 4, view(OVER, BGRA10_XR + 2, 2, 0, 3);
+    move(MA_COPY_BT, IN, PLAIN, SIDE, SIDE), clears(VIEW, 0, 0)->color[0].clear = 0;
+    move(MA_COPY_TB, PLAIN, OUT, SIDE, SIDE), wants();
+}
+/* a pass that keeps what is there, and a draw */
+static void draw_level(void) {
+    view(LEVELS, RGBA8, 2, 4, 0);
+    clears(VIEW, 4, 0)->color[0].clear = 0, draws(IN);
+}
+static void draw_codes(void) { clears(CODES, 0, 30000)->color[0].clear = 0; }
+static void tiles(void) {
+    struct ma_tile *t = add(MA_TILE, sizeof *t);
+    t->pipe = TILES, t->tile[0] = t->tile[1] = t->threads[0] = t->threads[1] = SIDE;
+}
+static void tile_level(void) { clears(PLAIN, 9, 0)->color[0].clear = 0, tiles(); }
+static void tile_slice(void) { clears(PLAIN, 0, 30000)->color[0].clear = 0, tiles(); }
+static void draw_stencil(void) {
+    texture(OVER, S8, 2, SIDE, SIDE, TARGET);
+    struct ma_pass *p = clears(PLAIN, 0, 0);
+    p->depth = DEPTH, p->stencil_tex = OVER, p->clear_stencil = 1, p->stencil_slice = 30000;
+}
+static void draw_depth(void) {
+    texture(OVER, S8, 2, SIDE, SIDE, TARGET);
+    struct ma_pass *p = clears(PLAIN, 0, 0);
+    p->depth = DEPTH, p->stencil_tex = OVER, p->clear_stencil = 1, p->depth_level = 9;
+}
+/* resolves of what is not there */
+static struct ma_resolve *resolves(uint32_t from) {
+    struct ma_resolve *r = add(MA_RESOLVE, sizeof *r);
+    r->from = from, r->depth = DEPTH;
+    return r;
+}
+static void resolve_slice(void) { resolves(STENCIL)->slice = 30000; }
+static void resolve_samples(void) { resolves(DEPTHS)->slice = 30000; }
+static void resolve_to_slice(void) { resolves(DEPTHS)->depth_slice = 30000; }
+static void resolve_to_level(void) { resolves(DEPTHS)->depth_level = 9; }
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
 #define RIGHT(name, what) {#name, what, name, 0, 1} /* one that only looks like a fault: done, and `want` is there */
+#define MAY(name, what) {#name, what, name, 1, 0} /* nothing is left of it to do, or only what is there: done or refused */
     F(far_origin, "a copy to an origin 8 texels before 2^32"),
     F(far_row, "a copy to row 2^20 of 16"),
     F(far_out, "a copy from row 2^20 of 16"),
@@ -116,6 +195,27 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     F(huge_row, "a copy whose 16 rows end past 2^64, near the first"),
     F(huge_image, "the same with 4 images"),
     RIGHT(right_last_row, "a copy whose last row ends where the buffer does"),
+    F(clear_level, "a clear of level 9 of 1"),
+    F(clear_slice, "a clear of slice 30000"),
+    MAY(clear_layers, "a clear of 2^32 - 1 layers from the second"),
+    F(clear_blocks, "a clear of BC7 blocks"),
+    F(clear_row, "a clear of a texture buffer"),
+    F(clear_no_color, "a clear of a color that is a depth format"),
+    F(clear_depth_level, "a clear of level 9 of a depth"),
+    F(clear_color_depth, "a clear of a depth that is a color"),
+    F(beside_depth, "a clear of a color beside slice 30000 of a depth"),
+    F(draw_level, "a draw into level 4 of a view that begins with the last"),
+    F(draw_codes, "a pass into slice 30000 of an extended-range texture, which is rounded first"),
+    F(tile_level, "a tile function in a pass into level 9 of 1"),
+    F(tile_slice, "the same into slice 30000"),
+    F(draw_stencil, "a depth in a pass with slice 30000 of a stencil"),
+    F(draw_depth, "a stencil in a pass with level 9 of a depth"),
+    F(resolve_slice, "a resolve from slice 30000 of a depth"),
+    F(resolve_samples, "the same of 4 samples"),
+    F(resolve_to_slice, "a resolve into slice 30000"),
+    F(resolve_to_level, "a resolve into level 9 of 1"),
+    RIGHT(right_read_only, "a clear of a texture made to be read"),
+    RIGHT(right_slice, "a pass over a view of the last of 4 slices in an extended-range format"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }

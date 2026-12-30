@@ -114,7 +114,7 @@ struct obj {
     struct rwa_texture_shape shape;
     uint32_t blocks;         /* the app's format, which the shape's stands in for (malum_app_blocks.h), or 0 */
     uint32_t root;           /* the texture a view is of, else itself */
-    uint32_t slice;          /* a view's first slice */
+    uint32_t slice, level;   /* a view's first slice and level */
     uint8_t *texels;         /* linear: where the app sees them */
     uint32_t stride;
     uint8_t *texels2;        /* ... a second plane */
@@ -2932,12 +2932,23 @@ static int copy(const struct ma_copy *of) {
     }
     return -1;
 }
+/* whether a texture or view has this level and slice, both counted from its own first */
+static int has_part(const struct obj *t, uint32_t level, uint32_t slice) {
+    const struct obj *r = get(t->root, K_TEXTURE);
+    if (!r) return 0;
+    const uint32_t faces = r->shape.type == 5 || r->shape.type == 6 ? 6 : 1;
+    return (uint64_t)level + t->level < MAX2(r->shape.mip_levels, 1) &&
+           (uint64_t)slice + t->slice < (uint64_t)faces * MAX2(r->shape.array_length, 1);
+}
 static int resolve(const struct ma_resolve *m) {
     struct obj *from = get(m->from, K_TEXTURE), *to[2] = {get(m->depth, K_TEXTURE), get(m->stencil, K_TEXTURE)};
     snprintf(named, sizeof named, "resolve");
     if (settle_in_place()) return -1;
     if (lost(m->from) || lost(m->depth) || lost(m->stencil)) return bad(NO_TEXTURE);
     if (!from || (m->depth && !to[0]) || (m->stencil && !to[1])) return bad("a resolve without its ends");
+    if (!has_part(from, m->level, m->slice) || (to[0] && !has_part(to[0], m->depth_level, m->depth_slice)) ||
+        (to[1] && !has_part(to[1], m->stencil_level, m->stencil_slice)))
+        return bad("a resolve of a level or slice that isn't there");
     if (tex_in(from)) return -1;
     for (int i = 0; i < 2; i++) {
         if (to[i] && tex_in(to[i])) return -1;
@@ -3043,6 +3054,7 @@ static int make_view(const struct ma_view *m) {
     snprintf(named, sizeof named, "view of format %u as %u type %u", of->shape.pixel_format, m->format, m->type);
     o->root = of->root;
     o->slice = of->slice + m->slice;
+    o->level = of->level + m->level;
     o->shape = of->shape;
     const uint32_t blocks = blocks_plain(m->format), codes = codes_plain(m->format);
     const int argb = (of->blocks & ~1u) == 84 && (m->format & ~1u) == 84;
