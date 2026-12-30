@@ -22,7 +22,6 @@ static NSArray *list_of(const struct arg *a) { /* up to the first without a type
         d.dataType = (MTLDataType)a[i].type;
         d.arrayLength = a[i].length;
         d.constantBlockAlignment = a[i].block;
-        d.access = MTLArgumentAccessReadOnly;
         [list addObject:d];
     }
     return list;
