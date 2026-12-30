@@ -83,6 +83,10 @@ threadgroup counts.
   writes isn't read back. The first call copies it, and from then on the buffer
   is kept in step as above. `WINDFALL_UNREAD=0` turns this off.
   `WINDFALL_STATS=1` lists what still crosses PCIe, by kind and size.
+- What comes back of a shared buffer after a kernel: from where it is bound to where the kernel's stores can end for that
+  grid (`paco_write_end`), which the compiler works out from the index's arithmetic. If it can't, because an index comes from
+  memory or a loop, everything up to the buffer's end. `WINDFALL_WRITE_ENDS=0` always reads back all of it, and
+  `WINDFALL_WRITE_ENDS=check` does too and prints `WRITE END WRONG` if something behind that end changed.
 - **Managed buffers copy only what the app asks for.** With
   `MTLStorageModeManaged`, `didModifyRange:` says what goes to VRAM and
   `synchronizeResource:` what comes back, so nothing is hashed or read back
