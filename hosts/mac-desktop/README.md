@@ -55,7 +55,9 @@ more than 50 ms after the one before, the longest 74 ms. No draw was refused. Th
 - The password field on the first login screen is solid white. It works: type, or press Escape and choose your user again. Known cause,
   not fixed yet ([issue 319](https://github.com/geerlingguy/windfall/issues/319)).
 - On the RTX PRO 6000, the clock was a black rectangle after the login until the desktop had loaded. The cause isn't known.
-- For about a minute after `desktop` starts, macOS rebuilds its color profiles, and pictures stutter.
+- If all displays stop for 50 to 67 ms about every 5 seconds, also after `desktop` has ended, macOS probably remembers too many old displays.
+  Older versions of `desktop` could add a new one at each start. An M4 mini with macOS 27.2.1 remembered 120. With all but 2 removed, the
+  stalls every 5 seconds were gone. `ls /Library/ColorSync/Profiles/Displays` shows the profiles that macOS has made for them.
 - Screen Sharing can hang at "Connecting" if it was open during `on` or `off`. `sudo killall screensharingd` on the Mac frees it.
 
 ## Finding a fault
