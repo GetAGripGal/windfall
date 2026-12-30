@@ -41,6 +41,9 @@ static void plain_surfaces(void) {
 static bool is_plugin(id<MTLDevice> dev) { return !strcmp(object_getClassName(dev), "WindfallDevice"); }
 
 typedef id (*AppDevice)(mach_port_t) NS_RETURNS_RETAINED;
+/* an init takes over the object it is sent to, and returns one that the caller owns: without this ARC releases a refused one twice */
+typedef id (*Init)(__attribute__((ns_consumed)) id, SEL, io_service_t) __attribute__((ns_returns_retained));
+
 static id<MTLDevice> start_device(void) {
     Dl_info self;
     if (!dladdr((const void *)&start_device, &self)) return nil;
@@ -74,7 +77,7 @@ static id<MTLDevice> start_device(void) {
     }
     Class cls = NSClassFromString(@"WindfallDevice");
     if (!cls) return nil;
-    id<MTLDevice> dev = ((id (*)(id, SEL, io_service_t))objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), service);
+    id<MTLDevice> dev = ((Init)objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), service);
     IOObjectRelease(service);
     if (!dev) fprintf(stderr, "windfall: the card is not started (windfall-mac start VBIOS)\n");
     return dev;

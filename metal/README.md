@@ -35,14 +35,16 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
-than fit in threadgroup memory, or any on GFX8),
 samplers in argument buffers, and writing a texture from one. A kernel that needs one of these
 fails at pipeline creation with an error.
 
+Kernels that need scratch memory (more registers than there are, or a large
+private array) work on RDNA4 and Nvidia cards. On GFX8 and RDNA1 to 3 that is
+written but hasn't run on a card yet.
+
 Argument buffers with buffers and values work: a kernel follows a buffer's
 address from memory, reads, writes and does atomics through it, and passes it
-around. Not run on a card yet. The app has to name such buffers with
+around (tested on an RTX A4000). The app has to name such buffers with
 `useResource:usage:`, as Metal demands: that is how the plug-in knows which host
 copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
 back after it. `useHeap:` does this for private heaps only, whose memory needs
