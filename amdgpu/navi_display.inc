@@ -1159,8 +1159,9 @@ bool set_mode(Gpu &g, const char *fwDir, const Gfx10Vbios &vbios, const Port &po
 #elif DCN20
         connect_link(g, port); // in case the table left it otherwise
 #else
-        const uint32_t back = DCN_REG(DIG, DIG_BE_CNTL, port.phy);
-        if ((g.rd(back) >> 16 & 7) == kDp) update(g, back, 7u << 16, encoder_mode(m.clock) << 16); // left from DisplayPort
+        // Another pipe's front end, or DisplayPort's mode, may be left
+        update(g, FRONT(DIG, DIG_FE_CNTL), 7, pipe); // DIG_SOURCE_SELECT
+        g.wr(DCN_REG(DIG, DIG_BE_CNTL, port.phy), port.hpd << 28 | encoder_mode(m.clock) << 16 | 1u << (8 + pipe));
 #endif
     }
 #if DCN32

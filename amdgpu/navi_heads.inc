@@ -127,6 +127,7 @@ struct NaviHeads final : displays::Heads {
         if (!set_mode(g, fwDir.c_str(), vbios, port, m, &o.monitor, &h.link)) {
             h.port = port;
             off(head);
+            settle();
             displays::fail("%s takes no picture of %ux%u", o.name.c_str(), m.hdisplay, m.vdisplay);
         }
         h.port = port, h.mode = m, h.monitor = o.monitor, h.on = true, h.linked = true;
@@ -134,7 +135,7 @@ struct NaviHeads final : displays::Heads {
         show_picture(g, head, g.mc(p.vram));
         h.screen = screen_of(g, head, port.hpd);
         if (p.width != m.hdisplay || p.height != m.vdisplay) {
-            if (!screen_frame(bus, h.screen, p.width, p.height)) off(head), displays::fail("no pictures of %ux%u at %ux%u", p.width, p.height, m.hdisplay, m.vdisplay);
+            if (!screen_frame(bus, h.screen, p.width, p.height)) off(head), settle(), displays::fail("no pictures of %ux%u at %ux%u", p.width, p.height, m.hdisplay, m.vdisplay);
         }
         screen_cursor(bus, h.screen, 0, 0, 0);
         sleep_us(50000);

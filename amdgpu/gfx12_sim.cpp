@@ -13,6 +13,7 @@
 #include "../video/client.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <csignal>
 #include <cstdio>
