@@ -193,6 +193,9 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 `draw` lists the card once, as the device that draws. A program that also computes on the card, like Blender with Cycles, needs `WINDFALL_BOTH=1` too: then the
 card's computing device is in the list as well. Tested on an RX 9070 XT.
 
+In a 4K window an AMD card's renderer can run out of the Mac's memory that it may use, 160 of the 256 MiB that all programs on the card share (`/tmp/windfall-3d.log` says
+"out of VRAM"). `AC_WINDFALL_GTT_MB=256` before `draw` lets it have all: Blender's window then takes 24 instead of 30 ms a frame on the RX 9070 XT. It holds until that renderer ends.
+
 Apple's own programs take no library from outside, so Chess runs as a copy with another signature (tested on an RTX A2000):
 
 ```sh
