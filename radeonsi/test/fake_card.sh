@@ -157,6 +157,9 @@ for card in card card11; do
     # an app's renderer there (package/windfall)
     run FAKE_CARD_HOST=pi5 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=64 AC_WINDFALL_HIGH_MB=512 AC_WINDFALL_GTT_MB=16 "$1"
     run FAKE_CARD_HOST=pi5 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=256 AC_WINDFALL_HIGH_MB=2048 AC_WINDFALL_GTT_MB=16 "$1"
+    # ... which takes its GPU-only VRAM as it needs it (hosts/mac/card.sh)
+    run FAKE_CARD_HOST=pi5 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=64 AC_WINDFALL_HIGH_MB=65536 AC_WINDFALL_HIGH_STEP_MB=8 AC_WINDFALL_GTT_MB=16 "$1"
+    grep -q 'GPU-only VRAM: [0-9]* MiB more' "$tmp/out" || { echo "GPU-only VRAM didn't grow in steps"; exit 1; }
     # ... and when other apps left less than that of the window
     run FAKE_CARD_HOST=pi5 FAKE_CARD_TAKEN=688,0 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=256 AC_WINDFALL_HIGH_MB=2048 AC_WINDFALL_GTT_MB=16 "$1"
     grep -q 'this process has 96 MiB' "$tmp/out" || { echo "no smaller heap in a window that is nearly full"; exit 1; }

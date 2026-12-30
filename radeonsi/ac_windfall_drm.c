@@ -585,7 +585,7 @@ static bool reclaim(struct ac_drm_device *d, bool wait)
  * start that the kernel keeps from Metal. */
 static bool kernel_alloc(struct ac_drm_device *d, enum heap heap, uint64_t size, uint64_t *offset)
 {
-   uint64_t in[2] = {size, heap == HEAP_GTT ? ALLOC_HOST : heap == HEAP_VRAM && d->split ? ALLOC_TOP : 0};
+   uint64_t in[2] = {size, heap == HEAP_GTT ? ALLOC_HOST : heap == HEAP_HIGH ? ALLOC_HIGH : heap == HEAP_VRAM && d->split ? ALLOC_TOP : 0};
    uint32_t n = 1;
    int r = IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, offset, &n);
    if (r && in[1] == ALLOC_TOP) {
@@ -605,9 +605,9 @@ static bool kernel_alloc(struct ac_drm_device *d, enum heap heap, uint64_t size,
  * dozens share the card. False at the process's limit or when the kernel has none left. */
 static bool heap_grow(struct ac_drm_device *d, enum heap heap, uint64_t size, uint64_t align)
 {
-   if (heap == HEAP_HIGH || !d->step[heap])
+   if (!d->step[heap])
       return false;
-   const uint64_t limit = heap == HEAP_GTT ? d->gtt_size : heap == HEAP_LOW ? LOW_MOST : d->heap_size;
+   const uint64_t limit = heap == HEAP_GTT ? d->gtt_size : heap == HEAP_LOW ? LOW_MOST : heap == HEAP_HIGH ? d->high_size : d->heap_size;
    uint64_t block = (size + (align > 65536 ? align : 0) + 65535) & ~65535ull;
    if (block < d->step[heap])
       block = d->step[heap];
@@ -620,13 +620,21 @@ static bool heap_grow(struct ac_drm_device *d, enum heap heap, uint64_t size, ui
    if (!ok)
       return false;
    uint64_t offset = 0;
-   if (!kernel_alloc(d, heap, block, &offset)) {
+   bool have = kernel_alloc(d, heap, block, &offset);
+   while (!have && heap == HEAP_HIGH && block / 2 >= size + align) { /* the card is nearly full */
+      pthread_mutex_lock(&d->lock);
+      d->taken[heap] -= block / 2;
+      pthread_mutex_unlock(&d->lock);
+      block /= 2;
+      have = kernel_alloc(d, heap, block, &offset);
+   }
+   if (!have) {
       pthread_mutex_lock(&d->lock);
       d->taken[heap] -= block;
       pthread_mutex_unlock(&d->lock);
       return false;
    }
-   LOG("%s: %llu MiB more, %llu now\n", heap == HEAP_GTT ? "GTT" : heap == HEAP_LOW ? "low VRAM" : "VRAM",
+   LOG("%s: %llu MiB more, %llu now\n", heap == HEAP_GTT ? "GTT" : heap == HEAP_LOW ? "low VRAM" : heap == HEAP_HIGH ? "GPU-only VRAM" : "VRAM",
        (unsigned long long)(block >> 20), (unsigned long long)(taken >> 20));
    heap_free(d, offset, block);
    return true;
@@ -931,7 +939,13 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
    uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
    bool have_high = false;
-   if (high && (info[2] << 20) > d->aperture_size)
+   /* AC_WINDFALL_HIGH_STEP_MB: that much at a time, up to what the card has. Blender's EEVEE needs 8 GiB, a small window none. */
+   const char *high_step = getenv("AC_WINDFALL_HIGH_STEP_MB");
+   if (high_step && atoi(high_step) > 0 && high && (info[2] << 20) > d->aperture_size) {
+      const uint64_t most = (info[2] << 20) - d->aperture_size;
+      d->high_size = high < most ? high : most;
+      d->step[HEAP_HIGH] = strtoull(high_step, NULL, 0) << 20;
+   } else if (high && (info[2] << 20) > d->aperture_size)
       for (;; high /= 2) { /* other processes have some: less is better than none */
          uint64_t in[2] = {high, ALLOC_HIGH};
          n = 1;
@@ -1562,6 +1576,17 @@ static bool gtt_left(struct ac_drm_device *d, uint64_t size)
           free_bytes(d, &gtt_free_list) >= size + COMMANDS_KEEP;
 }
 
+/* Whether size bytes leave an eighth of GTT, with what it can still grow by */
+static bool gtt_spare(struct ac_drm_device *d, uint64_t size)
+{
+   reclaim(d, false);
+   const uint64_t unused = free_bytes(d, &gtt_free_list);
+   pthread_mutex_lock(&d->lock);
+   const uint64_t more = d->step[HEAP_GTT] && d->taken[HEAP_GTT] < d->gtt_size ? d->gtt_size - d->taken[HEAP_GTT] : 0;
+   pthread_mutex_unlock(&d->lock);
+   return unused + more >= size + d->gtt_size / 8;
+}
+
 static struct amdgpu_bo *new_bo(ac_drm_device *dev, uint64_t offset, uint64_t size, uint64_t align, bool imported);
 int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_drm_bo *bo)
 {
@@ -1569,7 +1594,7 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    const bool gtt = dev->gtt_size && req->preferred_heap == AMDGPU_GEM_DOMAIN_GTT;
    /* Above the CPU's window when there is room: GPU-only buffers, and large ones the CPU needn't reach (radeonsi
     * reads and fills VRAM buffers through staging copies; Linux would move them on a CPU map, which we can't) */
-   const bool high = high_free_list && !(req->preferred_heap & AMDGPU_GEM_DOMAIN_GTT) &&
+   const bool high = dev->high_size && !(req->preferred_heap & AMDGPU_GEM_DOMAIN_GTT) &&
                      ((req->flags & AMDGPU_GEM_CREATE_NO_CPU_ACCESS) ||
                       (!(req->flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) && req->alloc_size >= (4u << 20)));
    const bool in_gtt = gtt && gtt_left(dev, req->alloc_size) && vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset);
@@ -1601,8 +1626,10 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    }
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);
-   /* A full card: host memory, as Linux does. Only where the CPU's caches are snooped is there enough of it. */
+   /* A full card: host memory, as Linux does. Only where the CPU's caches are snooped is there enough of it. Large buffers
+    * leave an eighth: with nothing left for a list of descriptors, Mesa ends the process. */
    if (!in_gtt && !in_vram && (gtt || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
+                               (req->alloc_size > (1u << 20) && !gtt_spare(dev, req->alloc_size)) ||
                                !vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset))) {
       LOG_FULL("out of VRAM for %llu bytes: %llu of %llu MiB free (AC_WINDFALL_HEAP_MB), %llu of %llu GPU-only "
           "(AC_WINDFALL_HIGH_MB), %llu of %llu GTT\n", (unsigned long long)req->alloc_size,
@@ -1917,9 +1944,9 @@ int ac_drm_va_range_free(amdgpu_va_handle handle)
 int ac_drm_va_range_query(ac_drm_device *dev, enum amdgpu_gpu_va_range type, uint64_t *start, uint64_t *end)
 {
    (void)type;
-   if (dev->step[HEAP_VRAM] || dev->split) { /* blocks anywhere in the clients' area */
+   if (dev->step[HEAP_VRAM] || dev->split || dev->step[HEAP_HIGH]) { /* blocks anywhere in the clients' area */
       *start = dev->fb_mc + dev->client_offset;
-      *end = dev->fb_mc + dev->aperture_size;
+      *end = dev->fb_mc + dev->aperture_size + (dev->step[HEAP_HIGH] ? dev->high_size : 0);
       return 0;
    }
    *start = dev->fb_mc + dev->heap_offset;
