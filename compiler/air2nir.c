@@ -51,7 +51,7 @@ struct aval {
    nir_def *m[MAX_AGG];   /* AV_AGG members */
    unsigned nm;
    unsigned res;          /* buffer / texture / sampler slot */
-   nir_def *offset;       /* AV_PTR_* byte offset (32-bit; 64-bit into buffers with g_wide; AV_PTR_ADDR: signed 32-bit) */
+   nir_def *offset;       /* AV_PTR_* byte offset (32-bit; 64-bit into buffers with t_wide; AV_PTR_ADDR: signed 32-bit) */
    nir_def *nn;           /* AV_PTR_* that may be null (a select / phi with a null side): 1-bit
                            * "not null"; loads through it read 0 when null. NULL = never null */
    nir_variable *priv;    /* AV_PTR_PRIV: the uint[] variable backing the alloca */
@@ -279,12 +279,12 @@ md_find(LLVMValueRef *ops, unsigned n, const char *key)
 /* The function being translated uses the upper halves of 64-bit integers (uses_int64): they stay
  * 64-bit values and lower_int64() splits them at the end. Per thread: shaders compile in parallel. */
 static _Thread_local bool t_int64;
-static bool g_wide; /* see mf_air_wide_offsets */
+static _Thread_local bool t_wide; /* see mf_air_wide_offsets */
 /* the size of a pointer's byte offset, and a constant one */
 static unsigned
 off_bits(enum aval_kind kind)
 {
-   return g_wide && (kind == AV_PTR_SSBO || kind == AV_PTR_UBO) ? 64 : 32;
+   return t_wide && (kind == AV_PTR_SSBO || kind == AV_PTR_UBO) ? 64 : 32;
 }
 static nir_def *
 off_imm(nir_builder *b, enum aval_kind kind, int64_t x)
@@ -298,7 +298,7 @@ static bool g_global_size; /* see mf_air_global_size */
 static bool g_barrier_flags; /* see mf_air_barrier_flags */
 static bool g_constant_tables; /* see mf_air_constant_tables */
 static uint32_t g_private_words = UINT32_MAX; /* see mf_air_private_words */
-static bool g_no_matrix_unroll; /* see mf_air_matrix_unroll */
+static _Thread_local bool t_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
 /* bfloat, or a vector of it: no GPU arithmetic here works on it, so its values are their 16 bits, an integer (see
  * bf_to_float) */
@@ -7307,13 +7307,13 @@ unresolved_calls(struct ctx *c)
 void
 mf_air_matrix_unroll(bool on)
 {
-   g_no_matrix_unroll = !on;
+   t_no_matrix_unroll = !on;
 }
 
 int
 mf_air_matrix_unroll_enabled(void)
 {
-   return !g_no_matrix_unroll;
+   return !t_no_matrix_unroll;
 }
 
 void
@@ -7334,7 +7334,7 @@ mf_air_keep_int64(bool keep)
 void
 mf_air_wide_offsets(bool on)
 {
-   g_wide = on;
+   t_wide = on;
 }
 
 void
@@ -7788,7 +7788,7 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
             c.simd32 = true;
       }
    }
-   t_int64 = g_wide || uses_int64(fn);
+   t_int64 = t_wide || uses_int64(fn);
    bind_args(&c, fn, md[2]);
    if (!c.failed && LLVMGetTypeKind(ret) != LLVMVoidTypeKind)
       make_outputs(&c, ret, md[1], &outs);

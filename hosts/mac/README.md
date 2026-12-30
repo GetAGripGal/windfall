@@ -12,8 +12,9 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 
 ## Install
 
-`hosts/mac/package.sh` builds `build/windfall-mac.tar.gz` on a Mac with Xcode; the "Mac extension" workflow has it as an
-artifact (a zip around the tar.gz). The extension is signed ad hoc, and macOS loads such a driver only with System
+The [latest release](https://github.com/geerlingguy/windfall/releases/latest) has `windfall-mac.tar.gz`. `hosts/mac/package.sh` builds it
+on a Mac with Xcode, and the "Mac extension" workflow has one for each change as an artifact (a zip around the tar.gz). Pushing a tag such as
+`v0.1.1` has the workflow publish a release with that version. The extension is signed ad hoc, and macOS loads such a driver only with System
 Integrity Protection (SIP) off. Leave SIP off only for the test:
 
 1. Shut the Mac down, hold the power button until the startup options appear, then Options, Utilities, Terminal:
@@ -150,10 +151,28 @@ copies macOS's list to a file beside it, and needs your password.
 - `status` says "No card has the driver" although the dock is connected: check the card's own power cables first.
 - The M4 mini maps 256 MiB of the RX 9070 XT's memory, which is enough: Metal can use 15.2 GiB of it.
 - Log: `log stream --predicate 'eventMessage CONTAINS "windfall:"'`.
-- Metal lists the card to no app. `./windfall-mac run PROGRAM` adds it to one program's list, by a library that macOS loads
+- Without [`list on`](#the-card-in-the-list-of-every-app), Metal lists the card to no app. `./windfall-mac run PROGRAM` adds it to one program's list, by a library that macOS loads
   into it ([metal_devices.m](metal_devices.m)). macOS ignores the library in its own programs. Apps with the
   hardened runtime take it while SIP is off: Geekbench 7 lists the card. llama.cpp works this way, with [Windfall's patch](../../metal/llama.cpp):
   `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99`.
+
+## The card in the list of every app
+
+**Works on an RTX A2000** on the M4 mini, macOS 27, since 2026-12-30, with SIP off; other cards are untested. Ordinary, hardened and sandboxed programs
+list the card and compute on it, also when opened from the Finder and several at once, and Geekbench 7 lists it.
+
+`./windfall-mac list on` installs Windfall's Metal plug-in for the whole Mac. From then on, while the card runs, apps list it however they are started.
+It asks for your password, because the plug-in goes into `/Library/GPUBundles`. `list off` or `uninstall` takes it out again.
+
+- The card is for computing here; it can't draw a window. The Mac's own GPU stays the default, but the card is first in the list, so a
+  program that takes the first GPU, or an external one, and wants to draw with it fails. Then run `list off`.
+- Games don't get the card, and macOS's own programs can't load the plug-in. Programs that insist on Apple's or their own maker's signature (library validation) refuse it
+  too. `WINDFALL_SYSTEM=0` hides the card from one program, `1` shows it to a game.
+- A program that was open before `start` is told that a GPU was added. After `stop` and another `start`, quit and reopen the programs that used the card.
+- After you install another version, run `list on` again.
+
+How it works: the driver extension publishes an `IOAccelerator` that names the plug-in while the card runs, and Metal looks for just that
+([issue 320](https://github.com/geerlingguy/windfall/issues/320)). No kernel extension is needed.
 
 ## 3D (unfinished)
 
@@ -203,3 +222,4 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
+- [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it.
