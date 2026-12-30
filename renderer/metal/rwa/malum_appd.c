@@ -507,7 +507,8 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+/* (without o->buf: one of 0 bytes, which has the number of the buffer that samples were counted for) */
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies && o->buf, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -1054,7 +1055,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
     if (lent.n && !dry && !p->near[stage] && lent_written()) return -1;
     for (unsigned i = 0; i < MA_BUFS; i++) {
         struct obj *o = get(s->buf[i].id, K_BUFFER);
-        if (o && s->buf[i].offset > o->size) o = NULL; /* nothing of it is left to read */
+        if (o && s->buf[i].offset >= o->size) o = NULL; /* nothing of it is left to read */
         if (!o && streams >> i & 1) b->vs[i] = (struct rwa_vertex_stream){.buffer = zeros()};
         else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
@@ -1427,7 +1428,7 @@ static int count(const struct ma_visible *m) {
     if (count_end()) return -1;
     if (!m->buffer) return 0;
     struct obj *b = get(m->buffer, K_BUFFER);
-    if (!b) return bad("no such buffer");
+    if (!b || !b->buf) return bad("no such buffer");
     if (buf_in(b, 0)) return -1;
     counting.how = m->how;
     size_t i = 0;

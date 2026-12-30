@@ -62,6 +62,12 @@ static struct ma_pass *clears(uint32_t id, uint32_t level, uint32_t slice) {
     p->colors = 1, p->color[0] = (struct ma_target){id, level, slice, 1, {1, 0, 0, 1}};
     return p;
 }
+static struct ma_dispatch *adds(uint32_t to, uint64_t to_at, uint32_t from, uint64_t from_at) {
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = ADD, d->size[0] = d->size[1] = d->size[2] = d->groups[1] = d->groups[2] = 1, d->groups[0] = 4;
+    d->s.buf[0] = (struct ma_bind){to, 0, to_at}, d->s.buf[1] = (struct ma_bind){from, 0, from_at};
+    return d;
+}
 static struct ma_draw *draws(uint32_t uniforms) {
     struct ma_draw *d = add(MA_DRAW, sizeof *d);
     d->pipe = DRAWS, d->prim = 3, d->count = 3, d->instances = 1, d->index_type = ~0u, d->line_width = 1;
@@ -205,6 +211,22 @@ static void write_images(void) {
     texture(VIEW, RGBA8, 7, 256, 256, READ)->depth = 300;
     texels(MA_TEX_WRITE, VIEW, 256, 256, 1024, 1024 * 256)->size[2] = 300;
 }
+/* buffers that are not there */
+static void bind_end(void) { adds(OUT, BYTES, IN, 0); }
+static void bind_ends(void) { adds(OUT, 0, IN, BYTES); }
+static void nothing(void) { struct ma_buffer *b = add(MA_BUFFER, sizeof *b); b->id = UNMADE, b->arena = ARENA; }
+static void nothing_counts(void) {
+    nothing(), clears(PLAIN, 0, 0);
+    struct ma_visible *v = add(MA_VISIBLE, sizeof *v);
+    v->buffer = UNMADE, draws(IN), adds(OUT, 0, UNMADE, 0);
+}
+static void counts_gone(void) {
+    clears(PLAIN, 0, 0);
+    struct ma_visible *v = add(MA_VISIBLE, sizeof *v);
+    v->buffer = SMALL, draws(IN), frees(SMALL);
+    struct ma_buffer *b = add(MA_BUFFER, sizeof *b);
+    b->id = SMALL, b->arena = ARENA;
+}
 /* blocks cut in pieces, or taken for texels */
 static void block_cut(void) { move(MA_COPY_BT, IN, BLOCKS, 2, 2); }
 static void block_inside(void) {
@@ -281,6 +303,10 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     MAY(buffer_gone, "a texture over a buffer whose memory is gone"),
     F(write_no_stride, "a write of 71 MB with 0 bytes a row and none behind it"),
     F(write_images, "a write of 300 planes with the bytes of one"),
+    MAY(bind_end, "a kernel writing at a buffer's very end"),
+    MAY(bind_ends, "a kernel reading at a buffer's very end"),
+    F(nothing_counts, "samples counted into a buffer of 0 bytes"),
+    F(counts_gone, "samples counted into a buffer that is gone, and one of 0 bytes with its number"),
     F(block_cut, "a copy of a quarter of a BC7 block"),
     F(block_inside, "a copy of one to where none begins"),
     F(block_write, "a write of one there"),
