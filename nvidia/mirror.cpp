@@ -115,6 +115,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
         next_ = 0;
     }
     if (drawn_.slot && v.width == screen_->width() && v.height == screen_->height()) slot_ = drawn_.slot; // else after the mode change
+    if (!v.picture && !drawn_.runs) slot_ = screen_->black(); // another display may copy into the last frame's buffer
     s.slot = slot_;
     point_at(s, v);
     if (sequence_) return s;
@@ -123,7 +124,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     const bool flipped = any_ && (v.picture != last_.picture || v.flips != last_.flips);
     flips_ |= flipped || v.swaps;
     // Only once the last picture is on the monitor: then the other two buffers are free
-    const bool picture = !drawn_.runs && taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
+    const bool picture = v.picture && !drawn_.runs && taken_ == slot_ && v.width == width_ && v.height == height_ && v.width == screen_->width() && v.height == screen_->height() &&
                          (!any_ || flipped || now - pictureAt_ >= (flips_ ? kAgain : kInPlace));
     // New pointers may come at the same address, and near the edges the pointer moves inside its picture
     const bool shape = v.pointer != last_.pointer || v.pointerWidth != last_.pointerWidth || v.pointerHeight != last_.pointerHeight || v.pointerPitch != last_.pointerPitch;

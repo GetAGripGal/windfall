@@ -334,8 +334,9 @@ Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: 
 `screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
 arranges or mirrors them. A new monitor gets the first free display. An unplugged one takes its display along after about two seconds,
 which leaves time to move the cable to another port; the last one's display stays and waits. All displays share one pool of buffers,
-four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`). It has only run in the simulator so far
-(`gsp_sim --screens`).
+four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`). Pectin's third and fourth display
+have no picture in the Pi's RAM (address 0), so they stay black unless the card draws the desktop. It has only run in the simulator so
+far (`gsp_sim --screens`).
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, several at once on the Altra.
 

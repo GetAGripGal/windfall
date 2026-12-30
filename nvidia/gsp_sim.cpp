@@ -1975,6 +1975,7 @@ void run_screens(const char *name, const Files &files, bool events) {
         ticks(4);
         CHECK(card.second.pointerAt == (6u << 16 | 5) && (card.pointerAt & 0xffff) >= 4096); // it is on one of them
         renders = true;
+        mac[1].view.picture = 0; // a display that only the card draws has none
         for (int i = 0; i < 3; i++) draws(0, "both"), draws(1, "both");
         mac[1].view.surface = mac[0].view.surface; // mirrored: one framebuffer on both
         ticks(4);

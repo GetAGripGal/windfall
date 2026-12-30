@@ -13,7 +13,7 @@ class Mirror {
 public:
     // What the host's display shows now; addresses on the bus
     struct View {
-        uint64_t picture = 0; // 32-bit XRGB
+        uint64_t picture = 0; // 32-bit XRGB; 0: only the card draws this display
         uint32_t width = 0, height = 0, pitch = 0, flips = 0;
         bool swaps = false;   // the host counts its flips, so without one the picture is the same
         uint64_t pointer = 0; // premultiplied ARGB; 0: none
