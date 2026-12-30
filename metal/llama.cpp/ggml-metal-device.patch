@@ -776,7 +776,7 @@ index 0fe5027..8ef34ab 100644
 +
  }  // namespace ggml_metal_tuning
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index bcd70c7..fdabd50 100644
+index bcd70c7..7368aaf 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -9,6 +9,8 @@
@@ -788,7 +788,17 @@ index bcd70c7..fdabd50 100644
  #include <mutex>
  #include <string>
  
-@@ -1100,6 +1102,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
+@@ -775,7 +777,8 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
+     props->caps = {
+         /* .async                 = */ true,
+         /* .host_buffer           = */ false,
+-        /* .buffer_from_host_ptr  = */ true,
++        // a card would read a mapped model's weights from the Mac's memory in every pass, so it gets a copy
++        /* .buffer_from_host_ptr  = */ !ggml_metal_device_get_props((ggml_metal_device_t)dev->context)->is_card,
+         /* .events                = */ true,
+         /* .mmap_support          = */ true,
+         /* .fast_async_host_input = */ false,
+@@ -1100,6 +1103,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
          const char * env = getenv("GGML_METAL_DEVICES");
          if (env) {
              g_devices = atoi(env);
