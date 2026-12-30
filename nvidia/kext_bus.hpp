@@ -174,11 +174,18 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    uint32_t displays() { // of the host's, that can each have a monitor (WF_CAP_DISPLAYS)
+        uint64_t out[2] = {};
+        display(WF_DISPLAY_COUNT, 0, nullptr, out);
+        return uint32_t(std::clamp<uint64_t>(out[0], 1, WF_DISPLAYS));
+    }
     uint64_t caps() const { return caps_; } // after allow_dma()
     // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0
-    uint32_t scanout(uint64_t out[8]) {
+    // With WF_CAP_DISPLAYS, of any one of its displays
+    uint32_t scanout(uint64_t out[8], int display = -1) {
+        const uint64_t in[2] = {WF_SCANOUT_VIEW, uint64_t(display)};
         uint32_t n = 8;
-        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, nullptr, 0, out, &n) == KERN_SUCCESS ? n : 0;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, display < 0 ? 0 : 2, out, &n) == KERN_SUCCESS ? n : 0;
     }
     // Commands on a channel that this program gets with its first; and whether the one with that number has run
     uint64_t push(uint64_t entry) {

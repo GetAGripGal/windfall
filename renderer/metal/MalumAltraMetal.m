@@ -4771,10 +4771,14 @@ static uint32_t malum_scanout_slot(RavynV3DMTLTexture *tex) {
     } else { /* a new framebuffer replaces the one not presented last */
         s = !ids[0] ? 0 : !ids[1] ? 1 : last ^ 1u;
         ids[s] = sid;
+        static uint32_t known[16], next; /* several displays have more than two framebuffers, which take turns here */
+        int seen = 0;
+        for (int i = 0; i < 16; i++) seen |= known[i] == sid;
+        if (!seen) known[next++ % 16u] = sid;
         char b[96];
         snprintf(b, sizeof b, "scanout slot %u: surface %u, %lux%lu", s, sid, (unsigned long)tex->_width,
                  (unsigned long)tex->_height);
-        ravyn_public_log(b);
+        if (!seen) ravyn_public_log(b);
         gScanoutTag[s] = ~0u;
         gScanoutCopied[s] = 0;
     }

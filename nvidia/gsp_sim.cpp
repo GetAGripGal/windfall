@@ -12,6 +12,7 @@
 #include "mac_screen.hpp"
 #include "mirror.hpp"
 #include "screen.hpp"
+#include "screens.hpp"
 #include "sensors.hpp"
 #include "gsp.hpp"
 #include "paco_nvidia.h"
@@ -399,7 +400,27 @@ struct Falcon {
     const Program *loaded = nullptr;
 };
 
-class Card final : public Bus {
+struct DisplayChannel {
+    uint64_t commands = 0;
+    uint32_t get = 0, handle = 0;
+    std::map<uint32_t, uint32_t> next, used; // settings, by method: written, and taken over by an update
+    bool open = false, waits = false;        // waits: for the other channel's update
+};
+// A head with its window, its pointer and the picture on its monitor. The card itself is the first; for a while on_head() makes it the second
+struct HeadState {
+    DisplayChannel screenWindow;
+    std::map<uint32_t, uint32_t> infoframe; // by the first head's registers
+    uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
+    bool hdmiOn = false, picture = false;
+    uint32_t pictures = 0, flips = 0;
+    uint64_t flipNotifier = 0; // of the flip under way
+    uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
+    bool pointerBuffer = false, pointerOpen = false;
+    uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
+    uint64_t pictureAt = 0, pointerPicture = 0;
+};
+
+class Card final : public Bus, public HeadState {
 public:
     Card(Fault f, const Files &files) : fault(f), files_(files) {
         rom = make_rom(fwsec);
@@ -1854,6 +1875,172 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// Two of the host's displays on two monitors, which come and go
+void run_screens(const char *name, const Files &files, bool events) {
+    current = name;
+    Card card(NONE, files);
+    card.noEvents = !events;
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    card.dp.plugged = true, card.uefiSor = 0x901, card.dp.edid = Card::monitor_edid();
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    constexpr uint64_t kBus = 0x1234560000;
+    Bytes ram(16 * M);
+    struct Shown { // one of macOS's displays
+        bool there = false;
+        uint32_t offered = 0, gone = 0, turn = 0;
+        Mirror::View view;
+    } mac[2];
+    for (uint32_t i = 0; i < 2; i++) mac[i].view = {.picture = kBus + i * 4 * M, .width = 1280, .height = 720, .pitch = 5120, .flips = 1, .swaps = true, .surface = 100 + i * 10};
+    mac[0].there = true;
+    wf_desktop frames{};
+    frames.buffers = 2 * Screens::kBuffers;
+    uint64_t filled[WF_DESKTOP_BUFFERS] = {}, painted = 0;
+    bool renders = false;
+    std::vector<uint64_t> pushed;
+    uint32_t pushes = 0;
+    const auto run = [&] {
+        for (const uint64_t entry : std::exchange(pushed, {})) {
+            const uint64_t from = entry & ((1ull << 40) - 1);
+            std::vector<uint32_t> c(entry >> 42);
+            card.gpu(from, c.data(), c.size() * 4);
+            for (size_t i = kCopyBeginDwords; i < c.size(); i += kCopyDwords) {
+                Bytes row(c[i + 7]);
+                for (uint32_t y = 0; y < c[i + 8]; y++) {
+                    card.gpu((uint64_t(c[i + 1]) << 32 | c[i + 2]) + uint64_t(y) * c[i + 5], row.data(), row.size());
+                    card.gpu((uint64_t(c[i + 3]) << 32 | c[i + 4]) + uint64_t(y) * c[i + 6], row.data(), row.size(), true);
+                }
+            }
+        }
+    };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        std::vector<std::unique_ptr<Mirror>> mirrors;
+        Screens screens(compute, display, 2, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
+        display.start();
+        for (uint32_t i = 0; i < 2; i++) {
+            Mirror::Host host;
+            host.look = [&, i](Mirror::View &v) { return v = mac[i].view, mac[i].there; };
+            host.drawn = [&](uint32_t surface) {
+                Mirror::Drawn d{renders};
+                if (renders) d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+                return d;
+            };
+            host.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
+            host.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
+            host.modes = [&, i](const wf_display &d) { CHECK(windfall::edid_block_ok(d.edid)); mac[i].offered++, mac[i].there = true; };
+            host.holds = [&, i](uint32_t slots) { frames.shown[i] = slots; };
+            host.gone = [&, i] { mac[i].gone++, mac[i].there = false; };
+            mirrors.push_back(std::make_unique<Mirror>(compute, card, host));
+        }
+        const uint64_t base = uint64_t(screens.vram_mib()) << 20;
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screens.tick(), run(); };
+        const auto poll = [&] { gsp.poll(1000); };
+        const HeadState *const head[2] = {&card, &card.second};
+        const auto shown = [&](uint32_t i) { return uint32_t((head[i]->pictureAt - base) / (32 * M)); };
+        // Each display draws frames, in turn and at its own pace, and only its own monitor changes
+        const auto draws = [&](uint32_t i, const char *when) {
+            for (uint32_t n = 0; n < 9; n++) {
+                Shown &m = mac[i];
+                const uint64_t other = head[!i]->pictureAt;
+                const uint32_t surface = 100 + i * 10 + ++m.turn % 3, buffer = wf_desktop_pick(&frames, surface, filled);
+                if ((head[0]->picture && buffer == shown(0)) || (head[1]->picture && buffer == shown(1))) bad("%s: display %u draws into a picture that is shown", when, i);
+                filled[buffer] = ++painted;
+                wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, 1280, 720);
+                m.view.surface = surface, m.view.flips++;
+                ticks(4);
+                if (!head[i]->picture || shown(i) != buffer || head[!i]->pictureAt != other) bad("%s: display %u's frame %u isn't shown", when, i, n);
+            }
+        };
+        const auto copies = [&](uint32_t i, uint8_t seed) {
+            memset(&ram[i * 4 * M], seed, 1280 * 720 * 4);
+            mac[i].view.flips++;
+            ticks(8);
+            return head[i]->picture && card.vram<uint32_t>(head[i]->pictureAt + 5120 * 719 + 5116) == seed * 0x01010101u;
+        };
+        const int soon = events ? 4 * 1024 + 8 : 24 * 1024;
+        ticks(3 * 1024);
+        CHECK(screens.lit() == 3 && card.picture && card.second.picture && card.sorOf == 0x100 && card.second.sorOf == 0x200);
+        CHECK(mac[0].offered == 1 && mac[1].offered == 1 && !mac[0].gone && !mac[1].gone && card.soundTold == 0x300 && card.dp.receives());
+        CHECK(copies(0, 0x11) && copies(1, 0x22) && copies(0, 0x33) && card.vram<uint32_t>(card.second.pictureAt) == 0x22222222);
+        CHECK(card.pictureAt != card.second.pictureAt && card.pointerPicture != card.second.pointerPicture);
+        mac[1].view.pointer = kBus + 0xf00000, mac[1].view.x = 5, mac[1].view.y = 6, mac[1].view.pointerWidth = mac[1].view.pointerHeight = 32, mac[1].view.pointerPitch = 128;
+        ticks(4);
+        CHECK(card.second.pointerAt == (6u << 16 | 5) && (card.pointerAt & 0xffff) >= 4096); // it is on one of them
+        renders = true;
+        for (int i = 0; i < 3; i++) draws(0, "both"), draws(1, "both");
+        mac[1].view.surface = mac[0].view.surface; // mirrored: one framebuffer on both
+        ticks(4);
+        CHECK(card.pictureAt == card.second.pictureAt);
+        draws(1, "both again");
+
+        const auto hdmi = [&](bool in) { card.hdmiPlugged = in, card.tell(in ? 0x100 : 0, in ? 0 : 0x100), poll(); };
+        const auto dp = [&](bool in) { card.dp.plugged = in; if (!in) card.dp.forget(); card.tell(in ? 0x200 : 0, in ? 0 : 0x200), poll(); };
+        const uint32_t pictures = card.second.pictures;
+        hdmi(false);
+        ticks(1030);
+        CHECK(card.picture && !mac[0].gone); // it may only move to another port
+        draws(1, "one just unplugged");
+        ticks(soon);
+        CHECK(screens.lit() == 2 && !card.picture && mac[0].gone == 1 && !mac[1].gone && card.soundTold == 0x200 && card.second.pictures == pictures);
+        draws(1, "HDMI unplugged");
+        const uint32_t asked = card.asked;
+        ticks(12 * 1024);
+        const uint32_t later = card.asked;
+        ticks(30000);
+        CHECK(!events || (later <= asked + 20 && card.asked == later)); // it costs frames
+        hdmi(true);
+        ticks(soon);
+        CHECK(screens.lit() == 3 && card.picture && mac[0].offered == 2 && mac[1].offered == 1 && card.second.pictures == pictures && card.soundTold == 0x300);
+        draws(0, "HDMI is back"), draws(1, "HDMI is back");
+
+        dp(false);
+        ticks(soon);
+        CHECK(screens.lit() == 1 && !card.second.picture && mac[1].gone == 1 && !mac[1].there);
+        draws(0, "DisplayPort unplugged");
+        hdmi(false); // the last one: macOS keeps its display
+        ticks(soon);
+        CHECK(screens.lit() == 1 && mac[0].gone == 1 && mac[0].there);
+        card.dp.plugged = true, card.tell(0x200, 0), poll();
+        ticks(soon);
+        CHECK(screens.lit() == 1 && card.picture && card.sorOf == 0x200 && mac[0].offered == 3 && card.dp.receives());
+        draws(0, "from HDMI to DisplayPort");
+        card.otherMonitor = true; // a smaller one, for the second display
+        card.second.pictureWidth = 640, card.second.pictureHeight = 480;
+        mac[1].view.width = 640, mac[1].view.height = 480, mac[1].view.pitch = 2560;
+        hdmi(true);
+        ticks(soon);
+        CHECK(screens.lit() == 3 && !card.second.picture && mac[1].offered == 2); // its last frame is still a large one
+        const uint32_t small = wf_desktop_pick(&frames, 900, filled);
+        wf_desktop_begin(&frames, small, 1), wf_desktop_done(&frames, small, 900, 640, 480);
+        mac[1].view.surface = 900;
+        ticks(40);
+        CHECK(screens.lit() == 3 && card.second.picture && card.second.sorOf == 0x100 && mac[1].offered == 2 && screens.screen(1).width() == 640);
+        renders = false;
+        ticks(4);
+        CHECK(copies(0, 0x44) && card.second.pictureAt != card.pictureAt);
+        if (const uint32_t frames_now = screens.frames(); frames_now < 100) bad("only %u frames", frames_now);
+        display.stop();
+        compute.stop();
+        CHECK(card.objects.empty() && !card.picture && !card.second.picture && !card.pointerOpen && !card.second.pointerOpen);
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    } catch (const Card::PageFault &f) {
+        bad("the copy engine finds nothing at 0x%llx", (unsigned long long)f.address);
+    }
+    card.pieces.erase(kBus);
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", name, "as it should be");
+}
+
 // The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
 void run_mirror(const Files &files) {
     current = "the host's display";
@@ -2454,7 +2641,7 @@ int main(int argc, char **argv) {
         gb = true, model = kBlackwell;
         return files;
     };
-    const std::string only = argc > 1 ? argv[1] : ""; // --ga106, --pi5 or --gb202: a part of the checks, with made-up files
+    const std::string only = argc > 1 ? argv[1] : ""; // --ga106, --pi5, --gb202 or --screens: a part of the checks, with made-up files
     if (argc > 1 && only.substr(0, 2) != "--") {
         const std::string dir = argv[1];
         Files files = real_files(dir, false);
@@ -2473,6 +2660,13 @@ int main(int argc, char **argv) {
         files.unload = booter_program(files.fw.booterUnload);
         fmc_parts(files);
         const bool ga106 = only.empty() || only == "--ga106";
+        if (only == "--screens") { // quickly, while working on them
+            for (const bool b : {false, true}) {
+                if (b) blackwell(files);
+                for (const bool events : {true, false}) run_screens(events ? "two displays" : "two displays, no events", files, events);
+            }
+            return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
+        }
         for (int f = 0; f < kFaults && ga106; f++) run_case(Fault(f), kCases[f], files);
         if (ga106) check_broken_files(files);
         check_qmd();
@@ -2494,6 +2688,8 @@ int main(int argc, char **argv) {
             run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
             run_mac_screen(files);
             run_mirror(files); // copies for the Pi 5
+            run_screens("two displays", files, true);
+            run_screens("two displays, no events", files, false);
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
         if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't

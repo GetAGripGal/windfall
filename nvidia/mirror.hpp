@@ -23,17 +23,20 @@ public:
     };
     // Whether the card draws the desktop itself (windfall_desktop.h), and into which of Screen's buffers it drew the surface
     struct Drawn { bool runs = false; uint32_t slot = 0, width = 0, height = 0; }; // slot: from 1; 0: none, so what is shown stays
-    struct Host {
+    struct Host { // of one of its displays
         std::function<bool(View &)> look;         // false: nothing is shown
         std::function<uint64_t(uint64_t)> push;   // one entry for the ring (wf_nv_entry); its number
         std::function<bool(uint64_t)> done;       // whether that one has run
         std::function<Drawn(uint32_t surface)> drawn; // or none: only copies
         std::function<void(const wf_display &)> modes; // or none: the host can't take the monitor's size
+        // or none; for a host with a display for each of several monitors, which exists only while modes() has one for it
+        std::function<void(uint32_t)> holds; // as ScreenHost's
+        std::function<void()> gone;
     };
     static constexpr uint32_t kGlyphBytes = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
 
     Mirror(Compute &compute, Bus &bus, Host host, const Mode &size = {}); // after Compute::start(), before share(). size: for the desktop, or 0
-    ScreenHost screen_host(const Screen &screen);   // for screen.begin()
+    ScreenHost screen_host(const Screen &screen);   // for screen.begin(), and again for its next one
     uint64_t copies() const { return copies_; }
 
 private:

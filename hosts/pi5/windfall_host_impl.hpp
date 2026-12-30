@@ -11,7 +11,7 @@
 #include "windfall_abi.h"
 
 #ifdef WF_PI5_NVIDIA // windfall_accel_nvidia.cpp: windfall-nvidia only reads the Pi's display. HOSTALLOC is for sound
-#define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_HOSTALLOC | WF_CAP_IDS | WF_CAP_TURNS | WF_CAP_SCANOUT | WF_CAP_DISPLAY)
+#define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_HOSTALLOC | WF_CAP_IDS | WF_CAP_TURNS | WF_CAP_SCANOUT | WF_CAP_DISPLAY | WF_CAP_DISPLAYS)
 #else
 #define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY)
 #endif
@@ -51,8 +51,16 @@ inline bool scanout_flip(const void *ctx, uintptr_t client, uint32_t index) {
 inline void scanout_release(const void *ctx, uintptr_t client) {
     if (has_display(env(ctx))) env(ctx)->scanout_release(client);
 }
-inline bool has_monitor(const addon_host *h) { return h->bytes >= sizeof(addon_host) && h->monitor; }
+inline bool has_monitor(const addon_host *h) { return h->bytes >= offsetof(addon_host, display_view) && h->monitor; }
+inline bool has_displays(const addon_host *h) { return h->bytes >= sizeof(addon_host) && h->display_view && h->display_monitor && h->displays; }
+// What this host lacks of WF_HOST_CAPS
+inline uint32_t caps_off(const addon_host *h) {
+    return (has_display(h) ? 0 : WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP) | (has_monitor(h) ? 0 : WF_CAP_DISPLAY) | (has_displays(h) ? 0 : WF_CAP_DISPLAYS);
+}
 inline void display_modes(const void *ctx, const wf_display &d) { env(ctx)->monitor(d.edid); }
+inline uint32_t displays(const void *ctx) { return env(ctx)->displays; }
+inline bool display_view(const void *ctx, uint32_t display, ScanoutView &v) { return env(ctx)->display_view(display, &v); }
+inline void display_monitor(const void *ctx, uint32_t display, const uint8_t *edid) { env(ctx)->display_monitor(display, edid); }
 
 inline uint64_t now_us() { return now_usec(); }
 inline bool start_thread(void (*fn)(void *), void *ctx) { return kpi_IOCreateThread(fn, ctx) != nullptr; }

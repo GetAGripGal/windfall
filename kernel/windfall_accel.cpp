@@ -873,8 +873,14 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
 #if WF_HOST_CAPS & WF_CAP_SCANOUT
     if (selector == WF_SEL_SCANOUT) { // the host's scanout, for a mirror that reads it over PCIe
         host::ScanoutView v{};
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+        const bool one = args->scalarInputCount > 1 && in[0] == WF_SCANOUT_VIEW; // of several displays
+        if (one && (!(a->caps & WF_CAP_DISPLAYS) || in[1] >= host::displays(a->hostCtx))) return kIOReturnBadArgument;
+#else
+        constexpr bool one = false;
+#endif
 #if WF_HOST_CAPS & WF_CAP_SCANOUT_FLIP
-        if (args->scalarInputCount) { // a mirror that writes back: the host's hidden buffer
+        if (args->scalarInputCount && !one) { // a mirror that writes back: the host's hidden buffer
             const auto client = reinterpret_cast<uintptr_t>(self);
             if (in[0] == WF_SCANOUT_RELEASE) {
                 host::scanout_release(a->hostCtx, client);
@@ -891,7 +897,11 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
             return kIOReturnSuccess;
         }
 #endif
-        if (!host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+        if (one ? !host::display_view(a->hostCtx, uint32_t(in[1]), v) : !host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;
+#else
+        if (one || !host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;
+#endif
         out[0] = host::bus_addr(v.phys), out[1] = v.width | uint64_t(v.height) << 32, out[2] = v.pitch, out[3] = v.flip;
         if (args->scalarOutputCount >= 7) { // and the hardware cursor
             out[4] = v.cursor ? host::bus_addr(v.cursor) : 0;
@@ -947,7 +957,21 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
 #if WF_HOST_CAPS & WF_CAP_CURSOR_FLIP
             a->dcnHeld = false; // of a windfall-amdgpu that ended in a mode change
 #endif
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+            if (a->caps & WF_CAP_DISPLAYS) {
+                const uint64_t display = args->scalarInputCount > 1 ? in[1] : 0;
+                if (display >= host::displays(a->hostCtx)) return kIOReturnBadArgument;
+                host::display_monitor(a->hostCtx, uint32_t(display), d->edid);
+                return kIOReturnSuccess;
+            }
+#endif
             host::display_modes(a->hostCtx, *d);
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+        } else if (in[0] == WF_DISPLAY_GONE && a->caps & WF_CAP_DISPLAYS && args->scalarInputCount > 1 && in[1] < host::displays(a->hostCtx)) {
+            host::display_monitor(a->hostCtx, uint32_t(in[1]), nullptr);
+        } else if (in[0] == WF_DISPLAY_COUNT && a->caps & WF_CAP_DISPLAYS) {
+            out[0] = host::displays(a->hostCtx);
+#endif
 #if WF_HOST_CAPS & WF_CAP_CURSOR_FLIP
         } else if (in[0] == WF_DISPLAY_WANTED) {
             uint32_t index = 0, w = 0, h = 0;

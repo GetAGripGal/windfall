@@ -63,7 +63,9 @@
  *               monitor; Busy: the last flip is not taken yet; other errors:
  *               no second buffer), WF_SCANOUT_FLIP with in[1] the index
  *               shows it, WF_SCANOUT_RELEASE gives the buffers back (closing
- *               the client does too)
+ *               the client does too). WF_SCANOUT_VIEW with in[1] a display's
+ *               number (WF_CAP_DISPLAYS): out as without inputs, for that one;
+ *               NotReady while macOS doesn't have it
  *  12 DISPLAY   (WF_CAP_DISPLAY) root: the card's display, for the host's.
  *               in[0] WF_DISPLAY_MODES with a wf_display as the structure
  *               input: a monitor was connected; the host offers its modes.
@@ -75,7 +77,10 @@
  *               the display engine alone. WF_DISPLAY_SHOWN with in[1] the
  *               rate in mHz: it is over. A host without CURSOR_FLIP has
  *               only WF_DISPLAY_MODES, and takes the size of the EDID's
- *               first timing when it has no monitor of its own
+ *               first timing when it has no monitor of its own. With
+ *               WF_CAP_DISPLAYS in[1] is the number of the display that the
+ *               monitor is for, WF_DISPLAY_GONE says that it was unplugged, and
+ *               WF_DISPLAY_COUNT gives out[0]: how many displays there can be
  *  13 VGA       (WF_CAP_VGA) root: a finished frame for the host's second
  *               screen, which the GPU copied to the host window: in[0] its
  *               offset there (from WF_HOST_OFFSET), [1] width | height << 32
@@ -141,8 +146,9 @@ enum {
 };
 enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
-enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3 };
-enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4 };
+enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3, WF_SCANOUT_VIEW = 4 };
+enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4, WF_DISPLAY_GONE = 5, WF_DISPLAY_COUNT = 6 };
+#define WF_DISPLAYS 4u                 /* that a host with WF_CAP_DISPLAYS can have: as many as a card has heads */
 
 #include <stdint.h>
 #define WF_DISPLAY_MAX_MODES 32u
@@ -177,6 +183,7 @@ struct wf_display {
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
+#define WF_CAP_DISPLAYS (1u << 19)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
