@@ -37,7 +37,7 @@ sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
 scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
 than fit in threadgroup memory, or any on GFX8),
-and textures and samplers in argument buffers. A kernel that needs one of these
+samplers in argument buffers, and writing a texture from one. A kernel that needs one of these
 fails at pipeline creation with an error.
 
 Argument buffers with buffers and values work: a kernel follows a buffer's
@@ -48,10 +48,17 @@ copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
 back after it. `useHeap:` does this for private heaps only, whose memory needs
 no copies.
 
+Kernels sample, read and measure textures from argument buffers too, and each
+thread can take another one, also from an array of them. They can pick from a
+constant array of `constexpr` samplers in the same way. What the argument buffer
+holds is the texture's `gpuResourceID`; the app names the texture with
+`useResource:usage:`. Not run on a card yet. Cube textures can only be sampled
+this way, and `filter::bicubic` isn't supported with it.
+
 Argument encoders from a list (`newArgumentEncoderWithArguments:`, which
-Blender's Cycles uses) write buffers and values into an argument buffer.
-Textures and samplers are left out. `test_arguments.m` compares the encoders
-with those of the Mac's own GPU, and runs kernels that follow the addresses.
+Blender's Cycles uses) write buffers, textures and values into an argument
+buffer. Samplers are left out. `test_arguments.m` compares the encoders with
+those of the Mac's own GPU, and runs kernels that use what is in the buffer.
 `newArgumentEncoderWithBufferIndex:` of a function isn't
 supported.
 
