@@ -135,7 +135,9 @@ bool check_video_server(Card &c, const windfall::amdgpu::Bus &bus, const std::st
     const auto program = [&](uint32_t seed, unsigned frames, bool leaves) {
         vcn::Format f;
         f.width = 330, f.height = 242, f.profile = 66;
-        video::Client client(bus.vram, kBar);
+        volatile uint8_t *const vram = host.everything ? nullptr : bus.vram; // a program that maps none
+        const uint64_t reach = host.everything ? 0 : kBar;
+        video::Client client(vram, reach);
         if (!client.open(f, path.c_str())) return false;
         std::vector<uint8_t> stream = vcn::headers(f), one, shown, last;
         std::vector<uint8_t> luma(340 * 242), chroma(336 * 121);
@@ -157,7 +159,7 @@ bool check_video_server(Card &c, const windfall::amdgpu::Bus &bus, const std::st
         if (leaves) return true;
         // And back
         video::AvcStream reader;
-        video::DecoderClient decoder(bus.vram, kBar);
+        video::DecoderClient decoder(vram, reach);
         std::vector<uint8_t> slices, seen;
         uint32_t n = 0;
         for (const auto &units : video::pictures(stream, false)) {
@@ -199,6 +201,17 @@ bool check_video_server(Card &c, const windfall::amdgpu::Bus &bus, const std::st
     if (std::all_of(c.ram.begin(), c.ram.end(), [](uint32_t v) { return !v; })) return fail("no picture came through RAM");
     if (c.gart((32u << 20) >> 12) & 2) return fail("the block keeps its way to RAM");
     if (!off || !strict || !again || starts != 2 || result || c.video.powered || !taken.empty()) return fail("it does not clean up");
+    // Everything through RAM. Two programs at once share it
+    host.everything = true;
+    server = std::thread([&] { result = serve_video(host, path.c_str()); });
+    const auto serves = [&] { return wait([&] { const int fd = video::connect_to(path.c_str()); return fd >= 0 && !close(fd); }); };
+    if ((ok[0] = ok[1] = serves())) {
+        std::thread a([&] { ok[0] = program(23, 8, false); }), b([&] { ok[1] = program(29, 8, false); });
+        a.join(), b.join();
+    }
+    kill(getpid(), SIGTERM), server.join();
+    if (!ok[0] || !ok[1] || result || !taken.empty()) return fail("a stream through RAM alone fails");
+    host.everything = false;
     host.memory = nullptr; // now they stay in VRAM
     server = std::thread([&] { result = serve_video(host, path.c_str()); });
     if (!wait([&] { const int fd = video::connect_to(path.c_str()); return fd >= 0 && !close(fd); }) || !program(19, 8, false)) return fail("a stream without shared RAM fails");

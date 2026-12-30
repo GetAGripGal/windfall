@@ -676,9 +676,12 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
             m = {window.hostBus + at, bytes, reinterpret_cast<volatile uint8_t *>(windowAt + at)};
             return true;
         };
-    printf("Serving the video encoder and decoder at %s\n", windfall::video::kSocket);
+#ifdef WINDFALL_MAC
+    host.everything = true; // the CPU reaches 256 MiB of a card in a dock, and clients get 32 of them
+#endif
+    printf("Serving the video encoder and decoder at %s\n", windfall::video::socket_path());
     fflush(stdout);
-    return serve_video(host, windfall::video::kSocket);
+    return serve_video(host, windfall::video::socket_path());
 }
 
 // `encode`: raw NV12 frames through that service, to FILE.h264 and FILE.hevc.
@@ -3803,7 +3806,7 @@ int main(int argc, char **argv) {
         load_rom(dev, romPath);
     } else {
 #ifdef WINDFALL_MAC
-        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" ? Open::NoRom : Open::Look);
+        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" || cmd == "video" ? Open::NoRom : Open::Look);
 #else
         open_hardware(dev);
 #endif
@@ -3816,6 +3819,9 @@ int main(int argc, char **argv) {
     if (cmd == "gfx-stop") return stop_card(dev);
 #endif
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+#ifdef WINDFALL_MAC
+    if (cmd == "video") return video_service({&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision}, fwDir);
+#endif
     if (cmd == "regs") {
         // Reads only: --reg OFFSET[:COUNT],... in dwords. GRBM_GFX_INDEX (0xc200, as gfx8.cpp has it) picks one
         // shader engine for per-SE registers, then goes back to broadcast.

@@ -192,7 +192,7 @@ class Client : Link {
 public:
     Client(volatile uint8_t *vram, uint64_t vramBytes) : Link(vram, vramBytes) {}
 
-    bool open(const vcn::Format &f, const char *path = kSocket) {
+    bool open(const vcn::Format &f, const char *path = socket_path()) {
         if (!vcn::usable(f)) return false;
         Request q;
         q.what = OPEN, q.format = f;
@@ -262,7 +262,7 @@ class DecoderClient : Link {
 public:
     DecoderClient(volatile uint8_t *vram, uint64_t vramBytes) : Link(vram, vramBytes) {}
 
-    bool open(const vcn::CodedFormat &f, const char *path = kSocket) {
+    bool open(const vcn::CodedFormat &f, const char *path = socket_path()) {
         if (!vcn::usable(f)) return false;
         Request q;
         q.what = OPEN_DECODER, q.coded = f;

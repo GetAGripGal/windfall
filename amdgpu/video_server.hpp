@@ -14,6 +14,9 @@ struct VideoHost {
     std::function<void(uint64_t offset)> release;
     // A piece of RAM that the card reaches, kept for good. None or false: decoded pictures stay in VRAM.
     std::function<bool(uint64_t bytes, windfall::amdgpu::HostMemory &)> memory;
+    // Pictures and streams go through shared memory and that RAM, not through VRAM that programs map: where the CPU reaches little of it.
+    // Needs `memory`, coherent.
+    bool everything = false;
     unsigned idleMs = 5000; // without streams the block runs on for so long
 };
 // Serves until SIGTERM or SIGINT (0), or until the block hangs (1: a new process starts it afresh).

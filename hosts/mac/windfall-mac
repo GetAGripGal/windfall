@@ -15,6 +15,7 @@
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
+#   ./windfall-mac video PROGRAM   a program, such as ffmpeg or HandBrake, whose VideoToolbox encodes and decodes on an RX 9070 XT or PRO W7700
 #   ./windfall-mac list on|off     the card in the list of Metal devices of apps while it runs, for computing, however they are started. Not in macOS's own
 #   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
@@ -26,6 +27,8 @@ PLUGIN=/Library/GPUBundles/WindfallMetal.bundle
 FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124
 NVIDIA_LOG=/tmp/windfall-nvidia.log
 KEEPER_LOG=/tmp/windfall-keeper.log
+VIDEO_LOG=/tmp/windfall-video.log
+VIDEO_SOCKET=/tmp/org.windfall.video.sock
 GUARD=org.windfall.mac.keeper
 die() { echo "$*" >&2; exit 1; }
 sip_off() { csrutil status | grep -q 'status: disabled'; }
@@ -97,8 +100,15 @@ start_once() {
     wait "$tool" && return 1
 }
 
+video_service() { pgrep -f '(^|/)windfall-amdgpu --fw .* video$'; }
+
 card_stop() {
     local tool
+    # It switches the card's video block off, so it has to end before the card does
+    if tool=$(video_service); then
+        kill -TERM $tool 2>/dev/null || true
+        for _ in $(seq 20); do video_service >/dev/null || break; sleep 0.2; done
+    fi
     # These have the card's registers or buffers, which are gone after this
     pkill -TERM -f "(^|/)windfall-(nvidia|amdgpu) desktop" && sleep 1 || true
     pkill -TERM -f "^$HERE/malum_gpud(-nvidia)? --apps" || true
@@ -242,6 +252,22 @@ draw)
     fi
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
+video)
+    [ $# -ge 2 ] || die "usage: $0 video PROGRAM [ARGUMENTS], for example: $0 video ffmpeg -i in.mp4 -c:v hevc_videotoolbox out.mp4"
+    ! nvidia_card || die "Video on an Nvidia card is not set up on a Mac yet"
+    if ! video_service >/dev/null; then # one for all programs, until the card is stopped
+        "$HERE/windfall-amdgpu" gfx-ready || die "The card isn't running: $0 start VBIOS"
+        rm -f "$VIDEO_SOCKET"
+        WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" nohup "$HERE/windfall-amdgpu" --fw "$HERE/firmware" video >"$VIDEO_LOG" 2>&1 </dev/null &
+        for _ in $(seq 50); do [ ! -S "$VIDEO_SOCKET" ] || break; sleep 0.1; done
+        [ -S "$VIDEO_SOCKET" ] || { cat "$VIDEO_LOG" >&2; die "The video service did not start"; }
+    fi
+    # An app's own helpers (XPC services: HandBrake encodes in one) get what is named __XPC_
+    export WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" __XPC_WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET"
+    export __XPC_DYLD_INSERT_LIBRARIES="$HERE/WindfallVideo.dylib"
+    [ -z "${WINDFALL_VIDEO_LOG:-}" ] || export __XPC_WINDFALL_VIDEO_LOG="$WINDFALL_VIDEO_LOG"
+    DYLD_INSERT_LIBRARIES="$HERE/WindfallVideo.dylib" exec "${@:2}"
+    ;;
 list)
     case "${2:-}" in
     on)
@@ -300,5 +326,5 @@ uninstall)
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,21s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,22s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
