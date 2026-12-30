@@ -190,6 +190,9 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
 
+`draw` lists the card once, as the device that draws. A program that also computes on the card, like Blender with Cycles, needs `WINDFALL_BOTH=1` too: then the
+card's computing device is in the list as well. Tested on an RX 9070 XT.
+
 Apple's own programs take no library from outside, so Chess runs as a copy with another signature (tested on an RTX A2000):
 
 ```sh
