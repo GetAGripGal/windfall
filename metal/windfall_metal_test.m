@@ -1182,6 +1182,47 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Pipelines made on several threads at once, as Blender does. A second run of this test takes them from the cache on disk. */
+static void parallel_pipeline_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    enum { COUNT = 12, THREADS = 4096 };
+    printf("Pipelines compiled at the same time:\n");
+    NSMutableString *src = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "template <int N> static uint walk(uint i) {\n"
+        "    uint a[8] = {i, 1, 2, 3, 4, 5, 6, 7};\n"
+        "    for (int r = 0; r < N; ++r) { a[r % 8] = a[r % 8] * 33u + (a[(r * 5 + 1) % 8] ^ uint(r)); }\n"
+        "    uint s = 0; for (int k = 0; k < 8; ++k) s = s * 31u + a[k]; return s; }\n"];
+    for (int k = 0; k < COUNT; ++k)
+        [src appendFormat:@"kernel void walk_%d(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<%d>(i); }\n", k, 40 + k];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    __strong id<MTLComputePipelineState> pipes[COUNT] = {nil};
+    __strong id<MTLComputePipelineState> *const p = pipes;
+    id<MTLBuffer> out = [dev newBufferWithLength:COUNT * THREADS * 4ul options:MTLResourceStorageModeShared];
+    dispatch_apply(lib ? COUNT : 0, DISPATCH_APPLY_AUTO, ^(size_t k) {
+        p[k] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:[NSString stringWithFormat:@"walk_%zu", k]] error:NULL];
+    });
+    int made = 0;
+    for (int k = 0; k < COUNT; ++k) made += pipes[k] != nil;
+    check(made == COUNT, [NSString stringWithFormat:@"%d of %d pipelines", made, COUNT]);
+    if (made != COUNT) return;
+    const BOOL ran = run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        for (int k = 0; k < COUNT; ++k) {
+            [e setComputePipelineState:p[k]];
+            [e setBuffer:out offset:k * THREADS * 4ul atIndex:0];
+            [e dispatchThreads:MTLSizeMake(THREADS, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
+    });
+    uint32_t wrong = 0;
+    for (uint32_t k = 0; k < COUNT; ++k)
+        for (uint32_t i = 0; i < THREADS; ++i) {
+            uint32_t a[8] = {i, 1, 2, 3, 4, 5, 6, 7}, s = 0;
+            for (uint32_t r = 0; r < 40 + k; ++r) a[r % 8] = a[r % 8] * 33u + (a[(r * 5 + 1) % 8] ^ r);
+            for (int j = 0; j < 8; ++j) s = s * 31u + a[j];
+            wrong += ((const uint32_t *)out.contents)[k * THREADS + i] != s;
+        }
+    check(ran && !wrong, [NSString stringWithFormat:@"each runs its own code (%u wrong)", wrong]);
+}
+
 /* A crash prints its stack (image and offset; symbolize the bundle's frames
  * with atos -o build/windfall-metal/WindfallMetal.arm64 -l 0) rather than
  * dying silently over ssh. */
@@ -2615,6 +2656,7 @@ int main(int argc, char **argv) {
             linked_function_checks(dev, q);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
+            parallel_pipeline_checks(dev, q);
             funnel_shift_checks(dev, q);
             narrow_load_checks(dev, q);
         }
