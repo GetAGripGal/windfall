@@ -67,13 +67,14 @@
   .gridlines span { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
   .note { color: var(--muted); font-size: 13px; margin: 8px 0; }
   .scroll { overflow-x: auto; }
-  table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-  th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; vertical-align: bottom; }
-  th:first-child, td:first-child { text-align: left; white-space: nowrap; padding-left: 0; }
+  table { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; white-space: nowrap; border-bottom: 1px solid var(--grid); text-align: right; vertical-align: bottom; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; position: sticky; left: 0; background: var(--bg); }
   td span { color: var(--muted); }
   .sources { color: var(--muted); font-size: 13px; padding-left: 18px; }
   .sources b { color: var(--fg); }
-  @media (max-width: 640px) { body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+  /* On a phone, the system goes below the card, so that the pinned column leaves room to scroll. */
+  @media (max-width: 640px) { td:first-child span { display: block; } body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
 </style>
 </head>
 <body>
