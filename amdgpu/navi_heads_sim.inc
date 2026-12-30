@@ -24,7 +24,11 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
     // Whether the adapter's link gets this pipe's picture
     const auto feeds = [&](uint32_t pipe) {
         const uint32_t f = front(pipe, Card::kHdmiLink);
-        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe);
+        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe)
+#if !DCN32
+               && (!GFX10_1 || c.reg[EACH(DIG, DIG_CLOCK_PATTERN, Card::kHdmiLink)] == 0x1f)
+#endif
+            ;
     };
     std::vector<uint8_t> edid = Card::edid(); // its last mode becomes 4K at 60 Hz with short blanks, 533.25 MHz
     const uint8_t large[] = {0x4d, 0xd0, 0x00, 0xa0, 0xf0, 0x70, 0x3e, 0x80, 0x30, 0x20, 0x35, 0, 0, 0, 0, 0, 0, 0x1a};

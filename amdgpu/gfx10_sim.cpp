@@ -366,7 +366,7 @@ struct Card {
         return e;
     }
     uint8_t scdc[256] = {}; // the monitor's scrambling registers
-    static constexpr uint32_t kLink = 0, kHdmiLink = 1; // the second one, on DDC5, is there for check_heads only
+    static constexpr uint32_t kLink = 0, kHdmiLink = GFX10_1 ? 5 : 1; // the second one, on DDC5, is there for check_heads only
     void i2c_transfer(uint32_t control) {
         const bool other = second && (control >> 8 & 7) == 4;
         const uint32_t setup = reg[other ? REG(DMU, DC_I2C_DDC5_SETUP) : REG(DMU, DC_I2C_DDC4_SETUP)], first = reg[REG(DMU, DC_I2C_TRANSACTION0)];
@@ -926,7 +926,7 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
            c.reg[REG(DMU, OTG0_PIXEL_RATE_CNTL)] == 0 && (c.reg[REG(DMU, DIG0_DIG_BE_CNTL)] >> 16 & 7) == kHd;
 }
 
-// check_displayport's monitor and another on HDMI, link B and DDC5
+// check_displayport's monitor and another on HDMI, DDC5 and link B, or F as on a W5500
 #define DCN32 0
 #define DCN41 0
 #define NAVI(name) driver::gfx10_##name
@@ -935,7 +935,7 @@ constexpr uint32_t kHdmiMode = kHd << 16, kSecondOut = GFX10_1 ? 1 : 0x4001, kSe
 bool check_two(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, windfall::amdgpu::Gfx10Vbios vbios) {
     std::vector<uint8_t> objects(58), pins(4 + 4 * 8);
     objects[0] = 58, objects[2] = 1, objects[3] = 4, objects[6] = 2;
-    const uint16_t paths[] = {0x3113, 40, 0x211e, 0, 0, 0, 0x400, 0, 0x310c, 49, 0x221e, 0, 0, 0, 0x400, 0};
+    const uint16_t paths[] = {0x3113, 40, 0x211e, 0, 0, 0, 0x400, 0, 0x310c, 49, GFX10_1 ? 0x2221 : 0x221e, 0, 0, 0, 0x400, 0};
     const uint8_t records[] = {1, 4, 0x93, 0, 2, 4, 1, 0, 0xff, 1, 4, 0x94, 0, 2, 4, 4, 0, 0xff};
     memcpy(&objects[8], paths, sizeof paths), memcpy(&objects[40], records, sizeof records);
     const auto pin = [&](unsigned i, uint32_t r, uint8_t shift, uint8_t id) {
