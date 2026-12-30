@@ -79,6 +79,8 @@ std::optional<uint64_t> card_work() {
                     (info[0] || info[8] & WF_CAP_NVIDIA);
     IOServiceClose(connection);
     if (!ok) return {};
+    // The driver doesn't notice a server that was killed: nobody answers the card's firmware then
+    if (info[8] & WF_CAP_NVIDIA && !windfall::mac::lock_held("/tmp/windfall-nvidia.lock")) return {};
     return n == 10 ? info[9] : 0; // a driver from before RESET doesn't count
 }
 

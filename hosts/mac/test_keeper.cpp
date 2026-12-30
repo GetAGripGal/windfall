@@ -3,8 +3,11 @@
 #include "keeper.hpp"
 
 #include <atomic>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
 
@@ -62,6 +65,26 @@ struct Mac {
 } // namespace
 
 int main() {
+    { // a server that is killed lets go of its lock
+        char path[] = "/tmp/windfall-keeper-test.XXXXXX";
+        close(mkstemp(path));
+        CHECK(!lock_held(path));
+        int told[2];
+        CHECK(!pipe(told));
+        const pid_t server = fork();
+        if (!server) {
+            const int file = open(path, O_RDONLY);
+            if (flock(file, LOCK_EX | LOCK_NB) || write(told[1], "x", 1) != 1) _exit(1);
+            for (;;) pause();
+        }
+        char c;
+        CHECK(read(told[0], &c, 1) == 1 && lock_held(path) && lock_held(path));
+        kill(server, SIGKILL);
+        waitpid(server, nullptr, 0);
+        CHECK(!lock_held(path));
+        unlink(path);
+        CHECK(!lock_held(path));
+    }
     { // the usual course
         Mac m;
         CHECK(m.until("S"));

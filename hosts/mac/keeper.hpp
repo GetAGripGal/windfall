@@ -5,12 +5,24 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <fcntl.h>
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <sys/file.h>
+#include <unistd.h>
 #include <utility>
 
 namespace windfall::mac {
+
+// Whether a program holds this lock, as `windfall-nvidia serve` does with /tmp/windfall-nvidia.lock until it ends, however it ends
+inline bool lock_held(const char *path) {
+    const int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return false;
+    const bool held = flock(file, LOCK_SH | LOCK_NB) != 0;
+    close(file);
+    return held;
+}
 
 struct KeeperHost {
     std::function<bool()> start, stop;          // the card, until it is done
