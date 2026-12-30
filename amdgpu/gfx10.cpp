@@ -998,6 +998,15 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
             printf("%02x%s", reinterpret_cast<const uint8_t *>(&t)[i], i % 64 == 63 || i + 1 == sizeof t ? "\n" : "");
     }
     if (power.pll) t.GfxclkSource = 0;
+    for (const auto &[at, value] : power.patches) {
+        if (at + 2 > sizeof t || at % 2) {
+            printf("--pp-patch: no word at %u\n", at);
+            return true;
+        }
+        uint8_t *p = reinterpret_cast<uint8_t *>(&t) + at;
+        printf("  power table, byte %u: 0x%04x instead of 0x%04x\n", at, value, p[0] | p[1] << 8);
+        memcpy(p, &value, 2);
+    }
     if (power.maxMHz) t.FreqTableGfx[1] = std::min<uint16_t>(t.FreqTableGfx[1], uint16_t(power.maxMHz)); // from the first change on
 #endif
     printf("Power management: up to %u MHz engine, %u W, %u C hotspot\n", t.FreqTableGfx[1], t.SocketPowerLimitAc[0], hotspot);

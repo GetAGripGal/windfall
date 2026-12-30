@@ -3216,7 +3216,7 @@ void usage() {
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
             "                                         [--tiling FILE]  (radeonsi: amdgpu's tiling tables from a recording)\n"
-            "                                         (Navi 14: also --pp-step, the SMU's features one by one, --pp-pll, the engine clock from its PLL, and --pp-soft-table, the firmware's power table)\n"
+            "                                         (Navi 14: also --pp-step, the SMU's features one by one, --pp-pll, the engine clock from its PLL, and --pp-soft-table, the firmware's power table; --pp-patch OFFSET:HEX changes a word of the table)\n"
             "                                         (Navi 22: --no-pm, --power-limit, --sclk-max; --pp-feature takes SMU feature bits)\n"
             "                                         [--card FILE]    (Navi cards: writes the card's description, for radeonsi)\n"
             "                                         [--pcie-gen N | --no-pcie-retrain]  (default: the fastest PCIe speed)\n"
@@ -3866,6 +3866,7 @@ int main(int argc, char **argv) {
     int pcieGen = 0;
     int fanPct = -1;
     bool noPm = false, mclkHigh = false, ppStep = false, ppPll = false, ppSoft = false;
+    std::vector<std::pair<uint32_t, uint16_t>> ppPatches;
     uint32_t powerLimitW = 0, sclkMaxMHz = 0, mclkMaxMHz = 0;
     uint64_t ppFeature = 0; // Polaris: amdgpu's PP_FEATURE_MASK; Navi 22: SMU feature bits
     int mclkLevel = -1;
@@ -3908,6 +3909,11 @@ int main(int argc, char **argv) {
         else if (a == "--pp-step") ppStep = true;
         else if (a == "--pp-pll") ppPll = true;
         else if (a == "--pp-soft-table") ppSoft = true;
+        else if (a == "--pp-patch" && i + 1 < argc) {
+            uint32_t at = 0, value = 0;
+            if (sscanf(argv[++i], "%u:%x", &at, &value) != 2 || value > 0xffff) die("--pp-patch takes OFFSET:HEX, a 16-bit word");
+            ppPatches.push_back({at, uint16_t(value)});
+        }
         else if (a == "--no-mclk-high") {} // the default now; Malum's scripts still pass it
         else if (a == "--power-limit" && i + 1 < argc) powerLimitW = uint32_t(strtoul(argv[++i], nullptr, 10));
         else if (a == "--sclk-max" && i + 1 < argc) sclkMaxMHz = uint32_t(strtoul(argv[++i], nullptr, 10));
@@ -4010,7 +4016,7 @@ int main(int argc, char **argv) {
     }
 
     if (navi14) {
-        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep, ppPll, ppSoft},
+        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep, ppPll, ppSoft, ppPatches},
                                  sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
         atom::destroy(ctx);
         return r;

@@ -6,6 +6,8 @@
 #include "gfx8.hpp"
 #include "windfall_abi.h"
 
+#include <utility>
+#include <vector>
 #include <functional>
 
 namespace windfall::amdgpu {
@@ -37,6 +39,7 @@ struct Gfx10Power {
     bool step = false;       // Navi 14: switch the SMU's features on one by one, to find one that stops it
     bool pll = false;        // Navi 14: the engine clock from its PLL, not the DFLL
     bool softTable = false;  // Navi 14: the power table from the SMU's firmware file, not the VBIOS
+    std::vector<std::pair<uint32_t, uint16_t>> patches = {}; // Navi 14: 16-bit words to change in the SMU's part, by byte offset
 };
 
 // CONFIG_MEMSIZE in MiB: 0 before the card is posted.
