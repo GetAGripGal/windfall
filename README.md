@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
-| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | Untested | Untested | ✅ |
+| M4 Mac mini | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | Untested | ✅ |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
 
@@ -316,13 +316,13 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | Untested | [Trial](hosts/mac-desktop) |
+| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
 | [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
 
-In [the trial](hosts/mac-desktop), the RTX 3060 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
+In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 and the RTX A2000 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

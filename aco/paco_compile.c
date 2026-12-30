@@ -198,6 +198,8 @@ lower_buffers(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                                    intr->src[2].ssa, intr->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(intr));
       break;
    case nir_intrinsic_load_ssbo_address:
+      if (st->air->stores_addresses) /* perhaps through this one */
+         note_write(st, intr->src[0].ssa);
       res = slot_address(b, st, intr->src[0].ssa, intr->src[1].ssa);
       break;
    case nir_intrinsic_get_ssbo_size:
@@ -1059,6 +1061,11 @@ distrust_buffer_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
    (void)b;
    struct buffer_align *st = data;
    const bool store = in->intrinsic == nir_intrinsic_store_ssbo;
+   if (in->intrinsic == nir_intrinsic_load_global || in->intrinsic == nir_intrinsic_store_global) {
+      /* through an address from memory, of which nothing is known */
+      nir_intrinsic_set_align(in, (in->intrinsic == nir_intrinsic_store_global ? in->src[0].ssa->bit_size : in->def.bit_size) / 8, 0);
+      return true;
+   }
    if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo && !store)
       return false;
    const unsigned bytes = (store ? in->src[0].ssa->bit_size : in->def.bit_size) / 8;
@@ -1109,6 +1116,8 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
                                         errlen);
    if (!s)
       return false;
+   out->loads_addresses = air.loads_addresses;
+   out->stores_addresses = air.stores_addresses;
    if (s->info.stage != MESA_SHADER_COMPUTE) {
       snprintf(err, errlen, "%s is not a kernel function", kernel);
       ralloc_free(s);

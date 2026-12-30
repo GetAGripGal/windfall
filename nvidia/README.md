@@ -52,6 +52,7 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
 - **RTX A2000 12GB, M4 Mac mini:** Metal compute, a second display and 3D in single programs since 2026-12-30, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
+  In [a trial](../hosts/mac-desktop) it draws the whole desktop, too.
 - **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter, then on the LG at
   3840x2160 and 60 Hz, with sound.
   It reached 73 °C at most, and its 140 W limit slows Llama.

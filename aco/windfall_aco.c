@@ -215,9 +215,10 @@ main(int argc, char **argv)
       return 1;
    }
    printf("%s: %u dwords of GFX%u code, %u SGPRs, %u VGPRs, %u bytes threadgroup memory, scratch %u bytes/wave, "
-          "RSRC1 0x%08x RSRC2 0x%08x\n",
+          "RSRC1 0x%08x RSRC2 0x%08x, buffers 0x%x, writes 0x%x%s%s\n",
           out, k.h.code_dw, k.h.gfx, k.h.num_sgprs, k.h.num_vgprs, k.h.lds_bytes, k.h.scratch_bytes_per_wave, k.h.rsrc1,
-          k.h.rsrc2);
+          k.h.rsrc2, k.h.buffer_mask, k.h.write_mask, k.loads_addresses ? ", follows addresses" : "",
+          k.stores_addresses ? ", writes through addresses" : "");
    if (k.h.scratch_bytes_per_wave)
       fprintf(stderr, "warning: the kernel needs scratch memory, which run-kernel does not set up yet\n");
    paco_kernel_free(&k);

@@ -9,6 +9,7 @@
 // Usage: gsp_sim [FWDIR]   made-up firmware files, or with FWDIR the real ones (570.144; for the GB202 if it has gb202/)
 #include "compute.hpp"
 #include "dp_sim.hpp"
+#include "mac_buffers.hpp"
 #include "mac_screen.hpp"
 #include "mirror.hpp"
 #include "screen.hpp"
@@ -2421,6 +2422,24 @@ void run_mirror(const Files &files) {
 // A stock Mac's display on it: `serve` and `desktop` talk through a file
 void run_mac_screen(const Files &files) {
     current = "a stock Mac's display";
+    for (const uint32_t slots : {3u, 4u}) { // which buffer gets the next picture, and what it lacks
+        MacBuffers b(slots);
+        const uint32_t one[1][4] = {{1, 2, 3, 4}}, two[1][4] = {{5, 6, 7, 8}};
+        CHECK(b.next(1, 1) == 2 && b.lacks(2, one, 1).whole);
+        b.copied(2, one, 1);
+        CHECK(b.queued() && b.show(1, 1) == 2 && !b.queued() && !b.show(2, 2));
+        CHECK(b.next(2, 1) == 3 && b.lacks(3, one, 1).whole); // the monitor hasn't taken it yet
+        b.copied(3, one, 1);
+        CHECK(!b.show(2, 1) && b.queued() && b.next(2, 1) == 3 && b.lacks(3, two, 1).count == 1 && b.lacks(3, two, 1).at[0][0] == 5); // a newer one takes its place
+        b.copied(3, two, 1);
+        CHECK(b.show(2, 2) == 3 && b.next(3, 2) == (slots == 3 ? 0 : 4) && b.next(3, 3) == 2);
+        const auto r = b.lacks(2, one, 1);
+        CHECK(!r.whole && r.count == 3 && r.at[0][0] == 1 && r.at[1][0] == 5 && r.at[2][0] == 1);
+        for (int i = 0; i < 70; i++) b.copied(3, one, 1);
+        CHECK(b.lacks(2, one, 1).whole && !b.lacks(3, one, 1).whole);
+        b.forget();
+        CHECK(!b.queued() && b.lacks(3, one, 1).whole);
+    }
     const char *path = "/tmp/windfall-nvidia-sim.screen";
     MacScreen *const mine = MacScreen::open(true, path), *const theirs = MacScreen::open(false, path);
     CHECK(mine && theirs && !MacScreen::open(false, "/tmp/windfall-nvidia-sim.none"));
@@ -2641,7 +2660,9 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
             test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
+            const uint32_t finished = compute.finished();
             test_mac_driver(card, handoff);
+            CHECK(compute.finished() - finished == 1200); // two clients, 600 each
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {

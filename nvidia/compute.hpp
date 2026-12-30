@@ -49,9 +49,10 @@ public:
     // What the kernel's WindfallAccelerator needs to put its clients' work into the channel (WF_SEL_HANDOFF)
     using Handoff = std::array<uint64_t, 14>;
     // Lets every client's shaders reach the VRAM that is left at kVramBase and the host window, from `taken` on, at its bus
-    // address, and the CPU that VRAM through BAR1. The channels are the kernel's from then on: call only watch(), handoff() and
-    // stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
+    // address, and the CPU that VRAM through BAR1. The channels are the kernel's from then on: call only watch(), handoff(),
+    // finished() and stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
+    uint32_t finished() const; // after share(): how much of the clients' work the card has done, all channels together. Only differences say something
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: other bytes, zero at first,
     // which the CPU reaches. far: it doesn't need to reach the pictures, so they don't take any of what it reaches

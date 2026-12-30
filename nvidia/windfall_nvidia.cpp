@@ -479,7 +479,9 @@ public:
         next_ = now + Sensors::kInterval * 1000;
         try {
             if (!file_) file_ = std::make_unique<SensorFile>(card_);
-            file_->write(sensors_.read());
+            const Readings r = sensors_.read();
+            busy_ = r.busy;
+            file_->write(r);
         } catch (const Error &e) {
             printf("no readings for `monitor`: %s\n", e.what());
             fflush(stdout);
@@ -487,6 +489,7 @@ public:
             on_ = false;
         }
     }
+    int32_t busy() const { return on_ ? busy_ : -1; } // the shaders, in percent, or -1
     void stop() {
         file_.reset();
         sensors_.stop();
@@ -498,6 +501,7 @@ private:
     const std::string card_;
     std::unique_ptr<SensorFile> file_;
     uint64_t next_ = 0;
+    int32_t busy_ = -1;
     bool on_ = false;
 };
 
@@ -711,6 +715,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         bus.hand_off(handoff.data(), uint32_t(handoff.size()));
     }
     const uint64_t *copies = nullptr; // of a stock Mac's frames: how long they took
+    const uint32_t *copied = nullptr; // ... and how many there were
     bool waits = false; // for a first monitor: one may still be asleep, and the desktop can be copied to it whenever it comes
     const auto first_picture = [&] {
         waits = false;
@@ -742,7 +747,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         snprintf(file->name, sizeof file->name, "%s", screen->monitor().name);
         file->version = MacScreen::kVersion, file->server = getpid();
         MacScreen::put(file->magic, MacScreen::kMagic);
-        copies = &file->busy;
+        copies = &file->busy, copied = &file->copies;
         printf("the monitor is black until 'windfall-mac desktop' runs\n");
         return true;
 #endif
@@ -794,21 +799,28 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         const uint64_t since = bus.now_us();
         uint64_t asked = since, looked = since;
         int state = c.performance_state();
-        VideoClocks clocks, copyClocks(20, 5); // copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state
-        bool boosted = false, framesTried = false;
+        // Copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state. Three pictures tell, so that a
+        // movement's beginning is as even as the rest
+        VideoClocks clocks, copyClocks(20, 5, 50000);
+        FrameClocks frameClocks;
+        bool boosted = false, drawing = false, framesTried = false;
         while (!interrupted) {
-            c.watch(screen || screens ? 0 : 100000);
+            c.watch(screen || screens ? 0 : kStockMac ? FrameClocks::kEvery : 100000);
             readout.tick();
             if (const size_t n = service ? engines->check(c) : lost; n != lost) {
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
                 if (!engines->works()) service.reset(); // programs use macOS's own from here on
             }
-            if ((service || copies) && !fast) {
+            if (kStockMac && !fast && frameClocks.due(bus.now_us())) {
+                const uint32_t ours = copied ? __atomic_load_n(copied, __ATOMIC_ACQUIRE) : 0;
+                drawing = frameClocks.fast(bus.now_us(), c.finished() - ours, readout.busy());
+            }
+            if ((service || copies || kStockMac) && !fast) {
                 const bool video = service && clocks.fast(bus.now_us(), engines->busy_us());
                 const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(copies, __ATOMIC_ACQUIRE));
-                if (const bool want = video || copying; want != boosted) {
+                if (const bool want = video || copying || drawing; want != boosted) {
                     const bool taken = c.boost(boosted = want);
-                    printf("%s: %s%s\n", copies ? "video or the Mac's frames" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                    printf("%s: %s%s\n", drawing ? "a program draws" : copies ? "video or the Mac's frames" : kStockMac ? "programs" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
                 }
             }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
