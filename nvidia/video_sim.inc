@@ -150,10 +150,17 @@ void run_video(const Files &files) {
         CHECK(!c.fast(now, busy));
         const auto pass = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = c.fast(now, busy); return fast; };
         CHECK(!pass(20, 25) && pass(1, 60) && pass(20, 25) && pass(7, 0) && !pass(1, 0) && !pass(20, 25));
-        windfall::nvidia::VideoClocks copies(20, 5); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
-        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = copies.fast(now, busy); return fast; };
+        windfall::nvidia::VideoClocks copies(20, 5, 50000); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
+        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 50000, busy += 500 * part, fast = copies.fast(now, busy); return fast; };
         copies.fast(now, busy = 0);
-        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && !copy(9, 3));
+        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && copy(39, 3) && !copy(1, 3));
+        windfall::nvidia::FrameClocks frames; // a blinking cursor, a movement, a pause, then a light one that goes on
+        uint32_t done = 7;
+        const auto draw = [&](uint32_t steps, uint32_t each, int32_t part) { bool fast = false; while (steps--) now += 50000, done += each, fast = frames.fast(now, done, part); return fast; };
+        CHECK(!draw(1, 0, 0));
+        for (int i = 0; i < 10; i++) CHECK(!draw(1, 1, 0) && !draw(9, 0, 0));
+        CHECK(!draw(2, 1, 0) && draw(1, 1, 0) && draw(200, 3, 30) && draw(39, 0, 0) && !draw(1, 0, 0));
+        CHECK(draw(99, 1, 2) && !draw(20, 1, 2) && !draw(200, 1, 50) && !draw(40, 0, 0) && draw(3, 1, -1) && draw(300, 1, -1));
     }
     using namespace windfall;
     current = "video";

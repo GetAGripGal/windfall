@@ -16,7 +16,7 @@ mkdir -p "$OUT"
 "$PROJECT/aco/build.sh"
 "$PROJECT/metal/build.sh"
 cp -R "$PROJECT/build/mac/Windfall.app" "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$OUT/"
-xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -dynamiclib -I"$PROJECT/include" \
+xcrun clang -arch arm64 -arch arm64e -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -dynamiclib -I"$PROJECT/include" \
     -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -install_name @rpath/windfall-metal-devices.dylib \
     "$HERE/metal_devices.m" -o "$OUT/windfall-metal-devices.dylib"
 cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/card.sh" "$HERE/README.md" "$PROJECT/LICENSE" \
@@ -24,7 +24,8 @@ cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HE
 grep -q /libnak.a "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/mesa.libs" ||
     echo "Metal in this package leaves Nvidia cards alone: that needs rustc, bindgen and cbindgen (aco/build.sh)" >&2
 if [ "${1:-}" = --3d ]; then
-    MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
+    # Apple's own programs, Chess for one, are arm64e and crash with the slice that is only relabelled
+    MALUM_ARM64E=apple MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
     "$PROJECT/renderer/build.sh" mac
     cp "$PROJECT/build/renderer/malum_gpud" "$OUT/"
     if command -v rustc bindgen cbindgen >/dev/null; then

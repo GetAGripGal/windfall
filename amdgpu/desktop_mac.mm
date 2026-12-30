@@ -66,6 +66,7 @@ bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
 std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
 std::atomic<bool> g_direct{false}; // a program's own frames are on the monitor
+std::atomic<int> g_settling{0}; // changes of the capture's rate under way: macOS loses what changed between two pictures then
 bool g_yields = false; // one of them waits for it: no flip to the virtual display's (g_queue only)
 std::atomic<bool> g_alone{false};  // no other display draws frames of this one's size
 uint64_t g_shown = 0;  // how many so far
@@ -87,6 +88,29 @@ uint64_t now_ms() {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec) / 1000000u;
 }
+
+uint64_t now_us() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000u + uint64_t(ts.tv_nsec) / 1000u;
+}
+
+// How evenly pictures come while something moves. After a longer pause nothing moved
+struct Cadence {
+    static constexpr uint64_t kStill = 250000;
+    uint64_t last = 0, longest = 0;
+    uint32_t late = 0, missed = 0; // gaps of more than one refresh, and the refreshes that they left out
+    void picture(uint64_t now, uint32_t hz) {
+        const uint64_t gap = last ? now - last : kStill, refresh = 1000000 / hz;
+        last = now;
+        if (gap >= kStill) return;
+        if (gap > longest) longest = gap;
+        if (gap > refresh * 3 / 2) ++late, missed += uint32_t((gap + refresh / 2) / refresh - 1);
+    }
+} g_cadence; // g_queue only
+
+// Two for each refresh of the display: with exactly one, macOS leaves out about two pictures a second (measured at 60 Hz)
+CMTime capture_interval(double fps, uint32_t hz) { return CMTimeMake(1000, int32_t((fps > 0 && fps < hz ? fps : hz * 2.0) * 1000)); }
 
 // Leave the monitor black rather than frozen on the last desktop frame.
 void clear_screen() {
@@ -269,6 +293,17 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
     g_pixels += uint64_t(w) * h;
 }
 
+// On g_queue: a picture that is on the card already gets the monitor's next refresh
+bool g_presents = false;
+void present_later() {
+    if (g_presents) return;
+    g_presents = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC / 2), g_queue, ^{
+      g_presents = false;
+      if (!g_direct && !g_yields && g_gpu && g_target->present(g_target->cookie)) present_later();
+    });
+}
+
 // On g_queue, which must not wait here: a program's own frames need it every millisecond, or their renderer takes this tool for dead
 void draw_newest() {
     static uint64_t waits = 0; // since when the monitor hasn't taken the last picture
@@ -308,6 +343,8 @@ void draw_newest() {
     CFRelease(now.frame);
     if (!g_gpu) t.flush(t.cookie);
     ++g_frames;
+    g_cadence.picture(now_us(), t.hz);
+    if (g_gpu && t.present && t.present(t.cookie)) present_later();
 }
 
 } // namespace
@@ -328,7 +365,7 @@ void draw_newest() {
     if (!pixels) return;
     const CGRect all = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(pixels), size_t(g_target->width)), MIN(CVPixelBufferGetHeight(pixels), size_t(g_target->height)));
     NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
-    const bool whole = !dirty.count || dirty.count > Newest::kRects;
+    const bool whole = g_settling || !dirty.count || dirty.count > Newest::kRects;
     uint32_t rects[Newest::kRects][4];
     unsigned count = 0;
     if (!whole) {
@@ -518,7 +555,7 @@ int run(const Target &target, double fps, bool left) {
         config.width = target.width;
         config.height = target.height;
         config.pixelFormat = kCVPixelFormatType_32BGRA;
-        config.minimumFrameInterval = CMTimeMake(1000, int32_t(fps * 1000));
+        config.minimumFrameInterval = capture_interval(fps, target.hz);
         config.queueDepth = 4; // one is being drawn, one waits
         config.showsCursor = YES;
         g_display = displayID;
@@ -553,7 +590,7 @@ int run(const Target &target, double fps, bool left) {
         if (!(g_keep[2] = open_capture(50))) return others_on(), 1;
         printf("Mirroring display %u to the card at up to %g fps. Arrange it in System Settings > Displays.\n"
                "Ctrl-C to stop.\n",
-               displayID, fps);
+               displayID, fps > 0 && fps < target.hz ? fps : double(target.hz));
 
         if (target.direct) { // looks for a program's frames: twenty times a second, and every millisecond while they come. Nothing here waits for macOS
             dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -575,9 +612,12 @@ int run(const Target &target, double fps, bool left) {
                   target.pointer(target.cookie, false, 0, 0, nullptr);
                   dispatch_async(g_looks, ^{ g_at[0] = -1; }); // told anew the next time
               }
-              config.minimumFrameInterval = on ? CMTimeMake(1, 1) : CMTimeMake(1000, int32_t(fps * 1000)); // few to come back to, meanwhile
+              config.minimumFrameInterval = on ? CMTimeMake(1, 1) : capture_interval(fps, target.hz); // few to come back to, meanwhile
+              ++g_settling;
               [(SCStream *)g_keep[2] updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
+                if (g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); }); // the next picture is whole, too
+                --g_settling;
               }];
               printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
               fflush(stdout);
@@ -618,6 +658,8 @@ int run(const Target &target, double fps, bool left) {
                  double(g_pixels - lastPixels) * 4.0 / 1000.0 / dt, g_gpu ? "GPU DMA" : "CPU stores",
                  (unsigned long long)g_frames);
           if (g_gpu) printf("; GPU copies %.1f ms in %llu submissions", gpuMs - lastGpuMs, (unsigned long long)(submits - lastSubmits));
+          if (g_cadence.late) printf("; %u late, %u refreshes left out, longest gap %.1f ms", g_cadence.late, g_cadence.missed, double(g_cadence.longest) / 1000.0);
+          g_cadence.late = g_cadence.missed = 0, g_cadence.longest = 0;
           if (g_shown != lastShown) printf("; %.1f fps of a program's own frames", double(g_shown - lastShown) * 1000.0 / dt);
           printf("\n");
           fflush(stdout);

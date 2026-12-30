@@ -161,6 +161,7 @@ struct obj {
     struct rwa_texture_decl *decl[2];
     unsigned decls[2];
     uint32_t uses[2], writes[2]; /* a pipeline's buffer indices, by stage */
+    uint32_t extent[2][MA_BUFS]; /* ... the bytes that a stage reads of each, from its offset on; 0: any */
     int handles[2]; /* whether a stage reads argument buffers */
     int near[2];    /* ... and stores nothing through them */
     int reaches[2]; /* ... or may read any buffer that the app declared (MA_USE) */
@@ -1057,7 +1058,10 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (!o) continue;
         if ((copies || o->linear) && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
-            if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i) : buf_in(o, s->buf[i].offset)) return -1;
+            /* a game may keep its constants for all draws, and for some frames, in one buffer of many megabytes */
+            const uint64_t offset = s->buf[i].offset, extent = streams >> i & 1 ? 0 : p->extent[stage][i];
+            if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i)
+                : extent ? buf_in_range(o, offset, offset + extent) : buf_in(o, offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
         }
         if (streams >> i & 1) {
@@ -1192,6 +1196,7 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     if (rc) return rc;
     if (rwa_compute_cell_bytes(o->cs) > cell_bytes) cell_bytes = rwa_compute_cell_bytes(o->cs);
     o->uses[0] = rwa_compute_buffers(o->cs, 0), o->writes[0] = rwa_compute_buffers(o->cs, 1);
+    for (unsigned i = 0; i < MA_BUFS; i++) o->extent[0][i] = rwa_compute_extent(o->cs, i);
     o->handles[0] = rwa_compute_handles(o->cs, &(struct rwa_handle){0}, 1);
     o->near[0] = rwa_compute_stores_near(o->cs);
     o->reaches[0] = rwa_compute_reaches(o->cs);
@@ -1273,6 +1278,7 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
     if (fs && declare(o, 1, fs, c.fs_len, entry(c.fs))) return -1;
     for (int st = 0; st < 2; st++) {
         o->uses[st] = rwa_render_buffers(o->rp, st, 0), o->writes[st] = rwa_render_buffers(o->rp, st, 1);
+        for (unsigned i = 0; i < MA_BUFS; i++) o->extent[st][i] = rwa_render_extent(o->rp, st, i);
         o->handles[st] = rwa_render_handles(o->rp, st, &(struct rwa_handle){0}, 1);
         o->near[st] = rwa_render_stores_near(o->rp, st);
         o->reaches[st] = rwa_render_reaches(o->rp, st);

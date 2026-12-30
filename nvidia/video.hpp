@@ -64,22 +64,48 @@ private:
 // at half speed. A stream in its own time needs little of the engines and leaves the clocks alone.
 class VideoClocks {
 public:
-    explicit VideoClocks(uint32_t begin = 35, uint32_t stay = 15) : begin_(begin), stay_(stay) {} // busy for so many percent of the time
+    // busy for so many percent of the time, looked at every `every` us
+    explicit VideoClocks(uint32_t begin = 35, uint32_t stay = 15, uint32_t every = 250000) : begin_(begin), stay_(stay), every_(every) {}
     bool fast(uint64_t now, uint64_t busy) { // both in us; call it a few times a second
-        if (now - since_ < 250000) return fast_;
+        if (now - since_ < every_) return fast_;
         const uint64_t part = (busy - busy_) * 100 / (now - since_);
         since_ = now, busy_ = busy;
         if (part >= begin_) fast_ = true, idle_ = 0;
         else if (part >= stay_) idle_ = 0;
-        else if (++idle_ >= 8) fast_ = false; // two seconds or more
+        else if (++idle_ >= 2000000 / every_) fast_ = false; // two seconds or more
         return fast_;
     }
 
 private:
-    const uint32_t begin_, stay_;
+    const uint32_t begin_, stay_, every_;
     uint64_t since_ = 0, busy_ = 0;
     uint32_t idle_ = 0;
     bool fast_ = false;
+};
+
+// The clocks for programs that draw frame after frame. The firmware raises them only after 0.3 to 3.4 s, and lowers them again
+// within 2 s, so Chess turned its board in the slowest states (RTX A2000). Work in three steps of 50 ms one after the other tells.
+class FrameClocks {
+public:
+    static constexpr uint32_t kEvery = 50000, kQuiet = 40, kLight = 100; // us; steps
+    bool due(uint64_t now) const { return now - since_ >= kEvery; }
+    // done: Compute::finished(), without the copies of the Mac's frames. busy: the card's own reading in percent, or -1
+    bool fast(uint64_t now, uint32_t done, int32_t busy) {
+        const bool worked = done != done_;
+        since_ = now, done_ = done;
+        row_ = worked ? row_ + 1 : 0;
+        if (row_ >= 3) quiet_ = 0, frames_ = true;
+        else if (++quiet_ >= kQuiet) frames_ = rests_ = false, light_ = 0;
+        // Next to nothing to do, like a video in a window: not worth the power, until it pauses
+        light_ = frames_ && busy >= 0 && busy < 5 ? light_ + 1 : 0;
+        if (light_ >= kLight) rests_ = true;
+        return frames_ && !rests_;
+    }
+
+private:
+    uint64_t since_ = 0;
+    uint32_t done_ = 0, row_ = 0, quiet_ = 0, light_ = 0;
+    bool frames_ = false, rests_ = false;
 };
 
 // Where sessions get their memory from
