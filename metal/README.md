@@ -136,6 +136,13 @@ threadgroup counts.
   llama.cpp waits for six of those per token. `WINDFALL_PROFILE=submits` lists
   when the card started and ended the last submissions, and how long it was
   idle before each.
+- **Another name for one program.** `WINDFALL_NAME` replaces the device's name.
+  Blender 4.2's Cycles skips every card without "AMD", "Intel" or "Apple" in its
+  name. `WINDFALL_NAME="AMD (NVIDIA RTX A4000)"` rendered correct pictures on an
+  RTX A4000, but on an Arm Mac only with one line of Cycles' kernel source changed:
+  in `kernel/types.h`, line 766 packs the path state on the GPU for "Apple" only,
+  while the CPU's side always packs it there. Without that, the first kernel reads
+  from a wrong address. "Apple" would need no change; no render has been tried with it.
 - **One process at a time.** VRAM is allocated inside the process. Two
   processes using the device would overlap. Kernel-side allocation is part of
   stage 4d.
