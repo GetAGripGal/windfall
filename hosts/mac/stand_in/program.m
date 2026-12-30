@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Any program that uses Metal: lists the GPUs, and gives the card a command buffer.
  *   program            once
- *   program watch N    for N seconds, with what Metal says when a GPU comes or goes
+ *   program watch FILE until FILE is there, with what Metal says when a GPU comes or goes
  *   program start|stop the stand-in's part of windfall-amdgpu */
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
@@ -56,7 +56,8 @@ int main(int argc, char **argv) {
             list(MTLCopyAllDevicesWithObserver(&observer, ^(id<MTLDevice> d, MTLDeviceNotificationName what) {
                 printf("told: %s %s\n", d.name.UTF8String, what.UTF8String);
             }));
-            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:atoi(argv[2])]];
+            for (int i = 0; i < 120 && access(argv[2], F_OK); ++i)
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
             list(MTLCopyAllDevices());
             return 0;
         }

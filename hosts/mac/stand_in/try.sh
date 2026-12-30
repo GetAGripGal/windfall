@@ -47,7 +47,7 @@ for _ in $(seq 20); do sleep 1; systemextensionsctl list >/dev/null; [ -z "$(ior
 systemextensionsctl list
 
 echo "== the driver has the card, not started"; everyone 0
-./plain watch 14 >watch.log 2>&1 & watcher=$!
+rm -f enough; ./plain watch enough >watch.log 2>&1 & watcher=$!
 sleep 2
 ./plain start; sleep 2
 ioreg -rn WindfallMetalEntry -w0
@@ -58,7 +58,7 @@ for i in 1 2 3 4; do expect 1 "number $i" cat "many.$i"; done
 echo "== windfall-mac run"; expect 1 run "$PACKAGE/windfall-mac" run ./plain
 WINDFALL_DEFAULT_DEVICE=1 expect 1 "run, as the default" "$PACKAGE/windfall-mac" run ./plain
 echo "== stopped"; ./plain stop; sleep 2; everyone 0
-wait $watcher || true
+touch enough; wait $watcher || true
 echo "== a program that was open all the time"; cat watch.log
 for what in Added Removed; do grep -q "told: Windfall stand-in MTLDeviceWas$what" watch.log || { echo "FAILED: it wasn't told ($what)"; failures=$((failures + 1)); }; done
 echo "== started again"; ./plain start; sleep 2; everyone 1
