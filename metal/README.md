@@ -37,14 +37,22 @@ sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
 scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
 than fit in threadgroup memory, or any on GFX8),
-and argument buffers. A kernel that needs one of these
+and textures and samplers in argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 
+Argument buffers with buffers and values work: a kernel follows a buffer's
+address from memory, reads, writes and does atomics through it, and passes it
+around. Not run on a card yet. The app has to name such buffers with
+`useResource:usage:`, as Metal demands: that is how the plug-in knows which host
+copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
+back after it. `useHeap:` does this for private heaps only, whose memory needs
+no copies.
+
 Argument encoders from a list (`newArgumentEncoderWithArguments:`, which
-Blender's Cycles uses) write buffers and values into an argument buffer, but
-kernels can't follow a buffer's address from there yet, and textures and
-samplers are left out. `test_arguments.m` compares the encoders with those of
-the Mac's own GPU. `newArgumentEncoderWithBufferIndex:` of a function isn't
+Blender's Cycles uses) write buffers and values into an argument buffer.
+Textures and samplers are left out. `test_arguments.m` compares the encoders
+with those of the Mac's own GPU, and runs kernels that follow the addresses.
+`newArgumentEncoderWithBufferIndex:` of a function isn't
 supported.
 
 Indirect command buffers work for compute if the CPU fills them. Kernels can't
