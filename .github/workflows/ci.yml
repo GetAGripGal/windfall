@@ -134,6 +134,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/wide.sh
       - name: Where a kernel's stores can end
         run: LLVM_CONFIG=llvm-config-21 aco/test/ends.sh
+      - name: Several kernels at once, and the cache on disk
+        run: LLVM_CONFIG=llvm-config-21 aco/test/parallel.sh
       - uses: actions/cache@v4
         with:
           path: |
