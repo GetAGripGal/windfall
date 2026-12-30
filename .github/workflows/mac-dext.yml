@@ -77,3 +77,14 @@ jobs:
         with:
           name: windfall-mac
           path: build/windfall-mac.tar.gz
+  list: # apart from the package: if a program with the plug-in took the desktop down, the job would end with it
+    needs: package
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windfall-mac
+      - name: Is the card in every program's list of GPUs, from its start to its stop?
+        run: tar xzf windfall-mac.tar.gz && hosts/mac/stand_in/try.sh windfall-mac

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Lists Windfall's card in a program's Metal on a stock Mac. Metal finds a GPU through its kernel driver, which a driver
- * extension isn't, so this library adds the device to what MTLCopyAllDevices returns:
+ * Lists Windfall's card in one program's Metal on a stock Mac: this library adds the device to what MTLCopyAllDevices returns.
+ * ("windfall-mac list on" puts it in every program's list, through Metal itself.)
  *   DYLD_INSERT_LIBRARIES=windfall-metal-devices.dylib PROGRAM       ("windfall-mac run" does it)
  * WINDFALL_3D=1 adds the device that also draws instead (AddonDesktop.bundle, with the renderer that "windfall-mac draw"
  * starts). WINDFALL_DEFAULT_DEVICE=1 also makes it the system default device. macOS ignores the variable for its own programs;
@@ -38,6 +38,8 @@ static void plain_surfaces(void) {
         class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:)), (IMP)set_device);
 }
 
+static bool is_plugin(id<MTLDevice> dev) { return !strcmp(object_getClassName(dev), "WindfallDevice"); }
+
 typedef id (*AppDevice)(mach_port_t) NS_RETURNS_RETAINED;
 static id<MTLDevice> start_device(void) {
     Dl_info self;
@@ -58,6 +60,11 @@ static id<MTLDevice> start_device(void) {
         if (dev) plain_surfaces();
         return dev;
     }
+    for (id<MTLDevice> listed in MTLCopyAllDevices()) /* "windfall-mac list on": a second one would be another client of the card */
+        if (is_plugin(listed)) {
+            IOObjectRelease(service);
+            return listed;
+        }
     NSBundle *bundle = [NSBundle bundleWithPath:[here stringByAppendingPathComponent:@"WindfallMetal.bundle"]];
     NSError *err = nil;
     if (!bundle || ![bundle loadAndReturnError:&err]) {
@@ -94,9 +101,12 @@ static bool card_is_default(void) {
 
 static NSArray<id<MTLDevice>> *with_card(NSArray<id<MTLDevice>> *all) {
     id<MTLDevice> dev = card();
-    if (!dev || [all containsObject:dev]) return all;
-    if (!all) return @[ dev ];
-    return card_is_default() ? [@[ dev ] arrayByAddingObjectsFromArray:all] : [all arrayByAddingObject:dev];
+    if (!dev) return all;
+    NSMutableArray<id<MTLDevice>> *list = [NSMutableArray array];
+    for (id<MTLDevice> other in all) /* the card once: with "draw", without the device that doesn't */
+        if (other != dev && !is_plugin(other)) [list addObject:other];
+    [list insertObject:dev atIndex:card_is_default() ? 0 : list.count];
+    return list;
 }
 
 static NSArray<id<MTLDevice>> *copy_all_devices(void) NS_RETURNS_RETAINED {
