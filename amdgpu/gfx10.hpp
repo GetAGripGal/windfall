@@ -8,7 +8,7 @@
 
 #include <functional>
 
-namespace pectin::amdgpu {
+namespace windfall::amdgpu {
 
 inline bool is_navi22(uint16_t deviceId) { return deviceId == 0x73df; }
 inline bool is_navi14(uint16_t deviceId) { return deviceId == 0x7341; } // Radeon Pro W5500 (namespace navi14 below)
@@ -106,7 +106,7 @@ int gfx10_firmware_check(const char *fwDir);
 int gfx10_ring_test(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power = {});
 // The same start and tests; then fills in what the kernel needs to take over the ring.
 int gfx10_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out);
-// The same start and tests; then runs a kernel compiled by pectin-aco --gfx 10, as gfx_run_kernel does.
+// The same start and tests; then runs a kernel compiled by windfall-aco --gfx 10, as gfx_run_kernel does.
 int gfx10_run_kernel(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path, const char *check);
 
 // RDNA1 (GFX10.1): Navi 14 (Radeon Pro W5500). gfx10.cpp built for its registers; no display or handoff yet.
@@ -120,4 +120,4 @@ int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile);
 bool gfx10_runs(const Bus &bus); // started since the last reset
 } // namespace navi14
 
-} // namespace pectin::amdgpu
+} // namespace windfall::amdgpu

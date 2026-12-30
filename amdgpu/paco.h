@@ -1,9 +1,9 @@
 /*
- * PACO: a compiled compute kernel, as pectin-aco writes it and
+ * PACO: a compiled compute kernel, as windfall-aco writes it and
  * `windfall-amdgpu run-kernel` loads it. Little-endian; the header is followed
  * by code_dw dwords of machine code for the GPU family in `gfx`.
  *
- * Kernel ABI (see aco/pectin_aco.c):
+ * Kernel ABI (see aco/windfall_aco.c):
  *   s[0:1]  VRAM address of the binding table: PACO_TABLE_SLOTS entries of
  *           PACO_TABLE_ENTRY_BYTES { address lo, address hi, size, 0 },
  *           indexed by Metal [[buffer(n)]] slot; a kernel with textures or
@@ -14,8 +14,8 @@
  *   s8..s10 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
  *   v0..v2  thread position in the threadgroup (TIDIG_COMP_CNT 2)
  */
-#ifndef PECTIN_PACO_H
-#define PECTIN_PACO_H
+#ifndef WINDFALL_PACO_H
+#define WINDFALL_PACO_H
 
 #include <stdint.h>
 
@@ -56,7 +56,7 @@ struct paco_header {
    uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11 or PACO_GFX12 */
 };
 
-/* As pectin-aco --gfx takes it. */
+/* As windfall-aco --gfx takes it. */
 static inline const char *paco_gfx_name(uint32_t gfx) {
    return gfx == PACO_GFX12 ? "12" : gfx == PACO_GFX11 ? "11" : gfx == PACO_GFX10_1 ? "10.1" : gfx == PACO_GFX10 ? "10" : gfx == PACO_GFX8 ? "8" : "?";
 }
