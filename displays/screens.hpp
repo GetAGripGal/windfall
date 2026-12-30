@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-namespace windfall::nvidia {
+namespace windfall::displays {
 
 class Screens {
 public:
@@ -17,8 +17,8 @@ public:
     // until its framebuffer gets another
     static constexpr uint32_t kBuffers = 4;
     using Host = std::function<ScreenHost(uint32_t display, const Screen &screen)>; // a new one for each monitor
-    Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port = Screen::Any, uint32_t more = 0); // more: buffers for others; after Compute::start(), before share()
-    void tick(); // about once a millisecond, after share()
+    Screens(Heads &heads, const Allocate &allocate, uint32_t count, Host host, Screen::Port port = Screen::Any, uint32_t more = 0); // more: buffers for others
+    void tick(); // about once a millisecond
     uint32_t lit() const; // the displays that have a monitor, as bits
     const Screen &screen(uint32_t display) const { return *all_[display].screen; }
     uint32_t vram_mib() const { return uint32_t(memory_->buffers >> 20); }
@@ -34,7 +34,7 @@ private:
     void end(uint32_t display, const char *why);
     void look_for_monitors();
 
-    Display &d_;
+    Heads &d_;
     Host host_;
     Screen::Port port_;
     std::shared_ptr<ScreenMemory> memory_;
@@ -43,4 +43,4 @@ private:
     uint32_t ticks_ = 0, looks_, frames_ = 0; // looks: so many more, one a second
 };
 
-} // namespace windfall::nvidia
+} // namespace windfall::displays

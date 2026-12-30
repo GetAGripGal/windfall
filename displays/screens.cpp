@@ -3,14 +3,15 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <stdexcept>
 
-namespace windfall::nvidia {
+namespace windfall::displays {
 namespace {
 constexpr uint32_t kLooks = 8; // a monitor may need some seconds after its cable says that it's there
 } // namespace
 
-Screens::Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port, uint32_t more)
-    : d_(display), host_(std::move(host)), port_(port), memory_(std::make_shared<ScreenMemory>(compute, Screen::kBufferMiB, true, count * kBuffers + more, count)),
+Screens::Screens(Heads &heads, const Allocate &allocate, uint32_t count, Host host, Screen::Port port, uint32_t more)
+    : d_(heads), host_(std::move(host)), port_(port), memory_(std::make_shared<ScreenMemory>(allocate, Screen::kBufferMiB, count * kBuffers + more, count)),
       make_([this](uint32_t i) { return std::make_unique<Screen>(d_, memory_, i); }), looks_(kLooks) {
     for (uint32_t i = 0; i < count; i++) all_.push_back({make_(i)});
 }
@@ -41,7 +42,7 @@ void Screens::look_for_monitors() {
             if (o.lit) printf("display %u is on the monitor %s\n", i + 1, o.screen->monitor().name), fflush(stdout);
             else if (o.screen->no_monitor()) return; // nor is there one for the next display
             else end(i, nullptr);
-        } catch (const Error &e) {
+        } catch (const std::runtime_error &e) {
             end(i, e.what());
         }
         return; // the others get their frames first
@@ -59,7 +60,7 @@ void Screens::tick() {
         try {
             o.screen->tick();
             if (o.screen->withdrawn()) end(i, nullptr), looks_ = kLooks; // its monitor may be on the port of another
-        } catch (const Error &e) {
+        } catch (const std::runtime_error &e) {
             end(i, e.what());
         }
         waits |= o.lit && o.screen->waits(); // it takes the next monitor itself
@@ -69,4 +70,4 @@ void Screens::tick() {
     if (ticks_++ % 1024 == 0 && every && (ticks_ - 1) % every == 0 && !waits) look_for_monitors();
 }
 
-} // namespace windfall::nvidia
+} // namespace windfall::displays

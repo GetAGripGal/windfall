@@ -1,40 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "mirror.hpp"
-#include "mac_screen.hpp" // copy_begin, copy_rows
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
-namespace windfall::nvidia {
+namespace windfall::displays {
 namespace {
-constexpr uint64_t kPage = 4096, kMostPicture = 36 << 20, kMostPointer = 2 << 20;
 // A picture is copied once per flip, and again now and then. A display that never flips is drawn in place: 30 times a second.
 constexpr uint64_t kAgain = 1000000, kInPlace = 33333, kPointerAgain = 100000;
 } // namespace
 
-Mirror::Mirror(Compute &compute, Bus &bus, Host host, const Mode &size) : c_(compute), bus_(bus), host_(std::move(host)), size_(size) {
-    commands_ = c_.host_buffer(kPage);
-    for (Range &r : pictures_) r.address = c_.range(kMostPicture);
-    for (Range &r : pointers_) r.address = c_.range(kMostPointer);
-}
-
-template <size_t N> uint64_t Mirror::reach(Range (&ranges)[N], uint64_t most, uint64_t bus, uint64_t size) {
-    const uint64_t from = bus & ~(kPage - 1), end = (bus + size + kPage - 1) & ~(kPage - 1);
-    if (!bus || !size || end - from > most) return 0;
-    Range *oldest = &ranges[0];
-    for (Range &r : ranges) {
-        if (r.from == from && r.size >= end - from) {
-            r.used = ++uses_;
-            return r.address + (bus - from);
-        }
-        if (r.used < oldest->used) oldest = &r;
-    }
-    c_.point(oldest->address, from, end - from, oldest->size); // no copy runs now, so nothing uses the old one
-    oldest->from = from, oldest->size = end - from, oldest->used = ++uses_;
-    return oldest->address + (bus - from);
-}
+Mirror::Mirror(std::unique_ptr<Copier> copier, Host host, const Mode &size) : c_(std::move(copier)), host_(std::move(host)), size_(size) {}
 
 ScreenHost Mirror::screen_host(const Screen &screen) {
     screen_ = &screen;
@@ -99,7 +77,7 @@ bool Mirror::look(View &v) {
 
 // Another size of the host's: the monitor's mode of that size, at the rate nearest to the host's, or else the first that is large enough
 ScreenHost::Pick Mirror::wanted() {
-    if (View v; !sequence_ && look(v) && v.width && v.height) {
+    if (View v; !copying_ && look(v) && v.width && v.height) {
         uint32_t w = host_.own ? displayWidth_ : v.width, h = host_.own ? displayHeight_ : v.height;
         if (v.modeWidth) w = v.modeWidth, h = v.modeHeight;
         if (v.modeWidth && (v.width > w || v.height > h)) w = v.width, h = v.height; // the card's display engine only enlarges
@@ -137,8 +115,8 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     ScreenHost::State s{slot_, 0, 0, false};
     View v;
     if (!look(v)) return s;
-    if (sequence_ && host_.done(sequence_)) {
-        sequence_ = 0;
+    if (copying_ && c_->done()) {
+        copying_ = false;
         if (next_ && !drawn_.runs) slot_ = next_;
         next_ = 0;
     }
@@ -146,9 +124,9 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     if (!v.picture && !drawn_.runs) slot_ = screen_->black(); // another display may copy into the last frame's buffer
     s.slot = slot_;
     point_at(s, v);
-    if (sequence_) return s;
+    if (copying_) return s;
 
-    const uint64_t now = bus_.now_us();
+    const uint64_t now = c_->now_us();
     const bool flipped = any_ && (v.picture != last_.picture || v.flips != last_.flips);
     flips_ |= flipped || v.swaps;
     // Only once the last picture is on the monitor: then the other two buffers are free
@@ -159,39 +137,37 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     const bool pointer = shape || (v.pointer && (v.x != last_.x || v.y != last_.y || now - pointerAt_ >= kPointerAgain));
     if (!picture && !pointer) return s;
 
-    auto *const commands = reinterpret_cast<uint32_t *>(commands_.host.cpu);
-    uint32_t dwords = copy_begin(commands, c_.copy_class());
-    const uint32_t before = dwords;
+    bool any = picture;
     if (pointer) {
         const uint32_t w = std::min(v.pointerWidth, WF_GLYPH_SIDE), h = std::min(v.pointerHeight, WF_GLYPH_SIDE), row = WF_GLYPH_SIDE * 4;
-        const uint64_t from = v.pointer && w && h && v.pointerPitch >= w * 4 ? reach(pointers_, kMostPointer, v.pointer, uint64_t(v.pointerPitch) * h) : 0;
-        pointer_ = from != 0;
+        const uint64_t from = v.pointer && w && h && v.pointerPitch >= w * 4 ? c_->host(Copier::Host::Pointer, v.pointer, uint64_t(v.pointerPitch) * h) : 0;
+        pointer_ = from != 0, any = any || from;
         if (from) { // put together behind the one that is shown: zeros, and the picture in their corner
-            const uint64_t shown = Compute::kVramBase + glyph, zeros = shown + kGlyphBytes, whole = zeros + kGlyphBytes;
-            dwords += copy_rows(commands + dwords, zeros, row, whole, row, row, WF_GLYPH_SIDE);
-            dwords += copy_rows(commands + dwords, from, v.pointerPitch, whole, row, w * 4, h);
-            dwords += copy_rows(commands + dwords, whole, row, shown, row, row, WF_GLYPH_SIDE);
+            const uint64_t shown = c_->vram(glyph), zeros = shown + kGlyphBytes, whole = zeros + kGlyphBytes;
+            c_->rows(zeros, row, whole, row, row, WF_GLYPH_SIDE);
+            c_->rows(from, v.pointerPitch, whole, row, w * 4, h);
+            c_->rows(whole, row, shown, row, row, WF_GLYPH_SIDE);
         }
         last_.pointer = v.pointer, last_.pointerWidth = v.pointerWidth, last_.pointerHeight = v.pointerHeight, last_.pointerPitch = v.pointerPitch;
         last_.x = v.x, last_.y = v.y;
         pointerAt_ = now;
     }
     if (picture) {
-        const uint64_t from = v.pitch >= v.width * 4 ? reach(pictures_, kMostPicture, v.picture, uint64_t(v.pitch) * v.height) : 0;
+        const uint64_t from = v.pitch >= v.width * 4 ? c_->host(Copier::Host::Picture, v.picture, uint64_t(v.pitch) * v.height) : 0;
         if (!from) fail("the host's picture, %ux%u with 0x%x bytes a row, can't be copied", v.width, v.height, v.pitch);
         const uint32_t first = screen_->first_buffer();
         next_ = slot_ > first && slot_ <= first + Screen::kBuffers ? first + (slot_ - first) % Screen::kBuffers + 1 : first + 1;
-        const uint64_t to = Compute::kVramBase + (uint64_t(screen_->vram_mib()) << 20) + (next_ - 1) * screen_->buffer_bytes();
-        dwords += copy_rows(commands + dwords, from, v.pitch, to, screen_->pitch(), v.width * 4, v.height);
+        const uint64_t to = c_->vram((uint64_t(screen_->vram_mib()) << 20) + (next_ - 1) * screen_->buffer_bytes());
+        c_->rows(from, v.pitch, to, screen_->pitch(), v.width * 4, v.height);
         last_.picture = v.picture, last_.flips = v.flips;
         any_ = true;
         pictureAt_ = now;
         copies_++;
     }
-    if (dwords == before) return s;
-    bus_.sync(commands, dwords * 4);
-    sequence_ = host_.push(wf_nv_entry(commands_.address, dwords));
+    if (!any) return s;
+    c_->start();
+    copying_ = true;
     return s;
 }
 
-} // namespace windfall::nvidia
+} // namespace windfall::displays
