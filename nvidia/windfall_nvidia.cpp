@@ -563,9 +563,12 @@ wf_desktop *open_frames(const Screen &screen) {
     return nullptr;
 }
 
-// For the renderer, which may tell WindowServer that a frame is done before it is
-wf_ahead *open_ahead() {
+// For the renderer, which may tell WindowServer that a frame is done before it is. Tested on the RTX A4000, so only that card has it
+// unless WINDFALL_AHEAD=1 asks for it; 0 turns it off
+wf_ahead *open_ahead(uint32_t id) {
     unlink(WF_AHEAD_PATH);
+    const char *const want = getenv("WINDFALL_AHEAD");
+    if (want ? *want != '1' : id != 0x24b010de) return nullptr;
     const int fd = open(WF_AHEAD_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     void *p = MAP_FAILED;
     if (fd >= 0 && !ftruncate(fd, sizeof(wf_ahead))) p = mmap(nullptr, sizeof(wf_ahead), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -719,7 +722,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             bus.screen(glyph, out);
             return ScreenHost::State{uint32_t(out[0]), int32_t(uint32_t(out[1])), int32_t(uint32_t(out[1] >> 32)), out[2] != 0};
         };
-        ahead = open_ahead();
+        ahead = open_ahead(bus.info.id);
         if (ahead) host.next = [ahead](uint32_t reads, uint32_t shown, uint32_t swapped) { return wf_ahead_next(ahead, reads, shown, swapped); };
         if (!screen->begin(host, *port)) return false;
         uint64_t out[3];
