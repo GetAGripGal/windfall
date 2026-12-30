@@ -6,7 +6,8 @@
  * operations at a target's edge, and a 1D array filled with 0 bytes per row. And samplers that come and go, for mesa-samplers.patch. It also says how far a linear depth
  * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
  * and how far BC5 texels are from the exact steps between their two ends, and from weights in steps of 1/64, as Apple has them.
- * A powr is 2^(y * log2(x)) with every NaN in it, and each sampler of an array is the one bound there.
+ * A powr is 2^(y * log2(x)) with every NaN in it, and each sampler of an array, or texture of one at program scope, is the one
+ * bound there.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
  */
 #import <Foundation/Foundation.h>
@@ -54,6 +55,8 @@ static NSString *const source = @""
     "    b[0] = float2(t.sample(s[2], at, level(0)).x, t.sample(s[5], at, level(0)).x);\n"
     "    b[1].x = t.sample(own, float2(0.5), level(0)).x;\n"
     "}\n"
+    "constant array<texture2d<float>, 5> many [[texture(3)]];\n"
+    "kernel void scoped(device float2 *b [[buffer(0)]]) { b[0] = float2(many[4].read(uint2(0)).x, many[0].read(uint2(0)).x); }\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
     "    const float n = simd_sum(1.0f);\n"
@@ -168,6 +171,15 @@ int main(void) {
         [e setComputePipelineState:[dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"choose"] error:&error]];
         [e setBuffer:found offset:0 atIndex:0];
         [e setTexture:two atIndex:0];
+        [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        td.width = 1;
+        for (NSUInteger i = 0; i < 5; i++) {
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            [t replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:(float[1]){103 + i} bytesPerRow:4];
+            [e setTexture:t atIndex:3 + i];
+        }
+        [e setComputePipelineState:[dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"scoped"] error:&error]];
+        [e setBuffer:found offset:256 atIndex:0];
         [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
         [e endEncoding];
         static const float low[3] = {0, 2.505f, 2.52f};
@@ -326,6 +338,7 @@ int main(void) {
         }
         const float *saw = found.contents;
         say("samplers of an array, and the function's own", (saw[0] != 3) + (saw[1] != 7) + (saw[2] != 5), 3);
+        say("textures of an array at program scope", (saw[64] != 107) + (saw[65] != 103), 2);
         const float *g = sums.contents;
         long off = 0;
         double most = 0;
