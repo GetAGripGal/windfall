@@ -48,7 +48,7 @@ public:
     static constexpr uint32_t kGlyphs = 3; // the pointer's picture, and room for mirror.cpp to make one
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
     Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, bool far = false, uint32_t buffers = kBuffers); // after Compute::start(), before share(); far: Compute::show_area()
-    Screen(Compute &compute, Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head); // one of several
+    Screen(Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head); // one of several
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     bool no_monitor() const { return !output_.id; } // begin() found none: it may be called again
@@ -79,7 +79,6 @@ private:
     void look_for_monitor(bool told); // told: by the firmware, that something changed on this port
     bool fits(uint32_t width, uint32_t height) const;
 
-    Compute &c_;
     Display &d_;
     std::shared_ptr<ScreenMemory> memory_;
     const uint32_t head_ = 0;

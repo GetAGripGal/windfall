@@ -22,9 +22,9 @@ ScreenMemory::ScreenMemory(Compute &c, uint32_t mib, bool far, uint32_t count, u
     buffers = area.pictures, glyphs = area.rest;
 }
 Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, bool far, uint32_t buffers)
-    : Screen(compute, display, std::make_shared<ScreenMemory>(compute, bufferMiB, far, buffers), 0) {}
-Screen::Screen(Compute &compute, Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head)
-    : c_(compute), d_(display), memory_(std::move(memory)), head_(head), glyph_(memory_->glyphs + uint64_t(head) * kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4) {}
+    : Screen(display, std::make_shared<ScreenMemory>(compute, bufferMiB, far, buffers), 0) {}
+Screen::Screen(Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head)
+    : d_(display), memory_(std::move(memory)), head_(head), glyph_(memory_->glyphs + uint64_t(head) * kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4) {}
 Display::Picture Screen::picture(uint32_t slot) const { return {memory_->buffers + (uint64_t(slot - 1) * memory_->mib << 20), width_, height_, pitch_of(width_)}; }
 void Screen::draw_black() {
     const Display::Picture p = picture(black());

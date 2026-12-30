@@ -11,7 +11,7 @@ constexpr uint32_t kLooks = 8; // a monitor may need some seconds after its cabl
 
 Screens::Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port)
     : d_(display), host_(std::move(host)), port_(port), memory_(std::make_shared<ScreenMemory>(compute, Screen::kBufferMiB, true, count * kBuffers, count)),
-      make_([this, &compute](uint32_t i) { return std::make_unique<Screen>(compute, d_, memory_, i); }), looks_(kLooks) {
+      make_([this](uint32_t i) { return std::make_unique<Screen>(d_, memory_, i); }), looks_(kLooks) {
     for (uint32_t i = 0; i < count; i++) all_.push_back({make_(i)});
 }
 uint32_t Screens::lit() const {
