@@ -40,6 +40,13 @@ than fit in threadgroup memory, or any on GFX8),
 and argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
 
+Argument encoders from a list (`newArgumentEncoderWithArguments:`, which
+Blender's Cycles uses) write buffers and values into an argument buffer, but
+kernels can't follow a buffer's address from there yet, and textures and
+samplers are left out. `test_arguments.m` compares the encoders with those of
+the Mac's own GPU. `newArgumentEncoderWithBufferIndex:` of a function isn't
+supported.
+
 Indirect command buffers work for compute if the CPU fills them. Kernels can't
 fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
 
