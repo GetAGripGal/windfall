@@ -859,6 +859,7 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
       {0x2504, 0x176, 3, 14, &ampere, "NVIDIA GeForce RTX 3060", "GA106"},
       {0x2571, 0x176, 3, 13, &ampere, "NVIDIA RTX A2000 12GB", "GA106"},
       {0x24b0, 0x174, 6, 24, &ampere, "NVIDIA RTX A4000", "GA104"},
+      {0x2208, 0x172, 7, 42, &ampere, "NVIDIA GeForce RTX 3080 Ti", "GA102"},
       {0x2bb4, 0x1b2, 12, 96, &blackwell, "NVIDIA RTX PRO 6000 Blackwell Max-Q", "GB202"},
    };
    static uint64_t info[9];

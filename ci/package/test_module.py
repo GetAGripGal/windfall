@@ -585,7 +585,7 @@ def main():
     r, got = method(1, [(1 << 37) + (6 << 20), 16], 1)
     assert r == 0xE00002C2, "SUBMIT after PUSH"
 
-    for device, name in (0x2571, "NVIDIA RTX A2000"), (0x24B0, "NVIDIA RTX A4000"), (0x2206, "NVIDIA GeForce RTX 3080"), (0x2482, "NVIDIA Graphics"):
+    for device, name in (0x2571, "NVIDIA RTX A2000"), (0x24B0, "NVIDIA RTX A4000"), (0x2206, "NVIDIA GeForce RTX 3080"), (0x2208, "NVIDIA GeForce RTX 3080 Ti"), (0x2482, "NVIDIA Graphics"):
         q = Kernel(image, kc, card=Nvidia(device))
         q.start()
         assert q.props[find(q, "WindfallAccelerator")]["model"] == name, q.props
