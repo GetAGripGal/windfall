@@ -93,7 +93,7 @@
 <div id="charts"></div>
 <h2 id="results">All results</h2>
 <div class="scroll"><table id="table"></table></div>
-<p class="note">Llama and Qwen4: prompt processing / text generation, in tokens per second. Empty: not measured.</p>
+<p class="note">Llama and Qwen4: prompt processing / text generation, in tokens per second. Empty: not measured. Qwen4 results with * are being rechecked, because a driver bug may have fed the model wrong weights; with ** it did, and the card wrote only commas (<a href="https://github.com/geerlingguy/windfall/issues/382">issue 382</a>).</p>
 <h2 id="where-from" style="margin-top:36px">Where the numbers come from</h2>
 <ul class="sources" id="sources"></ul>
 </main>
@@ -160,6 +160,21 @@
   };
 
   // One entry per card and system. Only measured results: leave out what wasn't run.
+  // Qwen4 results from before PR 379, which fixes reads over 4 GiB into a buffer (issue 382). `wrong`: the text was checked, and it was
+  // only commas. `check`: maybe the same. Remove an entry after its rerun.
+  var RECHECK_ISSUE = 'https://github.com/geerlingguy/windfall/issues/382';
+  var RECHECK_NAMES = { wrong: 'wrong text', check: 'rechecking' };
+  var RECHECK = {
+    qwen4iq2: {
+      wrong: ['RTX A2000 m4mini', 'RTX A4000 altra'],
+      check: ['RX 9070 XT m4mini', 'RX 9070 XT altra', 'RX 9070 XT pi5', 'PRO W7700 pi5', 'RX 6700 XT pi5', 'RTX PRO 6000 Max-Q altra',
+        'RTX PRO 6000 Max-Q m4mini', 'RTX 3060 pi5', 'RTX 3080 Ti pi5', 'RTX A4000 pi5']
+    },
+    qwen4q4: {
+      wrong: ['RTX A4000 altra'],
+      check: ['RX 9070 XT altra', 'PRO W7700 altra', 'RX 6700 XT altra', 'RX 580 altra', 'RTX PRO 6000 Max-Q altra', 'RTX 3060 altra', 'RTX A2000 altra']
+    }
+  };
   // A result is a number, or [number, 'remark'] to show a remark beside it. gb: the result's number on browser.geekbench.com/v7/gpu/.
   // smaller: the Geekbench score of the same chip with fewer GPU cores; the bar is faded from there on.
   // To add a card, copy an entry. The charts, the table and the PNGs follow.
@@ -201,7 +216,7 @@
       source: '2026-12-28, PCIe Gen 3 x1, Windfall 88db9ed. Qwen4 is the second run, because the first reads the model from disk, with the Pi\'s own GPU drawing the desktop: the model needs almost all of the card\'s memory.' },
     { card: 'RTX PRO 6000 Max-Q', system: 'altra', geekbench: 262208, gb: 555798,
       llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
-      qwen4iq2_pp: 2030.70, qwen4iq2_tg: 84.24, qwen4q4_pp: [2014.29, 'all on the card'], qwen4q4_tg: [84.30, 'all on the card'],
+      qwen4iq2_pp: 2030.70, qwen4iq2_tg: 84.24, qwen4q4_pp: [2014.29, 'all on card'], qwen4q4_tg: [84.30, 'all on card'],
       godot: 16, vkquake: [119, '120 fps limit'],
       h264_enc: 86.4, hevc_enc: 93.2, h264_dec: 125.3, hevc_dec: 170.4,
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench with the clocks held high, llama-bench (-t 8) with them on automatic and, for Qwen4, GGML_METAL_BF16=1. Llama 3.1 70B Q4_K_M: 439.9 and 29.5 tokens/s, at the card\'s 300 W limit. Video with Windfall PR 315 (0afa55f), ffmpeg 8.0.4 and the clocks held high; the card itself could decode about 210 (H.264) and 418 (HEVC) pictures a second. In Godot the card is about 20% busy: one Altra core is much slower than one of the M4.' },
@@ -320,7 +335,17 @@
     return e;
   }
   function value(r, key) { var v = r[key]; return Array.isArray(v) ? v[0] : v; }
-  function remark(r, key) { var v = r[key]; return Array.isArray(v) ? v[1] : ''; }
+  function recheck(r, key) {
+    var lists = RECHECK[key.replace(/_.*/, '')] || {};
+    return Object.keys(lists).find(function (k) { return lists[k].indexOf(r.card + ' ' + r.system) >= 0; });
+  }
+  function remark(r, key) {
+    var v = r[key], state = recheck(r, key);
+    var own = Array.isArray(v) ? v[1] : '';
+    if (!state) return own;
+    // "best of 3 rounds" is in the entry's source too: on a phone there is no room for both.
+    return (own && !/^best/.test(own) ? own + ', ' : '') + RECHECK_NAMES[state];
+  }
 
   // A "nice" axis maximum and step (1, 2, 2.5 or 5 x 10^n) for about 4 intervals.
   function niceScale(max) {
@@ -391,6 +416,10 @@
     grid.appendChild(axis);
     fig.appendChild(grid);
     fig.appendChild(el('p', 'note', c.m.note));
+    if (RECHECK[c.m.key.replace(/_.*/, '')]) {
+      var why = el('p', 'note', 'Rechecking: a driver bug may have fed the model wrong weights. Wrong text: it did, and these are measured again too. '), issue = el('a', null, 'Issue 382');
+      issue.href = RECHECK_ISSUE; why.appendChild(issue); fig.appendChild(why);
+    }
     var b = el('button', null, 'Download PNG'); b.type = 'button';
     b.addEventListener('click', function () { png(c).then(save).catch(function (e) { status.textContent = 'Not saved: ' + e.message; }); });
     fig.appendChild(b);
@@ -545,7 +574,7 @@
     var pair = function (name, first, second) { return function (r, td) {
       var keys = [name + (first || '_pp'), name + (second || '_tg')];
       if (value(r, keys[0]) || value(r, keys[1]))
-        td.textContent = keys.map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ');
+        td.textContent = keys.map(function (k) { return value(r, k) ? fmt(value(r, k)) : '–'; }).join(' / ') + ({ wrong: ' **', check: ' *' }[recheck(r, keys[0])] || '');
     }; };
     var plain = function (name) { return function (r, td) { if (value(r, name)) td.textContent = fmt(value(r, name)); }; };
     var columns = [

@@ -939,7 +939,8 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     free(baked);
 }
 
-#if TARGET_ALTRA
+#if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) || defined(WINDFALL_NVK))
+#define DESK_VIDEO MG_CAP_VIDEO
 /* as on_tex, but the card makes RGB of it, in the order of the draws: nothing has to wait */
 static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len) {
     char why[600] = "";
@@ -963,6 +964,8 @@ static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len)
     if (rwa_texture_video(e->t, &how, bytes, len, why, sizeof why)) note("video", why);
     dirty_since_finish = 1;
 }
+#else
+#define DESK_VIDEO 0u /* the CPU's renderer is built without air-video.patch */
 #endif
 
 #if TARGET_ALTRA && (defined(GALLIUM_RADEONSI) && defined(WINDFALL_MIRROR) || defined(WINDFALL_NVK))
@@ -2493,10 +2496,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
 #ifdef DESK_FRAMES
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | MG_CAP_VIDEO;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | DESK_VIDEO;
         if (!frames_offer((client_caps & MG_CAP_FRAMES) != 0)) client_caps &= ~MG_CAP_FRAMES;
 #else
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_VIDEO;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | DESK_VIDEO;
 #endif
         memset(same_len, 0, sizeof same_len); /* MG_SAME starts again with each client */
         printf("client hello (texture release %s, unchanged constants %s)\n", client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
@@ -2553,9 +2556,11 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len == sizeof(struct mg_frame)) on_frame((const struct mg_frame *)buf);
         break;
 #endif
+#if DESK_VIDEO
     case MG_VIDEO:
         if (h->len >= sizeof(struct mg_video)) on_video((const struct mg_video *)buf, buf + sizeof(struct mg_video), h->len - sizeof(struct mg_video));
         break;
+#endif
     case MG_WHOLE: {
 #ifdef DESK_DIRECT
         uint32_t surface;
