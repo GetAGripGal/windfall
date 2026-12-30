@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * windfall_desktop.h - the desktop's frames on a card's monitors, where the host's display driver can't say which of the
- * card's buffers belongs to a framebuffer (the Pi 5). `windfall-nvidia serve` (below just serve) or `windfall-amdgpu displays` makes this small file once a monitor shows
- * something, and has the monitors. The renderer (malum_gpud) copies each frame into one of a few buffers in VRAM and writes
+ * card's buffers belongs to a framebuffer (the Pi 5). `windfall-nvidia serve` or `windfall-amdgpu displays`, below just serve, makes this
+ * small file once a monitor shows something, and has the monitors. The renderer (malum_gpud) copies each frame into one of a few buffers in VRAM and writes
  * here whose it is; `serve` shows it once WindowServer swaps that IOSurface in. */
 #pragma once
 #include <stdint.h>

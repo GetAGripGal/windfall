@@ -108,6 +108,15 @@ sh desk-agent.sh uninstall
 
 The agent waits until `gfx-init` has run after each boot, or runs it itself when installed with its arguments, for example `sh desk-agent.sh install --gfx-init "--fw firmware --power-limit 110 --sclk-max 1100" ~/windfall-amdgpu` (paths relative to the tool's folder; `windfall-amdgpu gfx-ready` tells whether it has run). Its log is `~/Library/Logs/windfall-desk.log`. It calls `sudo windfall-amdgpu`, so that command must not ask for a password.
 
+### Several monitors at once
+
+On a Navi card, with a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) runs the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
+
+- After `windfall desktop on` the card draws into the monitors' buffers itself. Otherwise the Pi's GPU draws, and the card's monitors borrow the displays of the Pi's two HDMI ports, so two is the most.
+- On a Polaris card, or with an older kernel, the command exits with status 3 and the login item mirrors as before.
+- The card's monitors stay dark until someone logs in. Sound goes to one monitor.
+- **Not run on a card yet** (December 30, 2026): checked only against simulated Navi 14, 22, 32 and 48 cards.
+
 ### Mirroring the Pi's desktop
 
 Where each part lives: the mirror (`desktop --scanout`, `modeset --crtc`, `desk-auto.sh`, `desk-agent.sh`)
