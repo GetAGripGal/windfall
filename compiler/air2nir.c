@@ -1463,6 +1463,8 @@ priv_store(struct ctx *c, const struct aval *p, nir_def *val)
 }
 
 static void sgmat_lazy_priv_store(const struct aval *p, nir_def *val);
+static nir_block *cond_begin(struct ctx *c, nir_def *cond);
+static void cond_end(struct ctx *c, nir_block *join);
 static void sgmat_lazy_priv_load(const struct aval *p, nir_def *ld);
 
 /* Makes 'r' a pointer to the 64-bit address 'v'; 'type' is the pointer's. */
@@ -1531,9 +1533,14 @@ store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned align)
 {
    nir_builder *b = &c->b;
    if (p->nn) {
-      /* would need a branch around the store; the translator emits unstructured
-       * NIR here, so it is reported rather than written to the wrong buffer */
-      fail(c, "store through a pointer that may be null");
+      /* dropped if the pointer is null, like a store through one that always is */
+      struct aval q = *p;
+      q.nn = NULL;
+      nir_block *join = cond_begin(c, p->nn);
+      store_ptr(c, &q, val, align);
+      cond_end(c, join);
+      if (p->kind == AV_PTR_PRIV) /* whether a matrix is there now isn't known: forget it */
+         sgmat_lazy_priv_store(p, p->nn);
       return;
    }
    if (p->cand && !g_keep_int64) {

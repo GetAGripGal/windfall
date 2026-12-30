@@ -136,7 +136,21 @@ define void @plain(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
   ret void
 }
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8}
+; if (i & 1) o[i] = i, through a pointer that is null otherwise; args.a[i] = 5
+define void @maybe(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %a = load ptr addrspace(1), ptr addrspace(2) %args, align 8
+  %n = zext i32 %i to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %a, i64 %n
+  %b = trunc i32 %i to i1
+  %q = select i1 %b, ptr addrspace(1) %o, ptr addrspace(1) null
+  %r = getelementptr inbounds i32, ptr addrspace(1) %q, i64 %n
+  store i32 %i, ptr addrspace(1) %r, align 4
+  store i32 5, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15}
+!15 = !{ptr @maybe, !10, !11}
 !0 = !{ptr @store, !10, !11}
 !1 = !{ptr @read, !10, !11}
 !2 = !{ptr @vectors, !10, !11}
