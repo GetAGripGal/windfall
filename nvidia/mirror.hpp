@@ -13,8 +13,8 @@ class Mirror {
 public:
     // What the host's display shows now; addresses on the bus
     struct View {
-        uint64_t picture = 0; // 32-bit XRGB; 0: only the card draws this display
-        uint32_t width = 0, height = 0, pitch = 0, flips = 0;
+        uint64_t picture = 0; // 32-bit XRGB; 0: only the card draws this display, whose size and rate are the monitor's mode
+        uint32_t width = 0, height = 0, pitch = 0, flips = 0, rate = 0; // rate: in mHz, or 0
         bool swaps = false;   // the host counts its flips, so without one the picture is the same
         uint64_t pointer = 0; // premultiplied ARGB; 0: none
         int32_t x = 0, y = 0; // in the display's pixels, also while it enlarges a smaller picture
@@ -32,6 +32,7 @@ public:
         // or none; for a host with a display for each of several monitors, which exists only while modes() has one for it
         std::function<void(uint32_t)> holds; // as ScreenHost's
         std::function<void()> gone;
+        bool own = false; // only the card draws it, and it takes the monitor's modes as they are
     };
     static constexpr uint32_t kGlyphBytes = WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4;
 
@@ -61,6 +62,7 @@ private:
     uint64_t uses_ = 0, copies_ = 0, sequence_ = 0; // sequence: of the copy that runs, or 0
     uint32_t next_ = 0, slot_ = 1, taken_ = 0;      // next: the slot that copy fills, or 0; slot: to show; taken: on the monitor
     uint32_t width_ = 0, height_ = 0, serial_ = 1;
+    uint32_t modeWidth_ = 0, modeHeight_ = 0, rate_ = 0; // what the monitor should run at; rate 0: any
     uint32_t displayWidth_ = 0, displayHeight_ = 0; // the largest picture since the monitor's size was offered
     View last_{};                                   // that was copied
     uint64_t pictureAt_ = 0, pointerAt_ = 0;        // when, in microseconds

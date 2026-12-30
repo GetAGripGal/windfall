@@ -961,7 +961,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
             if (a->caps & WF_CAP_DISPLAYS) {
                 const uint64_t display = args->scalarInputCount > 1 ? in[1] : 0;
                 if (display >= host::displays(a->hostCtx)) return kIOReturnBadArgument;
-                host::display_monitor(a->hostCtx, uint32_t(display), d->edid);
+                host::display_monitor(a->hostCtx, uint32_t(display), d);
                 return kIOReturnSuccess;
             }
 #endif
@@ -970,7 +970,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         } else if (in[0] == WF_DISPLAY_GONE && a->caps & WF_CAP_DISPLAYS && args->scalarInputCount > 1 && in[1] < host::displays(a->hostCtx)) {
             host::display_monitor(a->hostCtx, uint32_t(in[1]), nullptr);
         } else if (in[0] == WF_DISPLAY_COUNT && a->caps & WF_CAP_DISPLAYS) {
-            out[0] = host::displays(a->hostCtx);
+            out[0] = host::displays(a->hostCtx), out[1] = host::displays_in_ram(a->hostCtx);
 #endif
 #if WF_HOST_CAPS & WF_CAP_CURSOR_FLIP
         } else if (in[0] == WF_DISPLAY_WANTED) {

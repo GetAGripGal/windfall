@@ -80,7 +80,12 @@
  *               first timing when it has no monitor of its own. With
  *               WF_CAP_DISPLAYS in[1] is the number of the display that the
  *               monitor is for, WF_DISPLAY_GONE says that it was unplugged, and
- *               WF_DISPLAY_COUNT gives out[0]: how many displays there can be
+ *               WF_DISPLAY_COUNT gives out[0]: how many displays there can be,
+ *               [1] how many of them, the first ones, have a picture in RAM.
+ *               The others are for monitors on the card alone, which has to
+ *               draw them: they take all of the monitor's modes and start with
+ *               the first, and SCANOUT gives no picture and as out[3] the rate
+ *               in mHz that macOS picked
  *  13 VGA       (WF_CAP_VGA) root: a finished frame for the host's second
  *               screen, which the GPU copied to the host window: in[0] its
  *               offset there (from WF_HOST_OFFSET), [1] width | height << 32

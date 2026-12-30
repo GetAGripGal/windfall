@@ -574,8 +574,8 @@ struct Frames {
     }
 };
 
-// display: which one of the host's, where there may be several; or -1
-std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, Frames &all, int display = -1) {
+// display: which one of the host's, where there may be several; or -1. place: which one here, from 0
+std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, Frames &all, int display = -1, uint32_t place = 0, bool own = false) {
     Mirror::Host host;
     host.look = [&bus, display](Mirror::View &v) {
         uint64_t o[8] = {};
@@ -585,6 +585,7 @@ std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mo
              .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
              .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
              .surface = n >= 8 ? uint32_t(o[7]) : 0};
+        if (!o[0]) v.rate = std::exchange(v.flips, 0);
         return true;
     };
     host.drawn = [&all](uint32_t surface) {
@@ -598,14 +599,15 @@ std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mo
     host.push = [&bus](uint64_t entry) { return bus.push(entry); };
     host.done = [&bus](uint64_t sequence) { return bus.done(sequence); };
     if (bus.caps() & WF_CAP_DISPLAY) host.modes = [&bus, display](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, display < 0 ? 0 : uint64_t(display), &d, out); };
-    host.holds = [&all, display](uint32_t slots) { all.hold(display < 0 ? 0 : uint32_t(display), slots); };
+    host.holds = [&all, place](uint32_t slots) { all.hold(place, slots); };
+    host.own = own;
     if (display >= 0) host.gone = [&bus, display] { uint64_t out[2]; bus.display(WF_DISPLAY_GONE, uint64_t(display), nullptr, out); };
     return std::make_unique<Mirror>(c, bus, host, size);
 }
 
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
 // With a `port` the desktop is also on a monitor there.
-void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port, const windfall::Mode &wantMode) {
+void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optional<Screen::Port> port, const windfall::Mode &wantMode, bool drawn) {
     uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
     c.start(channels);
@@ -618,6 +620,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     std::unique_ptr<Mirror> mirror;
     std::unique_ptr<Screens> screens; // instead of `screen`: a host that has a display for each of several monitors
     std::vector<std::unique_ptr<Mirror>> mirrors;
+    CardBus::Displays hosts{};
     Frames frames;
     unlink(WF_DESKTOP_PATH);
     // Whatever goes wrong with the monitor, the desktop stays on the other screen
@@ -635,12 +638,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
         if (bus.caps() & WF_CAP_DISPLAYS && *port == Screen::Any)
-            screens = std::make_unique<Screens>(c, display, bus.displays(), [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
+            hosts = bus.displays(drawn), screens = std::make_unique<Screens>(c, display, hosts.count, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
         else screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
         // A host that draws the desktop itself, into RAM (the Pi 5)
         if (screens) try_screen("copies", [&] {
-            for (int i = 0; i < int(bus.displays()); i++) mirrors.push_back(make_mirror(c, bus, wantMode, frames, i));
+            for (uint32_t i = 0; i < hosts.count; i++) mirrors.push_back(make_mirror(c, bus, wantMode, frames, int(hosts.first + i), i, hosts.first > 0));
             return true;
         });
         else if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode, frames), true; });
@@ -804,7 +807,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 }
 #endif
 
-int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
+int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode, [[maybe_unused]] bool drawn) {
     CardBus bus;
     if (print_identity(bus)) return 1;
     const Generation generation = identify(bus).generation;
@@ -830,7 +833,7 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
         if (what == "compute") compute(bus, gsp, i);
         if (what == "video-test") video(bus, gsp, i, logs ? logs : "", files);
 #ifdef WINDFALL_MALUM
-        if (what == "serve") serve(bus, gsp, i, fast, port, wantMode);
+        if (what == "serve") serve(bus, gsp, i, fast, port, wantMode, drawn);
 #else
         if (what == "serve") serve(bus, gsp, i, fast);
 #endif
@@ -947,7 +950,7 @@ int main(int argc, char **argv) try {
     if ((command == "start" || command == "compute" || command == "serve" || command == "outputs" || command == "picture" || command == "video-test") && argc >= 3) {
         double hold = 0;
         const char *logs = nullptr;
-        bool fast = false;
+        bool fast = false, drawn = false;
         std::optional<Screen::Port> port;
         windfall::Mode mode{}; // of --mode: its size, and in the place of the clock its rate in Hz
         std::vector<std::string> files;
@@ -958,6 +961,7 @@ int main(int argc, char **argv) try {
             if (!strcmp(argv[i], "--hold")) hold = atof(argv[i + 1]);
             else if (!strcmp(argv[i], "--logs")) logs = argv[i + 1];
             else if (!strcmp(argv[i], "--clocks") && (!strcmp(argv[i + 1], "max") || !strcmp(argv[i + 1], "auto"))) fast = argv[i + 1][0] == 'm';
+            else if (!strcmp(argv[i], "--desktop") && !strcmp(argv[i + 1], "card")) drawn = true;
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "hdmi")) port = Screen::Hdmi;
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "dp")) port = Screen::DisplayPort;
             else if (!strcmp(argv[i], "--monitor") && !strcmp(argv[i + 1], "any")) port = Screen::Any;
@@ -966,7 +970,7 @@ int main(int argc, char **argv) try {
                 mode.hdisplay = uint16_t(w), mode.vdisplay = uint16_t(h), mode.clock = hz;
             else return usage();
         }
-        return start(argv[2], hold, logs, command, files, fast, port, mode);
+        return start(argv[2], hold, logs, command, files, fast, port, mode, drawn);
     }
 #endif
     return usage();

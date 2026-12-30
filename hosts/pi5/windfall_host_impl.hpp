@@ -59,8 +59,13 @@ inline uint32_t caps_off(const addon_host *h) {
 }
 inline void display_modes(const void *ctx, const wf_display &d) { env(ctx)->monitor(d.edid); }
 inline uint32_t displays(const void *ctx) { return env(ctx)->displays; }
+inline uint32_t displays_in_ram(const void *ctx) { return env(ctx)->displays_in_ram; }
 inline bool display_view(const void *ctx, uint32_t display, ScanoutView &v) { return env(ctx)->display_view(display, &v); }
-inline void display_monitor(const void *ctx, uint32_t display, const uint8_t *edid) { env(ctx)->display_monitor(display, edid); }
+static_assert(sizeof(addon_mode) == sizeof(wf_mode) && offsetof(addon_mode, negative) == offsetof(wf_mode, negative));
+inline void display_monitor(const void *ctx, uint32_t display, const wf_display *d) {
+    if (d) env(ctx)->display_monitor(display, d->edid, reinterpret_cast<const addon_mode *>(d->modes), d->count);
+    else env(ctx)->display_monitor(display, nullptr, nullptr, 0);
+}
 
 inline uint64_t now_us() { return now_usec(); }
 inline bool start_thread(void (*fn)(void *), void *ctx) { return kpi_IOCreateThread(fn, ctx) != nullptr; }

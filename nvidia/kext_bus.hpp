@@ -174,10 +174,14 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
-    uint32_t displays() { // of the host's, that can each have a monitor (WF_CAP_DISPLAYS)
+    // The host's displays that can each have a monitor (WF_CAP_DISPLAYS): those only for the card, if it draws the desktop and
+    // there are any, or else those with a picture in RAM
+    struct Displays { uint32_t first, count; };
+    Displays displays(bool drawn) {
         uint64_t out[2] = {};
         display(WF_DISPLAY_COUNT, 0, nullptr, out);
-        return uint32_t(std::clamp<uint64_t>(out[0], 1, WF_DISPLAYS));
+        const uint64_t first = drawn && out[0] > out[1] ? out[1] : 0;
+        return {uint32_t(first), uint32_t(std::clamp<uint64_t>((first ? out[0] : out[1]) - first, 1, WF_DISPLAYS))};
     }
     uint64_t caps() const { return caps_; } // after allow_dma()
     // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0

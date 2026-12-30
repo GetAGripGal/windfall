@@ -412,7 +412,7 @@ struct HeadState {
     std::map<uint32_t, uint32_t> infoframe; // by the first head's registers
     uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
     bool hdmiOn = false, picture = false;
-    uint32_t pictures = 0, flips = 0;
+    uint32_t pictures = 0, flips = 0, clockHz = 0;
     uint64_t flipNotifier = 0; // of the flip under way
     uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
     bool pointerBuffer = false, pointerOpen = false;
@@ -2042,6 +2042,71 @@ void run_screens(const char *name, const Files &files, bool events) {
     printf("%-36s %s\n", name, "as it should be");
 }
 
+// A display that only the card draws: the monitor's highest rate at first, then what macOS picks
+void run_rates(const Files &files) {
+    current = "the monitor's rates";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    card.hdmiPlugged = false, card.fastMonitor = true;
+    card.dp.plugged = true, card.uefiSor = 0x901, card.dp.edid = Card::monitor_edid(false, true);
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    Mirror::View view;
+    wf_display offered{};
+    wf_desktop frames{};
+    frames.buffers = Screens::kBuffers;
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        std::unique_ptr<Mirror> mirror;
+        Screens screens(compute, display, 1, [&](uint32_t, const Screen &s) { return mirror->screen_host(s); });
+        display.start();
+        Mirror::Host host;
+        host.look = [&](Mirror::View &v) { return v = view, v.width != 0; };
+        host.drawn = [&](uint32_t surface) {
+            Mirror::Drawn d{true};
+            d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+            return d;
+        };
+        host.push = [](uint64_t) -> uint64_t { bad("a copy, of a picture that there isn't"); return 0; };
+        host.done = [](uint64_t) { return true; };
+        host.modes = [&](const wf_display &d) { offered = d, view.width = d.modes[0].hdisplay, view.height = d.modes[0].vdisplay, view.rate = uint32_t(d.modes[0].clock * 1000000ull / (d.modes[0].htotal * d.modes[0].vtotal)); };
+        host.holds = [&](uint32_t slots) { frames.shown[0] = slots; };
+        host.gone = [&] { view = {}; };
+        host.own = true;
+        mirror = std::make_unique<Mirror>(compute, card, host);
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screens.tick(); };
+        const auto draw = [&](uint32_t buffer, uint32_t surface) { wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, 1280, 720), view.surface = surface; };
+        ticks(2048);
+        CHECK(screens.lit() == 1 && offered.count == 2 && view.rate == 120000 && !memcmp(offered.edid, card.dp.edid.data(), 128));
+        CHECK(card.picture && card.clockHz == 148500000 && card.pictures == 1); // not at 60 Hz first
+        draw(0, 7);
+        ticks(8);
+        CHECK(card.pictureAt == uint64_t(screens.vram_mib()) << 20);
+        view.rate = 60001; // macOS computes it in its own way
+        ticks(32);
+        CHECK(card.clockHz == 74250000);
+        draw(1, 8);
+        ticks(8);
+        CHECK(card.pictureAt == (uint64_t(screens.vram_mib()) + 32) << 20);
+        view.rate = 120000;
+        ticks(32);
+        CHECK(card.clockHz == 148500000 && screens.lit() == 1);
+        display.stop();
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 // The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
 void run_mirror(const Files &files) {
     current = "the host's display";
@@ -2665,6 +2730,7 @@ int main(int argc, char **argv) {
             for (const bool b : {false, true}) {
                 if (b) blackwell(files);
                 for (const bool events : {true, false}) run_screens(events ? "two displays" : "two displays, no events", files, events);
+                run_rates(files);
             }
             return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         }
@@ -2691,6 +2757,7 @@ int main(int argc, char **argv) {
             run_mirror(files); // copies for the Pi 5
             run_screens("two displays", files, true);
             run_screens("two displays, no events", files, false);
+            run_rates(files);
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
         if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't

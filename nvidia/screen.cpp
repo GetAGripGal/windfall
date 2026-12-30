@@ -141,6 +141,7 @@ bool Screen::begin(ScreenHost host, Port port) {
     if (!fits(width_, height_)) return printf("no picture on the card: macOS draws %ux%u\n", width_, height_), false;
     draw_black();
     d_.pointer_image(glyph_, head_);
+    if (pick.index < modes_.size() && set(modes_[pick.index])) return true;
     for (const bool exactly : {true, false})
         for (const Mode &m : modes_)
             if ((!exactly || (m.hdisplay == width_ && m.vdisplay == height_)) && set(m)) return true;

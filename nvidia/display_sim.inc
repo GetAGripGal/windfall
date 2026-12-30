@@ -20,7 +20,7 @@ static uint32_t display_class(uint32_t kind) { return (gb ? 0xca00 : 0xc600) | k
 uint64_t screenMemory = 0;
 DpMonitor dp; // on 0x200, if it's plugged in; the firmware trains its link when told
 uint32_t uefiSor = 0; // what UEFI left on: 0x901 on number 1 when it had a picture on DisplayPort
-uint32_t streams = 0, repeaters = 0, repeatersTrained = 0; // repeaters: on the way to it
+uint32_t streams = 0, streamHz = 0, repeaters = 0, repeatersTrained = 0; // repeaters: on the way to it
 uint8_t repeaterMode = 0;
 uint32_t dpBusy = 0; // so many trainings are put off
 uint32_t soundOn = 0, soundMuted = 0x300, soundTold = 0, sounds = 0; // displays, as bits
@@ -28,7 +28,7 @@ bool flushed = true;
 bool framesPass = true;                  // false: a flip waits for next_frame()
 bool testPicture = true;
 
-bool hdmiPlugged = true, otherMonitor = false, noEvents = false;
+bool hdmiPlugged = true, otherMonitor = false, fastMonitor = false, noEvents = false;
 uint32_t hotplugClient = 0, asked = 0; // asked: how often whether there is a monitor
 void tell(uint32_t came, uint32_t went, bool interrupt = false) { // or the display that asks for attention
     if (!hotplugClient) return;
@@ -38,13 +38,17 @@ void tell(uint32_t came, uint32_t went, bool interrupt = false) { // or the disp
     if (!interrupt) memcpy(&b[33], &went, 4);
     answer(0x1003, b);
 }
-static Bytes monitor_edid(bool other = false) {
+static Bytes monitor_edid(bool other = false, bool fast = false) {
     Bytes e(256);
     windfall::one_mode_edid(nullptr, other ? windfall::Mode{25200, 640, 656, 752, 800, 480, 490, 492, 525, true, true} : *windfall::cta_mode(4), e.data());
     e[126] = 1;
     e[127] = uint8_t(e[127] - 1);
-    const uint8_t cta[] = {2, 3, 4 + 10, 0, 0x23, 0x09, 0x07, 0x05, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00}; // stereo at 32 to 48 kHz, 16 and 24 bits; HDMI, at 1.0.0.0
+    uint8_t cta[] = {2, 3, 4 + 10, 0, 0x23, 0x09, 0x07, 0x05, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00}; // stereo at 32 to 48 kHz, 16 and 24 bits; HDMI, at 1.0.0.0
     std::copy(std::begin(cta), std::end(cta), e.begin() + 128);
+    if (fast) { // also at 120 Hz: the same timing in half the time
+        std::copy(e.begin() + 54, e.begin() + 72, e.begin() + 142);
+        e[142] = uint8_t(14850), e[143] = 14850 >> 8;
+    }
     uint8_t sum = 0;
     for (size_t i = 128; i < 255; i++) sum = uint8_t(sum + e[i]);
     e[255] = uint8_t(-sum);
@@ -181,16 +185,16 @@ bool control_on_head(uint32_t client, uint32_t object, uint32_t command, const B
         if (data & 31 && !(data >> 19) && !dp.receives()) set(b, 24 + 16, 1u << 31 | 1 << 5);
         break;
     }
-    case 0x731362: { // for 1280x720 at 60 Hz: worked out by hand from nouveau's formulas
+    case 0x731362: { // for 1280x720 at 60 or 120 Hz: worked out by hand from nouveau's formulas
         CHECK(p.size() == 84 && at<uint32_t>(p, 4) == headNow && at<uint32_t>(p, 8) == sorNumber && at<uint32_t>(p, 12) == 1 && at<uint32_t>(p, 16) == 1 && !at<uint32_t>(p, 20));
         CHECK(dp.receives() && p[68] == !!(dp.dpcd[2] & 0x80) && at<uint32_t>(p, 72) == 64);
         const uint32_t want[] = {at<uint32_t>(p, 76), at<uint32_t>(p, 24), at<uint32_t>(p, 28)};
-        const double symbols = dp.rate * 27e6, pixels = 74.25e6, lanes = dp.lanes;
+        const double symbols = dp.rate * 27e6, pixels = fastMonitor && want[2] < 1860 * symbols / 148.5e6 ? 148.5e6 : 74.25e6, lanes = dp.lanes;
         const double ratio = pixels * 3 / (symbols * lanes);
         CHECK(want[0] == std::max(22u, uint32_t(8 + 6 / lanes + ratio * (1 - ratio) * 64 + 1e-3)));
         CHECK(std::abs(want[1] - (std::floor(370 - 12 - std::floor((6 + 12 / lanes) * pixels / symbols)) * symbols / pixels - 4 - (lanes == 1 ? 9 : lanes == 2 ? 6 : 3))) < 1.01);
         CHECK(std::abs(want[2] - (1240 * symbols / pixels - 1 - (lanes == 1 ? 39 : lanes == 2 ? 21 : 12))) < 1.01);
-        streams++;
+        streams++, streamHz = uint32_t(pixels);
         break;
     }
     case 0x730102: CHECK(p == Bytes(12)); set(b, 24 + 8, 4u); break;
@@ -463,8 +467,10 @@ void display_check(bool together) {
     CHECK(sorOf == 0x200 ? dp.receives() && streams == 1 : hdmiOn);
     if (otherMonitor) CHECK(s[own + 0x064] == (525u << 16 | 800) && s[own + 0x068] == (1u << 16 | 95) && s[own + 0x06c] == (34u << 16 | 143) && s[own + 0x070] == (514u << 16 | 783));
     else CHECK(s[own + 0x064] == (750u << 16 | 1650) && s[own + 0x068] == (4u << 16 | 39) && s[own + 0x06c] == (24u << 16 | 259) && s[own + 0x070] == (744u << 16 | 1539));
-    const uint32_t clock = otherMonitor ? 25200000 : 74250000, shape = otherMonitor ? 480u << 16 | 640 : 720u << 16 | 1280;
+    const uint32_t clock = otherMonitor ? 25200000 : fastMonitor && s[own + 0x00c] == 148500000 ? 148500000 : 74250000, shape = otherMonitor ? 480u << 16 | 640 : 720u << 16 | 1280;
     CHECK(s[own + 0x00c] == clock && s[own + 0x028] == clock && s[own + 0x074] == 1 && !s[own + 0x008] && !s[own + 0x000] && !s[own + 0x018]);
+    CHECK(sorOf != 0x200 || streamHz == clock);
+    clockHz = clock;
     const uint32_t size = pictureHeight << 16 | pictureWidth, pitch = w[0x230] * 64;
     CHECK(s[own + 0x04c] == size && s[own + 0x058] == shape && s[own + 0x004] == (0x3fu << 26 | 4 << 4 | (otherMonitor ? 3 << 2 : 0)) && s[own + 0x030] == 0x1114);
     for (uint32_t i = 0; i < 8; i++) CHECK(s[0x1000 + i * 0x80] == i / 2 && s[0x1004 + i * 0x80] == 0xf && s[0x1010 + i * 0x80] == 0x117fff);

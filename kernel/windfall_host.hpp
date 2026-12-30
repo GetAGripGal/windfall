@@ -54,7 +54,8 @@
  *   With WF_CAP_DISPLAYS (needs SCANOUT and DISPLAY):
  *     uint32_t displays(ctx)              how many there can be
  *     bool display_view(ctx, uint32_t display, ScanoutView &)
- *     void display_monitor(ctx, uint32_t display, const uint8_t *edid)
+ *     uint32_t displays_in_ram(ctx)       of them, the first ones, with a picture in RAM
+ *     void display_monitor(ctx, uint32_t display, const wf_display *)
  *                                         the monitor for that display, or
  *                                         null: it was unplugged
  *   With WF_CAP_DISPLAY and CURSOR_FLIP:
