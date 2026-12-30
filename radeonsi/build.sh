@@ -55,7 +55,8 @@ if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; th
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-raster-order.patch")
     # Antialiasing as Metal has it: the order of the samples, and a sample mask of the whole pixel's coverage
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-samples.patch")
-    # Images by handle: their descriptors given back, and a bounds check for them
+    # Images by handle: their descriptors given back, and a bounds check for them. New handles: the array of all of them isn't
+    # uploaded again for each
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-handles.patch")
     # Depths outside the viewport's range, which Metal clamps to it only when depth clamping is on
     (cd "$tmp" && GIT_CEILING_DIRECTORIES="$ROOT" git apply --whitespace=nowarn -p1 < "$HERE/mesa-depth.patch")
