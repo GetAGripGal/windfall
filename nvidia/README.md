@@ -128,6 +128,8 @@ in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchm
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
 | `screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
+| `screens.cpp`, `screens.hpp` | Several monitors, each with a display of the host's |
+| `host_monitors.cpp`, `host_monitors.hpp` | The way back: frames that the card drew, for monitors on the host's own ports |
 | `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `nvdec.hpp`, `nvenc.hpp`, `nvenc_controls.hpp`, `video_abi.hpp` | What the video decoder and encoder are told |
@@ -339,9 +341,18 @@ Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: 
 `screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
 arranges or mirrors them. A new monitor gets the first free display. An unplugged one takes its display along after about two seconds,
 which leaves time to move the cable to another port; the last one's display stays and waits. All displays share one pool of buffers,
-four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`). Pectin's third and fourth display
-have no picture in the Pi's RAM (address 0), so they stay black unless the card draws the desktop. It has only run in the simulator so
-far (`gsp_sim --screens`).
+four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`).
+
+- **The card draws the desktop** (`serve --desktop card`, which `windfall` adds after `windfall desktop on`): its monitors get Pectin's four displays
+  that have no picture in the Pi's RAM. macOS offers all of a monitor's resolutions and refresh rates for them, and starts with the highest rate at
+  the monitor's preferred size. If the card stops drawing, they go black.
+- **The Pi's own GPU draws it**: the card's monitors borrow the displays of the Pi's two HDMI ports, at one resolution each, and the card copies their pictures.
+- **Monitors on the Pi's own ports** while the card draws the desktop: the card's copy engine writes each finished frame into the hidden one of
+  Pectin's two buffers for that port (`host_monitors.cpp`), and Pectin shows it.
+
+On December 29, 2026, an RTX 3060 in a Pi 5 drove a JetKVM on HDMI at 1920x1080, 60 Hz, and an MSI G241 on DisplayPort at 1920x1080, 144 Hz, with a desktop
+on each. Changing the MSI to 60 Hz and back left the other picture alone. Three and four monitors, unplugging one of several, and monitors on the Pi's own
+ports have only run in the simulator so far (`gsp_sim --screens`).
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, several at once on the Altra.
 
