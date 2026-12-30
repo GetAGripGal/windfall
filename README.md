@@ -291,36 +291,36 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Apple silicon Macs
 
-macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT, an RTX 3060 and an RTX PRO 6000 Blackwell Max-Q.
+macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT, an RTX 3060, an RTX A2000 and an RTX PRO 6000 Blackwell Max-Q.
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX PRO 6000 Blackwell |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ |
-| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
-| Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
-| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
-| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A2000 | RTX PRO 6000 Blackwell |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
+| Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
+| Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | Untested | [Trial](hosts/mac-desktop) |
+| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
 
 In [the trial](hosts/mac-desktop), the RTX 3060 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
-| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) |
-| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 8164 | 555.1 | 10170.2 |
-| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 327.5 | 45.9 | 284.9 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 269 <sup>3</sup> | 211 | Untested |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 136 | 100 | Untested |
+| Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [77418](https://browser.geekbench.com/v7/gpu/559022) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) |
+| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 1209.5 | 8164 | 555.1 | 10170.2 |
+| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 97.7 | 327.5 | 45.9 | 284.9 |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 254 <sup>2</sup> | 269 <sup>3</sup> | 211 | Untested |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 92 | 136 | 100 | Untested |
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
-<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170.
+<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 163 on the RTX A2000.
 
 <sup>3</sup> In a window.
 

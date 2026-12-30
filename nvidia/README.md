@@ -7,12 +7,12 @@
 | Card | Chip | PCI ID (10de:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
 |---|---|---|:---:|:---:|:---:|
 | RTX 3060 12GB | GA106 | 2503, 2504 | ✅ | ✅ | ✅ |
-| RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | ➖ |
+| RTX A2000 12GB | GA106 | 2571 | ✅ | ✅ | ✅ |
 | RTX A2000 6GB | GA106 | 2531 | Untested | Untested | ➖ |
 | RTX 3050 | GA106, GA107 | 2507, 2582, 2584 | Untested | Untested | ➖ |
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
-| RTX A4000 | GA104 | 24b0 | ✅ | ✅ | ➖ |
+| RTX A4000 | GA104 | 24b0 | ✅ | ✅ | Untested |
 | RTX 3080 Ti | GA102 | 2208 | ✅ | Untested | ➖ |
 | RTX 3080, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
@@ -51,6 +51,7 @@ Cards with other chips, such as the GTX series, the RTX 20 and the RTX 40 series
 - **RTX A2000 12GB, Ampere Altra:** the desktop and apps' windows from boot (1920x1080 at 60 Hz on Mini DisplayPort, through a passive HDMI
   adapter), Metal compute, vkQuake, Godot and video on 2026-12-29. It stayed at 61 °C or below, and its 70 W limit slows Llama.
   With one of two monitors unplugged, the desktop moved to the other, an LG at 3840x2160 and 60 Hz, with sound.
+- **RTX A2000 12GB, M4 Mac mini:** Metal compute, a second display and 3D in single programs since 2026-12-30, see [hosts/mac](../hosts/mac/README.md#an-nvidia-card).
 - **RTX A4000, Ampere Altra:** the same on 2026-12-29, at 1920x1080 and 60 Hz through a passive HDMI adapter, then on the LG at
   3840x2160 and 60 Hz, with sound.
   It reached 73 °C at most, and its 140 W limit slows Llama.

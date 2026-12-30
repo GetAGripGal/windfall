@@ -69,6 +69,8 @@ const char *model(uint16_t device, uint8_t revision) {
     case 0x73df: return revision == 0xc1 ? "AMD Radeon RX 6700 XT" : "AMD Radeon Graphics";
     case 0x2503:
     case 0x2504: return "NVIDIA GeForce RTX 3060";
+    case 0x2571: return "NVIDIA RTX A2000 12GB";
+    case 0x24b0: return "NVIDIA RTX A4000";
     case 0x2bb4: return "NVIDIA RTX PRO 6000 Blackwell Max-Q";
     case 0x7470: return "AMD Radeon PRO W7700";
     case 0x7550: return revision == 0xc0 ? "AMD Radeon RX 9070 XT" : revision == 0xc3 ? "AMD Radeon RX 9070" : "AMD Radeon Graphics";
