@@ -19,11 +19,12 @@ public:
         uint64_t pointer = 0; // premultiplied ARGB; 0: none
         int32_t x = 0, y = 0; // in the display's pixels, also while it enlarges a smaller picture
         uint32_t pointerWidth = 0, pointerHeight = 0, pointerPitch = 0;
+        bool off = false;     // macOS turned the display off: its monitor gets no signal
         uint32_t surface = 0; // the IOSurface that WindowServer swapped in last; 0: unknown
         uint32_t modeWidth = 0, modeHeight = 0; // of a display that mirrors another one: its own size, while the rest is the other's
         View mirroring(const View &other) const {
             View v = other;
-            v.modeWidth = width, v.modeHeight = height, v.rate = rate;
+            v.modeWidth = width, v.modeHeight = height, v.rate = rate, v.off = off;
             return v;
         }
     };

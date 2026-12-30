@@ -605,7 +605,7 @@ bool look_at(CardBus &bus, int display, Mirror::View &v) {
     v = {.picture = o[0], .width = uint32_t(o[1]), .height = uint32_t(o[1] >> 32), .pitch = uint32_t(o[2]), .flips = uint32_t(o[3]), .swaps = n >= 8 && o[7],
          .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
          .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
-         .surface = n >= 8 ? uint32_t(o[7]) : 0};
+         .off = (o[3] & WF_SCANOUT_OFF) != 0, .surface = n >= 8 ? uint32_t(o[7]) : 0};
     if (!o[0]) v.rate = std::exchange(v.flips, 0);
     return true;
 }

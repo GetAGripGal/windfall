@@ -9,6 +9,7 @@
 namespace windfall::nvidia {
 namespace {
 bool same(const Mode &a, const Mode &b) { return a.clock == b.clock && a.htotal == b.htotal && a.vtotal == b.vtotal && a.hdisplay == b.hdisplay && a.vdisplay == b.vdisplay; }
+constexpr uint32_t kWaking = 10240; // ticks in which a monitor may be silent after its standby
 constexpr uint32_t kPatience = 2048; // ticks, about 2 s, for a cable that moves to another port
 uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as the renderer's
 } // namespace
@@ -169,6 +170,13 @@ void Screen::offer() {
 void Screen::tick() {
     if (!now_.clock) return;
     const ScreenHost::State s = host_.state(glyph_);
+    if (s.off != off_) {
+        off_ = s.off;
+        printf("%s: macOS turned the display %s\n", output_.monitor.name, off_ ? "off" : "on"), fflush(stdout);
+        if (off_) d_.hide(head_), d_.standby(output_), last_ = {};
+        else wokeAt_ = std::max(ticks_, 1u), set(now_);
+    }
+    if (off_) return;
     if (s.slot && s.slot <= std::max(memory_->count, black()) && s.slot != shown_) {
         hold(held_ | 1u << (s.slot - 1));
         if (dark_ || d_.flip(picture(s.slot), head_)) shown_ = s.slot, frames_ += !dark_;
@@ -181,7 +189,7 @@ void Screen::tick() {
     const bool told = ask && changed_ & output_.id;
     if (ask) changed_ = 0;
     if (ask && (gone_ || told || !d_.tells())) look_for_monitor(told);
-    if (gone_ && ticks_ - goneAt_ >= kPatience && memory_->others(head_)) {
+    if (gone_ && ticks_ - goneAt_ >= kPatience && (!wokeAt_ || ticks_ - wokeAt_ >= kWaking) && memory_->others(head_)) {
         printf("the display of %s goes away\n", output_.monitor.name), fflush(stdout);
         return withdraw();
     }

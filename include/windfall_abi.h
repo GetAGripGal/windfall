@@ -66,7 +66,8 @@
  *               the client does too). With WF_CAP_DISPLAYS one more input
  *               for TARGET and FLIP is a display's number, and TARGET has
  *               out[4] the IOSurface swapped in last. WF_SCANOUT_VIEW with in[1] a display's
- *               number (WF_CAP_DISPLAYS): out as without inputs, for that one;
+ *               number (WF_CAP_DISPLAYS): out as without inputs, for that one, and
+ *               out[3] with WF_SCANOUT_OFF while macOS has turned it off;
  *               NotReady while macOS doesn't have it
  *  12 DISPLAY   (WF_CAP_DISPLAY) root: the card's display, for the host's.
  *               in[0] WF_DISPLAY_MODES with a wf_display as the structure
@@ -155,6 +156,7 @@ enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3, WF_SCANOUT_VIEW = 4 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4, WF_DISPLAY_GONE = 5, WF_DISPLAY_COUNT = 6 };
+#define WF_SCANOUT_OFF (1ull << 32)    /* the monitor should get no signal */
 #define WF_DISPLAYS 4u                 /* that a host with WF_CAP_DISPLAYS can have: as many as a card has heads */
 
 #include <stdint.h>
