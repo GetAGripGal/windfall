@@ -51,7 +51,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅ <sup>1</sup></td>
       <td>✅ <sup>1</sup></td>
       <td>✅</td>
-      <td>N/A</td>
+      <td>✅ <sup>1</sup></td>
     </tr>
     <tr align="center">
       <td align="left">DisplayPort</td>
@@ -249,7 +249,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 ✅ works, ➖ not working yet, N/A not on this card.
 
-<sup>1</sup> The PRO W7700, the RTX A2000 and the RTX A4000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
+<sup>1</sup> The PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
 <sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
