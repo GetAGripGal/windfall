@@ -52,9 +52,6 @@ extern void IOSurfaceRemoveValue(void *surface, void *key);
 - (void)present;
 - (id)dispatchQueue;
 - (BOOL)isKindOfClass:(id)c;
-+ (id)mainBundle;
-- (id)objectForInfoDictionaryKey:(id)key;
-- (BOOL)boolValue;
 @end
 
 static double app_now(void) { return (double)clock_gettime_nsec_np(8) / 1e9; }
@@ -3355,13 +3352,6 @@ static void app_hook_functions(void) {
     if (!a) app_log("app: argument encoders are not supported: no such method");
 }
 
-/* A program that leaves the choice of the GPU to macOS (Blender) gets the compute device as the default one, which draws nothing,
- * unless another is the low-power GPU that such a program prefers */
-static BOOL app_switches(void) {
-    static int on = -1;
-    if (on < 0) on = [[[(id)objc_getClass("NSBundle") mainBundle] objectForInfoDictionaryKey:app_str("NSSupportsAutomaticGraphicsSwitching")] boolValue];
-    return on;
-}
 @interface MalumAppDevice : _MTLDevice { @public mach_port_t _port; uint64_t _reg; id _service, _compiler, _work; NSString *_model; } @end
 @implementation MalumAppDevice
 RAVYN_RESOLVE_FALLBACK
@@ -3393,7 +3383,7 @@ RAVYN_RESOLVE_FALLBACK
 - (id)_deviceWrapper { return self; }
 - (id)originalObject { return self; }
 - (BOOL)hasUnifiedMemory { return YES; }
-- (BOOL)isLowPower { return app_switches(); }
+- (BOOL)isLowPower { return NO; }
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
 - (NSUInteger)location { return 0; }
