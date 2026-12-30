@@ -14,6 +14,7 @@ static inline MTLRegion MTLRegionMake2D(NSUInteger x, NSUInteger y, NSUInteger w
     return r;
 }
 typedef struct { uint8_t red, green, blue, alpha; } MTLTextureSwizzleChannels;
+typedef struct { uint64_t _impl; } MTLResourceID;
 typedef NSUInteger MTLTextureUsage, MTLTextureType, MTLPixelFormat, MTLCompareFunction;
 typedef NSUInteger MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerAddressMode, MTLSamplerBorderColor;
 enum { MTLTextureType2D = 2, MTLTextureType2DArray = 3, MTLTextureType3D = 7 };
@@ -72,6 +73,7 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
 @property (readonly) NSUInteger width;
 @property (readonly) NSUInteger height;
 @property (readonly) NSUInteger mipmapLevelCount;
+@property (readonly) MTLResourceID gpuResourceID;
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes
           bytesPerRow:(NSUInteger)bytesPerRow;
 - (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level;

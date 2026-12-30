@@ -1292,79 +1292,82 @@ static uint32_t nvidia_table_bytes(const struct paco_header *h, const WfImages *
 
 /* --- Nvidia: textures and samplers. Shaders find them by their places in two tables in VRAM (paco_texture.h), which this
  * process makes when it opens the card. A texture keeps its places until it is freed, which is after every command buffer
- * that uses it; samplers with the same settings share one, for good. --- */
-enum { kNvHeaders = 1u << 16, kNvSamplersAt = kNvHeaders * WF_NV_HEADER_BYTES, kNvTablesBytes = kNvSamplersAt + WF_NV_MAX_SAMPLERS * WF_NV_HEADER_BYTES };
+ * that uses it; samplers with the same settings share one, for good.
+ * AMD: the first table only, and only for textures in argument buffers: a place holds a texture's descriptor. --- */
+enum { kHeaders = 1u << 16, kNvSamplersAt = kHeaders * WF_NV_HEADER_BYTES, kNvTablesBytes = kNvSamplersAt + WF_NV_MAX_SAMPLERS * WF_NV_HEADER_BYTES };
 static struct {
     os_unfair_lock lock;
     uint64_t at; /* VRAM offset of the texture headers, then the samplers; 0: not made yet */
     uint32_t next, samplers;
-    uint8_t used[kNvHeaders];
+    uint8_t used[kHeaders];
     uint32_t sampler[WF_NV_MAX_SAMPLERS][WF_NV_HEADER_BYTES / 4];
-} gNv = {.lock = OS_UNFAIR_LOCK_INIT};
+} gTables = {.lock = OS_UNFAIR_LOCK_INIT};
 static void nv_write(uint64_t at, const uint32_t *headers, uint32_t count) {
     for (uint32_t i = 0; i < count * WF_NV_HEADER_BYTES / 4; ++i) *vram32(at + 4u * i) = headers[i];
     vram_barrier();
 }
-static int nv_tables_locked(void) {
+static int tables_locked(void) {
     static const uint32_t kNone[WF_NV_HEADER_BYTES / 4];
     uint64_t at = 0;
-    if (gNv.at) return 1;
-    if (!heap_alloc(kNvTablesBytes, &at)) {
+    if (gTables.at) return 1;
+    if (!heap_alloc(gPol.nvidia ? kNvTablesBytes : kNvSamplersAt, &at)) {
         fprintf(stderr, "WindfallMetal: out of VRAM for the texture tables\n");
         return 0;
     }
     /* the first places are what shaders get where nothing is bound, and for unfiltered reads */
-    paco_nv_fetch_sampler_header(gNv.sampler[0]);
     nv_write(at, kNone, 1);
-    nv_write(at + kNvSamplersAt, gNv.sampler[0], 1);
-    gNv.used[0] = 1;
-    gNv.next = gNv.samplers = 1;
-    __atomic_store_n(&gNv.at, at, __ATOMIC_RELEASE);
+    if (gPol.nvidia) {
+        paco_nv_fetch_sampler_header(gTables.sampler[0]);
+        nv_write(at + kNvSamplersAt, gTables.sampler[0], 1);
+    }
+    gTables.used[0] = 1;
+    gTables.next = gTables.samplers = 1;
+    __atomic_store_n(&gTables.at, at, __ATOMIC_RELEASE);
     return 1;
 }
 /* Places for a view's headers, which follow each other; 0 if there is no room. */
-static uint32_t nv_headers_put(const uint32_t (*headers)[WF_NV_HEADER_BYTES / 4], uint32_t count) {
+static uint32_t headers_put(const uint32_t (*headers)[WF_NV_HEADER_BYTES / 4], uint32_t count) {
     uint32_t place = 0;
-    os_unfair_lock_lock(&gNv.lock);
-    if (nv_tables_locked()) {
-        uint32_t i = gNv.next, run = 0;
-        for (uint32_t tried = 0; tried < kNvHeaders + count && run < count; ++tried, ++i) {
-            if (i >= kNvHeaders) i = 1, run = 0;
-            run = gNv.used[i] ? 0 : run + 1;
+    os_unfair_lock_lock(&gTables.lock);
+    if (tables_locked()) {
+        uint32_t i = gTables.next, run = 0;
+        for (uint32_t tried = 0; tried < kHeaders + count && run < count; ++tried, ++i) {
+            if (i >= kHeaders) i = 1, run = 0;
+            run = gTables.used[i] ? 0 : run + 1;
         }
         if (run == count) {
             place = i - count;
-            memset(gNv.used + place, 1, count);
-            gNv.next = i;
-            nv_write(gNv.at + (uint64_t)place * WF_NV_HEADER_BYTES, headers[0], count);
+            memset(gTables.used + place, 1, count);
+            gTables.next = i;
+            nv_write(gTables.at + (uint64_t)place * WF_NV_HEADER_BYTES, headers[0], count);
         } else {
-            fprintf(stderr, "WindfallMetal: more than %d textures and views at once\n", kNvHeaders);
+            fprintf(stderr, "WindfallMetal: more than %d textures and views at once\n", kHeaders);
         }
     }
-    os_unfair_lock_unlock(&gNv.lock);
+    os_unfair_lock_unlock(&gTables.lock);
     return place;
 }
-static void nv_headers_free(uint32_t place, uint32_t count) {
-    os_unfair_lock_lock(&gNv.lock);
-    memset(gNv.used + place, 0, count);
-    os_unfair_lock_unlock(&gNv.lock);
+static void headers_free(uint32_t place, uint32_t count) {
+    os_unfair_lock_lock(&gTables.lock);
+    memset(gTables.used + place, 0, count);
+    os_unfair_lock_unlock(&gTables.lock);
 }
 /* A sampler's place, new if no other one has the same header. */
 static uint32_t nv_sampler_place(const uint32_t header[WF_NV_HEADER_BYTES / 4]) {
     uint32_t place = 0;
-    os_unfair_lock_lock(&gNv.lock);
-    if (nv_tables_locked()) {
-        while (place < gNv.samplers && memcmp(gNv.sampler[place], header, WF_NV_HEADER_BYTES)) ++place;
+    os_unfair_lock_lock(&gTables.lock);
+    if (tables_locked()) {
+        while (place < gTables.samplers && memcmp(gTables.sampler[place], header, WF_NV_HEADER_BYTES)) ++place;
         if (place == WF_NV_MAX_SAMPLERS) {
             fprintf(stderr, "WindfallMetal: more than %u different samplers\n", WF_NV_MAX_SAMPLERS);
             place = 0;
-        } else if (place == gNv.samplers) {
-            memcpy(gNv.sampler[place], header, WF_NV_HEADER_BYTES);
-            nv_write(gNv.at + kNvSamplersAt + (uint64_t)place * WF_NV_HEADER_BYTES, header, 1);
-            ++gNv.samplers;
+        } else if (place == gTables.samplers) {
+            memcpy(gTables.sampler[place], header, WF_NV_HEADER_BYTES);
+            nv_write(gTables.at + kNvSamplersAt + (uint64_t)place * WF_NV_HEADER_BYTES, header, 1);
+            ++gTables.samplers;
         }
     }
-    os_unfair_lock_unlock(&gNv.lock);
+    os_unfair_lock_unlock(&gTables.lock);
     return place;
 }
 /* debug: WINDFALL_FULLSYNC: L2 too, every dispatch, and none overlaps another. */
@@ -1456,9 +1459,9 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     if (first || !gDispatchConcurrent || full_sync() || newScratch)
         gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
     /* every batch sets its own: other processes' run in between */
-    const uint64_t tables = first ? __atomic_load_n(&gNv.at, __ATOMIC_ACQUIRE) : 0;
+    const uint64_t tables = first ? __atomic_load_n(&gTables.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
-        gBatch.n += wf_nv_tables(gBatch.dw + gBatch.n, vram_mc(tables), kNvHeaders, vram_mc(tables + kNvSamplersAt), WF_NV_MAX_SAMPLERS);
+        gBatch.n += wf_nv_tables(gBatch.dw + gBatch.n, vram_mc(tables), kHeaders, vram_mc(tables + kNvSamplersAt), WF_NV_MAX_SAMPLERS);
     if (newScratch) {
         gBatch.n += wf_nv_scratch(gBatch.dw + gBatch.n, (vram_mc(gScratch.offset) + WF_NV_SCRATCH_ALIGN - 1) & ~(uint64_t)(WF_NV_SCRATCH_ALIGN - 1), (uint64_t)gScratch.waves * gScratch.waveBytes);
         scratchSet = gScratch.offset + 1;
@@ -2146,9 +2149,9 @@ static int wf_open(io_service_t service) {
     /* Nvidia: now, because an app's own buffers can fill the CPU's window into VRAM before its first texture, which is only
      * 256 MiB in a Mac's dock. The tables can't go above it. Without them only textures fail. */
     if (gPol.nvidia) {
-        os_unfair_lock_lock(&gNv.lock);
-        nv_tables_locked();
-        os_unfair_lock_unlock(&gNv.lock);
+        os_unfair_lock_lock(&gTables.lock);
+        tables_locked();
+        os_unfair_lock_unlock(&gTables.lock);
     }
     gPol.service = service;
     IOObjectRetain(service);
@@ -2772,7 +2775,7 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     struct paco_texture_layout _layout;
     struct paco_texture_view _view;
     uint32_t _desc[PACO_TEXTURE_BYTES / 4]; /* for the binding table */
-    uint32_t _place, _places;  /* Nvidia: its headers in the card's table */
+    uint32_t _place, _places;  /* Nvidia: its headers in the card's table; AMD: of _desc, once an argument buffer needs it */
     NSUInteger _options, _usage, _bytesPerRow; /* _bytesPerRow: of a texture on a buffer, else 0 */
     WindfallTexture *_parent;  /* a view's (retained) */
     NSUInteger _parentLevel, _parentSlice;
@@ -2812,7 +2815,7 @@ static BOOL texture_describe(WindfallTexture *t) {
     if (!gPol.nvidia) return paco_texture_descriptor(&t->_layout, &t->_view, mc, t->_desc);
     uint32_t headers[PACO_NV_MAX_HEADERS][8];
     const uint32_t n = paco_nv_texture_headers(&t->_layout, &t->_view, mc, headers);
-    if (!n || !(t->_place = nv_headers_put((const uint32_t (*)[8])headers, n))) return NO;
+    if (!n || !(t->_place = headers_put((const uint32_t (*)[8])headers, n))) return NO;
     t->_places = n;
     paco_nv_texture_entry(&t->_view, t->_place, t->_desc);
     return YES;
@@ -3004,7 +3007,7 @@ static BOOL texture_cpu_copy(WindfallTexture *t, MTLRegion r, NSUInteger level, 
 
 @implementation WindfallTexture
 - (void)dealloc {
-    if (_place) nv_headers_free(_place, _places);
+    if (_place) headers_free(_place, _places);
     [_buf release];
     [_parent release];
     [_label release];
@@ -3050,6 +3053,16 @@ static BOOL texture_cpu_copy(WindfallTexture *t, MTLRegion r, NSUInteger level, 
 - (NSUInteger)sampleCount { return 1; }
 - (NSUInteger)arrayLength { return is_cube(_view.type) ? _view.layers / 6 : _view.layers; }
 - (MTLTextureUsage)usage { return (MTLTextureUsage)_usage; }
+/* What an argument buffer holds for the texture, and kernels take as its handle (lower_handles in paco_compile.c) */
+- (MTLResourceID)gpuResourceID {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    if (gPol.nvidia) return (MTLResourceID){_place};
+    os_unfair_lock_lock(&lock);
+    if (!_place && (_place = headers_put((const uint32_t (*)[WF_NV_HEADER_BYTES / 4])_desc, 1))) _places = 1;
+    const uint32_t place = _place;
+    os_unfair_lock_unlock(&lock);
+    return (MTLResourceID){place ? vram_mc(gTables.at + (uint64_t)place * WF_NV_HEADER_BYTES) : 0};
+}
 - (BOOL)isShareable { return NO; }
 - (BOOL)isFramebufferOnly { return NO; }
 - (BOOL)allowGPUOptimizedContents { return NO; }
@@ -3561,6 +3574,7 @@ typedef struct {
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
     BOOL wide; /* its offsets into buffers have 64 bits */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
+    BOOL textureHandles; /* uses textures it finds there */
     uint64_t codeOffset, codeBytes; /* heap allocation */
     uint32_t inlineCount; /* Nvidia: constexpr samplers, and their places in the card's table */
     uint16_t inlinePlace[PACO_MAX_INLINE_SAMPLERS];
@@ -3656,7 +3670,8 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
     WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide,
-                   .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
+                   .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses,
+                   .textureHandles = k->texture_handles, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
     p->_tgMask = k->tg_mask;
     if (k->h.scratch_bytes_per_wave && !gPol.gfx12 && !gPol.nvidia) {
@@ -3872,33 +3887,35 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
 enum { kSlots = 31 };
 /* s: each slot in mask. A kernel binds a few of them, and llama.cpp has hundreds of dispatches per token */
 #define EACH_SLOT(s, mask) for (uint32_t s, left_ = (mask); left_ && (s = (uint32_t)__builtin_ctz(left_), 1); left_ &= left_ - 1)
-/* The buffers that useResource: named. A kernel can reach a buffer by its address alone, from an argument buffer, and only
- * useResource: says which ones: they are uploaded and read back with those in the kernel's slots. The encoder and its
+/* The buffers and textures that useResource: named. A kernel can reach one by its address or handle alone, from an argument
+ * buffer, and only useResource: says which ones: they are uploaded and read back with those in the kernel's slots. The encoder and its
  * dispatches share one of these; the encoder replaces it instead of changing it once a dispatch has it. */
 @interface WindfallUsed : NSObject {
 @public
-    struct { WindfallBuffer *buf; BOOL write; } *_item; /* retained */
+    struct { id resource; WindfallBuffer *buf; BOOL write; } *_item; /* resource: retained, the buffer or a texture in it */
     uint32_t _count, _cap;
 }
 @end
 @implementation WindfallUsed
 - (void)dealloc {
-    for (uint32_t i = 0; i < _count; ++i) [_item[i].buf release];
+    for (uint32_t i = 0; i < _count; ++i) [_item[i].resource release];
     free(_item);
     [super dealloc];
 }
-- (void)add:(WindfallBuffer *)b write:(BOOL)write {
+- (void)add:(id)resource write:(BOOL)write {
     if (_count == _cap) {
         _cap = _cap ? 2 * _cap : 16;
         _item = realloc(_item, _cap * sizeof *_item);
     }
-    _item[_count].buf = [b retain];
-    _item[_count++].write = write;
+    const BOOL texture = [resource isKindOfClass:[WindfallTexture class]];
+    _item[_count].resource = [resource retain];
+    _item[_count].buf = texture ? ((WindfallTexture *)resource)->_buf : resource;
+    _item[_count++].write = write && !texture; /* kernels can't write those */
 }
-/* where b is, or _count */
-- (uint32_t)find:(WindfallBuffer *)b {
+/* where it is, or _count */
+- (uint32_t)find:(id)resource {
     uint32_t i = 0;
-    while (i < _count && _item[i].buf != b) ++i;
+    while (i < _count && _item[i].resource != resource) ++i;
     return i;
 }
 @end
@@ -3913,7 +3930,7 @@ struct WfDispatch {
     uint32_t len[kSlots];
     uint32_t slots; /* those with a buffer or bytes */
     WindfallTexture *tex[PACO_TEXTURE_SLOTS]; /* retained; with images only, and only those the kernel uses */
-    WfImages *images; /* NULL if the kernel uses no textures */
+    WfImages *images; /* NULL if the kernel uses no textures; with textures from memory too, for its constexpr samplers on Nvidia */
     uint64_t tableMc; /* binding table of the last recording (debug output) */
     BOOL concurrent;  /* may overlap the dispatch before it (concurrent encoder, no barrier between) */
     WindfallUsed *used; /* retained; nil unless the kernel follows addresses */
@@ -4225,7 +4242,7 @@ static int record_dispatch(const WfOp *op) {
             d->len[i] = _len[i];
         }
     }
-    if (v->h.texture_mask) {
+    if (v->h.texture_mask || v->textureHandles) {
         d->images = calloc(1, sizeof *d->images);
         for (uint32_t i = 0; i < PACO_TEXTURE_SLOTS; ++i) {
             if (!(v->h.texture_mask & (1u << i))) continue;
@@ -4294,13 +4311,14 @@ static int record_dispatch(const WfOp *op) {
     _overlapOK = NO;
 }
 - (void)useResource:(id)r usage:(MTLResourceUsage)u {
-    if (![r isKindOfClass:[WindfallBuffer class]]) return; /* kernels can't reach textures through memory yet */
-    const BOOL write = (u & MTLResourceUsageWrite) != 0;
+    const BOOL texture = [r isKindOfClass:[WindfallTexture class]];
+    if (!texture && ![r isKindOfClass:[WindfallBuffer class]]) return;
+    const BOOL write = (u & MTLResourceUsageWrite) != 0 && !texture;
     const uint32_t at = _used ? [_used find:r] : 0;
     if (_used && at < _used->_count && (_used->_item[at].write || !write)) return;
     if (!_used || _usedShared) {
         WindfallUsed *copy = [[WindfallUsed alloc] init];
-        for (uint32_t i = 0; _used && i < _used->_count; ++i) [copy add:_used->_item[i].buf write:_used->_item[i].write];
+        for (uint32_t i = 0; _used && i < _used->_count; ++i) [copy add:_used->_item[i].resource write:_used->_item[i].write];
         [_used release];
         _used = copy;
         _usedShared = NO;

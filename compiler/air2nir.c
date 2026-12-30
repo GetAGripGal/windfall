@@ -39,10 +39,13 @@ enum aval_kind {
    AV_TEXTURE,
    AV_SAMPLER,
 };
+/* aval.res of a texture that a kernel finds in memory (an argument buffer's: 'def' is its 64-bit handle), and of a sampler from
+ * a constant list of constexpr ones ('def' is its number among them, 32-bit); ~0u is the null texture */
+#define RES_HANDLE (~1u)
 
 struct aval {
    enum aval_kind kind;
-   nir_def *def;          /* AV_VALUE; AV_PTR_ADDR: the 64-bit address */
+   nir_def *def;          /* AV_VALUE; AV_PTR_ADDR: the 64-bit address; with RES_HANDLE: see there */
 #define MAX_AGG 24
 #define MAX_CLIP_DISTANCES 8   /* V3D ucp_enables, two varying slots */
    nir_def *m[MAX_AGG];   /* AV_AGG members */
@@ -66,6 +69,7 @@ struct priv_ptrs {
    uint64_t cand;       /* the buffers any of them points into */
    bool nn;             /* one may be null */
    bool copied;         /* bytes from a buffer were copied here: pointers among them are addresses */
+   bool samplers;       /* a constant table: pointers in it are constexpr samplers' numbers */
 };
 
 static bool
@@ -152,6 +156,7 @@ struct ctx {
    } s32_pub[16];
    nir_def *tile_pos, *tile_ti;   /* tile_thread() */
    struct aval null_tex;        /* texture operand that is a null pointer (get_tex) */
+   struct aval mem_tex;         /* texture operand from memory (get_tex) */
 };
 
 struct alloca_group {
@@ -724,10 +729,20 @@ getd(struct ctx *c, LLVMValueRef v)
    return a->def;
 }
 
+/* The 64-bit address of an AV_PTR_ADDR. */
+static nir_def *
+addr_of(nir_builder *b, const struct aval *p)
+{
+   const nir_scalar o = nir_get_scalar(p->offset, 0);
+   return nir_scalar_is_const(o) ? nir_iadd_imm(b, p->def, (int32_t)nir_scalar_as_uint(o))
+                                 : nir_iadd(b, p->def, nir_i2i64(b, p->offset));
+}
+
 /* A texture operand. Null and undef pointer constants (texture and buffer
  * pointers are the same 'ptr addrspace(1)' type, so the constant itself is
  * AV_NULL_PTR) are a null texture here: reads and samples return zero and
- * queries 0, as for air.get_null_texture_*. */
+ * queries 0, as for air.get_null_texture_*. A pointer loaded from memory is a
+ * texture's handle here (RES_HANDLE). */
 static struct aval *
 get_tex(struct ctx *c, LLVMValueRef v)
 {
@@ -737,7 +752,30 @@ get_tex(struct ctx *c, LLVMValueRef v)
       c->null_tex.res = ~0u;
       return &c->null_tex;
    }
+   if (a && a->kind == AV_PTR_ADDR) {
+      c->mem_tex = (struct aval){.kind = AV_TEXTURE, .res = RES_HANDLE, .def = addr_of(&c->b, a)};
+      c->info->texture_handles = true;
+      return &c->mem_tex;
+   }
    return a;
+}
+
+/* Which texture and sampler (NULL: none) an instruction uses, once it is in its place. */
+static void
+set_tex(nir_tex_instr *t, const struct aval *tex, const struct aval *smp)
+{
+   t->texture_index = tex->res;
+   t->sampler_index = smp ? smp->res : tex->res;
+   if (tex->res == RES_HANDLE) {
+      t->texture_index = 0;
+      if (!smp)
+         t->sampler_index = 0;
+      nir_tex_instr_add_src(t, nir_tex_src_texture_handle, tex->def);
+   }
+   if (smp && smp->res == RES_HANDLE) {
+      t->sampler_index = 0;
+      nir_tex_instr_add_src(t, nir_tex_src_sampler_handle, smp->def);
+   }
 }
 
 static void
@@ -1427,15 +1465,6 @@ priv_store(struct ctx *c, const struct aval *p, nir_def *val)
 static void sgmat_lazy_priv_store(const struct aval *p, nir_def *val);
 static void sgmat_lazy_priv_load(const struct aval *p, nir_def *ld);
 
-/* The 64-bit address of an AV_PTR_ADDR. */
-static nir_def *
-addr_of(nir_builder *b, const struct aval *p)
-{
-   const nir_scalar o = nir_get_scalar(p->offset, 0);
-   return nir_scalar_is_const(o) ? nir_iadd_imm(b, p->def, (int32_t)nir_scalar_as_uint(o))
-                                 : nir_iadd(b, p->def, nir_i2i64(b, p->offset));
-}
-
 /* Makes 'r' a pointer to the 64-bit address 'v'; 'type' is the pointer's. */
 static void
 set_addr(struct ctx *c, struct aval *r, nir_def *v, LLVMTypeRef type)
@@ -1777,8 +1806,18 @@ const_bytes(struct ctx *c, LLVMValueRef k, LLVMTypeRef t, uint8_t *buf, uint64_t
       }
       return true;
    }
+   case LLVMPointerTypeKind: { /* of a list of constexpr samplers: the sampler's number */
+      const char *name = LLVMIsAGlobalVariable(k) ? LLVMGetValueName(k) : "";
+      struct aval *smp = !strncmp(name, "__air_sampler_state", 19) ? get(c, k) : NULL;
+      if (!smp || smp->kind != AV_SAMPLER || tsz != 8)
+         return false;
+      const uint64_t v = smp->res - MF_AIR_INLINE_SAMPLER_BASE;
+      memcpy(buf, &v, 8);
+      c->info->listed_samplers |= 1u << v;
+      return true;
+   }
    default:
-      return false;   /* pointers (tables of addresses) and others */
+      return false;
    }
 }
 
@@ -1808,6 +1847,8 @@ const_table(struct ctx *c, LLVMValueRef g, const char *gname)
    LLVMTypeRef t = LLVMGlobalGetValueType(g);
    const uint64_t size = LLVMStoreSizeOfType(c->td, t);
    const unsigned words = (unsigned)((size + 3) / 4);
+   const uint32_t listed = c->info->listed_samplers;
+   c->info->listed_samplers = 0;
    if (!words || words > 4096) {
       fail(c, "constant table %.60s of %llu bytes", gname, (unsigned long long)size);
       return NULL;
@@ -1830,6 +1871,8 @@ const_table(struct ctx *c, LLVMValueRef g, const char *gname)
    a->priv = var;
    a->res = 0;
    a->offset = nir_imm_int(b, 0);
+   priv_ptrs_of(c, a)->samplers = c->info->listed_samplers != 0;
+   c->info->listed_samplers |= listed;
    b->cursor = saved;
    free(bytes);
    c->has_priv = true;
@@ -2409,7 +2452,8 @@ sample_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
       return NULL;
    /* a null texture samples as zero whatever the sampler (may be undef too) */
    if (tex->kind != AV_TEXTURE || (tex->res != ~0u && smp->kind != AV_SAMPLER)) {
-      fail(c, "texture sample with non-argument texture/sampler (argument buffers)");
+      fail(c, smp && smp->kind == AV_PTR_ADDR ? "a sampler from an argument buffer isn't supported yet"
+                                               : "texture sample with non-argument texture/sampler");
       return NULL;
    }
    nir_builder *b = &c->b;
@@ -2466,8 +2510,6 @@ sample_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
    }
    t->dest_type = tex_dest_type_from_name(name, rf);
    t->coord_components = ncoord;
-   t->texture_index = tex->res;
-   t->sampler_index = smp->res;
    unsigned si = 0;
    t->src[si++] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
    if (is_compare) {
@@ -2492,6 +2534,7 @@ sample_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
       return NULL;
    nir_def_init(&t->instr, &t->def, is_compare ? 1 : 4, 32);
    nir_builder_instr_insert(b, &t->instr);
+   set_tex(t, tex, smp);
    nir_def *res = &t->def;
    if (di.is_depth && !is_compare && rn == 1)
       res = nir_channel(b, res, 0);
@@ -2517,7 +2560,8 @@ gather_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
    if (c->failed)
       return NULL;
    if (tex->kind != AV_TEXTURE || (tex->res != ~0u && smp->kind != AV_SAMPLER)) {
-      fail(c, "texture gather with non-argument texture/sampler");
+      fail(c, smp && smp->kind == AV_PTR_ADDR ? "a sampler from an argument buffer isn't supported yet"
+                                               : "texture gather with non-argument texture/sampler");
       return NULL;
    }
    nir_builder *b = &c->b;
@@ -2561,8 +2605,6 @@ gather_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
    t->component = comp;
    t->dest_type = tex_dest_type_from_name(name, rf);
    t->coord_components = ncoord;
-   t->texture_index = tex->res;
-   t->sampler_index = smp->res;
    unsigned si = 0;
    t->src[si++] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
    if (is_compare) {
@@ -2576,6 +2618,7 @@ gather_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim, bool is_
       return NULL;
    nir_def_init(&t->instr, &t->def, 4, 32);
    nir_builder_instr_insert(b, &t->instr);
+   set_tex(t, tex, smp);
    nir_def *res = &t->def;
    if (rbits == 16)
       res = rf ? nir_f2f16(b, res) : (t->dest_type == nir_type_int32 ? nir_i2i16(b, res) : nir_u2u16(b, res));
@@ -2611,7 +2654,7 @@ read_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim)
       nir_def *sample = idx < nargs ? getd(c, LLVMGetOperand(call, idx)) : NULL;
       if (c->failed)
          return NULL;
-      if (!tex || tex->kind != AV_TEXTURE || !sample) {
+      if (!tex || tex->kind != AV_TEXTURE || tex->res == RES_HANDLE || !sample) {
          fail(c, "read of a multisample texture with a non-argument texture or no sample index");
          return NULL;
       }
@@ -2633,12 +2676,11 @@ read_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim)
       t->op = nir_texop_txf_ms;
       t->dest_type = tex_dest_type_from_name(name, rf);
       t->coord_components = 2;
-      t->texture_index = tex->res;
-      t->sampler_index = tex->res;
       t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
       t->src[1] = nir_tex_src_for_ssa(nir_tex_src_ms_index, nir_u2u32(b, sample));
       nir_def_init(&t->instr, &t->def, 4, 32);
       nir_builder_instr_insert(b, &t->instr);
+      set_tex(t, tex, NULL);
       nir_def *res = &t->def;
       if (di.is_depth && rn == 1)
          res = nir_channel(b, res, 0);
@@ -2659,6 +2701,10 @@ read_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim)
       return NULL;
    if (!tex || tex->kind != AV_TEXTURE) {
       fail(c, "read_texture with non-argument texture");
+      return NULL;
+   }
+   if (tex->res == RES_HANDLE && is_cube_face) {
+      fail(c, "unfiltered reads of a cube texture from an argument buffer");
       return NULL;
    }
    nir_builder *b = &c->b;
@@ -2688,12 +2734,11 @@ read_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim)
    t->op = nir_texop_txf;
    t->dest_type = tex_dest_type_from_name(name, rf);
    t->coord_components = ncoord;
-   t->texture_index = tex->res;
-   t->sampler_index = tex->res;
    t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
    t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_u2u32(b, lod) : nir_imm_int(b, 0));
    nir_def_init(&t->instr, &t->def, 4, 32);
    nir_builder_instr_insert(b, &t->instr);
+   set_tex(t, tex, NULL);
    nir_def *res = &t->def;
    if (di.is_depth && rn == 1)
       res = nir_channel(b, res, 0);
@@ -2725,6 +2770,10 @@ write_tex(struct ctx *c, LLVMValueRef call, const char *name, int dim)
       return;
    if (!tex || tex->kind != AV_TEXTURE) {
       fail(c, "write_texture on non-texture");
+      return;
+   }
+   if (tex->res == RES_HANDLE) {
+      fail(c, "writing a texture from an argument buffer isn't supported yet");
       return;
    }
    if (tex->res == ~0u)
@@ -2788,11 +2837,10 @@ query_tex_size(struct ctx *c, LLVMValueRef call, int dim, unsigned comp)
    t->is_array = di.is_array;
    t->op = nir_texop_txs;
    t->dest_type = nir_type_int32;
-   t->texture_index = tex->res;
-   t->sampler_index = tex->res;
    t->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_i2i32(b, lod) : nir_imm_int(b, 0));
    nir_def_init(&t->instr, &t->def, nres, 32);
    nir_builder_instr_insert(b, &t->instr);
+   set_tex(t, tex, NULL);
    return nres > 1 ? nir_channel(b, &t->def, comp) : &t->def;
 }
 
@@ -4994,7 +5042,7 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       const int dim = parse_tex_dim_suffix(name + 20);
       if (dim == MF_AIR_TEX_2D_MS || dim == MF_AIR_TEX_2D_MS_DEPTH) {
          struct aval *tex = get_tex(c, LLVMGetOperand(inst, 0));
-         if (!tex || tex->kind != AV_TEXTURE) {
+         if (!tex || tex->kind != AV_TEXTURE || tex->res == RES_HANDLE) {
             fail(c, "get_num_samples on non-argument texture");
             return;
          }
@@ -5026,10 +5074,9 @@ emit_call(struct ctx *c, LLVMValueRef inst)
          t->is_array = di.is_array;
          t->op = nir_texop_query_levels;
          t->dest_type = nir_type_int32;
-         t->texture_index = tex->res;
-         t->sampler_index = tex->res;
          nir_def_init(&t->instr, &t->def, 1, 32);
          nir_builder_instr_insert(b, &t->instr);
+         set_tex(t, tex, NULL);
          set_def(c, inst, &t->def);
          return;
       }
@@ -5045,7 +5092,11 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       return;
    }
    if (starts(name, "air.is_null_texture_") || starts(name, "air.is_null_depth_")) {
-      struct aval *tex = get(c, LLVMGetOperand(inst, 0));
+      struct aval *tex = get_tex(c, LLVMGetOperand(inst, 0));
+      if (tex && tex->res == RES_HANDLE) {
+         set_def(c, inst, nir_ieq_imm(b, tex->def, 0));
+         return;
+      }
       set_def(c, inst, nir_imm_bool(b, !tex || tex->kind == AV_NULL_PTR ||
                                        tex->kind != AV_TEXTURE || tex->res == ~0u));
       return;
@@ -6222,6 +6273,13 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
       if (p && p->kind == AV_PTR_PRIV && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind) {
          /* a buffer pointer kept in thread memory (see LLVMStore) */
          struct priv_ptrs *pp = priv_ptrs_of(c, p);
+         if (pp->samplers) {
+            nir_def *w = load_ptr(c, p, 1, 32, 4);
+            struct aval *smp = new_val(c, inst, AV_SAMPLER);
+            smp->res = RES_HANDLE;
+            smp->def = w;
+            break;
+         }
          if (pp->kind == AV_VALUE && pp->copied && addr_type(LLVMTypeOf(inst)))
             pp->kind = AV_PTR_ADDR;
          if (pp->kind == AV_PTR_ADDR) {

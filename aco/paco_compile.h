@@ -27,6 +27,7 @@ struct paco_kernel {
    /* out: the kernel follows buffer addresses that it finds in memory (argument buffers), and stores through addresses.
     * Buffers it reaches only that way aren't in h.buffer_mask or h.write_mask. */
    bool loads_addresses, stores_addresses;
+   bool texture_handles; /* out: and uses textures it finds there, by the handles that the driver gives out */
    /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
     * which the code relies on it. */
    uint32_t aligned;

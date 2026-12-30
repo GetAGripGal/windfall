@@ -126,6 +126,11 @@ struct mf_air_info {
    bool writes_point_size, reads_point_coord;
    /* with mf_air_keep_int64: follows buffer addresses it finds in memory (argument buffers), stores through some */
    bool loads_addresses, stores_addresses;
+   /* samples, reads or asks about textures it finds in memory: their instructions have a texture_handle source, the 64 bits
+    * from there (0: no texture). Those that pick one of the constexpr samplers from a constant list have a sampler_handle
+    * source, its number; listed_samplers: the samplers in such lists, one bit each. */
+   bool texture_handles;
+   uint32_t listed_samplers;
 };
 
 /* By default air2nir lowers SIMD-group reductions, scans and relative
