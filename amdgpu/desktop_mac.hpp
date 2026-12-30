@@ -17,6 +17,8 @@ struct Target {
     int (*copy_rects)(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4],
                       unsigned count) = nullptr;
     bool (*ready)(void *cookie) = nullptr; // copy_rects wouldn't wait for the monitor to take the picture before
+    // Optional: shows the picture that copy_rects left waiting for the monitor; true: it still waits, call again in a moment
+    bool (*present)(void *cookie) = nullptr;
     void (*gpu_stats)(void *cookie, double *gpuMs, uint64_t *submits) = nullptr;
     void (*home)(void *cookie) = nullptr; // shows fb again, if copy_rects shows frames elsewhere
     // Optional: one program's own frames, shown from VRAM in the desktop's place. Called often, on the frames' queue;

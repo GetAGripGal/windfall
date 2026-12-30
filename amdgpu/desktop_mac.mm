@@ -292,6 +292,17 @@ void copy_rect(const uint8_t *base, size_t stride, uint32_t x, uint32_t y, uint3
     g_pixels += uint64_t(w) * h;
 }
 
+// On g_queue: a picture that is on the card already gets the monitor's next refresh
+bool g_presents = false;
+void present_later() {
+    if (g_presents) return;
+    g_presents = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC / 2), g_queue, ^{
+      g_presents = false;
+      if (!g_direct && !g_yields && g_gpu && g_target->present(g_target->cookie)) present_later();
+    });
+}
+
 // On g_queue, which must not wait here: a program's own frames need it every millisecond, or their renderer takes this tool for dead
 void draw_newest() {
     static uint64_t waits = 0; // since when the monitor hasn't taken the last picture
@@ -332,6 +343,7 @@ void draw_newest() {
     if (!g_gpu) t.flush(t.cookie);
     ++g_frames;
     g_cadence.picture(now_us(), t.hz);
+    if (g_gpu && t.present && t.present(t.cookie)) present_later();
 }
 
 } // namespace
