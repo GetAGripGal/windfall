@@ -1267,6 +1267,7 @@ typedef struct {
     uint64_t addr;
     uint32_t size;
 } WfBinding;
+static uint32_t binding_size(uint64_t bytes) { return (uint32_t)MIN(bytes, (uint64_t)UINT32_MAX); }
 
 /* Adds a dispatch of groups[0..2] threadgroups of the code at codeOffset with
  * the given binding table (batch_reserve first, with room for the table).
@@ -1601,8 +1602,8 @@ static int batch_copy_rows(uint64_t dst, uint64_t dstEnd, uint32_t dstPitch, uin
     if (!batch_reserve_dispatch(&gPol.copy.h, NULL, groups, kFull, arena_need(32))) return 0;
     const uint32_t params[8] = {(uint32_t)(dst & 3), (uint32_t)(src & 3), (uint32_t)length, rows,
                                 dstPitch, srcPitch, threadsPerRow, 0};
-    table[0] = (WfBinding){dw, (uint32_t)(dstEnd - dw)};
-    table[1] = (WfBinding){sw, (uint32_t)(srcEnd - sw)};
+    table[0] = (WfBinding){dw, binding_size(dstEnd - dw)};
+    table[1] = (WfBinding){sw, binding_size(srcEnd - sw)};
     table[2] = (WfBinding){arena_put(params, sizeof params), sizeof params};
     if (!gCopyTag) {
         gTsNext = rows > 1 ? "(blit copy rows)" : length < (64u << 10) ? "(blit copy <64K)" : length < (1u << 20) ? "(blit copy <1M)"
@@ -1627,8 +1628,8 @@ static int batch_copy_plane(uint64_t dst, uint64_t dstEnd, struct paco_plane_sid
     const uint32_t groups[3] = {(threads + local - 1) / local, rows, 1};
     if (!batch_reserve_dispatch(&gPol.plane.h, NULL, groups, kFull, arena_need(sizeof(struct paco_plane_copy)))) return 0;
     const struct paco_plane_copy params = {.row_bytes = length, .rows = rows, .threads = threads, .dst = to, .src = from};
-    table[0] = (WfBinding){dw, (uint32_t)MIN(dstEnd - dw, (uint64_t)UINT32_MAX)};
-    table[1] = (WfBinding){sw, (uint32_t)MIN(srcEnd - sw, (uint64_t)UINT32_MAX)};
+    table[0] = (WfBinding){dw, binding_size(dstEnd - dw)};
+    table[1] = (WfBinding){sw, binding_size(srcEnd - sw)};
     table[2] = (WfBinding){arena_put(&params, sizeof params), sizeof params};
     gTsNext = "(blit copy texture)";
     batch_dispatch(gPol.plane.codeOffset, &gPol.plane.h, table, NULL, groups, kFull);
@@ -1645,7 +1646,7 @@ static int batch_fill(uint64_t dst, uint64_t dstEnd, uint64_t length, uint8_t va
     const uint32_t groups[3] = {(uint32_t)((threads + local - 1) / local), 1, 1};
     if (!batch_reserve_dispatch(&gPol.fill.h, NULL, groups, kFull, arena_need(32))) return 0;
     const uint32_t params[4] = {first, (uint32_t)length, value * 0x01010101u, 0};
-    table[0] = (WfBinding){word, (uint32_t)(dstEnd - word)};
+    table[0] = (WfBinding){word, binding_size(dstEnd - word)};
     table[1] = (WfBinding){arena_put(params, sizeof params), sizeof params};
     gTsNext = "(blit fill)";
     batch_dispatch(gPol.fill.codeOffset, &gPol.fill.h, table, NULL, groups, kFull);
@@ -3551,12 +3552,14 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
 /* ------------------------------------------------------------------------- */
 /* paco_compile fixes the threadgroup size, so a pipeline keeps one compiled
  * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
- * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64. */
+ * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64, and on every card one for
+ * buffers with more than 4 GiB from where they are bound (paco_kernel.wide). */
 enum { kMaxVariants = 64, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
+    BOOL wide; /* its offsets into buffers have 64 bits */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
     uint64_t codeOffset, codeBytes; /* heap allocation */
     uint32_t inlineCount; /* Nvidia: constexpr samplers, and their places in the card's table */
@@ -3652,7 +3655,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
-    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants,
+    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide,
                    .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
     p->_tgMask = k->tg_mask;
@@ -3689,18 +3692,20 @@ static void dump_file(const char *path, const void *bytes, size_t n) {
 }
 
 /* The variant for a threadgroup size, compiled on first use. NULL with a
- * reason in err if it doesn't compile. odd: the buffers that aren't bound at a multiple of 16 bytes, one bit each; odd64: of 64. */
+ * reason in err if it doesn't compile. odd: the buffers that aren't bound at a multiple of 16 bytes, one bit each; odd64: of 64.
+ * wide: one has more than 4 GiB from where it is bound. */
 static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint32_t local[3],
-                                              const uint32_t *tgLenIn, uint32_t odd, uint32_t odd64, char *err, size_t errlen) {
+                                              const uint32_t *tgLenIn, uint32_t odd, uint32_t odd64, BOOL wide, char *err, size_t errlen) {
     pthread_mutex_lock(&gCompileLock);
     /* only the kernel's own threadgroup buffers matter, rounded as laid out */
     uint32_t tgLen[PACO_MAX_TG_BUFFERS] = {0};
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
         if (p->_tgMask & (1u << i)) tgLen[i] = (tgLenIn[i] + 15u) & ~15u;
     const WfVariant *found = NULL;
-    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64};
+    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide};
     for (uint32_t i = 0; i < p->_variantCount && !found; ++i) {
-        if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen))
+        if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen) ||
+            p->_variants[i].wide != wide)
             continue;
         /* the next one for this size is for any offsets */
         if (p->_variants[i].aligned & odd) k.aligned = 0;
@@ -3838,7 +3843,7 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     p->_name = strdup([nm UTF8String]);
     copy_linked_functions(p, linked);
     static const uint32_t kProbe[3] = {64, 1, 1};
-    const WfVariant *v = pipeline_variant(p, kProbe, NULL, 0, 0, err, sizeof err);
+    const WfVariant *v = pipeline_variant(p, kProbe, NULL, 0, 0, NO, err, sizeof err);
     if (!v) {
         fprintf(stderr, "WindfallMetal: %s\n", err);
         for (uint32_t i = 0; i < p->_linkedCount; ++i)
@@ -3964,7 +3969,7 @@ static int record_dispatch(const WfOp *op) {
     memset(table, 0, sizeof table);
     EACH_SLOT(s, d->slots) {
         if (d->buf[s]) {
-            table[s] = (WfBinding){vram_mc(d->buf[s]->_offset + d->off[s]), (uint32_t)(d->buf[s]->_length - d->off[s])};
+            table[s] = (WfBinding){vram_mc(d->buf[s]->_offset + d->off[s]), binding_size(d->buf[s]->_length - d->off[s])};
             /* Read back only what the kernel may store to: a read-only
              * slot can be the client's read-only memory (llama.cpp wraps
              * its mmap'd model file with newBufferWithBytesNoCopy:). */
@@ -4180,13 +4185,15 @@ static int record_dispatch(const WfOp *op) {
                  local[1], local[2], (unsigned long)_pso->_maxThreads);
     } else {
         uint32_t odd = 0, odd64 = 0; /* setBytes: data is copied to a multiple of 256 */
+        BOOL wide = NO;
         for (uint32_t i = 0; i < kSlots; ++i)
             if (_buf[i]) {
                 const uint64_t at = vram_mc(_buf[i]->_offset + _off[i]);
                 odd |= (uint32_t)((at & 15) != 0) << i;
                 odd64 |= (uint32_t)((at & 63) != 0) << i;
+                wide |= _buf[i]->_length > _off[i] && _buf[i]->_length - _off[i] > 1ull << 32;
             }
-        v = pipeline_variant(_pso, local, _tgLen, odd, odd64, err, sizeof err);
+        v = pipeline_variant(_pso, local, _tgLen, odd, odd64, wide, err, sizeof err);
     }
     if (!groups[0] || !groups[1] || !groups[2]) return; /* an empty grid does nothing */
     if (!v) {

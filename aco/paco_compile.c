@@ -127,8 +127,9 @@ slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned comp
  * of the 32-bit offset are added after the widening to 64 bits, so that
  * accesses at x, x + 4, x + 8, ... share one base and differ by a constant:
  * only then can nir_opt_load_store_vectorize merge them (u2u64(x + 4) is not
- * u2u64(x) + 4 as far as NIR knows, since the 32-bit add could wrap). Buffer
- * offsets stay far below 4 GiB, so splitting them changes nothing. Without
+ * u2u64(x) + 4 as far as NIR knows, since the 32-bit add could wrap). These
+ * offsets stay below 4 GiB, so splitting them changes nothing: a kernel with
+ * more behind a binding is compiled with 64-bit ones (paco_kernel.wide). Without
  * this, llama.cpp's float4 loads became one flat_load_dword each, with its
  * own 64-bit address arithmetic.
  */
@@ -136,24 +137,24 @@ static nir_def *
 slot_address(nir_builder *b, struct lower_state *st, nir_def *index, nir_def *offset)
 {
    nir_def *entry = slot_entry(b, st, index, 0);
-   if (offset->bit_size != 32 || offset->num_components != 1)
-      return nir_iadd(b, entry, nir_u2u64(b, offset));
+   assert(offset->num_components == 1);
+   const bool wide = offset->bit_size == 64;
    int64_t c = 0;
    nir_scalar x = nir_get_scalar(offset, 0);
    for (int depth = 0; depth < 8 && nir_scalar_is_alu(x) && nir_scalar_alu_op(x) == nir_op_iadd; depth++) {
       nir_scalar l = nir_scalar_chase_alu_src(x, 0), r = nir_scalar_chase_alu_src(x, 1);
       if (nir_scalar_is_const(r)) {
-         c += (int32_t)nir_scalar_as_uint(r);
+         c += wide ? nir_scalar_as_int(r) : (int32_t)nir_scalar_as_uint(r);
          x = l;
       } else if (nir_scalar_is_const(l)) {
-         c += (int32_t)nir_scalar_as_uint(l);
+         c += wide ? nir_scalar_as_int(l) : (int32_t)nir_scalar_as_uint(l);
          x = r;
       } else {
          break;
       }
    }
    if (nir_scalar_is_const(x)) {
-      c += (int64_t)(uint32_t)nir_scalar_as_uint(x);
+      c += (int64_t)nir_scalar_as_uint(x);
       return nir_iadd_imm(b, entry, c);
    }
    nir_def *base = nir_iadd(b, entry, nir_u2u64(b, nir_mov_scalar(b, x)));
@@ -1106,14 +1107,18 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
    if (!paco_init(err, errlen))
       return false;
    const uint32_t aligned = out->aligned, constants = out->constants;
+   const bool wide = out->wide;
    memset(out, 0, sizeof(*out));
    out->constants = constants;
+   out->wide = wide;
+   mf_air_wide_offsets(wide);
    struct mf_air_varyings varyings;
    struct mf_air_info air;
    memset(&varyings, 0, sizeof(varyings));
    memset(&air, 0, sizeof(air));
    nir_shader *s = mf_air_to_nir_linked(NULL, air_bytes, air_size, kernel, NULL, linked, linked_count, &varyings, &air, err,
                                         errlen);
+   mf_air_wide_offsets(false);
    if (!s)
       return false;
    out->loads_addresses = air.loads_addresses;
@@ -1620,7 +1625,7 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                           err, errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes; way++) {
-      struct paco_kernel other = {.aligned = aligned, .constants = constants};
+      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,

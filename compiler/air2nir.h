@@ -136,6 +136,9 @@ void mf_air_keep_subgroup_ops(bool keep);
 /* fully unroll loops around simdgroup_matrix calls (default on; off to retry a spilling kernel) */
 void mf_air_matrix_unroll(bool on);
 void mf_air_keep_int64(bool keep);
+/* Offsets into buffers are 32 bits by default. true: 64 bits, for buffers of more than 4 GiB, which costs some
+ * arithmetic. Only for back ends that keep 64-bit integers and take 64-bit offsets in the buffer intrinsics. */
+void mf_air_wide_offsets(bool on);
 /* Turns reads of a texture that the kernel also writes into nir_image_load (its first source: the texture index), so
  * that a read after a write sees it. For back ends with image loads. */
 void mf_air_image_loads(bool on);
