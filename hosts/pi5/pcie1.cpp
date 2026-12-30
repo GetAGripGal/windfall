@@ -515,7 +515,7 @@ void post_amd(State *state, const Function &f, IOService *dev, Regs &regs, const
 
 // Windfall's own tool posts a Navi card and starts it (windfall-amdgpu gfx-init): its registers are elsewhere, and its
 // firmware takes seconds. Until then the service has no VRAM size.
-bool navi(const Function &f) { return f.id == 0x73df1002u; }
+bool navi(const Function &f) { return f.id == 0x73df1002u || f.id == 0x74701002u; } // RX 6700 XT, PRO W7700
 
 constexpr uint32_t kDisplayCaps = WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP;
 
@@ -641,8 +641,10 @@ void start(const addon_host *host) noexcept {
     for (unsigned i = 0; i < state->count; ++i) {
         auto &f = state->functions[i];
         // Memory decode. Bus mastering only for an AMD GPU, whose accelerator gives it host
-        // memory through its GART (PectinPolarisAccelerator HOSTALLOC).
-        const bool amdGpu = (f.id & 0xFFFFu) == 0x1002u && (f.classRevision >> 24) == 0x03;
+        // memory through its GART (PectinPolarisAccelerator HOSTALLOC), and for its HD Audio
+        // function, which reads the samples from there.
+        const uint32_t classCode = f.classRevision >> 16;
+        const bool amdGpu = (f.id & 0xFFFFu) == 0x1002u && (classCode >> 8 == 0x03 || classCode == 0x0403);
         if (end) cfg_wr(pci, f.fn, 0x04, (cfg_rd(pci, f.fn, 0x04) & 0xFFFFu & ~0x7u) | (amdGpu ? 0x6u : 0x2u));
         for (unsigned b = 0; b < state->barCount; ++b) {
             const auto &bar = state->bars[b];

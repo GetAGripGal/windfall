@@ -7,9 +7,9 @@ has the commands.
 
 macOS on the Pi loads no kexts at run time and runs system plug-ins only when the kernel's trust
 cache lists them. The host therefore leaves an empty 64 KiB slot and 32 spare trust cache entries in its
-`kernel_2712.img`. The installer links the driver to that kernel's own functions, writes it into the slot, and gives
-the spare entries to Windfall's two Metal bundles. [include/addon_slot.h](../include/addon_slot.h) is the whole
-interface, and nothing in it is about Windfall.
+`kernel_2712.img`. The installer links the driver to that kernel's own functions, writes it into the slot, and gives the
+spare entries to Windfall's two Metal bundles and its sound plug-in.
+[include/addon_slot.h](../include/addon_slot.h) is the whole interface, and nothing in it is about Windfall.
 
 Uninstalling gives back the host's `kernel_2712.img` byte for byte. Windfall hasn't been tried on a Pi with Malum yet:
 Malum's slot has only been tested there with a small test driver.
@@ -17,9 +17,9 @@ Malum's slot has only been tested there with a small test driver.
 The desktop needs a host that shares its display through the slot: Pectin since `72c8b22`, Malum since `d4f64e3`. Without
 that, `windfall mirror` doesn't work, and a desktop drawn by the card is slow.
 
-The RX 6700 XT is new on the Pi. The kernel module numbers the buses of the switch on its board, enlarges its VRAM
-window to 1 GiB and publishes it; `windfall start` then posts it and loads its firmware. It drives one display, on its HDMI
-port.
+Navi cards (the RX 6700 XT and the PRO W7700) have a PCIe switch on their board. The kernel module numbers its buses,
+enlarges the card's VRAM window to 1 GiB and publishes the card; `windfall start` then posts it and loads its firmware.
+Such a card drives one display: the RX 6700 XT's HDMI port, or a DisplayPort monitor or passive HDMI adapter on either.
 
 ## The mirror
 
@@ -32,10 +32,51 @@ without.
 
 [amdgpu/README.md](../amdgpu/README.md#extending-the-desktop) has more on the mirror.
 
+## Video encoding
+
+The PRO W7700 encodes H.264 and HEVC (8 bits, 4:2:0, up to 4096 and 8192 pixels wide). `windfall video` runs a program in
+which macOS's VideoToolbox finds that encoder, here Homebrew's ffmpeg:
+
+```sh
+windfall video ffmpeg -i in.mp4 -c:v h264_videotoolbox -b:v 8M -c:a copy out.mp4
+windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -q:v 60 -tag:v hvc1 -c:a copy out.mp4
+```
+
+ffmpeg asks for a key frame every 12 pictures; `-g 240` spends those bits on quality instead.
+
+- `windfall-amdgpu video` (launchd's `org.windfall.video`) owns the encoder, shares it between programs and turns it off when
+  no one has used it for 5 seconds. It logs to `/var/log/windfall.log`.
+- `WindfallVideo.dylib` gives VideoToolbox the encoder. macOS loads encoder plug-ins only from Apple, so `windfall video` puts
+  it into the program with `DYLD_INSERT_LIBRARIES`. `WINDFALL_VIDEO_LOG=1` shows what the program asks for.
+
+OBS records with it too. macOS names the encoders "Dynamically Registered avc1 Video Encoder" (H.264) and "... hvc1 ..."
+(HEVC); pick one in OBS's advanced output settings:
+
+```sh
+windfall video /Applications/OBS.app/Contents/MacOS/OBS
+```
+
+On the Pi 5, set OBS to its Metal renderer first (`Renderer=Metal` under `[Video]` in `~/Library/Application
+Support/obs-studio/global.ini`): with OpenGL, which macOS draws in software there, OBS writes no recording.
+
+Without `windfall video`, programs keep macOS's own encoders.
+
+## Sound
+
+On a Navi card, a monitor that lists sound in its EDID shows up as a sound output while it is connected: stereo at
+48 kHz, over HDMI, DisplayPort or a passive adapter. Two parts do that, and both start by themselves:
+
+- `/Library/Audio/Plug-Ins/HAL/WindfallSound.driver`, a Core Audio plug-in, hands the samples over
+- `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to
+  `/var/log/windfall.log`
+
+The RX 6700 XT sends sound over HDMI only in modes above 165 MHz (not at 1920x1080 and 60 Hz), and Polaris cards send
+none.
+
 ## The desktop drawn by the card
 
-It is drawn by radeonsi (tested on the RX 460, RX 580 and RX 6700 XT). A Polaris card needs `card.rec`, a
-[recording](../README.md#card-recording) of the same card model; an RX 6700 XT needs none. `pipelines.bin` is optional:
+It is drawn by radeonsi (tested on the RX 460, RX 580, RX 6700 XT and PRO W7700). A Polaris card needs `card.rec`, a
+[recording](../README.md#card-recording) of the same card model; a Navi card needs none. `pipelines.bin` is optional:
 it lists the shaders to build at boot, as an earlier run logged them, and without it the first session stutters. Before the restart, let `/var/log/windfall-desktop.log` reach "warmed" (no
 such line without `pipelines.bin`).
 

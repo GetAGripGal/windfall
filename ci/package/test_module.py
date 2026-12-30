@@ -101,12 +101,12 @@ class Card:
 
 
 class Navi(Card):
-    """An RX 6700 XT, not posted, behind the switch on its board: ports on buses 1 and 2, the card on bus 3."""
+    """A Navi card (an RX 6700 XT unless told otherwise), not posted, behind the switch on its board: ports on buses 1 and 2, the card on bus 3."""
 
-    def __init__(self):
-        super().__init__(device=0x73DF)
+    def __init__(self, device=0x73DF, revision=0xC1):
+        super().__init__(device=device)
         self.regs = {}
-        self.cfg[0][8] = 0x030000 << 8 | 0xC1
+        self.cfg[0][8] = 0x030000 << 8 | revision
         self.bars[0][5] = (1 << 20, 0)
         # extended capabilities: something else, then Resizable BAR for BAR0, 256 MiB of up to 16 GiB
         self.cfg[0].update({0x100: 0x200 << 20 | 1 << 16 | 0xB, 0x200: 1 << 16 | 0x15, 0x204: 0x7F00 << 4, 0x208: 1 << 5 | 8 << 8})
@@ -377,7 +377,7 @@ def main():
     assert gpu and accel and accel in k.published, "the service is not published"
     assert "RX 580" in k.props[accel]["model"] and k.props[accel]["VRAM,totalMB"] == 8192, k.props[accel]
     assert k.lock == 0 and "__ZN5IOGPUC2EPK11OSMetaClass" in k.calls
-    assert k.card.cfg[0][4] & 7 == 6 and k.card.cfg[1][4] & 7 == 2, "bus mastering for the GPU only"
+    assert k.card.cfg[0][4] & 7 == 6 and k.card.cfg[1][4] & 7 == 6, "bus mastering for the GPU and its sound"
 
     # A process opens the service and uses it.
     out = HEAP + 0x400
@@ -409,6 +409,12 @@ def main():
     assert r == 0 and v[0] == 64 << 20, "ALLOC"
     r, v = method(9, [1 << 20], 2)
     assert r == 0 and v[0] == 1 << 36 | 0x80000000, "HOSTALLOC"
+    index = v[1]
+    assert method(10, [index], 0)[0] == 0, "HOSTFREE"
+    r, v = method(9, [1 << 16], 2)
+    assert r == 0 and v[1] != index, "a small HOSTALLOC takes the Metal driver's region"
+    r, v = method(9, [1 << 20], 2)
+    assert r == 0 and v[1] == index, "HOSTALLOC does not take the kept region again"
     r, v = method(11, [], 8)
     assert r == 0 and v[0] == 1 << 36 | 0x10000000 and v[1] == 1920 | 1080 << 32 and v[7] == 5 | 2 << 32, "SCANOUT"
     r, _ = method(11, [1], 4)
@@ -466,6 +472,20 @@ def main():
     assert k.props[accel]["VRAM,totalMB"] == 12272
     assert k.run(k.method(client, n["kSlotUCClientMemoryForType"]), client, 0, mem, mem + 8) == 0
     assert k.phys[k.u64(mem + 8)] == (WIN_CPU, 1 << 30), "VRAM mapping"
+
+    # A PRO W7700 the same way: none of its registers are where Polaris has them, so the module may not touch any.
+    w = Kernel(image, kc, card=Navi(0x7470, 0))
+    w.start()
+    k, accel = w, find(w, "PectinPolarisAccelerator")
+    assert accel in k.published and k.props[accel]["model"] == "AMD Radeon PRO W7700" and "VRAM,totalMB" not in k.props[accel]
+    assert not k.card.regs and not k.card.vram, "a card that is not posted was written to"
+    assert k.run(k.method(accel, n["kSlotNewUserClient4"]), accel, 1, 2, 0, out) == 0
+    client = k.u64(out)
+    r, _ = method(3, [1 << 20, 1024, 0, (1 << 20) + 4096, 7, 0x8000000000, 224 << 20, 800 << 20, 11, 0x2000, 0x2001, 0x2002,
+                      0, 16368], 0)
+    r2, got = method(0, [], 9)
+    assert r == 0 and r2 == 0 and got[1] == 1 << 30 and got[2] == 16368 and k.props[accel]["VRAM,totalMB"] == 16368, got
+    print(f"  PRO W7700: capabilities {got[8]:#x}")
 
     # No card, and a card that is not ours: nothing is written to it.
     for card in (Card(link=False), Card(vendor=0x144D, device=0xA808, cls=0x010802), Card(vendor=0x10DE)):
