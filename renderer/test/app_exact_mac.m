@@ -3,7 +3,7 @@
  * The rules behind air-exact.patch, asked of Metal itself: a Mac's own device, or Windfall's in an app. Unpacked bytes and 16-bit
  * fields are the nearest floats, sinpi and tanpi are close and have their zeros and poles, a sampler's lowest level is kept in
  * steps of 1/64, and a sum over the SIMD group before a discard counts the pixels that are left. Those behind air-edges.patch: quad
- * operations at a target's edge, and a 1D array filled with 0 bytes per row. It also says how far a linear depth
+ * operations at a target's edge, and a 1D array filled with 0 bytes per row. And samplers that come and go, for mesa-samplers.patch. It also says how far a linear depth
  * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
  * and how far BC5 texels are from the exact steps between their two ends, and from weights in steps of 1/64, as Apple has them.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
@@ -35,6 +35,9 @@ static NSString *const source = @""
     "    constexpr sampler n(coord::pixel);\n"
     "    o[p.y * 1024 + p.x] = float4(u.read(p).rg, s.read(p).rg);\n"
     "    o[p.y * 1024 + p.x + 65536] = float4(u.sample(n, float2(p) + 0.5f, level(0)).rg, s.sample(n, float2(p) + 0.5f, level(0)).rg);\n"
+    "}\n"
+    "kernel void chosen(device float *o [[buffer(0)]], constant uint &i [[buffer(1)]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+    "    o[i] = t.sample(s, float2(0.5f), level(0)).r;\n"
     "}\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
@@ -254,6 +257,30 @@ int main(void) {
         say("quad rotations over quads that the target's edge cuts", turned, 35);
         say("quad fills over them", filled, 35);
         say("two lines of a 1D array, filled with 0 bytes per row", memcmp(given.contents, sampled.contents, 128) != 0, 1);
+
+        /* a sampler for each dispatch, gone before the next one: a driver may find its successor at the same address */
+        id<MTLBuffer> levels = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+        id<MTLComputePipelineState> chosen = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"chosen"] error:&error];
+        if (!chosen) return fprintf(stderr, "%s\n", error.description.UTF8String), 2;
+        long stale = 0;
+        for (uint32_t i = 0; i < 1024; i++) @autoreleasepool {
+            MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+            sd.mipFilter = MTLSamplerMipFilterNearest, sd.lodMinClamp = i * 7 % 4;
+            id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:sd];
+            id<MTLCommandBuffer> one = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> c = [one computeCommandEncoder];
+            [c setComputePipelineState:chosen];
+            [c setBuffer:levels offset:0 atIndex:0];
+            [c setBytes:&i length:4 atIndex:1];
+            [c setTexture:mips atIndex:0];
+            [c setSamplerState:s atIndex:0];
+            [c dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            [c endEncoding];
+            [one commit];
+            [one waitUntilCompleted];
+        }
+        for (uint32_t i = 0; i < 1024; i++) stale += fabsf(((float *)levels.contents)[i] * 255 - (10 + i * 7 % 4)) > 0.01f;
+        say("a new sampler for each dispatch is the one that it uses", stale, 1024);
 
         const float *g = sums.contents;
         long off = 0;
