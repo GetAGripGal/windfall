@@ -313,14 +313,15 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Blender
 
-Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh)'s settings on 2026-12-30. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
+Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
-| RX 9070 XT, M4 Mac mini | 1176 | 6.5 s |
+| RX 9070 XT, M4 Mac mini | 1252 | 6.1 s |
+| M4 Mac mini's GPU | 1135 | 6.8 s |
 | RTX A4000, Ampere Altra | 280 | 27.4 s |
-| M4 Mac mini's CPU | 182 | 42.2 s |
+| M4 Mac mini's CPU | 183 | 42.0 s |
 
 ### Apple silicon Macs
 
