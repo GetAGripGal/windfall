@@ -122,6 +122,7 @@ public:
     std::vector<uint8_t> request(uint32_t function, const std::vector<uint8_t> &payload); // and its answer
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
     struct LostChannel { uint32_t engine, id; }; // each kind of engine numbers its own
+    void forget_channel_error() { channelError_.clear(), lostChannels_.clear(); } // the one that failed is given up
     std::vector<LostChannel> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
     struct Event { uint32_t client, object; std::vector<uint8_t> data; };
     std::vector<Event> take_events() { return std::exchange(events_, {}); } // likewise

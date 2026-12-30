@@ -39,7 +39,7 @@
     uint32_t coded = 0, decoded = 0, copies = 0;
     Bytes seenInput; // the encoder's: luma, then chroma, width by height
     void video_method(uint32_t m, uint32_t v) {
-        const uint32_t cls = running == 1 ? (gb ? 0xcab5 : 0xc7b5) : (gb ? 0xcf00 : 0xc700) | (running < 0x1b ? 0xb0 : 0xb7);
+        const uint32_t cls = running == 1 || running == kCopies ? (gb ? 0xcab5 : 0xc7b5) : (gb ? 0xcf00 : 0xc700) | (running < 0x1b ? 0xb0 : 0xb7);
         CHECK(m == 0 ? v == cls : now->methods[0] == cls);
         now->methods[m] = v;
         if (m == 0x304 && running != 1) {
@@ -47,7 +47,7 @@
             release();
         }
         if (m != 0x300) return;
-        if (running == 1) copy_engine(v);
+        if (running == 1 || running == kCopies) copy_engine(v);
         else if (running < 0x1b) decode();
         else encode();
     }
@@ -62,10 +62,13 @@
         }
         CHECK((v & ~0x400u) == 0x186 && field(0x41c) == 1);
         const uint64_t to = uint64_t(field(0x408)) << 32 | field(0x40c);
+        if (fault == COPIES_NOTHING && running == kCopies) return;
         ++copies;
         if (v & 0x400) {
-            CHECK(field(0x708) == 0x30004 && field(0x700) == 0);
-            return write(to, Bytes(field(0x418) * 4ull));
+            CHECK(field(0x708) == 0x30004);
+            Bytes b(field(0x418) * 4ull);
+            for (size_t i = 0; i < b.size(); i += 4) set(b, i, field(0x700));
+            return write(to, b);
         }
         write(to, read(uint64_t(field(0x400)) << 32 | field(0x404), field(0x418)));
     }
@@ -304,7 +307,7 @@ void run_video(const Files &files) {
             CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
         }
         Bytes b(0x28); // the decoder's channel goes, and only that
-        set(b, 0, 0x13u), set(b, 4, 42u), set(b, 16, 31u);
+        set(b, 0, 0x13u), set(b, 4, 50u), set(b, 16, 31u);
         card.answer(0x1004, b);
         compute.watch(1000);
         CHECK(engines.check(compute) == 1 && engines.works() == gb && (!gb || engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16)));

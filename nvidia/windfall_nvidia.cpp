@@ -612,6 +612,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
     c.start(channels);
+    if (kStockMac) { // so that a picture comes back over the dock while the card draws the next one
+        std::string why;
+        const uint32_t copies = c.open_copies(WF_NV_MAX_COPIES, why);
+        printf("%u channels for copies beside the drawing%s%s\n", copies, copies == WF_NV_MAX_COPIES ? "" : ": ", copies == WF_NV_MAX_COPIES ? "" : why.c_str());
+        fflush(stdout);
+    }
     for (uint32_t i = 0; i < channels; i++) c.fence(i);
     begin_work(bus, c, fast);
     Readout readout(bus, c, info);
@@ -659,8 +665,11 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (!engines->works()) engines.reset();
     });
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
+    std::array<uint64_t, 15> all{};
+    std::copy(handoff.begin(), handoff.end(), all.begin());
+    all[14] = c.copies();
     try {
-        bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+        bus.hand_off(all.data(), all[14] ? 15 : 14); // older ones ignore the last
     } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
         channels = 8;
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);

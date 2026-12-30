@@ -340,7 +340,7 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
+             /* with a channel */ REFUSES, NO_GRAPHICS, NO_COPIES, COPIES_REFUSED, COPIES_NOTHING, COPIES_HANG, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
              /* a GB202 */ FSP_BUSY, FSP_SILENT, FSP_REFUSES, FSP_GARBAGE, FMC_ERROR, FMC_LOCKED };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
@@ -994,6 +994,7 @@ public:
         uint64_t ring = 0, instance = 0;
         uint32_t entries = 0, id = 0, get = 0;
         bool bound = false, on = false, dead = false;
+        bool held = false, waits = false; // a test keeps it from running; it waits for another channel's number
         Engine engine;
         uint32_t unit = 1; // the number of its engine, as channels are asked for
     };
@@ -1004,7 +1005,8 @@ public:
         return channels[object & 0xff];
     }
     static constexpr uint32_t kRunlist = 5;
-    static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit; }
+    static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit == kCopies ? 0 : unit; }
+    static constexpr uint32_t kCopies = 9; // the copy engine with a runlist of its own
     static bool video_unit(uint32_t unit) { return gb ? (unit >= 0x13 && unit < 0x17) || (unit >= 0x1b && unit < 0x1e) : unit == 0x13 || unit == 0x1b; }
     static uint32_t video_state(uint32_t unit) { return unit == 0x13 ? 0x2000 : 0x1000; }
     static constexpr uint32_t kChannelClass(bool blackwell) { return blackwell ? 0xca6f : 0xc56f; }
@@ -1042,14 +1044,14 @@ public:
             break;
         case kChannelClass(false): case kChannelClass(true): {
             CHECK(cls == channelClass);
-            if (fault == REFUSES) return 0x1a;
+            if (fault == REFUSES || (fault == COPIES_REFUSED && at<uint32_t>(a, 0x80) == kCopies && (object & 0xff) == 34 + 3)) return 0x1a;
             uint32_t flags = at<uint32_t>(a, 0x14);
             const bool ours = flags || !video_unit(at<uint32_t>(a, 0x80)); // else the firmware picks the number
             if (!ours) flags = 0x200000 | (object & 7) << 8 | (object & 0xff) / 8 << 12;
             const uint32_t id = (flags >> 8 & 7) + (flags >> 12 & 0x1ff) * 8;
             CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1);
             const uint32_t unit = at<uint32_t>(a, 0x80);
-            CHECK(unit == 1 || (golden && id >= 34 && video_unit(unit)));
+            CHECK(unit == 1 || (golden && id >= 34 && (video_unit(unit) || (unit == kCopies && id < 34 + WF_NV_MAX_COPIES && !gb))));
             CHECK((flags & ~0x1ff700u) == (golden ? 0x200000u : 0x200020u)); // privileged only for the golden context
             CHECK(at<uint32_t>(a, 0xf4) == (golden ? 0x14u : 0x15u));
             const uint64_t instance = at<uint64_t>(a, 0x90), method = at<uint64_t>(a, 0xd8);
@@ -1063,7 +1065,7 @@ public:
             CHECK(host(method, 0x6000) == Bytes(0x6000));
             CHECK((object & 0xff) == id && at<uint32_t>(a, 0x10) == 512);
             for (const auto &[other, c] : channels) CHECK(golden ? other != id && (other == 1 || c.instance != instance) : false);
-            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}, unit};
+            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, false, false, {}, unit};
             break;
         }
         case 0xc797: case 0xce97:
@@ -1078,7 +1080,7 @@ public:
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
         case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
-        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
+        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == (channel_of(parent).unit == kCopies ? kCopies : 10) && channel_of(parent).on); break;
         case 0xcfb0: case 0xcfb7: case 0xc7b0: case 0xc7b7: CHECK(cls >> 8 == (gb ? 0xcf : 0xc7) && above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && channel_of(parent).unit == ((cls & 0xff) == 0xb0 ? 0x13 : 0x1b) + at<uint32_t>(a, 8)); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
         case 0x7e:
@@ -1128,7 +1130,7 @@ public:
             CHECK(size == 12 + 32 * 0x64);
             set(b, 24 + 4, uint32_t(10));
             for (uint32_t i = 0; i < 10; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
-                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
+                const uint32_t engine[] = {fault == NO_COPIES ? 0x3fu : 9u, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
                 set(b, 24 + 12 + i * 0x64, 0x5000 + engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 12, i == 1 || i == 3 ? kRunlist : i ? runlist_of(engine[i] - 10) : 0);
@@ -1300,6 +1302,7 @@ public:
     void bar1_wr32(uint64_t at, uint32_t v) override { set_vram(bar1(at), fault == BAR1_WRONG ? v ^ 1 : v); }
 
     struct PageFault { uint64_t address; };
+    struct Waits {}; // for a number that isn't there yet
     void gpu(uint64_t address, void *to, size_t size, bool write = false) {
         auto *p = static_cast<uint8_t *>(to);
         while (size) {
@@ -1327,10 +1330,28 @@ public:
     void doorbell(uint32_t v) {
         Channel &channel = channel_of(v & 0xffff);
         CHECK(v >> 16 == ((gb ? 0x4000 : 0) | runlist_of(channel.unit)) && objects.size() >= 5);
-        running = channel.unit;
         CHECK(channel.id == (v & 0xffff) && channel.on);
+        run(channel);
+    }
+    // Lets a channel go on, then those that waited for it
+    void run(Channel &first) {
+        if (!run_one(first)) return;
+        for (bool more = true; more;) {
+            more = false;
+            for (auto &[_, c] : channels)
+                if (c.waits && run_one(c)) more = true;
+        }
+    }
+    void hold(uint32_t id, bool on) {
+        channel_of(id).held = on;
+        if (!on) run(channel_of(id));
+    }
+    bool run_one(Channel &channel) { // true: it did something
+        const uint32_t before = channel.get;
+        running = channel.unit;
         now = &channel.engine;
-        if (fault == CHANNEL_HANGS || channel.dead) return;
+        channel.waits = false;
+        if (fault == CHANNEL_HANGS || channel.dead || channel.held || (fault == COPIES_HANG && running == kCopies)) return false;
         CHECK(!stale);
         try {
             const uint32_t put = vram<uint32_t>(channel.instance + 0x108c);
@@ -1344,17 +1365,20 @@ public:
                 channel.get = (channel.get + 1) % channel.entries;
                 set_vram(channel.instance + 0x1088, channel.get);
             }
+        } catch (const Waits &) {
+            channel.waits = true;
         } catch (const PageFault &f) {
             channel.dead = true;
             Bytes b(0x28);
             words(b, 0, {1, channel.id, 0, 0, 31, 1, 0, uint32_t(f.address), uint32_t(f.address >> 32), 2});
             answer(0x1004, b);
         }
+        return channel.get != before;
     }
     void run_commands(const Bytes &c) {
         for (size_t i = 0; i + 4 <= c.size();) {
             const uint32_t header = at<uint32_t>(c, i), count = header >> 16 & 0x1fff, unit = header >> 13 & 7;
-            CHECK(header >> 29 == 1 && (running == 1 ? unit < 2 || unit == 4 : unit == 4) && i + 4 + count * 4 <= c.size());
+            CHECK(header >> 29 == 1 && (running == 1 ? unit < 2 || unit == 4 : unit == 4 || (running == kCopies && !unit)) && i + 4 + count * 4 <= c.size());
             i += 4;
             for (uint32_t n = 0; n < count; n++, i += 4) method(unit, (header & 0xfff) * 4 + n * 4, at<uint32_t>(c, i));
         }
@@ -1365,8 +1389,12 @@ public:
             CHECK(m >= 0x5c && m <= 0x6c);
             now->methods[m] = v;
             if (m != 0x6c) return;
-            CHECK(v == 0x100001 && now->methods[0x68] == 0); // 32 bits, once everything before it is done
             uint32_t value = now->methods[0x64];
+            if (v == 0x1003 && !gb) { // waits until that much is there
+                if (int32_t(gpu<uint32_t>(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c]) - value) < 0) throw Waits{};
+                return;
+            }
+            CHECK(v == 0x100001 && now->methods[0x68] == 0); // 32 bits, once everything before it is done
             gpu(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c], &value, 4, true);
             return;
         }
@@ -2202,6 +2230,10 @@ const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc"},
     {NO_GRAPHICS, "no graphics engine", "no graphics engine among 10"},
+    {NO_COPIES, "no copy engine for us", nullptr},
+    {COPIES_REFUSED, "a refused channel for copies", nullptr},
+    {COPIES_NOTHING, "a copy engine that isn't connected", nullptr},
+    {COPIES_HANG, "a copy engine that hangs", nullptr},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
@@ -2236,6 +2268,71 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
         CHECK(run(client, WF_SEL_SUBMIT, in, 2) == kSuccess && out == i && run(client, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
         CHECK(run(client + 1, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry) == kSuccess && out == i && run(client + 1, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
     }
+}
+
+// A texture that is drawn into again and again, and copied to the Mac each time (windfall #317). Drawing and copies run on two
+// engines, in every order that the waits between them allow: each picture has to be the one that was drawn before its copy.
+void test_copies_in_order(Card &card, Compute &compute, const Compute::Handoff &handoff) {
+    using namespace windfall::mac;
+    std::array<uint64_t, 15> in15{};
+    std::copy(handoff.begin(), handoff.end(), in15.begin());
+    in15[14] = compute.copies();
+    auto a = std::make_unique<Accel>();
+    a->io = {&card,
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->rd32(uint32_t(at)); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
+             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+    a->nvidia = true, a->vramBytes = card.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
+    in15[2] = card.bar1_rd32(handoff[9] + WF_NV_GP_PUT);
+    int client = 0;
+    uint64_t out = 0;
+    const auto run = [&](uint64_t selector, std::initializer_list<uint64_t> values, const uint64_t *entry = nullptr) {
+        uint32_t room = selector == WF_SEL_HANDOFF ? 0 : 1;
+        return call(*a, &client, selector, values.begin(), uint32_t(values.size()), &out, &room, entry, entry ? 8 : 0);
+    };
+    uint32_t none = 0;
+    CHECK(call(*a, &client, WF_SEL_HANDOFF, in15.data(), 15, nullptr, &none) == kSuccess);
+    const bool copies = a->caps & WF_CAP_COPY_CHANNELS;
+    CHECK(copies == (uint32_t(compute.copies()) != 0));
+    if (!copies) return;
+    constexpr uint32_t kBytes = 0x3000, kSlots = 8, kRounds = 400;
+    const uint64_t base = handoff[5] + handoff[6], texture = base + 0x10000, back = base + 0x20000; // `back`: kSlots pictures
+    const auto commands = [&](uint32_t slot, const std::vector<uint32_t> &c) {
+        for (size_t i = 0; i < c.size(); i++) card.bar1_wr32(handoff[6] + slot * 256 + i * 4, c[i]);
+        return wf_nv_entry(base + slot * 256, uint32_t(c.size()));
+    };
+    const auto put = [](std::vector<uint32_t> &c, uint32_t method, std::initializer_list<uint32_t> values) {
+        c.push_back(wf_nv_method(4, method, uint32_t(values.size())));
+        c.insert(c.end(), values);
+    };
+    uint32_t drawn = 0, copied = 0, waited = 0;
+    for (uint32_t i = 0; i < kRounds; i++) {
+        const uint32_t slow = i % 4; // 1: drawing, 2: copies, 3: both, and copies go on first
+        if (slow & 1) card.hold(3, true);
+        if (slow & 2) card.hold(34, true);
+        for (uint32_t k = 0; k < 2; k++) { // the second drawing goes over what the first copy reads
+            std::vector<uint32_t> draw, copy;
+            const uint32_t slot = (i * 2 + k) % kSlots, value = i * 2 + k + 1;
+            put(draw, 0, {0xc7b5}), put(draw, 0x700, {value}), put(draw, 0x708, {4 | 3 << 16}); // a constant everywhere
+            put(draw, 0x408, {uint32_t(texture >> 32), uint32_t(texture)}), put(draw, 0x418, {kBytes / 4, 1});
+            put(draw, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 10});
+            const uint64_t to = back + slot * 0x4000ull;
+            put(copy, 0x400, {uint32_t(texture >> 32), uint32_t(texture), uint32_t(to >> 32), uint32_t(to)});
+            put(copy, 0x418, {kBytes, 1}), put(copy, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8});
+            const uint64_t one = commands(slot * 2, draw), two = commands(slot * 2 + 1, copy);
+            CHECK(run(WF_SEL_PUSH, {0, copied}, &one) == kSuccess && out == ++drawn);
+            CHECK(run(WF_SEL_PUSH, {WF_PUSH_COPY, drawn}, &two) == kSuccess && out == ++copied);
+        }
+        waited += run(WF_SEL_WAIT, {copied, 100, WF_PUSH_COPY}) == kTimeout;
+        if (slow & 2) card.hold(34, false);
+        if (slow & 1) card.hold(3, false);
+        CHECK(run(WF_SEL_WAIT, {copied, 1000, WF_PUSH_COPY}) == kSuccess && run(WF_SEL_WAIT, {drawn, 1000}) == kSuccess);
+        for (uint32_t k = 0; k < 2; k++)
+            for (const uint32_t at : {0u, kBytes - 4}) CHECK(card.bar1_rd32(back - handoff[5] + (i * 2 + k) % kSlots * 0x4000 + at) == i * 2 + k + 1);
+    }
+    CHECK(waited == kRounds / 4 * 3);
 }
 
 void check_sensors(Card &card, Compute &compute) {
@@ -2295,6 +2392,10 @@ void run_compute(const ComputeCase &c, const Files &files) {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
+        std::string why;
+        const uint32_t copies = compute.open_copies(WF_NV_MAX_COPIES, why);
+        CHECK(copies == (gb || c.fault == NO_COPIES || c.fault == COPIES_NOTHING || c.fault == COPIES_HANG ? 0 : c.fault == COPIES_REFUSED ? 3 : WF_NV_MAX_COPIES));
+        CHECK(copies == WF_NV_MAX_COPIES || !why.empty());
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         check_sensors(card, compute);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
@@ -2314,11 +2415,13 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const uint32_t finished = compute.finished();
             test_mac_driver(card, handoff);
             CHECK(compute.finished() - finished == 1200); // two clients, 600 each
+            test_copies_in_order(card, compute, handoff);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {
                 Bytes b(0x28);
                 set(b, 0, 1u);
+                set(b, 0, channel >= 34 ? Card::kCopies : 1u);
                 set(b, 4, channel);
                 set(b, 16, 31u);
                 card.answer(0x1004, b);
@@ -2330,6 +2433,9 @@ void run_compute(const ComputeCase &c, const Files &files) {
                 return false;
             };
             CHECK(!fails(3) && card.vram<uint32_t>(compute.handoff(1)[3] + WF_NV_LOST) == 1 && !card.vram<uint32_t>(compute.handoff(2)[3] + WF_NV_LOST));
+            if (copies) { // one for copies: its client's alone, too
+                CHECK(!fails(34) && card.vram<uint32_t>(compute.handoff(31)[3] + (compute.handoff(1)[3] - compute.handoff(0)[3]) + WF_NV_LOST) == 1);
+            }
             CHECK(fails(2) && !card.vram<uint32_t>(compute.handoff(0)[3] + WF_NV_LOST));
             compute.stop();
             CHECK(card.vram<uint64_t>(card.bar1Root) == before && card.bar1Stale == false);
