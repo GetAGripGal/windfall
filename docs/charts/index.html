@@ -162,7 +162,7 @@
   var SYSTEMS = {
     pi5: 'Raspberry Pi 5', altra: 'Ampere Altra', m4mini: 'M4 Mac mini', m4both: 'with the M4 Mac mini\'s GPU',
     m6mini: 'M6 Mac mini', m5promini: 'M5 Pro Mac mini', m4promini: 'M4 Pro Mac mini', m2promini: 'M2 Pro Mac mini', m2mini: 'M2 Mac mini', m1mini: 'M1 Mac mini',
-    m5ultra: 'M5 Ultra Mac Studio', m3ultra: 'M3 Ultra Mac Studio', m2ultra: 'M2 Ultra Mac Studio', m1ultra: 'M1 Ultra Mac Studio'
+    m5ultra: 'M5 Ultra Mac Studio', m3ultra: 'M3 Ultra Mac Studio', m2ultra: 'M2 Ultra Mac Studio', m1ultra: 'M1 Ultra Mac Studio', m4max: 'M4 Max Mac Studio'
   };
 
   // One entry per card and system. Only measured results: leave out what wasn't run.
@@ -316,6 +316,10 @@
       qwen4iq2_pp: 3382.68, qwen4iq2_tg: 109.45, qwen4q4_pp: [3274.15, 'all on the GPU'], qwen4q4_tg: [102.62, 'all on the GPU'],
       h264_enc: 266.8, hevc_enc: 256.1, h264_dec: 236.3, hevc_dec: 225.9,
       source: '80-core GPU, 256 GB, 2026-12-29, stock macOS 27.2.1 without a display, llama.cpp 3e09b63 and ffmpeg 9.1, with mac-bench.sh. Another Geekbench run scored 354,808. Geekbench\'s averages are 345,404 for the 80-core GPU and 333,629 for the 64-core one.' },
+    { card: 'Built-in GPU', system: 'm4max', blender: [3919, '2.0 s'],
+      source: '40-core GPU, 64 GB, 2026-12-30, macOS 26.7.3, with Blender\'s defaults for Apple GPUs.' },
+    { card: 'Built-in CPU', system: 'm4max', blender: [325, '23.6 s'],
+      source: '16 cores, 12 of them performance cores, 2026-12-30, macOS 26.7.3.' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'], smaller: 224474,
       llama3b_pp: 3334.43, llama3b_tg: 154.60,
