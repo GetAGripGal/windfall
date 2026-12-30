@@ -31,7 +31,7 @@
 +static bool
 +walks(const struct air_shader_info *info, unsigned index)
 +{
-+   return index >= 32 || info->walked >> index & 1 || info->names_buffers || info->reads_pointers || info->reads_addresses;
++   return index >= 32 || info->walked >> index & 1 || info->names_buffers || info->reads_pointers;
 +}
 +
 +unsigned
