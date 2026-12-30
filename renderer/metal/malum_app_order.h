@@ -7,8 +7,8 @@
  * Only command buffers that use an IOSurface are listed, or memory of the app's own, which may be a surface's
  * (newBufferWithBytesNoCopy: over its base address), so other work takes no lock. A command buffer waits only for
  * ones that were committed before it, so two cannot wait for each other. What an earlier one can wait for besides that
- * is an event, maybe one that a later command buffer signals: a queue that waits for an event holds nobody up. Every
- * wait ends after a while in any case.
+ * is an event, maybe one that a later command buffer signals: a queue that waits for an event holds nobody up. Those
+ * that went past it meanwhile come before it from then on, and it waits for them. Every wait ends after a while in any case.
  *
  * The includer defines MA_ORDER_LOCK(), MA_ORDER_UNLOCK(), MA_ORDER_SLEEP(address, value, ns), MA_ORDER_WAKE(address)
  * and MA_ORDER_NOW() in ns. Used by MalumAppMetal.m and renderer/test/test_app_order.c.
@@ -24,6 +24,7 @@ struct ma_order {
     const struct ma_order_use *use;
     unsigned n; /* 0: not listed */
     unsigned surfaces; /* so many of use, the first ones, are surfaces */
+    int went; /* its ma_order_wait is over, and its queue has not waited for an event since */
 };
 static struct {
     struct ma_order *first;
@@ -46,7 +47,7 @@ static void ma_order_changed(void) { /* with the lock */
 }
 /* at commit, in commit order; o and use, with the surfaces first, stay until ma_order_done */
 static void ma_order_add(struct ma_order *o, uint32_t *stalled, const struct ma_order_use *use, unsigned n) {
-    *o = (struct ma_order){NULL, stalled, use, n, 0};
+    *o = (struct ma_order){NULL, stalled, use, n, 0, 0};
     if (!n) return;
     while (o->surfaces < n && use[o->surfaces].surface) o->surfaces++;
     MA_ORDER_LOCK();
@@ -92,7 +93,7 @@ static int ma_order_shared(const struct ma_order *o) {
     MA_ORDER_UNLOCK();
     return found;
 }
-/* before o runs; 0 when it gave up waiting for an earlier writer */
+/* before o runs, and again after its queue waited for an event; 0 when it gave up waiting for an earlier writer */
 static int ma_order_wait(struct ma_order *o) {
     if (!o->n) return 1;
     uint64_t start = 0;
@@ -109,6 +110,7 @@ static int ma_order_wait(struct ma_order *o) {
         MA_ORDER_LOCK();
         gOrder.sleepers--;
     }
+    o->went = 1;
     MA_ORDER_UNLOCK();
     return why != 2;
 }
@@ -125,10 +127,25 @@ static void ma_order_done(struct ma_order *o) {
     ma_order_changed();
     MA_ORDER_UNLOCK();
 }
-/* a queue starts (1) or stops (-1) waiting for an event */
+/* a queue starts (1) or stops (-1) waiting for an event. What went past it meanwhile may still run: that comes before its command
+ * buffers from then on, or two would use a surface at once. One that has not started yet keeps its place behind them */
 static void ma_order_stall(uint32_t *stalled, int by) {
     MA_ORDER_LOCK();
     *stalled += (uint32_t)by;
+    struct ma_order **to = &gOrder.first;
+    while (*to && (*to)->stalled != stalled) to = &(*to)->next; /* the queue's first one */
+    for (struct ma_order **at = to; *at;) {
+        struct ma_order *e = *at;
+        if (e->stalled == stalled) e->went = 0;
+        if (by > 0 || !e->went) {
+            at = &e->next;
+            continue;
+        }
+        *at = e->next;
+        e->next = *to;
+        *to = e;
+        to = &e->next;
+    }
     ma_order_changed();
     MA_ORDER_UNLOCK();
 }

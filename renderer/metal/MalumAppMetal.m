@@ -2625,7 +2625,10 @@ static void app_hook_present(void) {
             /* the app may signal it only once this is scheduled */
             if ((late || first) && ![self reach:&_acts[i] ms:500]) late = first = 0, [self scheduleAfter:i];
             if (![self reach:&_acts[i] ms:10000]) app_log("app: gave up waiting for an event");
-            if (stall) ma_order_stall(&_queue->_stalled, -1);
+            if (stall) {
+                ma_order_stall(&_queue->_stalled, -1);
+                if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
+            }
             /* a signal from a command buffer committed before this one brings nothing new from the app */
             const uint32_t until = __atomic_load_n(&_acts[i].event->_until, __ATOMIC_ACQUIRE);
             _waited |= !_commitNo || (int32_t)(until - _commitNo) > 0;
