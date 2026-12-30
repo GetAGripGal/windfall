@@ -4,7 +4,7 @@
  * fields are the nearest floats, sinpi and tanpi are close and have their zeros and poles, a sampler's lowest level is kept in
  * steps of 1/64, and a sum over the SIMD group before a discard counts the pixels that are left. It also says how far a linear depth
  * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
- * and how far BC5 texels are from the exact steps between their two ends.
+ * and how far BC5 texels are from the exact steps between their two ends, and from weights in steps of 1/64, as Apple has them.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
  */
 #import <Foundation/Foundation.h>
@@ -209,7 +209,8 @@ int main(void) {
         const float(*z)[4] = (void *)texels.contents;
         for (int how = 0; bc[0] && how < 2; how++)
             for (int k = 0; k < 2; k++) {
-                double far = 0, got = 0, exact = 0;
+                static const int seventh[8] = {0, 9, 18, 27, 37, 46, 55, 64}, fifth[6] = {0, 13, 26, 38, 51, 64};
+                double far = 0, got = 0, exact = 0, apart = 0;
                 int from = 0, to = 0, code = 0;
                 for (int i = 0; i < 65536; i++) {
                     const int x = i % 1024, y = i / 1024, n = (y & 3) * 4 + (x & 3), v = n & 7;
@@ -220,11 +221,13 @@ int main(void) {
                         const double want = v < 2 ? v ? h : l : a > b1 ? ((8 - v) * l + (v - 1) * h) / 7
                                           : v == 6 ? (k ? -1 : 0) : v == 7 ? 1 : ((6 - v) * l + (v - 1) * h) / 5;
                         const float g1 = z[i + how * 65536][2 * k + c];
+                        const int w = v < 2 ? v * 64 : a > b1 ? seventh[v - 1] : v < 6 ? fifth[v - 1] : 0;
+                        apart = fmax(apart, fabs(g1 - (a <= b1 && v > 5 ? want : fmax((a * (64 - w) + b1 * w) / (64 * m), -1))));
                         if (fabs(g1 - want) > far) far = fabs(g1 - want), got = g1, exact = want, from = a, to = b1, code = v;
                     }
                 }
-                printf("BC5 %s, %s: at most %.6f off (ends %d and %d, step %d: %.6f, exactly %.6f)\n", k ? "signed" : "unsigned",
-                       how ? "sampled" : "read", far, from, to, code, got, exact);
+                printf("BC5 %s, %s: at most %.6f off (ends %d and %d, step %d: %.6f, exactly %.6f), and %.6f from steps of 1/64\n", k ? "signed" : "unsigned",
+                       how ? "sampled" : "read", far, from, to, code, got, exact, apart);
             }
         return failed;
     }
