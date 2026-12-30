@@ -20,6 +20,8 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
     std::function<State(uint64_t)> state;  // the argument: where in VRAM the pointer's picture goes
     // A stock Mac (mac_screen.hpp), which draws a display of its own for the monitor: which of its modes to use, for good
     std::function<size_t(const std::vector<Mode> &)> choose;
+    // Or none: always the frame that was swapped in. Otherwise the buffer to turn to from the one shown, or 0 (wf_ahead_next())
+    std::function<uint32_t(uint32_t reads, uint32_t shown, uint32_t swapped)> next;
     std::function<void(uint32_t)> taken; // no buffer but this slot's is on the monitor any more
 };
 
@@ -61,6 +63,7 @@ private:
     uint32_t mib_, count_; // of each buffer, and how many
     uint64_t buffers_ = 0, glyph_ = 0;
     uint32_t width_ = 0, height_ = 0; // of the frames
+    uint32_t before_ = 0; // the buffer that the monitor may still read while it turns to `shown_`
     uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0, changed_ = 0;
     bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train, tried again when the monitor answers; or no mode fits
     bool told_none_ = false;
