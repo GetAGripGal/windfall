@@ -18,11 +18,13 @@
  */
 #include "dp_link.hpp"
 #include "gfx10.hpp"
+#include "card.hpp" // displays/
 #include "modes.hpp"
 #include "soc15.hpp"
 #include "windfall_gfx10_pm4.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -30,6 +32,7 @@
 #include <ctime>
 #include <functional>
 #include <initializer_list>
+#include <utility>
 #include <map>
 #include <string>
 #include <vector>
@@ -689,7 +692,7 @@ bool hold_display_clock(const Gpu &g, const char *what, uint32_t clk, uint32_t m
     return ok;
 }
 
-bool display_power(const Gpu &g, uint32_t mhz) {
+bool display_power(const Gpu &g, uint32_t mhz, [[maybe_unused]] bool several) {
     uint64_t on = 0;
     uint32_t top = 0, fetch = 0;
     if (!g.rd(REG(MP0, MP0_SMN_C2PMSG_81)) || !smu_features(g, on) || !(on >> FEATURE_DPM_DCEFCLK_BIT & 1)) {
@@ -751,11 +754,11 @@ bool clocks_memory(const Gpu &g) { // false: boot clocks
 }
 bool hold_memory_clock(const Gpu &g) { return !clocks_memory(g) || (memory_floor(g, ~0u, true) && wait_highest_memory(g)); }
 // The display stays counted, also if its mode forbids changes (dcn30_update_clocks).
-bool count_display(const Gpu &g, bool free) {
+bool count_display(const Gpu &g, bool free, uint32_t displays = 1) {
     constexpr uint32_t kNumOfDisplays = 0xe;
     uint32_t out = 0;
     if (!clocks_memory(g)) return true;
-    if (!display_message(g, kNumOfDisplays, 1, out)) {
+    if (!display_message(g, kNumOfDisplays, displays, out)) {
         printf("  SMU: number of displays FAILED, response 0x%x\n", g.rd(REG(MP1, MP1_SMN_C2PMSG_52)));
         return true; // the clock stays held
     }
@@ -1276,6 +1279,7 @@ int gfx10_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbi
 int gfx10_display_edid(const Bus &bus, const Gfx10Vbios &vbios) { return display_edid(bus, vbios); }
 int gfx10_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display_port(bus, vbios); }
 bool gfx10_sound_connected(const Bus &bus, bool &dp) { return sound_connected(bus, dp); }
+std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill) { return open_heads(bus, fwDir, vbios, std::move(fill)); }
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
 const ScreenCalls kGfx10ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
 

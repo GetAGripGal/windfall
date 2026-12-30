@@ -4,6 +4,7 @@
 // packets; it can't tell whether real hardware agrees. The firmware files are made up.
 // Usage: gfx11_sim DIR   (DIR receives the firmware files)
 #include "dp_sim.hpp"
+#include "card.hpp"
 #include "gfx11.hpp"
 #include "modes.hpp"
 #define VCN5 0
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -587,6 +589,7 @@ int main(int argc, char **argv) {
         put_connectors(vbios);
         check("a monitor on a DisplayPort adapter", check_display(card, bus, argv[1], vbios) && !card.problems);
         check("a DisplayPort monitor", check_displayport(card, bus, argv[1], vbios) && !card.problems);
+        check("several monitors", check_heads(card, bus, argv[1], vbios) && !card.problems);
         check("the video encoder", check_video(card, bus, argv[1]) && !card.problems);
         check("the video service", check_video_server(card, bus, argv[1]) && !card.problems);
     }

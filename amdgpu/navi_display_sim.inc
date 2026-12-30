@@ -2,6 +2,7 @@
 // The display engine of the simulated cards of gfx11_sim.cpp and gfx12_sim.cpp: with CARD_PART the members of Card, without it
 // the checks. The including file defines DCN41, NAVI(name) and SCREEN_CALLS for its driver's functions, and REG.
 #ifdef CARD_PART
+#define EACH(block, name, i) (REG(DMU, block##0_##name) + (i) * (REG(DMU, block##1_##name) - REG(DMU, block##0_##name)))
 #if DCN41 // the DisplayPort monitor's connector: link C on DDC3, or link E on DDC5
 #define LINK(block, name) REG(DMU, block##2##name)
 #define DP_PINS(name) REG(DMU, DC_GPIO_DDC3_##name)
@@ -77,7 +78,7 @@
                  reg[FRONT(DIG, _DIG_FE_EN_CNTL)] & 1 && reg[FRONT(DIG, _STREAM_MAPPER_CONTROL)] == kLink &&
                  (reg[REG(DMU, SYMCLKA_CLOCK_ENABLE) + kLink] & 0x710) == (kLink << 8 | 0x10);
 #else
-        dp.fed = back >> 8 & 1 && !(back >> 16 & 7);
+        dp.fed = back >> 8 & 0xf && !(back >> 16 & 7);
 #endif
         dp.pattern = reg[LINK(DP, _DP_LINK_CNTL)] >> 4 & 1 ? 0 : uint8_t(reg[LINK(DP, _DP_DPHY_TRAINING_PATTERN_SEL)] + 1);
         dp.write(aux(), reg, r, v);
@@ -86,7 +87,8 @@
                                  FRONT(DP, _DP_MSA_TIMING_PARAM4)})
             if (r == t && !dp.on) reg[r] = 0;
 #endif
-        if (r == FRONT(DP, _DP_VID_STREAM_CNTL)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
+        for (uint32_t i = 0; i < 4; ++i)
+            if (r == EACH(DP, DP_VID_STREAM_CNTL, i)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
     }
     void dp_command(const uint32_t *c) { // the display firmware's transmitter command
         const uint8_t link = c[1] & 0xff, action = c[1] >> 8 & 0xff, what = c[1] >> 16 & 0xff, lanes = uint8_t(c[1] >> 24);
@@ -128,7 +130,6 @@
             if (!(v & 2) && !reg[REG(DMU, DC_I2C_ARBITRATION)]) reg[REG(DMU, DC_I2C_ARBITRATION)] = 1;
         }
         if (reg[REG(DMU, DC_I2C_CONTROL)] & 2) reg[REG(DMU, DC_I2C_ARBITRATION)] = 0; // in reset it takes nothing
-        if (r == HDMI(DIG, _AFMT_CNTL) || r == FRONT(DIG, _AFMT_CNTL)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
 #if DCN41 // the front end takes no sound without its clock and the sound's
         if (r == HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL) && v & 1 &&
             (!(reg[HDMI(DIG, _DIG_FE_CLK_CNTL)] >> 4 & 1) || !(reg[HDMI(DIG, _AFMT_CNTL)] & 1)))
@@ -139,15 +140,26 @@
             if (index != 0x54 && !(sound[0x54] & 1)) bad("a sound register while its clock may be off", index);
             sound[index] = v;
         }
-        if (r == REG(DMU, DOMAIN0_PG_CONFIG)) {
-            if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
-            reg[REG(DMU, DOMAIN0_PG_STATUS)] = v >> 8 & 1 ? 2u << 30 : 0;
+        for (uint32_t i = 0; i < 4; ++i) { // each pipe
+            const uint32_t domain = i * (REG(DMU, DOMAIN1_PG_CONFIG) - REG(DMU, DOMAIN0_PG_CONFIG));
+            if (r == REG(DMU, DOMAIN0_PG_CONFIG) + domain) {
+                if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
+                if (reg[EACH(OTG, OTG_CONTROL, i)] & 1) bad("a running pipe's power is switched", i);
+                reg[REG(DMU, DOMAIN0_PG_STATUS) + domain] = v >> 8 & 1 ? 2u << 30 : 0;
+            }
+            if (r == EACH(OTG, OTG_CLOCK_CONTROL, i)) reg[r] = v | (v & 1) << 8;
+            if (r == EACH(OTG, OTG_CONTROL, i)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
+            if (r == EACH(OTG, OTG_MASTER_UPDATE_LOCK, i)) reg[r] = v | (v & 1) << 8;
+            if (r == EACH(DIG, DIG_FIFO_CTRL0, i)) reg[r] = v | (v >> 1 & 1) << 20;
+            if (r == EACH(DIG, AFMT_CNTL, i)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
+            if (r == EACH(DCHUBBUB_DET, CTRL, i)) {
+                uint32_t all = 0;
+                reg[r] = (v & 0x1f) | (v & 0x1f) << 8;
+                for (uint32_t k = 0; k < 4; ++k) all += reg[EACH(DCHUBBUB_DET, CTRL, k)] & 0x1f;
+                if (all > (DCN41 ? 0x14 : 0x12)) bad("the pipes have more of the buffer than there is", all);
+            }
         }
         if (r == REG(DMU, DENTIST_DISPCLK_CNTL)) reg[r] = v | 3u << 19;
-        if (r == REG(DMU, OTG0_OTG_CLOCK_CONTROL)) reg[r] = v | (v & 1) << 8;
-        if (r == REG(DMU, OTG0_OTG_CONTROL)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
-        if (r == REG(DMU, OTG0_OTG_MASTER_UPDATE_LOCK)) reg[r] = v | (v & 1) << 8;
-        if (r == HDMI(DIG, _DIG_FIFO_CTRL0) || r == FRONT(DIG, _DIG_FIFO_CTRL0)) reg[r] = v | (v >> 1 & 1) << 20;
         if (r == REG(DMU, DMCUB_CNTL2) && !(v & 1) && reg[REG(DMU, DMCUB_CNTL)] >> 16 & 1) {
             if (std::find(loaded.begin(), loaded.end(), GFX_FW_TYPE_DMUB) == loaded.end()) bad("the display controller starts without its firmware", v);
             if (reg[REG(DMU, MMHUBBUB_SOFT_RESET)] & 1u << 8) bad("the display controller's memory is in reset", v);
@@ -159,7 +171,7 @@
             const uint32_t *c = at(box + (v ? v : 0x2000) - 64); // 0: at the end of the ring
             if (reg[REG(DMU, DMCUB_SCRATCH0)] != 3 || (c[0] & 0xff) != 128) bad("odd display command", c[0]);
             for (const uint32_t d : {c[0] >> 8 & 0xff, c[0] >> 24, c[1], c[2], c[3]}) display.push_back(d);
-            if (DCN41 && (c[0] >> 8 & 0xff) == 1 && (c[1] & 0xffff) == kHdmiLink && reg[REG(DMU, OTG0_OTG_CONTROL)] >> 16 & 1)
+            if (DCN41 && (c[0] >> 8 & 0xff) == 1 && (c[1] & 0xffff) == kHdmiLink && reg[EACH(OTG, OTG_CONTROL, reg[HDMI(DIG, _DIG_FE_CNTL)] & 7)] >> 16 & 1)
                 bad("the link goes off under a running timing generator", c[1]);
             if ((c[0] >> 8 & 0xff) == 1) dp_command(c);
             if ((c[0] >> 8 & 0xff) == 1) reg[(c[1] & 0xff) == kLink ? LINK(DIG, _DIG_BE_CNTL) : HDMI(DIG, _DIG_BE_CNTL)] &= ~0x7f00u; // as the card did
@@ -167,7 +179,7 @@
         }
         if (r == REG(MP1, MP1_SMN_C2PMSG_74)) { // the display driver's mailbox
             const uint32_t arg = reg[REG(MP1, MP1_SMN_C2PMSG_51)], clk = arg >> 16;
-            if (v == 9 && (clk == PPCLK_DCFCLK || clk == PPCLK_DISPCLK || clk == PPCLK_DPPCLK)) held[clk] = arg & 0xffff;
+            if (v == 9 && (clk == PPCLK_DCFCLK || clk == PPCLK_DISPCLK || clk == PPCLK_DPPCLK || clk == PPCLK_UCLK)) held[clk] = arg & 0xffff;
             else if ((DCN41 ? v != 0x15 && v != 0x16 : v != 0xe && v != 0x14 && v != 0x15) || arg) bad("odd display clock message", v << 24 | clk);
             // DCN 4.0.1's 0x15 says which clocks have reached their minimum
             reg[REG(MP1, MP1_SMN_C2PMSG_51)] = DCN41 && v == 0x15 ? 1u << PPCLK_DCFCLK | 1u << PPCLK_DISPCLK | 1u << PPCLK_DPPCLK : (arg & 0xffff) * 1000;
@@ -476,5 +488,102 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
     return !NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60}) && !c.dp.problems &&
            is({{REG(DMU, OTG0_PIXEL_RATE_CNTL), 0}, {HDMI(DIG, _DIG_BE_CNTL), 0x30000000 | kHdmiBack}, {LINK(DIG, _DIG_BE_CNTL), 0},
                {FRONT(DP, _DP_VID_STREAM_CNTL), 0x200}});
+}
+
+// The DisplayPort monitor and the adapter's at once, as displays/screen.cpp uses them.
+bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
+    using namespace windfall::amdgpu;
+    const auto fail = [](const char *what) { return printf("SIM: two monitors: %s\n", what), false; };
+#define EACH(block, name, i) (REG(DMU, block##0_##name) + (i) * (REG(DMU, block##1_##name) - REG(DMU, block##0_##name)))
+    const auto runs = [&](uint32_t pipe) { return c.reg[EACH(OTG, OTG_CONTROL, pipe)] >> 16 & 1; };
+    const auto share = [&](uint32_t pipe) { return c.reg[EACH(DCHUBBUB_DET, CTRL, pipe)] & 0x1f; };
+    const auto front = [&](uint32_t pipe, uint32_t link) { return DCN41 ? link : pipe; };
+    // Whether the adapter's link gets this pipe's picture
+    const auto feeds = [&](uint32_t pipe) {
+        const uint32_t f = front(pipe, Card::kHdmiLink);
+        return c.reg[HDMI(DIG, _DIG_BE_CNTL)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe);
+    };
+    constexpr uint32_t whole = DCN41 ? 0x14 : 0x12;
+    std::vector<uint8_t> edid = Card::edid(); // its last mode becomes 4K at 60 Hz with short blanks, 533.25 MHz
+    const uint8_t large[] = {0x4d, 0xd0, 0x00, 0xa0, 0xf0, 0x70, 0x3e, 0x80, 0x30, 0x20, 0x35, 0, 0, 0, 0, 0, 0, 0x1a};
+    memcpy(&edid[90], large, sizeof large);
+    edid[127] = 0;
+    for (unsigned i = 0; i < 127; ++i) edid[127] = uint8_t(edid[127] - edid[i]);
+    c.dp = DpMonitor(edid), c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12;
+    uint64_t black = 0;
+    const auto heads = NAVI(heads)(bus, dir, vbios, [&](uint64_t, uint64_t bytes) { black += bytes; });
+    if (!heads || runs(0) || c.reg[HDMI(DIG, _DIG_BE_CNTL)] & 0x7f00) return fail("the last picture stays");
+    auto found = heads->monitors(0);
+    if (found.size() != 2 || found[0].id != 1 || !found[0].displayPort || found[1].id != 2 || found[1].displayPort || found[0].hdmi || heads->monitors(1).size() != 1)
+        return fail("they are not found");
+    const auto mode = [&](size_t i, uint32_t w) -> const windfall::Mode & {
+        for (const windfall::Mode &m : found[i].modes)
+            if (m.hdisplay == w) return m;
+        return found[i].modes.at(99);
+    };
+    const windfall::displays::Picture a{5ull << 30, 2560, 1440, 2560 * 4}, b{6ull << 30, 1920, 1080, 1920 * 4}, small{7ull << 30, 1280, 720, 1280 * 4};
+    heads->draw_black(a);
+    if (black != 2560 * 1440 * 4) return fail("the black picture");
+    heads->show(found[0], mode(0, 2560), a, 0);
+    if (!c.dp.receives() || !runs(0) || share(0) != whole || !heads->sound(0) || heads->link(0).lanes != 4) return fail("the first");
+    c.display.clear();
+    heads->show(found[1], mode(1, 1920), b, 1);
+    for (size_t i = 0; i + 4 < c.display.size(); i += 5)
+        if (c.display[i] == 1 && (c.display[i + 2] & 0xff) == Card::kLink) return fail("the second disturbs the first one's link");
+    if (!c.dp.receives() || !runs(0) || !feeds(1) || share(0) != whole / 2 || share(1) != whole / 2 || !heads->sound(0) || heads->sound(1) || c.held[PPCLK_UCLK])
+        return fail("the second");
+    if (c.held[PPCLK_DISPCLK] < 242) return fail("the display clock is too low for the first");
+    if (c.reg[REG(DMU, OTG1_OTG_H_TOTAL)] != 2199 || c.reg[REG(DMU, OTG0_OTG_H_TOTAL)] != 2719 || c.reg[REG(DMU, MPCC1_MPCC_TOP_SEL)] != 1 ||
+        c.reg[REG(DMU, MPCC1_MPCC_OPP_ID)] != 1 || c.reg[REG(DMU, MPC_OUT1_MUX)] != 0x101 || c.reg[REG(DMU, ODM1_OPTC_DATA_SOURCE_SELECT)] != 0xfff10000 ||
+        c.reg[REG(DMU, HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS)] != uint32_t(kFbMc + b.vram) || c.reg[REG(DMU, HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS)] != uint32_t(kFbMc + a.vram))
+        return fail("a register of the second pipe");
+    // Pictures and pointers of their own
+    for (uint32_t i = 0; i < 2; ++i) c.reg[EACH(HUBPREQ, DCSURF_SURFACE_EARLIEST_INUSE, i)] = c.reg[EACH(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, i)];
+    windfall::displays::Picture next = b;
+    next.vram += 32u << 20;
+    if (!heads->flip(next, 1) || heads->settled(1) || heads->flip(b, 1) || !heads->settled(0) || c.reg[REG(DMU, HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS)] != uint32_t(kFbMc + next.vram))
+        return fail("a flip");
+    c.reg[REG(DMU, HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE)] = uint32_t(kFbMc + next.vram);
+    heads->pointer_image(8ull << 30, 1);
+    if (!heads->settled(1) || !heads->pointer(true, 100, 50, 1) || !(c.reg[REG(DMU, CURSOR0_1_CURSOR_CONTROL)] & 1) || c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] & 1 ||
+        c.reg[REG(DMU, CURSOR0_1_CURSOR_SURFACE_ADDRESS)] != uint32_t(kFbMc + (8ull << 30)))
+        return fail("the pointer");
+    // At 4K half of the buffer is empty before the memory has changed its clock
+    heads->show(found[0], mode(0, 3840), a, 0);
+    if (!c.dp.receives() || c.held[PPCLK_UCLK] != 1124 || !feeds(1)) return fail("the memory clock is not held");
+    // The first goes: the other gets all of the buffer, and the sound
+    heads->hide(0);
+    if (runs(0) || c.dp.on || !feeds(1) || share(0) || share(1) != whole || !heads->sound(1) || c.held[PPCLK_UCLK] != 96) return fail("one that goes");
+    // It comes back on another pipe, with a smaller picture
+    heads->show(found[0], mode(0, 1920), small, 2);
+    if (!c.dp.receives() || !runs(2) || !feeds(1) || c.reg[REG(DMU, HUBP2_DCSURF_PRI_VIEWPORT_DIMENSION)] != (720u << 16 | 1280) || c.reg[REG(DMU, DSCL2_SCL_MODE)] != 1 ||
+        !(c.reg[EACH(DP, DP_VID_STREAM_CNTL, front(2, Card::kLink))] & 1))
+        return fail("one that comes back on another pipe");
+    if (heads->lost(found[0])) return fail("a link that isn't lost");
+    c.dp.forget();
+    if (!heads->lost(found[0])) return fail("a lost link");
+    heads->show(found[0], mode(0, 1920), small, 2);
+    if (heads->lost(found[0]) || !feeds(1)) return fail("a link that was lost");
+    // Cables, and a monitor that doesn't train
+    const auto told = [&] {
+        uint32_t ids[4] = {};
+        for (unsigned i = 0; i < 64; ++i)
+            for (uint32_t h = 0; h < 4; ++h) ids[h] |= heads->changed(h);
+        return ids[0] == ids[1] && ids[1] == ids[2] && ids[2] == ids[3] ? ids[0] : ~0u;
+    };
+    if (told() || !heads->connected(found[0]) || !heads->same_monitor(found[0]) || !heads->same_monitor(found[1])) return fail("a change without one");
+    c.dp.plugged = false, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0;
+    if (told() != 1 || heads->connected(found[0]) || !heads->connected(found[1])) return fail("a cable that is pulled");
+    c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12, c.dp.goodLanes = 0;
+    bool refused = false;
+    try {
+        heads->show(found[0], mode(0, 1920), b, 2);
+    } catch (const std::runtime_error &) {
+        refused = true;
+    }
+    if (told() != 1 || !refused || runs(2) || !feeds(1) || share(1) != whole) return fail("a dead cable");
+    heads->hide(1);
+    return !runs(1) && !c.announced() && !c.dp.problems;
+#undef EACH
 }
 #endif
