@@ -1,5 +1,5 @@
 /*
- * windfall-aco: compiles a Metal kernel for Polaris (GCN 3, gfx803) into a
+ * windfall-aco: compiles a Metal kernel for an AMD GPU (GFX8 and GFX10 to 12) or an Nvidia one (sm86: GA10x, sm120: GB20x) into a
  * small "PACO" file that `windfall-amdgpu run-kernel` loads into VRAM and
  * dispatches. The compiler itself is paco_compile.c.
  *
@@ -45,6 +45,11 @@ read_file(const char *path, size_t *size)
    return p;
 }
 
+/* --aligned: as if every buffer were bound at a multiple of 64 bytes (paco_kernel.aligned, .constants) */
+static uint32_t g_aligned;
+/* --wide: 64-bit offsets into buffers (paco_kernel.wide) */
+static bool g_wide;
+
 /* --all: compile every kernel listed in the file's !air.kernel, one line each.
  * For finding what the compiler can't translate yet without running anything. */
 static int
@@ -71,7 +76,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
       if (!name || !*name)
          continue;
       char err[512] = "";
-      struct paco_kernel k;
+      struct paco_kernel k = {.aligned = g_aligned, .constants = g_aligned, .wide = g_wide};
       if (paco_compile(bitcode, size, name, local, tg_len, false, false, &k, err, sizeof(err))) {
          printf("OK   %s: %u dwords, %u SGPRs, %u VGPRs, scratch %u\n", name, k.h.code_dw, k.h.num_sgprs,
                 k.h.num_vgprs, k.h.scratch_bytes_per_wave);
@@ -93,8 +98,8 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
 static void
 usage(void)
 {
-   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--nir] "
-                   "[--disasm] [--gfx 8|10|10.1|11|12] -o OUT.paco\n"
+   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--aligned] [--wide] [--groups X,Y,Z] [--nir] "
+                   "[--disasm] [--gfx 8|10|10.1|11|12|sm86|sm120] -o OUT.paco\n"
                    "       windfall-aco --air FILE --all   (compile every kernel in FILE, report each)\n");
    exit(2);
 }
@@ -104,6 +109,7 @@ main(int argc, char **argv)
 {
    const char *air_path = NULL, *kernel = NULL, *out = NULL, *builtin = NULL;
    unsigned local[3] = {64, 1, 1};
+   uint32_t groups[3] = {0};
    bool print_nir = false, disasm = false, all = false;
    uint32_t tg_len[PACO_MAX_TG_BUFFERS] = {0};
    struct mf_air_linked_function linked[16];   /* as MTLLinkedFunctions */
@@ -138,7 +144,7 @@ main(int argc, char **argv)
          out = argv[++i];
       else if (!strcmp(argv[i], "--gfx") && i + 1 < argc) {
          const char *gfx = argv[++i];
-         const uint32_t known[] = {PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11, PACO_GFX12};
+         const uint32_t known[] = {PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11, PACO_GFX12, PACO_SM86, PACO_SM120};
          const unsigned count = sizeof(known) / sizeof(known[0]);
          unsigned n = 0;
          while (n < count && strcmp(gfx, paco_gfx_name(known[n])))
@@ -146,6 +152,13 @@ main(int argc, char **argv)
          if (n == count)
             usage();
          paco_set_gfx(known[n]);
+      } else if (!strcmp(argv[i], "--aligned"))
+         g_aligned = ~0u;
+      else if (!strcmp(argv[i], "--wide"))
+         g_wide = true;
+      else if (!strcmp(argv[i], "--groups") && i + 1 < argc) { /* where a dispatch of that many threadgroups stores */
+         if (sscanf(argv[++i], "%u,%u,%u", &groups[0], &groups[1], &groups[2]) != 3)
+            usage();
       } else if (!strcmp(argv[i], "--nir"))
          print_nir = true;
       else if (!strcmp(argv[i], "--disasm"))
@@ -171,9 +184,12 @@ main(int argc, char **argv)
       return 2;
    }
 
-   const void *bitcode;
-   size_t size;
-   if (builtin) {
+   const void *bitcode = NULL;
+   size_t size = 0;
+   const bool plane = builtin && !strcmp(builtin, "copy_plane"); /* not from AIR */
+   if (plane) {
+      kernel = builtin;
+   } else if (builtin) {
       if (!strcmp(builtin, "fill_buffer")) {
          bitcode = kMfcsFillAir;
          size = sizeof(kMfcsFillAir);
@@ -183,7 +199,7 @@ main(int argc, char **argv)
          size = sizeof(kMfcsCopyAir);
          kernel = MFCS_COPY_KERNEL;
       } else {
-         fprintf(stderr, "unknown builtin kernel %s (have: fill_buffer, copy_bytes)\n", builtin);
+         fprintf(stderr, "unknown builtin kernel %s (have: fill_buffer, copy_bytes, copy_plane)\n", builtin);
          return 2;
       }
    } else if (!(bitcode = read_file(air_path, &size))) {
@@ -192,9 +208,10 @@ main(int argc, char **argv)
    }
 
    char err[512] = "";
-   struct paco_kernel k;
-   if (!paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
-                            sizeof(err))) {
+   struct paco_kernel k = {.aligned = g_aligned, .constants = g_aligned, .wide = g_wide};
+   if (!(plane ? paco_compile_plane_copy(local, print_nir, disasm, &k, err, sizeof(err))
+               : paco_compile_linked(bitcode, size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, &k, err,
+                                     sizeof(err)))) {
       fprintf(stderr, "%s: %s\n", kernel, err);
       return 1;
    }
@@ -210,9 +227,20 @@ main(int argc, char **argv)
       return 1;
    }
    printf("%s: %u dwords of GFX%s code, %u SGPRs, %u VGPRs, %u bytes threadgroup memory, scratch %u bytes/wave, "
-          "RSRC1 0x%08x RSRC2 0x%08x\n",
+          "RSRC1 0x%08x RSRC2 0x%08x, buffers 0x%x, writes 0x%x%s%s%s\n",
           out, k.h.code_dw, paco_gfx_name(k.h.gfx), k.h.num_sgprs, k.h.num_vgprs, k.h.lds_bytes, k.h.scratch_bytes_per_wave, k.h.rsrc1,
-          k.h.rsrc2);
+          k.h.rsrc2, k.h.buffer_mask, k.h.write_mask, k.loads_addresses ? ", follows addresses" : "",
+          k.stores_addresses ? ", writes through addresses" : "",
+          k.texture_handles ? ", textures from memory" : "");
+   for (unsigned i = 0; groups[0] && i < PACO_TABLE_SLOTS; i++) {
+      const uint64_t end = paco_write_end(&k.ends, i, groups);
+      if (!(k.h.write_mask >> i & 1))
+         continue;
+      if (end == UINT64_MAX)
+         printf("buffer %u: stores anywhere\n", i);
+      else
+         printf("buffer %u: stores end at %llu\n", i, (unsigned long long)end);
+   }
    if (k.h.scratch_bytes_per_wave)
       fprintf(stderr, "warning: the kernel needs scratch memory, which run-kernel does not set up yet\n");
    paco_kernel_free(&k);

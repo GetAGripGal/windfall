@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The display engine of the simulated cards of gfx11_sim.cpp and gfx12_sim.cpp: with CARD_PART the members of Card, without it
-// the checks. The including file defines DCN41, NAVI(name) for its driver's functions, and REG.
+// the checks. The including file defines DCN41, NAVI(name) and SCREEN_CALLS for its driver's functions, and REG.
 #ifdef CARD_PART
 #if DCN41 // the DisplayPort monitor's connector: link C on DDC3, or link E on DDC5
 #define LINK(block, name) REG(DMU, block##2##name)
@@ -45,12 +45,15 @@
         return e;
     }
     std::map<uint32_t, uint32_t> sound; // the first endpoint's registers
-    bool announced() const { return DCN41 || (sound.count(0x54) && sound.at(0x54) >> 31); } // no sound on Navi 48 yet
+    bool announced() const { return sound.count(0x54) && sound.at(0x54) >> 31; }
     bool i2cStuck = false; // until a SOFT_RESET
+    bool adapterMoved = false; // to the DisplayPort monitor's connector on DDC5
     void i2c_transfer(uint32_t control) {
         const uint32_t first = reg[REG(DMU, DC_I2C_TRANSACTION0)], second = reg[REG(DMU, DC_I2C_TRANSACTION1)];
-        if ((control >> 8 & 7) != 3 || !(reg[REG(DMU, DC_I2C_DDC4_SETUP)] >> 6 & 1)) bad("I2C on a line without a monitor", control);
-        if (!(reg[REG(DMU, DC_GPIO_AUX_CTRL_5)] >> 15 & 1) || reg[REG(DMU, DC_GPIO_DDC4_MASK)] & 0x10101 ||
+        const uint32_t setup = adapterMoved ? REG(DMU, DC_I2C_DDC5_SETUP) : REG(DMU, DC_I2C_DDC4_SETUP);
+        const uint32_t mask = adapterMoved ? REG(DMU, DC_GPIO_DDC5_MASK) : REG(DMU, DC_GPIO_DDC4_MASK);
+        if ((control >> 8 & 7) != (adapterMoved ? 4 : 3) || !(reg[setup] >> 6 & 1)) bad("I2C on a line without a monitor", control);
+        if (!(reg[REG(DMU, DC_GPIO_AUX_CTRL_5)] >> (adapterMoved ? 16 : 15) & 1) || reg[mask] & 0x10101 ||
             (reg[REG(DMU, PHY_AUX_CNTL)] >> 16 & 3) != 1)
             bad("I2C on pins that are an AUX channel", control);
         if (first != 0x11100 || (second & 0xffff) != 0x3101 || i2c[2] != (i2c[0] | 1)) bad("odd I2C transactions", first);
@@ -78,6 +81,11 @@
 #endif
         dp.pattern = reg[LINK(DP, _DP_LINK_CNTL)] >> 4 & 1 ? 0 : uint8_t(reg[LINK(DP, _DP_DPHY_TRAINING_PATTERN_SEL)] + 1);
         dp.write(aux(), reg, r, v);
+#if DCN41 // the front end takes nothing without the link's clock
+        for (const uint32_t t : {FRONT(DP, _DP_MSA_TIMING_PARAM1), FRONT(DP, _DP_MSA_TIMING_PARAM2), FRONT(DP, _DP_MSA_TIMING_PARAM3),
+                                 FRONT(DP, _DP_MSA_TIMING_PARAM4)})
+            if (r == t && !dp.on) reg[r] = 0;
+#endif
         if (r == FRONT(DP, _DP_VID_STREAM_CNTL)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
     }
     void dp_command(const uint32_t *c) { // the display firmware's transmitter command
@@ -85,6 +93,7 @@
         if (link != kLink) return;
         if (action == 11) dp.drive = what;
         else dp.on = action && !what, dp.lanes = lanes, dp.rate = uint8_t(c[2] / 2700), dp.drive = 0;
+        if (DCN41 && c[3] >> 24 != 0xf4) bad("the link is given an encoder for DisplayPort 2", c[3]);
         if (dp.on && lanes != reg[LINK(DP, _DP_CONFIG)] + 1) bad("the link has another number of lanes", lanes);
     }
 #if DCN41
@@ -116,15 +125,20 @@
             if (v & 2) i2cStuck = false;
             if (v & 1 && i2cStuck) reg[REG(DMU, DC_I2C_SW_STATUS)] = 1;
             else if (v & 1) i2c_transfer(v);
+            if (!(v & 2) && !reg[REG(DMU, DC_I2C_ARBITRATION)]) reg[REG(DMU, DC_I2C_ARBITRATION)] = 1;
         }
-#if !DCN41
-        if (r == REG(DMU, DIG0_AFMT_CNTL)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
+        if (reg[REG(DMU, DC_I2C_CONTROL)] & 2) reg[REG(DMU, DC_I2C_ARBITRATION)] = 0; // in reset it takes nothing
+        if (r == HDMI(DIG, _AFMT_CNTL) || r == FRONT(DIG, _AFMT_CNTL)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
+#if DCN41 // the front end takes no sound without its clock and the sound's
+        if (r == HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL) && v & 1 &&
+            (!(reg[HDMI(DIG, _DIG_FE_CLK_CNTL)] >> 4 & 1) || !(reg[HDMI(DIG, _AFMT_CNTL)] & 1)))
+            bad("sound for a front end without a clock", v);
+#endif
         if (r == REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA)) {
             const uint32_t index = reg[REG(DMU, AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX)];
             if (index != 0x54 && !(sound[0x54] & 1)) bad("a sound register while its clock may be off", index);
             sound[index] = v;
         }
-#endif
         if (r == REG(DMU, DOMAIN0_PG_CONFIG)) {
             if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
             reg[REG(DMU, DOMAIN0_PG_STATUS)] = v >> 8 & 1 ? 2u << 30 : 0;
@@ -140,9 +154,9 @@
             reg[REG(DMU, DMCUB_SCRATCH0)] = 3;
             reg[REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL)] = 0x1002; // the firmware does that
         }
-        if (r == REG(DMU, DMCUB_INBOX1_WPTR) && v) {
+        if (r == REG(DMU, DMCUB_INBOX1_WPTR) && v != reg[REG(DMU, DMCUB_INBOX1_RPTR)]) {
             const uint64_t box = uint64_t(reg[REG(DMU, DMCUB_REGION3_CW4_OFFSET_HIGH)]) << 32 | reg[REG(DMU, DMCUB_REGION3_CW4_OFFSET)];
-            const uint32_t *c = at(box + v - 64);
+            const uint32_t *c = at(box + (v ? v : 0x2000) - 64); // 0: at the end of the ring
             if (reg[REG(DMU, DMCUB_SCRATCH0)] != 3 || (c[0] & 0xff) != 128) bad("odd display command", c[0]);
             for (const uint32_t d : {c[0] >> 8 & 0xff, c[0] >> 24, c[1], c[2], c[3]}) display.push_back(d);
             if (DCN41 && (c[0] >> 8 & 0xff) == 1 && (c[1] & 0xffff) == kHdmiLink && reg[REG(DMU, OTG0_OTG_CONTROL)] >> 16 & 1)
@@ -180,24 +194,27 @@ void put_connectors(windfall::amdgpu::Gfx10Vbios &vbios) {
 constexpr uint32_t kHdmiMode = DCN41 ? 0 : 3u << 16; // elsewhere on DCN 4.0.1
 constexpr uint32_t kHdmiBack = 0x100u << Card::kHdmiLink | kHdmiMode; // the front end with the link's number, or the first
 
-#if !DCN41
+#if DCN41 // the same register under another name
+#define regCNVC_CUR0_CURSOR0_CONTROL regCM_CUR0_CURSOR0_CONTROL
+#define regCNVC_CUR0_CURSOR0_CONTROL_BASE_IDX regCM_CUR0_CURSOR0_CONTROL_BASE_IDX
+#endif
 // The picture for a mirror outside the kernel, on the 1080p mode of check_display, and what a host that follows it hears.
 bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
     using namespace windfall::amdgpu;
-    const ScreenCalls &calls = kGfx11ScreenCalls;
+    const ScreenCalls &calls = SCREEN_CALLS;
     const uint64_t home = kFbMc + (16u << 20), other = kFbMc + (5ull << 30);
     Gfx10Screen s;
-    if (gfx11_display_port(bus, vbios) || !gfx11_screen(bus, vbios, s) || s.pipe || s.hpd != 3 || s.width != 1920 ||
+    if (NAVI(display_port)(bus, vbios) || !NAVI(screen)(bus, vbios, s) || s.pipe || s.hpd != 3 || s.width != 1920 ||
         s.height != 1080 || s.pitch != 1920 || s.home != home || s.shown != home || s.modeWidth != 1920 || s.modeHeight != 1080 ||
         s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536))
         return printf("SIM: %ux%u, pitch %u, mode %ux%u, 0x%x\n", s.width, s.height, s.pitch, s.modeWidth, s.modeHeight, s.hubPerPixel), false;
     uint32_t &inUse = c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE)];
     calls.flip(bus, s, other);
-    if (!calls.flip_pending(bus, s) || !gfx11_screen(bus, vbios, s) || s.shown != other) return false;
+    if (!calls.flip_pending(bus, s) || !NAVI(screen)(bus, vbios, s) || s.shown != other) return false;
     inUse = uint32_t(other);
     if (calls.flip_pending(bus, s)) return false;
     calls.flip(bus, s, home), inUse = uint32_t(home);
-    // The same registers and values as the kernel's cursor, which has run on a W7700
+    // The same registers and values as the kernel's cursor, which has run on a W7700 and an RX 9070 XT
     calls.cursor(bus, s, other, -5, 600);
     if (c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] != 0x3010205 || c.reg[REG(DMU, HUBPREQ0_CURSOR_SETTINGS)] != 0x300 ||
         c.reg[REG(DMU, CNVC_CUR0_CURSOR0_CONTROL)] != 0x21 || c.reg[REG(DMU, CURSOR0_0_CURSOR_POSITION)] != 600 ||
@@ -205,15 +222,22 @@ bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, co
         return printf("SIM: the cursor is wrong\n"), false;
     calls.cursor(bus, s, 0, 0, 0);
     if (c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] & 1) return false;
-    if (!calls.frame(bus, s, 1024, 768) || c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_PITCH)] != 1023 || !gfx11_screen(bus, vbios, s) ||
+    if (!calls.frame(bus, s, 1024, 768) || c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_PITCH)] != 1023 || !NAVI(screen)(bus, vbios, s) ||
         s.width != 1024 || s.pitch != 1024 || s.modeWidth != 1920 || !calls.frame(bus, s, 1920, 1080))
         return printf("SIM: a smaller desktop is wrong\n"), false;
+#if DCN41 // the cursor is on the monitor's own pixels, and grows with the picture
+    if (!calls.frame(bus, s, 1280, 720)) return false;
+    calls.cursor(bus, s, other, 100, 50);
+    if (c.reg[REG(DMU, CURSOR0_0_CURSOR_POSITION)] != (150u << 15 | 75) || c.reg[REG(DMU, CURSOR0_0_CURSOR_CONTROL)] != 0x3010215)
+        return printf("SIM: the cursor of an enlarged picture is wrong\n"), false;
+    calls.cursor(bus, s, 0, 0, 0);
+    if (!calls.frame(bus, s, 1920, 1080)) return false;
+#endif
     wf_display d{};
     windfall::Mode m{};
-    return calls.plugged(bus, s) && !gfx11_modeset(bus, dir, vbios, {}, &d) && d.count == 1 && d.modes[0].hdisplay == 1920 &&
+    return calls.plugged(bus, s) && !NAVI(modeset)(bus, dir, vbios, {}, &d) && d.count == 1 && d.modes[0].hdisplay == 1920 &&
            d.modes[0].clock == 148500 && windfall::detailed_timing(d.edid + 54, m) && m.hdisplay == 1920;
 }
-#endif
 
 // A mode as Linux sets it for that adapter.
 bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
@@ -245,22 +269,35 @@ bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
              {HDMI(DIG, _DIG_FIFO_CTRL0), 0x1d}, {REG(DMU, OTG0_OTG_MASTER_UPDATE_LOCK), 0},
              {REG(DMU, HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS), uint32_t(kFbMc + (16u << 20))}}))
         return false;
-#if DCN41
-    if (c.packet.size() != 9 || c.packet[0] != 0x000d0282) return printf("  the info frame has %zu words\n", c.packet.size()), false;
-    c.i2cStuck = true; // the I2C block hangs once
-    if (windfall::amdgpu::gfx12_display_edid(bus, vbios)) return false;
-#else
-    if (!is({{REG(DMU, DIG0_DIG_CLOCK_PATTERN), 0x1f}})) return false;
     // Its sound: the clock from the pixels, 48 kHz as N and CTS, and what the sound controller says of the monitor
     if (!c.announced() || c.sound[0x25] != 0x10001 || c.sound[0x28] != 0x04050401 || c.sound[0x29] || c.sound[0x3a] != 0x0001855c ||
         c.sound[0x3b] != 4 || c.sound[0x3e] != 0x006d6953 ||
         !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0}, {REG(DMU, DCCG_AUDIO_DTO0_MODULE), 1485000}, {REG(DMU, DCCG_AUDIO_DTO0_PHASE), 240000},
-             {REG(DMU, DIG0_AFMT_CNTL), 0x101}, {REG(DMU, AFMT0_AFMT_AUDIO_PACKET_CONTROL), 0x04000001},
-             {REG(DMU, AFMT0_AFMT_AUDIO_PACKET_CONTROL2), 0x300}, {REG(DMU, DIG0_HDMI_ACR_PACKET_CONTROL), 0x1000},
-             {REG(DMU, DIG0_HDMI_ACR_44_0), 165000u << 12}, {REG(DMU, DIG0_HDMI_ACR_44_1), 6272},
-             {REG(DMU, DIG0_HDMI_ACR_48_0), 148500u << 12}, {REG(DMU, DIG0_HDMI_ACR_48_1), 6144},
-             {REG(DMU, DIG0_HDMI_INFOFRAME_CONTROL0), 0x10}, {REG(DMU, DP0_DP_SEC_CNTL), 0}}))
+             {HDMI(DIG, _AFMT_CNTL), 0x101}, {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000001},
+             {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL2), 0x300}, {HDMI(DIG, _HDMI_ACR_PACKET_CONTROL), 0x1000},
+             {HDMI(DIG, _HDMI_ACR_44_0), 165000u << 12}, {HDMI(DIG, _HDMI_ACR_44_1), 6272},
+             {HDMI(DIG, _HDMI_ACR_48_0), 148500u << 12}, {HDMI(DIG, _HDMI_ACR_48_1), 6144},
+             {HDMI(DIG, _HDMI_INFOFRAME_CONTROL0), 0x10}, {HDMI(DP, _DP_SEC_CNTL), 0}}))
         return printf("SIM: HDMI's sound is wrong\n"), false;
+#if DCN41
+    if (c.packet.size() != 9 || c.packet[0] != 0x000d0282) return printf("  the info frame has %zu words\n", c.packet.size()), false;
+    c.i2cStuck = true; // the I2C block hangs once
+    if (windfall::amdgpu::gfx12_display_edid(bus, vbios)) return false;
+    // Without UEFI the display engine needs its first setup too, which has no commands here
+    c.display.clear();
+    c.reg[REG(DMU, OTG0_OTG_CONTROL)] = 0, c.reg[REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL)] = 0;
+    c.reg[REG(DMU, DMCUB_SCRATCH0)] = 0, c.reg[REG(DMU, DCN_VM_FB_LOCATION_BASE)] = 0, c.reg[REG(DMU, SYMCLK32_SE_CNTL)] = 0xffff;
+    windfall::amdgpu::Gfx10Screen screen;
+    if (windfall::amdgpu::gfx12_modeset(bus, dir, vbios, {1920, 1080, 60}) || c.display != want ||
+        !is({{REG(DMU, DCN_VM_FB_LOCATION_BASE), uint32_t(kFbMc >> 24)}, {REG(DMU, DCN_VM_FB_LOCATION_TOP), uint32_t((kFbMc + kMem - 1) >> 24)},
+             {REG(DMU, DCN_VM_FB_OFFSET), uint32_t(kFbPa >> 24)}, {REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL), 0x1002},
+             {REG(DMU, SYMCLK32_SE_CNTL), 0}, {REG(DMU, HPO_TOP_HW_CONTROL), 1}, {REG(DMU, COMPBUF_RESERVED_SPACE), 256}}) ||
+        !windfall::amdgpu::gfx12_screen(bus, vbios, screen) || screen.width != 1920 || screen.height != 1080 || screen.pitch != 1920 ||
+        screen.shown != kFbMc + (16u << 20))
+        return printf("SIM: the first mode without UEFI is wrong\n"), false;
+    if (!check_screen(c, bus, dir, vbios)) return printf("SIM: the picture for a mirror is wrong\n"), false;
+#else
+    if (!is({{REG(DMU, DIG0_DIG_CLOCK_PATTERN), 0x1f}})) return false;
     // The same adapter on the second link, in front of an I2C block that hangs once
     std::vector<uint8_t> second(vbios.connectors, vbios.connectors + 58);
     windfall::amdgpu::Gfx10Vbios moved = vbios;
@@ -300,6 +337,25 @@ bool check_display(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
                {REG(DMU, HUBPREQ0_DCSURF_SURFACE_PITCH), 1023}, {REG(DMU, DSCL0_RECOUT_SIZE), 1080u << 16 | 1440}});
 }
 
+#if !DCN41
+// Does `info` print this about the port?
+bool port_says(const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Vbios &vbios, const char *what) {
+    fflush(stdout);
+    const int out = dup(1);
+    FILE *f = tmpfile();
+    if (out < 0 || !f) return false;
+    dup2(fileno(f), 1);
+    windfall::amdgpu::gfx11_display_port(bus, vbios);
+    fflush(stdout);
+    dup2(out, 1), close(out);
+    rewind(f);
+    std::string text(4096, 0);
+    text.resize(fread(text.data(), 1, text.size(), f));
+    fclose(f);
+    return text.find(what) != std::string::npos;
+}
+#endif
+
 // A DisplayPort monitor on the first connector, after the picture on the second one's adapter; then what can go wrong.
 bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
     using namespace windfall::amdgpu;
@@ -316,22 +372,35 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
     plug(true);
     if (NAVI(display_edid)(bus, vbios)) return fail("no EDID");
     c.display.clear();
+    constexpr uint32_t none = DCN41 ? 0xf4000000 : 0, own = none | (DCN41 ? 0x13 << 16 : 0); // no DisplayPort 2; the connector
     const std::vector<uint32_t> want{1, 60, 0x04030000 | Card::kHdmiLink, 0, 4, // the adapter's link off, then 4 lanes at 2.7 Gbit/s and their drive
-                                     1, 60, 0x04000100 | Card::kLink, 27000, 1, 1, 60, 0x04000b00 | Card::kLink, 27000, 1, 1, 60, 0x04090b00 | Card::kLink, 27000, 1,
-                                     1, 60, 0x04090b00 | Card::kLink, 27000, 1};
+                                     1, 60, 0x04000100 | Card::kLink, 27000, 1 | none, 1, 60, 0x04000b00 | Card::kLink, 27000, 1 | own,
+                                     1, 60, 0x04090b00 | Card::kLink, 27000, 1 | own, 1, 60, 0x04090b00 | Card::kLink, 27000, 1 | own};
     if (NAVI(modeset)(bus, dir, vbios, {2560, 1440, 60}) || !c.dp.receives() || c.display != want ||
         !is({{REG(DMU, DP_DTO0_PHASE), 241500000}, {REG(DMU, DP_DTO0_MODULO), DCN41 ? 720000000 : 716666000}, {REG(DMU, OTG0_PIXEL_RATE_CNTL), 0x1010},
              {REG(DMU, OTG_PIXEL_RATE_DIV), DCN41 ? 1 : 6}, {LINK(DIG, _DIG_BE_CNTL), DCN41 ? 0x400 : 0x100}, {HDMI(DIG, _DIG_BE_CNTL), 0x30000000 | kHdmiMode},
              {LINK(DP, _DP_CONFIG), 3}, {FRONT(DP, _DP_MSA_TIMING_PARAM1), 2720u << 16 | 1481},
              {FRONT(DP, _DP_MSA_TIMING_PARAM2), 112u << 16 | 38}, {FRONT(DP, _DP_MSA_TIMING_PARAM3), 32u << 16 | 1u << 15 | 5},
              {FRONT(DP, _DP_MSA_TIMING_PARAM4), 2560u << 16 | 1440}, {FRONT(DP, _DP_VID_N), 0x8000},
-             {FRONT(DP, _DP_VID_M), 29309}, {FRONT(DP, _DP_VID_STREAM_CNTL), 0x10001}, {FRONT(DP, _DP_STEER_FIFO), DCN41}}))
+             {FRONT(DP, _DP_VID_M), 29309}, {FRONT(DP, _DP_VID_STREAM_CNTL), DCN41 ? 0x10201 : 0x10001}, {FRONT(DP, _DP_STEER_FIFO), DCN41},
+             {REG(DMU, OTG0_OTG_CONTROL), DCN41 ? 0x11201 : 0x10201}}))
         return fail("2560x1440 is not set as it should be");
-#if !DCN41
+    // Its sound comes from the front end that has the link now, and the adapter's gets no more
     if (!c.announced() || c.sound[0x25] != 0x20001 ||
-        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0x100010}, {REG(DMU, DCCG_AUDIO_DTO1_MODULE), 7166660}, {REG(DMU, DCCG_AUDIO_DTO1_PHASE), 240000},
-             {REG(DMU, DP0_DP_SEC_CNTL), 0x1111}, {REG(DMU, DP0_DP_SEC_AUD_N), 0x8000}, {REG(DMU, DIG0_HDMI_INFOFRAME_CONTROL0), 0}}))
+        !is({{REG(DMU, DCCG_AUDIO_DTO_SOURCE), 0x100010}, {REG(DMU, DCCG_AUDIO_DTO1_MODULE), DCN41 ? 7200000 : 7166660},
+             {REG(DMU, DCCG_AUDIO_DTO1_PHASE), 240000}, {FRONT(DIG, _AFMT_CNTL), 0x101}, {FRONT(DP, _DP_SEC_CNTL), 0x1111},
+             {FRONT(DP, _DP_SEC_AUD_N), 0x8000}, {FRONT(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000001}, {HDMI(DIG, _HDMI_INFOFRAME_CONTROL0), 0}}) ||
+        (DCN41 && !is({{HDMI(DIG, _AFMT_CNTL), 0}, {HDMI(AFMT, _AFMT_AUDIO_PACKET_CONTROL), 0x04000000}, {REG(DMU, DIG0_AFMT_CNTL), 0}})))
         return fail("the sound is wrong");
+#if !DCN41
+    // `info` tells desk-auto.sh when a passive adapter takes the monitor's place in the same connector
+    if (port_says(bus, vbios, "HDMI link not sent") || !port_says(bus, vbios, "DisplayPort link trained")) return fail("the port with the monitor");
+    c.adapterMoved = true, c.dp.plugged = false, c.reg[REG(DMU, DC_GPIO_DDC5_Y)] = 0x101; // the adapter's pull-ups
+    if (!port_says(bus, vbios, "HDMI link not sent") || gfx11_modeset(bus, dir, vbios) || port_says(bus, vbios, "HDMI link not sent"))
+        return fail("an adapter in the monitor's place");
+    c.adapterMoved = false, c.dp.plugged = true, c.reg[REG(DMU, DC_GPIO_DDC5_Y)] = 0;
+    if (!port_says(bus, vbios, "DisplayPort link not trained") || gfx11_modeset(bus, dir, vbios, {2560, 1440, 60}) || !c.dp.receives())
+        return fail("the monitor back in the adapter's place");
 #endif
 
     // The picture is there already. Then the monitor loses the link, is unplugged (the adapter takes over), and comes back.
@@ -349,6 +418,24 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
         return {0, 0, 0, 0};
     };
     if (NAVI(display_watch)(bus, dir, vbios, host, 20) || wrong || held != 2 || offered != 2) return fail("lost links and cables");
+    // The DisplayPort monitor comes back while the adapter has the desktop: first only its active adapter, which gets nothing
+    held = offered = rounds = 0;
+    host.modes = [&](const wf_display &) { return ++offered, true; };
+    host.wanted = [&]() -> DisplayPick {
+        if (++rounds == 3) plug(true), c.dp.dpcd[5] |= 1, c.dp.dpcd[0x200] = 0;
+        if (rounds == 15) wrong |= held != 0, c.dp.dpcd[5] &= ~1, c.dp.dpcd[0x200] = 1;
+        return {0, 0, 0, 0};
+    };
+    if (NAVI(display_watch)(bus, dir, vbios, host, 30) || wrong || held != 1 || offered != 2 || !c.dp.receives())
+        return fail("the monitor that comes back does not get the desktop");
+    if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60})) return false;
+    // The adapter gets the picture while the monitor stays: it goes to sleep, and wakes up when its turn comes again
+    Gfx10Vbios second = vbios;
+    second.connector = 1;
+    if (NAVI(modeset)(bus, dir, second, {1920, 1080, 60}) || c.dp.on || c.dp.dpcd[0x600] != 2) return fail("the monitor without a picture stays awake");
+    if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60}) || !c.dp.receives() || c.dp.dpcd[0x600] != 1) return fail("the monitor does not wake up");
+    plug(false);
+    if (NAVI(modeset)(bus, dir, vbios, {1920, 1080, 60})) return false; // the adapter again
     // Without the adapter it finds the DisplayPort connector by itself
     c.reg[REG(DMU, HPD3_DC_HPD_INT_STATUS)] = 0;
     held = offered = rounds = 0;
@@ -364,6 +451,8 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
     c.dp.goodLanes = 2;
     if (NAVI(modeset)(bus, dir, vbios, {2560, 1440, 60}) || !c.dp.receives() || c.dp.lanes != 2 || c.dp.rate != 0x14)
         return fail("two lanes");
+    c.dp.goodLanes = 4, c.dp.deaf = 9; // three links that carry the mode, three times each: only the fourth round works
+    if (NAVI(modeset)(bus, dir, vbios, {2560, 1440, 60}) || !c.dp.receives()) return fail("a monitor that needs more attempts");
     c.dp.goodLanes = 0;
     if (!NAVI(modeset)(bus, dir, vbios, {2560, 1440, 60})) return fail("a dead cable is not noticed");
     c.dp.goodLanes = 4;
@@ -378,7 +467,7 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
         if (rounds == 2) wrong |= !c.announced(), c.dp.dpcd[0x200] = 0;
         return {0, 0, 0, 0};
     };
-    if (NAVI(display_watch)(bus, dir, vbios, host, 16) || offered != 1 || held || wrong || (!DCN41 && c.announced()))
+    if (NAVI(display_watch)(bus, dir, vbios, host, 16) || offered != 1 || held || wrong || c.announced())
         return fail("an adapter without a monitor");
     c.dp.dpcd[0x200] = 1; // the monitor is back: the picture still runs, and the sound has to start again
     if (NAVI(display_watch)(bus, dir, vbios, host, 3) || offered != 2 || held || !c.announced()) return fail("no sound after a cable came back");

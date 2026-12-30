@@ -15,7 +15,7 @@ mapfile -t LIBS < "$ROOT/mesa.libs"
 LLVM_LIB="$("$LLVM_CONFIG" --libdir)"
 cc -std=gnu11 -O1 -Wall -Wextra -I"$HERE/.." -I"$HERE/../../amdgpu" -c "$HERE/texture_test.c" -o "$OUT/texture_test.o"
 # shellcheck disable=SC2046
-c++ -o "$OUT/texture_test" "$OUT/texture_test.o" "$ROOT/libpaco.a" "${LIBS[@]}" \
+c++ -o "$OUT/texture_test" "$OUT/texture_test.o" -Wl,--start-group "$ROOT/libpaco.a" "${LIBS[@]}" -Wl,--end-group \
     -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
 "$OUT/texture_test" 8
 "$OUT/texture_test" 10
@@ -28,6 +28,19 @@ c++ -o "$OUT/texture_test" "$OUT/texture_test.o" "$ROOT/libpaco.a" "${LIBS[@]}" 
 "$ROOT/windfall-aco" --gfx 10.1 --air "$OUT/textures.air" --all
 "$ROOT/windfall-aco" --gfx 11 --air "$OUT/textures.air" --all
 "$ROOT/windfall-aco" --gfx 12 --air "$OUT/textures.air" --all
+if grep -q /libnak.a "$ROOT/mesa.libs"; then # Nvidia
+    cc -std=gnu11 -O1 -Wall -Wextra -I"$HERE/.." -I"$HERE/../../amdgpu" -isystem "$ROOT/mesa/include" -isystem "$ROOT/mesa/src" -isystem "$ROOT/mesa-build/src" \
+        -isystem "$ROOT/mesa-build/src/nouveau/nil" -DHAVE_ENDIAN_H -c "$HERE/nv_texture_test.c" -o "$OUT/nv_texture_test.o"
+    # shellcheck disable=SC2046
+    c++ -o "$OUT/nv_texture_test" "$OUT/nv_texture_test.o" -Wl,--start-group "$ROOT/libpaco.a" "${LIBS[@]}" -Wl,--end-group \
+        -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
+    "$BIN/llvm-as" "$HERE/atomics.ll" -o "$OUT/atomics.air"
+    for gfx in sm86 sm120; do
+        "$OUT/nv_texture_test" "$gfx"
+        "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/textures.air" --all
+        "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/atomics.air" --all
+    done
+fi
 GFX=8
 # Each kernel's image instructions, in order. "glc" on the reads of accumulate and fenced: they must see its own writes.
 # No "d16" anywhere: Polaris returns 16-bit texels unpacked, which this ACO doesn't expect.

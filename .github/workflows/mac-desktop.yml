@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+# Issue 319: does macOS load an ad hoc signed library into its own programs, and with which settings? On GitHub's Mac, a
+# virtual machine with SIP off that is thrown away afterwards.
+name: Mac desktop probe
+on:
+  pull_request:
+    paths: ['hosts/mac-desktop/**', 'renderer/metal/**', '.github/workflows/mac-desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: hosts/mac-desktop/build.sh build/mac-desktop
+      - name: The Mac it runs on
+        run: sw_vers; csrutil status; nvram boot-args || true; ls -l /Library/Preferences/com.apple.security.libraryvalidation.plist || true
+      - run: build/mac-desktop/windfall-displays
+      - name: In a program of our own
+        run: DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib WINDFALL_PROBE_STDERR=1 build/mac-desktop/windfall-displays 2>&1 | tee own.log; grep -q 'loaded into windfall-displays' own.log
+      - name: In a program of Apple's
+        run: |
+          export WINDFALL_PROBE_STDERR=1
+          DYLD_INSERT_LIBRARIES=$PWD/build/mac-desktop/windfall-probe.dylib /bin/ls -d / 2>&1 || echo "ls: exit $?"
+          log show --last 1m --style compact --predicate 'eventMessage CONTAINS "windfall-probe" OR subsystem == "org.windfall.probe"' | tail -30
+      - name: In Apple's programs that ask for library validation, as the window server does
+        run: |
+          export WINDFALL_PROBE_STDERR=1
+          codesign -dv /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer 2>&1 | grep -E 'flags|Platform'
+          lib=$PWD/build/mac-desktop/windfall-probe.dylib
+          for f in /usr/bin/symbols /usr/bin/atos /usr/bin/vmmap /usr/bin/heap /usr/sbin/DevToolsSecurity /usr/libexec/msutil; do
+            echo "== $f"; codesign -dv "$f" 2>&1 | grep flags
+            (DYLD_INSERT_LIBRARIES=$lib perl -e 'alarm 5; exec @ARGV' "$f" -help 2>&1 </dev/null || echo "exit $?") | head -4 | cut -c1-300
+          done
+          log show --last 1m --style compact --predicate 'eventMessage CONTAINS "windfall-probe"' | cut -c1-400 | tail -30
+      - name: As a service, for one start (launchctl debug)
+        run: |
+          sudo tee /Library/LaunchDaemons/org.windfall.probetest.plist >/dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>Label</key><string>org.windfall.probetest</string>
+          <key>ProgramArguments</key><array><string>/bin/sleep</string><string>1</string></array></dict></plist>
+          PLIST
+          sudo cp build/mac-desktop/windfall-probe.dylib /Library/
+          t=system/org.windfall.probetest
+          sudo launchctl bootstrap system /Library/LaunchDaemons/org.windfall.probetest.plist
+          sudo launchctl debug $t --environment DYLD_INSERT_LIBRARIES=/Library/windfall-probe.dylib
+          sudo launchctl kickstart -k $t; sleep 3
+          echo "second start:"; sudo launchctl kickstart -k $t; sleep 3
+          log show --last 1m --style compact --predicate 'subsystem == "org.windfall.probe" AND process == "sleep"'
+      # Not the window server itself: restarting it ends the session that GitHub's runner lives in, and the job with it
+      - name: The script's settings, and the way back
+        run: |
+          cd build/mac-desktop
+          ./probe.sh check | tee before.log; grep -q 'refuse the library' before.log
+          sudo ./probe.sh allow; ./probe.sh check | tee allowed.log; grep -q 'take the library' allowed.log
+          sudo ./probe.sh forbid; ./probe.sh check | tee after.log; grep -q 'refuse the library' after.log
+          [ ! -e /Library/Preferences/com.apple.security.libraryvalidation.plist ]
+      - name: The renderer's device in an arm64e program that goes by WindowServer's name, without a card
+        run: |
+          brew install lld shellcheck
+          PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH" MALUM_ARM64E=apple MALUM_OUT_DIR=$PWD/build/addon-desktop \
+            python3 renderer/metal/build_altra_metal.py --addon
+          export WINDFALL_DESKTOP_TEST=$PWD/build/addon-desktop/AddonDesktop.bundle/Contents/MacOS/AddonDesktop
+          lipo -info "$WINDFALL_DESKTOP_TEST"
+          lib=$PWD/build/mac-desktop/windfall-desktop.dylib
+          try() { DYLD_INSERT_LIBRARIES=$lib /bin/ls -d / 2>&1 | tee "$1" || true; }
+          echo "== no renderer"; try none.log; grep -q "the Mac's own GPU draws" none.log
+          sudo mkdir -p /Library/GPUBundles; sudo touch /Library/GPUBundles/windfall-desktop.on # and something that reads the requests
+          mkfifo /private/tmp/malum-gpu.req /private/tmp/malum-gpu.rep; touch /private/tmp/malum-gpu.ready
+          (exec 3<>/private/tmp/malum-gpu.req; sleep 60) & sleep 1
+          echo "== a renderer"; try card.log
+          for _ in $(seq 10); do if ls ~/Library/Logs/DiagnosticReports/ls* >/dev/null 2>&1; then break; fi; sleep 1; done
+          for f in ~/Library/Logs/DiagnosticReports/ls*; do
+            if [ -f "$f" ]; then tail -n +2 "$f" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin); im = d["usedImages"]
+          print(d.get("exception"), d.get("termination"), d.get("asi"), d.get("vmRegionInfo"))
+          for x in d["threads"][d["faultingThread"]]["frames"][:25]:
+              print(im[x["imageIndex"]].get("name"), x.get("symbol"), x.get("symbolLocation"), hex(x["imageOffset"]))'; fi
+          done
+          grep -q 'the card draws the desktop' card.log; grep -q 'command buffer finished' card.log
+          rm -f /private/tmp/malum-gpu.*
+          cp -R build/addon-desktop/AddonDesktop.bundle build/mac-desktop/
+      - name: What desktop.sh relies on
+        if: always()
+        run: |
+          ls -l /System/Library/Frameworks/QuartzCore.framework/Versions/A/Resources/default.metallib \
+            /System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/*.metallib \
+            /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSImage.framework/Versions/A/Resources/default.metallib || true
+          shellcheck -x -P SCRIPTDIR -S warning hosts/mac-desktop/*.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windfall-desktop-probe
+          path: build/mac-desktop

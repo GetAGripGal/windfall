@@ -26,16 +26,13 @@ typedef unsigned char Boolean;
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
-typedef struct { NSUInteger location, length; } NSRange;
+typedef struct _NSRange { NSUInteger location, length; } NSRange;
 #define kCFStringEncodingUTF8 0x08000100u
 #define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString("" s ""))
 #define NS_ENUM(type, name) type name; enum
 #define NS_OPTIONS(type, name) type name; enum
 #define API_AVAILABLE(...)
-// libdispatch, in libSystem: only what device.m calls.
-typedef struct dispatch_queue_s *dispatch_queue_t;
-dispatch_queue_t dispatch_get_global_queue(intptr_t identifier, uintptr_t flags);
-void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t iteration));
+#include <dispatch/dispatch.h> // libdispatch, in libSystem: zig has its headers
 #define NS_RETURNS_RETAINED __attribute__((ns_returns_retained))
 
 extern const CFAllocatorRef kCFAllocatorDefault;
@@ -60,15 +57,30 @@ Boolean CFStringGetCString(CFStringRef, char *, CFIndex, CFStringEncoding);
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)s;
 + (instancetype)stringWithFormat:(NSString *)fmt, ...;
++ (instancetype)stringWithString:(NSString *)s;
 - (instancetype)initWithUTF8String:(const char *)s;
 @property (readonly) const char *UTF8String;
 @property (readonly) NSUInteger length;
 @property (readonly) NSString *stringByDeletingLastPathComponent;
 - (NSString *)stringByAppendingPathComponent:(NSString *)name;
+- (BOOL)hasPrefix:(NSString *)s;
+- (BOOL)hasSuffix:(NSString *)s;
+@end
+
+@interface NSMutableString : NSString
+- (void)appendString:(NSString *)s;
+- (void)appendFormat:(NSString *)fmt, ...;
 @end
 
 static inline NSRange NSMakeRange(NSUInteger loc, NSUInteger len) { NSRange r = {loc, len}; return r; }
 Class NSClassFromString(NSString *name);
+void NSLog(NSString *fmt, ...);
+
+@interface NSNumber : NSObject
++ (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)v;
+@property (readonly) unsigned long long unsignedLongLongValue;
+@property (readonly) BOOL boolValue;
+@end
 
 @interface NSDictionary<K, V> : NSObject
 + (instancetype)dictionary;
@@ -110,10 +122,12 @@ typedef struct {
 @property (readonly) NSUInteger count;
 - (T)objectAtIndex:(NSUInteger)i;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
+@property (readonly) T lastObject;
 @end
 @interface NSMutableArray<T> : NSArray<T>
 - (instancetype)initWithCapacity:(NSUInteger)n;
 - (void)addObject:(T)obj;
+- (void)insertObject:(T)obj atIndex:(NSUInteger)i;
 - (void)removeLastObject;
 - (void)removeAllObjects;
 @end
@@ -127,6 +141,7 @@ typedef struct {
 + (instancetype)bundleWithPath:(NSString *)path;
 @property (readonly) NSString *bundlePath;
 @property (readonly) NSString *executablePath;
+@property (readonly) NSDictionary *infoDictionary;
 - (BOOL)loadAndReturnError:(NSError **)error;
 - (Class)classNamed:(NSString *)name;
 - (Class)principalClass;

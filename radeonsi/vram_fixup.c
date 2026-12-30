@@ -5,6 +5,7 @@
  * aligned accesses work, but an unaligned access or DC ZVA raises SIGBUS. For a fault inside the mapping, this
  * handler performs the faulting load, store or DC ZVA one byte at a time and resumes after it. Decoding follows
  * the Arm A64 encodings of the load/store register and pair classes (Arm ARM, C4.1.66 onwards).
+ * Linux maps a card's memory the same way through sysfs, for renderer/test/nvidia_kernel.c.
  */
 #include <signal.h>
 #include <stdbool.h>
@@ -20,17 +21,35 @@ void vram_fixup_install(void *base, uint64_t size);
 static struct sigaction previous;
 static unsigned long fixups, log_left; /* AC_WINDFALL_FIXUP_LOG=N: report the first N fixups on stderr */
 
-static uint64_t *xreg(mcontext_t mc, unsigned r, bool sp)
+#ifdef __APPLE__
+typedef mcontext_t regs_t;
+static regs_t regs_of(ucontext_t *u) { return u->uc_mcontext; }
+static uint64_t *pc_of(regs_t mc) { return &mc->__ss.__pc; }
+static uint64_t *sp_of(regs_t mc) { return &mc->__ss.__sp; }
+static uint64_t *general(regs_t mc, unsigned r) { return r < 29 ? &mc->__ss.__x[r] : r == 29 ? &mc->__ss.__fp : &mc->__ss.__lr; }
+static __uint128_t *vector(regs_t mc, unsigned r) { return &mc->__ns.__v[r]; }
+#else
+typedef mcontext_t *regs_t;
+static regs_t regs_of(ucontext_t *u) { return &u->uc_mcontext; }
+static uint64_t *pc_of(regs_t mc) { return (uint64_t *)&mc->pc; }
+static uint64_t *sp_of(regs_t mc) { return (uint64_t *)&mc->sp; }
+static uint64_t *general(regs_t mc, unsigned r) { return (uint64_t *)&mc->regs[r]; }
+static __uint128_t *vector(regs_t mc, unsigned r)
+{
+   struct _aarch64_ctx *c = (struct _aarch64_ctx *)mc->__reserved;
+   while (c->magic && c->magic != FPSIMD_MAGIC)
+      c = (struct _aarch64_ctx *)((char *)c + c->size);
+   return c->magic ? &((struct fpsimd_context *)c)->vregs[r] : NULL;
+}
+#endif
+
+static uint64_t *xreg(regs_t mc, unsigned r, bool sp)
 {
    static uint64_t zero;
-   if (r < 29)
-      return &mc->__ss.__x[r];
-   if (r == 29)
-      return &mc->__ss.__fp;
-   if (r == 30)
-      return &mc->__ss.__lr;
+   if (r < 31)
+      return general(mc, r);
    if (sp)
-      return &mc->__ss.__sp;
+      return sp_of(mc);
    zero = 0;
    return &zero; /* XZR: reads 0, writes vanish */
 }
@@ -63,12 +82,14 @@ static void store_bytes(uintptr_t a, const void *src, unsigned n)
 }
 
 /* Moves one register: GPR (zero- or sign-extended to 32 or 64 bits) or SIMD&FP (zeroing the rest of V). */
-static bool transfer(mcontext_t mc, bool simd, unsigned rt, uintptr_t a, unsigned size, bool load, int sign_to)
+static bool transfer(regs_t mc, bool simd, unsigned rt, uintptr_t a, unsigned size, bool load, int sign_to)
 {
    if (!in_vram(a & ~(uintptr_t)7, size + (a & 7)))
       return false;
    if (simd) {
-      __uint128_t *v = &mc->__ns.__v[rt];
+      __uint128_t *v = vector(mc, rt);
+      if (!v)
+         return false;
       if (load) {
          __uint128_t x = 0;
          load_bytes(a, &x, size);
@@ -93,7 +114,7 @@ static bool transfer(mcontext_t mc, bool simd, unsigned rt, uintptr_t a, unsigne
    return true;
 }
 
-static bool emulate(mcontext_t mc, uint32_t insn)
+static bool emulate(regs_t mc, uint32_t insn)
 {
    const unsigned rt = insn & 31, rn = (insn >> 5) & 31;
    uint64_t *base = xreg(mc, rn, true);
@@ -211,15 +232,16 @@ static void log_fixup(uint64_t pc, uint32_t insn, uintptr_t far, bool ok)
 
 static void on_sigbus(int sig, siginfo_t *info, void *ctx)
 {
-   mcontext_t mc = ((ucontext_t *)ctx)->uc_mcontext;
+   const regs_t mc = regs_of(ctx);
+   uint64_t *const pc = pc_of(mc);
    const uintptr_t far = (uintptr_t)info->si_addr;
-   const bool ok = far >= vram_lo && far < vram_hi && emulate(mc, *(const uint32_t *)mc->__ss.__pc);
+   const bool ok = far >= vram_lo && far < vram_hi && emulate(mc, *(const uint32_t *)*pc);
    if (log_left && far >= vram_lo && far < vram_hi) {
       log_left--;
-      log_fixup(mc->__ss.__pc, *(const uint32_t *)mc->__ss.__pc, far, ok);
+      log_fixup(*pc, *(const uint32_t *)*pc, far, ok);
    }
    if (ok) {
-      mc->__ss.__pc += 4;
+      *pc += 4;
       fixups++;
       return;
    }

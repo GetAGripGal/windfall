@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef signed char BOOL;
+typedef _Bool BOOL; /* as on arm64: methods declare 'B', which callers such as objc2 check */
 #define YES ((BOOL)1)
 #define NO  ((BOOL)0)
 #ifndef nil
@@ -24,8 +24,10 @@ typedef uint64_t mach_vm_size_t;
 typedef struct { NSUInteger x, y, z; } MTLOrigin;
 typedef struct { NSUInteger width, height, depth; } MTLSize;
 typedef struct { MTLOrigin origin; MTLSize size; } MTLRegion;
-typedef struct { NSUInteger location, length; } NSRange;
+typedef struct _NSRange { NSUInteger location, length; } NSRange;
 typedef struct { NSUInteger size, align; } MTLSizeAndAlign;
+typedef struct MTLResourceID { uint64_t _impl; } MTLResourceID; /* named: a caller may check the type */
+typedef struct { NSUInteger accelerationStructureSize, buildScratchBufferSize, refitScratchBufferSize; } MTLAccelerationStructureSizes;
 typedef struct { double red, green, blue, alpha; } MTLClearColor;
 typedef struct { double originX, originY, width, height, znear, zfar; } MTLViewport;
 typedef struct { NSUInteger x, y, width, height; } MTLScissorRect;
@@ -53,13 +55,18 @@ extern int memcmp(const void *a, const void *b, size_t n);
 extern int printf(const char *fmt, ...);
 
 extern kern_return_t IORegistryEntryGetRegistryEntryID(mach_port_t entry, uint64_t *entryID);
+extern kern_return_t IORegistryEntryGetProperty(mach_port_t entry, const char *name, char *buffer, uint32_t *size);
 extern uint32_t IOSurfaceGetID(void *surface);
 extern kern_return_t IOSurfaceLock(void *surface, uint32_t options, uint32_t *seed);
 extern kern_return_t IOSurfaceUnlock(void *surface, uint32_t options, uint32_t *seed);
 extern void *IOSurfaceGetBaseAddress(void *surface);
+extern uint32_t IOSurfaceGetSeed(void *surface);
+extern void *IOSurfaceCreate(id properties);
 extern size_t IOSurfaceGetWidth(void *surface);
 extern size_t IOSurfaceGetHeight(void *surface);
 extern size_t IOSurfaceGetBytesPerRow(void *surface);
+extern size_t IOSurfaceGetBytesPerElement(void *surface);
+extern size_t IOSurfaceGetBytesPerElementOfPlane(void *surface, size_t planeIndex);
 extern size_t IOSurfaceGetAllocSize(void *surface);
 extern size_t IOSurfaceGetPlaneCount(void *surface);
 extern void *IOSurfaceGetBaseAddressOfPlane(void *surface, size_t planeIndex);
@@ -70,6 +77,8 @@ extern void *CFRetain(void *cf);
 extern void CFRelease(void *cf);
 
 #include "malum_gpu_proto.h"
+#include "malum_frame.h"
+#include "malum_pending.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -361,6 +370,11 @@ static int gRavynTraceCount = 0;
 - (void)setReturnValue:(void *)retLoc;
 @end
 
+/* Calls a block: RAVYN_CALL_BLOCK(block, (argument, ...), its types...). Apple's blocks are arm64e: their code's address carries a
+ * signature. Code built for arm64e checks it, as any call of a block does. A call from arm64 code, also relabelled, doesn't strip it. */
+#if __has_feature(ptrauth_calls)
+#define RAVYN_CALL_BLOCK(blk, args, ...) ((void (^)(__VA_ARGS__))(blk)) args
+#else
 struct ravyn_block_literal {
     void *isa;
     int flags;
@@ -368,19 +382,19 @@ struct ravyn_block_literal {
     void *invoke;
     void *descriptor;
 };
+#define RAVYN_ARGS(...) __VA_ARGS__
+#define RAVYN_CALL_BLOCK(blk, args, ...) \
+    ((void (*)(void *, __VA_ARGS__))((uintptr_t)((struct ravyn_block_literal *)(blk))->invoke & 0x00007FFFFFFFFFFFULL))(blk, RAVYN_ARGS args)
+#endif
 
 static inline void ravyn_invoke_block1(id blk, id a1) {
     if (!blk) return;
-    struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
-    uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-    if (fn) ((void (*)(void *, id))fn)(b, a1);
+    RAVYN_CALL_BLOCK(blk, (a1), id);
 }
 
 static inline void ravyn_invoke_block2(id blk, id a1, id a2) {
     if (!blk) return;
-    struct ravyn_block_literal *b = (struct ravyn_block_literal *)blk;
-    uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-    if (fn) ((void (*)(void *, id, id))fn)(b, a1, a2);
+    RAVYN_CALL_BLOCK(blk, (a1, a2), id, id);
 }
 
 static int gRavynStubLogCount = 0;
@@ -494,6 +508,9 @@ typedef struct {
 - (void)setLabel:(NSString *)label;
 @end
 
+#if TARGET_ALTRA
+#include "malum_kept.h"
+#endif
 @interface RavynV3DMTLTexture : NSObject {
 @public
     RavynV3DMTLDevice *_device;
@@ -522,9 +539,12 @@ typedef struct {
 #if TARGET_ALTRA
     uint64_t _gpuPart[16]; /* the hashes of a large one's sixteenths (malum_texel_check) */
     uint32_t _gpuSame;     /* checks in a row that found no change */
+    int _tiled;            /* over a surface in Apple's compressed layout: no _contents, only malum_gpu_linear() reads it */
 #endif
 #if TARGET_ALTRA
     uint32_t _mips, _level; /* _level: a view of that level of _viewParent */
+    uint64_t _gpuId;          /* its ID, if not its address, and its contents there (malum_kept.h) */
+    struct kept_key _gpuKept;
 #endif
 }
 - (NSUInteger)width;
@@ -1517,9 +1537,7 @@ RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
     if (_isNoCopy) {
         if (_deallocator) {
-            struct ravyn_block_literal *b = (struct ravyn_block_literal *)_deallocator;
-            uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-            if (fn) ((void (*)(void *, void *, NSUInteger))fn)(b, _contents, _length);
+            RAVYN_CALL_BLOCK(_deallocator, (_contents, _length), void *, NSUInteger);
             [_deallocator release];
             _deallocator = nil;
         }
@@ -1602,7 +1620,13 @@ RAVYN_RESOLVE_FALLBACK
         [super dealloc];
         return;
     }
-    if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL); CFRelease(_iosurface); _iosurface = NULL; }
+#if TARGET_ALTRA
+    if (_iosurface && !_tiled) IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL);
+    if (_iosurface) {
+#else
+    if (_iosurface) { IOSurfaceUnlock(_iosurface, _ioLockOpts, NULL);
+#endif
+        CFRelease(_iosurface); _iosurface = NULL; }
     else if (_parentBuf) { [_parentBuf release]; _parentBuf = nil; _contents = NULL; }
     else if (_contents) { free(_contents); _contents = NULL; }
     if (_label) [_label release];
@@ -1967,7 +1991,12 @@ static const char *malum_url_path(id url) {
  * function name when the specialized function is asked for. */
 typedef void (*MalumIMP)(void);
 extern void *class_getInstanceMethod(id cls, SEL sel);
+extern void *class_getInstanceVariable(id cls, const char *name);
+extern ptrdiff_t ivar_getOffset(void *ivar);
+#include "malum_surface_seed.h"
 extern MalumIMP method_setImplementation(void *m, MalumIMP imp);
+extern MalumIMP method_getImplementation(void *m);
+extern const char *method_getTypeEncoding(void *m);
 
 typedef struct {
     int32_t index; /* -1: set by name */
@@ -3359,8 +3388,8 @@ static BOOL ravyn_try_extract_quad_rect(const uint8_t *p, NSUInteger len, NSUInt
 extern long read(int, void *, size_t);
 extern void *mmap(void *, size_t, int, int, int, long);
 extern int munmap(void *, size_t);
-extern uint32_t IOSurfaceGetSeed(void *surface);
 extern int *__error(void);
+extern int kill(int pid, int sig);
 extern int fcntl(int, int, ...);
 extern int poll(void *, unsigned, int);
 extern uint64_t clock_gettime_nsec_np(int);
@@ -3385,6 +3414,7 @@ enum {
     MG_POLLIN = 1,
     MG_POLLOUT = 4,
     MG_POLLHUP = 16,
+    MG_FIONREAD = 0x4004667f,
     MG_EINTR = 4,
     MG_EPIPE = 32,
     MG_EAGAIN = 35,
@@ -3395,6 +3425,7 @@ enum {
 static uint64_t malum_gpu_id(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
     if (t->_level) return (uint64_t)(uintptr_t)t->_viewParent | t->_level;
+    if (t->_gpuId) return t->_gpuId;
 #endif
     return (uint64_t)(uintptr_t)t;
 }
@@ -3417,7 +3448,7 @@ static uint32_t gSameLen[32], gSameEpoch;
 static uint64_t gGpuNextTry, gGpuHelloDeadline;
 #if TARGET_ALTRA
 /* A renderer that is alive may be compiling shaders, up to 6 s each on the CPU, and a frame given up stays wrong on screen.
- * One that has gone closes its FIFO, which ends the wait at once. */
+ * One that has gone ends the wait: see malum_gpu_gone(). */
 #define MALUM_GPU_PATIENCE 120000000000ull
 #else
 #define MALUM_GPU_PATIENCE 20000000000ull
@@ -3470,7 +3501,43 @@ static void malum_gpu_drop(void) {
     *__error() = saved;
 }
 
+#if TARGET_ALTRA
+/* Darwin's struct stat on arm64 */
+struct mg_stat {
+    int32_t dev;
+    uint16_t mode, nlink;
+    uint64_t ino;
+    uint8_t rest[128];
+};
+extern int fstat(int, struct mg_stat *);
+extern int stat(const char *, struct mg_stat *);
+extern int select(int, void *, void *, void *, void *);
+extern int ioctl(int, unsigned long, ...);
+/* Whether the renderer this side talks to has gone. The next one makes new FIFOs as it starts; without a next one, wait
+ * 10 s for it (since: when this wait first saw the end, 0 before), as what is drawn meanwhile would be lost. macOS's poll()
+ * doesn't tell that a FIFO's last writer has gone, select() does: readable with nothing to read. */
+static int malum_gpu_gone(uint64_t *since) {
+    struct mg_stat ours, now;
+    if (gGpuFd < 0) return 0;
+    if (!fstat(gGpuFd, &ours) && !stat(MG_REP, &now) && (ours.ino != now.ino || ours.dev != now.dev)) return 1;
+    uint32_t set[32] = {0};
+    int64_t zero[2] = {0}; /* struct timeval */
+    int bytes = 0;
+    if (gGpuFd >= 1024) return 0;
+    set[gGpuFd / 32] = 1u << gGpuFd % 32;
+    if (select(gGpuFd + 1, set, NULL, NULL, zero) != 1 || ioctl(gGpuFd, MG_FIONREAD, &bytes) || bytes) {
+        *since = 0;
+        return 0;
+    }
+    if (!*since) *since = malum_gpu_now();
+    return malum_gpu_now() - *since >= 10000000000ull;
+}
+#endif
+
 static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
+#if TARGET_ALTRA
+    uint64_t since = 0;
+#endif
     for (;;) {
         uint64_t now = malum_gpu_now();
         if (now >= deadline) {
@@ -3478,9 +3545,20 @@ static int malum_gpu_wait(int fd, short events, uint64_t deadline) {
             return -1;
         }
         int ms = (int)((deadline - now + 999999) / 1000000);
+#if TARGET_ALTRA
+        /* poll() sleeps through the renderer's end: look now and then */
+        if (ms > 250) ms = 250;
+#endif
         struct mg_pollfd p = {fd, events, 0};
         int n = poll(&p, 1, ms);
         if (n < 0 && *__error() == MG_EINTR) continue;
+#if TARGET_ALTRA
+        if (n == 0) {
+            if (!malum_gpu_gone(&since)) continue;
+            *__error() = MG_EPIPE;
+            return -1;
+        }
+#endif
         if (n > 0 && (p.revents & (events | MG_POLLHUP))) return 0;
         if (n >= 0) *__error() = n ? MG_EPIPE : MG_ETIMEDOUT;
         return -1;
@@ -3498,7 +3576,7 @@ static void malum_gpu_ring_wake(uint32_t *wait, uint32_t *seq) {
 static int malum_gpu_ring_put(const uint8_t *q, size_t n) {
     struct mg_ring *r = gRing;
     uint8_t *data = (uint8_t *)r + MG_RING_HDR;
-    uint64_t deadline = malum_gpu_now() + MALUM_GPU_PATIENCE;
+    uint64_t deadline = malum_gpu_now() + MALUM_GPU_PATIENCE, since = 0;
     while (n) {
         uint64_t t = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
         size_t room = MG_RING_DATA - (size_t)(gRingHead - t);
@@ -3512,8 +3590,7 @@ static int malum_gpu_ring_put(const uint8_t *q, size_t n) {
                 return -1;
             }
             os_sync_wait_on_address_with_timeout(&r->wr_seq, seq, 4, 1 /* shared */, 32 /* mach absolute */, 100000000);
-            struct mg_pollfd gone = {gGpuFd, 0, 0};
-            if (poll(&gone, 1, 0) > 0 && gone.revents & MG_POLLHUP) {
+            if (malum_gpu_gone(&since)) {
                 *__error() = MG_EPIPE;
                 malum_gpu_drop();
                 return -1;
@@ -3590,8 +3667,31 @@ static int malum_gpu_msg(uint32_t type, const void *a, size_t alen, const void *
     return 0;
 }
 
+#if TARGET_ALTRA
+static struct kept gKept;
+static uint32_t gKeptEpoch, gKeptFound; /* found: textures not sent, since the last "gpu present" line */
+/* A picture in another process's memory, which only WindowServer draws with */
+static int malum_gpu_keeps(const RavynV3DMTLTexture *t) {
+    return (gGpuCaps & MG_CAP_KEEP) && t->_parentBuf && t->_parentBuf->_isNoCopy && !t->_isView && !t->_level && t->_gpuRT != gGpuEpoch;
+}
+static void malum_gpu_keep_less(size_t more) {
+    for (uint64_t id; (id = kept_drop(&gKept, more));) malum_gpu_msg(MG_TEX_RELEASE, &id, sizeof id, NULL, 0);
+}
+/* 1: the texture has gone, but the renderer keeps its picture */
+static int malum_gpu_keep(RavynV3DMTLTexture *t) {
+    if (!t->_gpuId || t->_gpuTX != gGpuEpoch || gKeptEpoch != gGpuEpoch || !malum_gpu_keeps(t)) return 0;
+    malum_gpu_keep_less(t->_gpuKept.len);
+    return kept_put(&gKept, &t->_gpuKept, t->_gpuId);
+}
+#endif
 static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
     malum_gpu_lock();
+#if TARGET_ALTRA
+    if (malum_gpu_keep(tex)) {
+        malum_gpu_unlock();
+        return;
+    }
+#endif
     if ((gGpuCaps & MG_CAP_TEX_RELEASE) && (tex->_gpuRT == gGpuEpoch || tex->_gpuTX == gGpuEpoch)) {
         uint64_t id = malum_gpu_id(tex);
         malum_gpu_msg(MG_TEX_RELEASE, &id, sizeof id, NULL, 0);
@@ -3671,7 +3771,7 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     uint32_t caps = MG_CAP_TEX_RELEASE
 #if TARGET_ALTRA
-                    | MG_CAP_SAME | (gRingBad ? 0 : MG_CAP_RING)
+                    | MG_CAP_SAME | MG_CAP_FRAMES | MG_CAP_VIDEO | MG_CAP_KEEP | (gRingBad ? 0 : MG_CAP_RING)
 #endif
         ;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
@@ -3748,7 +3848,7 @@ static uint64_t malum_gpu_hash(const void *p, size_t n) {
 #if TARGET_ALTRA
 static uint32_t gHashN, gHashBig[3]; /* checks since the last "gpu present" line; the largest one's size and format */
 static uint64_t gHashBytes, gHashNs;
-/* As malum_texel_hash, but large textures on many cores. One of over 1 MiB that has not changed in 60 checks, such as a
+/* As malum_texel_hash, but large textures on several cores. One of over 1 MiB that has not changed in 60 checks, such as a
  * wallpaper (32 MiB at 4K, 2.6 cores' time in every frame), is checked a sixteenth at a time: a change then shows within
  * 16 checks. */
 static uint64_t malum_texel_check(RavynV3DMTLTexture *t) {
@@ -3758,17 +3858,22 @@ static uint64_t malum_texel_check(RavynV3DMTLTexture *t) {
     const uint64_t t0 = malum_gpu_now();
     size_t read = n;
     uint64_t r;
-    if (n <= (256u << 10)) {
+    if (n <= (1u << 20)) {
         r = malum_texel_hash(p, n);
     } else {
         uint64_t sum[PARTS * PIECES], *s = sum;
         const size_t piece = (n / (PARTS * PIECES) + 64u) & ~(size_t)63u;
-        const int some = n > (1u << 20) && t->_gpuTX == gGpuEpoch && t->_gpuSame >= 60u;
+        const int some = t->_gpuTX == gGpuEpoch && t->_gpuSame >= 60u;
         const size_t first = some ? t->_gpuSame % PARTS : 0, parts = some ? 1 : PARTS;
-        dispatch_apply(parts * PIECES, NULL, ^(size_t i) {
-            const size_t at = (first * PIECES + i) * piece;
-            s[i] = at < n ? malum_texel_hash(p + at, n - at < piece ? n - at : piece) : 0;
-        });
+        const size_t pieces = parts * PIECES, jobs = malum_texel_jobs(pieces * piece);
+        void (^job)(size_t) = ^(size_t j) {
+            for (size_t i = j * pieces / jobs; i < (j + 1) * pieces / jobs; i++) {
+                const size_t at = (first * PIECES + i) * piece;
+                s[i] = at < n ? malum_texel_hash(p + at, n - at < piece ? n - at : piece) : 0;
+            }
+        };
+        if (jobs > 1) dispatch_apply(jobs, NULL, job);
+        else job(0);
         for (size_t i = 0; i < parts; i++) t->_gpuPart[first + i] = malum_texel_hash(sum + i * PIECES, PIECES * sizeof sum[0]);
         r = malum_texel_hash(t->_gpuPart, sizeof t->_gpuPart);
         t->_gpuSame = t->_gpuTX == gGpuEpoch && t->_gpuTok == r ? t->_gpuSame + 1u : 0;
@@ -3788,6 +3893,7 @@ static uint64_t malum_texel_check(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
 #include "malum_ycbcr.h"
 extern uint32_t IOSurfaceGetPixelFormat(void *surface);
+extern int32_t IOSurfaceGetUseCount(void *surface);
 extern void *IOSurfaceCopyValue(void *surface, void *key);
 static int malum_has_suffix(const char *s, const char *p) {
     size_t n = strlen(s), m = strlen(p);
@@ -3852,11 +3958,189 @@ static int malum_gpu_own(RavynV3DMTLTexture *t) {
 }
 #endif
 
+#if TARGET_ALTRA
+extern int os_sync_wait_on_address_with_timeout(void *a, uint64_t value, size_t size, uint32_t flags, uint32_t clock, uint64_t ns);
+/* Until an OpenGL window's surface has its picture (malum_pending.h); 1 if it was still on its way */
+static int malum_gpu_wait_pending(void *io) {
+    static struct malum_patience patience;
+    static struct { unsigned n, lost; double sum, most; } told;
+    static id key;
+    const double t0 = (double)malum_gpu_now() / 1e6;
+    if (!malum_patience_waits(&patience, t0)) return 0;
+    if (!key) key = [[NSString stringWithUTF8String:MALUM_PENDING_KEY] retain];
+    id v = (id)IOSurfaceCopyValue(io, key);
+    if (!v) return 0;
+    int32_t pid = 0;
+    if ([v isKindOfClass:objc_getClass("NSData")] && [v length] == sizeof pid) memcpy(&pid, [v bytes], sizeof pid);
+    CFRelease(v);
+    if (pid <= 0 || (kill(pid, 0) && *__error() == 3 /* ESRCH */)) return 0;
+    double took = 0;
+    int came = 0;
+    while (!came && took < MALUM_PENDING_MS) {
+        uint32_t nothing = 0;
+        os_sync_wait_on_address_with_timeout(&nothing, 0, 4, 0, 32, 200000); /* nobody wakes it: 0.2 ms */
+        v = (id)IOSurfaceCopyValue(io, key);
+        came = !v;
+        if (v) CFRelease(v);
+        took = (double)malum_gpu_now() / 1e6 - t0;
+    }
+    malum_patience_after(&patience, t0 + took, came);
+    told.n++, told.lost += !came, told.sum += took;
+    if (took > told.most) told.most = took;
+    if (told.n == 600) {
+        char b[160];
+        snprintf(b, sizeof b, "windfall: waited 600 times for a picture of an OpenGL window: %.1f ms on average, %.1f at most, %u not in time",
+                 told.sum / told.n, told.most, told.lost);
+        ravyn_public_log(b);
+        memset(&told, 0, sizeof told);
+    }
+    return 1;
+}
+/* An app's frame that is still on the card, whose surface has old texels: 1 when it went to the renderer, 0 when the
+ * surface's own are to go, -1 for an error */
+static int malum_gpu_frame(RavynV3DMTLTexture *t) {
+    static id key;
+    if (!(gGpuCaps & MG_CAP_FRAMES)) return 0;
+    if (!key) key = [[NSString stringWithUTF8String:MALUM_FRAME_KEY] retain];
+    id v = (id)IOSurfaceCopyValue(t->_iosurface, key);
+    if (!v) return 0;
+    struct malum_frame f = {0};
+    if ([v isKindOfClass:objc_getClass("NSData")] && [v length] == sizeof f) memcpy(&f, [v bytes], sizeof f);
+    CFRelease(v);
+    /* its renderer has gone, and its memory with it: the old texels are all there is */
+    if (!f.at || (kill((int)f.pid, 0) && *__error() == 3 /* ESRCH */)) return 0;
+    struct mg_frame m;
+    memset(&m, 0, sizeof m);
+    m.id = malum_gpu_id(t);
+    m.w = (uint32_t)t->_width;
+    m.h = (uint32_t)t->_height;
+    m.fmt = (uint32_t)t->_pixelFormat;
+    m.pitch = f.pitch;
+    m.sw = t->_swizzle;
+    const uint32_t texel = malum_frame_texel(m.fmt);
+    const int fits = texel && texel == malum_frame_texel(f.format) && m.w <= f.w && m.h <= f.h;
+    m.at = fits ? f.at : 0;
+    if (malum_gpu_msg(MG_FRAME, &m, sizeof m, NULL, 0)) return -1;
+    return fits;
+}
+#endif
+
+#if TARGET_ALTRA
+/* A surface that isn't rows of texels, but Apple's compressed layout: a type that begins with '&', or more rows than memory */
+static int malum_surface_tiled(void *io) {
+    if (IOSurfaceGetPixelFormat(io) >> 24 == '&') return 1;
+    const size_t planes = IOSurfaceGetPlaneCount(io), len = IOSurfaceGetAllocSize(io);
+    if (!planes) return len && IOSurfaceGetBytesPerRow(io) * IOSurfaceGetHeight(io) > len;
+    for (size_t i = 0; i < planes; i++)
+        if (len && IOSurfaceGetBytesPerRowOfPlane(io, i) * IOSurfaceGetHeightOfPlane(io, i) > len) return 1;
+    return 0;
+}
+
+/* Its picture as BGRA8, valid until the next call, made by the Mac's own hardware: only hosts/mac-desktop has this function,
+ * and only its library in this process. NULL without it, or for a single plane of a picture. */
+extern void *dlsym(void *handle, const char *name);
+static const void *malum_gpu_linear(RavynV3DMTLTexture *t, void *io, size_t *pitch) {
+    static const void *(*make)(void *, size_t *);
+    static int looked;
+    if (!looked) {
+        make = (const void *(*)(void *, size_t *))dlsym((void *)-2l /* RTLD_DEFAULT */, "windfall_linear_surface");
+        looked = 1;
+    }
+    const void *px = make && ravyn_bpp(t->_pixelFormat) > 2 ? make(io, pitch) : NULL;
+    static uint32_t logged;
+    if (!px && logged < 20) {
+        ++logged;
+        char b[160];
+        snprintf(b, sizeof b, "windfall: a compressed surface stays black: type %08x, format %lu, %lux%lu", IOSurfaceGetPixelFormat(io),
+                 (unsigned long)t->_pixelFormat, (unsigned long)t->_width, (unsigned long)t->_height);
+        ravyn_public_log(b);
+    }
+    return px;
+}
+
+/* A whole video picture as 4:2:0, a third of the bytes; the renderer makes RGB of it. 1 when it went there, 0 when it has to go
+ * another way, -1 for an error. windfall_video_surface is beside the function above. */
+static int malum_gpu_video(RavynV3DMTLTexture *t, void *io) {
+    static int (*make)(void *, struct mg_video *, const void *[2]);
+    static int looked;
+    if (!(gGpuCaps & MG_CAP_VIDEO) || ravyn_bpp(t->_pixelFormat) <= 2 || (t->_swizzle && t->_swizzle != 0x05040302u)) return 0;
+    if (!looked) {
+        make = (int (*)(void *, struct mg_video *, const void *[2]))dlsym((void *)-2l, "windfall_video_surface");
+        looked = 1;
+    }
+    struct mg_video m;
+    memset(&m, 0, sizeof m);
+    const void *planes[2];
+    if (!make || !make(io, &m, planes) || m.w != t->_width || m.h != t->_height) return 0;
+    m.id = malum_gpu_id(t);
+    const size_t y = (size_t)m.ypitch * m.h, c = (size_t)m.cpitch * ((m.h + 1) / 2);
+    if (y + c > MG_TEX_MAX) return 0;
+    struct mg_hdr h = {MG_MAGIC, MG_VIDEO, (uint32_t)(sizeof m + y + c), ++gGpuSeq};
+    return malum_gpu_wr(&h, sizeof h) || malum_gpu_wr(&m, sizeof m) || malum_gpu_wr(planes[0], y) || malum_gpu_wr(planes[1], c) ? -1 : 1;
+}
+
+/* as malum_gpu_texture */
+static int malum_gpu_tiled(RavynV3DMTLTexture *t, void *io) {
+    const uint64_t tok = surface_seed(io);
+    if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
+    const int video = malum_gpu_video(t, io);
+    if (video < 0) return 0;
+    if (video) goto sent;
+    struct mg_tex m;
+    memset(&m, 0, sizeof m);
+    m.id = malum_gpu_id(t);
+    m.w = (uint32_t)t->_width;
+    m.h = (uint32_t)t->_height;
+    m.fmt = 80;
+    m.sw = t->_swizzle;
+    size_t pitch = 0;
+    const void *px = malum_gpu_linear(t, io, &pitch);
+    void *black = NULL;
+    if (!px) {
+        pitch = t->_width * 4;
+        px = black = calloc(t->_height, pitch);
+    }
+    int bad = !px || pitch * t->_height > MG_TEX_MAX;
+    if (!bad) {
+        m.pitch = (uint32_t)pitch;
+        m.len = (uint32_t)(pitch * t->_height);
+        bad = malum_gpu_msg(MG_TEX, &m, sizeof m, px, m.len);
+    }
+    free(black);
+    if (bad) return 0;
+sent:
+    t->_gpuTX = gGpuEpoch;
+    t->_gpuTok = tok;
+    ++gGpuStat[0];
+    return 2;
+}
+#endif
+
+#if TARGET_ALTRA
+#include "malum_xr_alpha.h"
+/* such a texture's texels with the alpha of its second plane: malloc'd, or NULL if every texel is opaque or there is no such plane */
+static uint64_t *malum_gpu_alpha(const RavynV3DMTLTexture *t) {
+    const size_t w = t->_width, h = t->_height;
+    if ((t->_pixelFormat != 550u && t->_pixelFormat != 551u) || !t->_alphaContents || !w || !h || t->_alphaPitch < w ||
+        t->_pitch < w * 4 || (h - 1) * t->_alphaPitch + w > t->_alphaLen || (h - 1) * t->_pitch + w * 4 > t->_bytesLen || w * h * 8 > MG_TEX_MAX)
+        return NULL;
+    if (malum_xr_solid(t->_alphaContents, t->_alphaPitch, w, h)) return NULL;
+    uint64_t *out = malloc(w * h * 8);
+    if (out) malum_xr_with_alpha(out, t->_contents, t->_pitch, t->_alphaContents, t->_alphaPitch, w, h);
+    return out;
+}
+#endif
+
 static int malum_gpu_texture(RavynV3DMTLTexture *t) {
 #if TARGET_ALTRA
     if (t->_level) return malum_gpu_own(t);
 #endif
     if (t->_gpuRT == gGpuEpoch) return 1;
+#if TARGET_ALTRA
+    RavynV3DMTLTexture *over = t;
+    while (over->_isView && over->_viewParent) over = (RavynV3DMTLTexture *)over->_viewParent;
+    if (over->_tiled) return malum_gpu_tiled(t, over->_iosurface);
+#endif
 #if TARGET_ALTRA
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > MG_TEX_MAX) return 0;
 #else
@@ -3869,9 +4153,37 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
      * write to a buffer without a call, and to another part of it for the next pass: once per pass. */
     const uint64_t check = __atomic_load_n(root->_parentBuf ? &gGpuCheckPass : &gGpuCheckCb, __ATOMIC_RELAXED);
     const uint32_t writes = __atomic_load_n(&root->_writes, __ATOMIC_ACQUIRE);
-    if (t->_iosurface)
-        tok = (uint64_t)IOSurfaceGetSeed(t->_iosurface) | (1ull << 40);
-    else if (t->_bytesLen <= (1u << 20) || root->_parentBuf) { /* a buffer changes without a call to the texture */
+    if (t->_iosurface) {
+        tok = surface_seed(t->_iosurface);
+#if TARGET_ALTRA
+        if ((t->_gpuTX != gGpuEpoch || t->_gpuTok != tok) && malum_gpu_wait_pending(t->_iosurface)) tok = surface_seed(t->_iosurface);
+#endif
+#if TARGET_ALTRA
+    } else if (malum_gpu_keeps(t)) { /* once per command buffer, however many passes: nothing here writes to it */
+        const uint64_t cb = __atomic_load_n(&gGpuCheckCb, __ATOMIC_RELAXED);
+        if (t->_gpuTX == gGpuEpoch && t->_gpuCheck == cb && t->_gpuWrites == writes) return 2;
+        if (gKeptEpoch != gGpuEpoch) kept_forget(&gKept), gKeptEpoch = gGpuEpoch;
+        const uint64_t from = malum_gpu_now();
+        struct kept_key key = {{0, 0}, (uint32_t)t->_width, (uint32_t)t->_height, (uint32_t)t->_pixelFormat, (uint32_t)t->_pitch, t->_swizzle, (uint32_t)t->_bytesLen};
+        kept_hash(t->_contents, t->_bytesLen, key.hash);
+        gHashNs += malum_gpu_now() - from, ++gHashN, gHashBytes += t->_bytesLen;
+        tok = key.hash[0];
+        int here = t->_gpuTX == gGpuEpoch && kept_same(&t->_gpuKept, &key);
+        if (!here) {
+            (void)malum_gpu_keep(t); /* its old picture, which draws may still wait for: not written over */
+            if (gGpuFd < 0) return 0;
+            const uint64_t id = kept_take(&gKept, &key);
+            here = id != 0, gKeptFound += here;
+            t->_gpuId = id ? id : kept_new_id(&gKept);
+            t->_gpuKept = key;
+            t->_gpuTX = here ? gGpuEpoch : 0;
+        }
+        if (here) {
+            t->_gpuTok = tok, t->_gpuCheck = cb, t->_gpuWrites = writes;
+            return 2;
+        }
+#endif
+    } else if (t->_bytesLen <= (1u << 20) || root->_parentBuf) { /* a buffer changes without a call to the texture */
         if (t->_gpuTX == gGpuEpoch && t->_gpuCheck == check && t->_gpuWrites == writes) return 2;
         tok = malum_texel_check(t);
     } else
@@ -3891,21 +4203,34 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     m.sw = t->_swizzle;
     m.len = (uint32_t)t->_bytesLen;
 #if TARGET_ALTRA
-    uint32_t *rgb = malum_gpu_ycbcr(t);
+    const int framed = t->_iosurface ? malum_gpu_frame(t) : 0;
+    if (framed < 0) return 0;
+    uint32_t *rgb = framed ? NULL : malum_gpu_ycbcr(t);
     if (rgb) {
         m.fmt = t->_pixelFormat == 505 ? 90 : 80;
         m.pitch = m.w * 4;
         m.len = m.pitch * m.h;
     }
-    int bad = malum_gpu_msg(MG_TEX, &m, sizeof m, rgb ? (const void *)rgb : t->_contents, m.len);
+    uint64_t *clear = framed || rgb ? NULL : malum_gpu_alpha(t);
+    if (clear) {
+        m.fmt += 2;
+        m.pitch = m.w * 8;
+        m.len = m.pitch * m.h;
+    }
+    int bad = !framed && malum_gpu_msg(MG_TEX, &m, sizeof m, clear ? (const void *)clear : rgb ? (const void *)rgb : t->_contents, m.len);
     free(rgb);
+    free(clear);
     if (bad) return 0;
 #else
     if (malum_gpu_msg(MG_TEX, &m, sizeof m, t->_contents, t->_bytesLen)) return 0;
 #endif
     t->_gpuTX = gGpuEpoch;
     t->_gpuTok = tok;
+#if TARGET_ALTRA
+    t->_gpuCheck = malum_gpu_keeps(t) ? __atomic_load_n(&gGpuCheckCb, __ATOMIC_RELAXED) : check;
+#else
     t->_gpuCheck = check;
+#endif
     t->_gpuWrites = writes;
     ++gGpuStat[0];
     return 2;
@@ -4379,14 +4704,122 @@ static int malum_is_framebuffer(void *io) {
     if (v) CFRelease((void *)v);
     return yes;
 }
+#if __has_feature(ptrauth_calls)
+#define MALUM_STOCK_MAC 1 /* the add-on for one (hosts/mac-desktop), built with Apple's compiler */
+/* There a real display's surfaces have that name, and a virtual one's "NAME Framebuffer". None is tagged, because no display
+ * driver looks: the renderer only has to know that this is a whole screen (malum_direct.h). It takes 8 bits and half floats */
+static uint32_t malum_mac_screen(RavynV3DMTLTexture *tex) {
+    static int test = -1;
+    if (test < 0) test = getenv("WINDFALL_DESKTOP_TEST") != NULL;
+    if (test) return 3;
+    id v = (id)IOSurfaceCopyValue(tex->_iosurface, (void *)[NSString stringWithUTF8String:"IOSurfaceName"]);
+    const char *n = (v && [v respondsToSelector:@selector(UTF8String)]) ? [(NSString *)v UTF8String] : NULL;
+    static const char kEnd[] = " Framebuffer";
+    const size_t len = n ? strlen(n) : 0;
+    const int named = len >= sizeof kEnd - 1 && !strcmp(n + len - (sizeof kEnd - 1), kEnd);
+    const int screen = named && (tex->_pixelFormat == 80u || tex->_pixelFormat == 81u || tex->_pixelFormat == 115u);
+    static uint32_t told[16], count;
+    const uint32_t sid = IOSurfaceGetID(tex->_iosurface);
+    unsigned i = 0;
+    while (i < count && told[i] != sid) i++;
+    if (i == count && count < 16) {
+        char b[160];
+        told[count++] = sid;
+        snprintf(b, sizeof b, "surface %u, %lux%lu, format %lu, \"%.60s\": %s", sid, (unsigned long)tex->_width, (unsigned long)tex->_height,
+                 (unsigned long)tex->_pixelFormat, n ? n : "", screen ? "a screen" : named ? "a screen in a format that isn't shown directly" : "not a screen");
+        ravyn_public_log(b);
+    }
+    if (v) CFRelease((void *)v);
+    return screen ? 3 : 0;
+}
+#endif
+#ifdef MALUM_STOCK_MAC
+/* WindowServer draws a picture in one or more command buffers and then calls -[CAWindowServerDisplay
+ * finishExternalUpdate:withFlags:debugInfo:] (its subclass for virtual displays inherits it). Only then is the picture whole, so
+ * that is when the renderer hears of it (MG_WHOLE), and before the display shows it */
+static uint32_t gWholeDue; /* the surface of the last present of a screen that the card may show, until then */
+static uint64_t gWholeSize; /* its width << 32 | height */
+static uint32_t gPresented; /* of any large present */
+typedef BOOL (*MalumFinishFn)(id, SEL, void *, uint32_t, uint64_t);
+static MalumFinishFn gOrigFinish;
+/* whether 200 places all over it have the same texels: 1, 0, or -1 if it can't tell */
+static int malum_one_color(void *io) {
+    if (IOSurfaceLock(io, 1u, NULL) != KERN_SUCCESS) return -1;
+    const uint8_t *px = IOSurfaceGetBaseAddress(io);
+    const size_t pitch = IOSurfaceGetBytesPerRow(io), h = IOSurfaceGetHeight(io), len = IOSurfaceGetAllocSize(io);
+    int one = px && pitch >= 64 && h >= 16 && pitch * h <= len ? 1 : -1;
+    const uint8_t *first = px;
+    for (size_t i = 0; one == 1 && i < 200; i++) /* a 10-bit format's black isn't zero */
+        if (memcmp(first, px + (i * 37 % h) * pitch + (i * 53 % (pitch / 8)) * 8, 8)) one = 0;
+    IOSurfaceUnlock(io, 1u, NULL);
+    return one;
+}
+/* WindowServer holds the display's lock until the original returns, so displayedSurface stays until then: it is the picture before
+ * this one. Asking for it makes WindowServer draw the next one whole: only the first pictures of each display, and one in 600 */
+static BOOL malum_finish_update(id self, SEL cmd, void *update, uint32_t flags, uint64_t info) {
+    static struct { uint32_t display, n, drawn; uint64_t size; } seen[8];
+    const uint32_t display = ((uint32_t (*)(id, SEL))objc_msgSend)(self, @selector(displayId));
+    unsigned at = 0;
+    while (at < 7 && seen[at].display && seen[at].display != display) at++;
+    if (seen[at].display != display) seen[at].n = seen[at].drawn = 0, seen[at].size = 0;
+    seen[at].display = display;
+    const uint32_t n = seen[at].n++, drawn = __atomic_load_n(&gPresented, __ATOMIC_RELAXED);
+    char b[240] = "";
+    if (n < 12 || n % 600 == 0) {
+        void *io = ((void *(*)(id, SEL))objc_msgSend)(self, @selector(displayedSurface));
+        if (io) {
+            const size_t w = IOSurfaceGetWidth(io), h = IOSurfaceGetHeight(io);
+            seen[at].size = (uint64_t)w << 32 | h;
+            snprintf(b, sizeof b, "display %u, picture %u: shows surface %u, %ux%u, type %08x, seed %u, use %d, one color %d; drawn then %u, now %u; flags %x",
+                     display, n, IOSurfaceGetID(io), (unsigned)w, (unsigned)h, IOSurfaceGetPixelFormat(io), IOSurfaceGetSeed(io),
+                     (int)IOSurfaceGetUseCount(io), malum_one_color(io), seen[at].drawn, drawn, flags);
+        } else {
+            snprintf(b, sizeof b, "display %u, picture %u: shows nothing; drawn then %u, now %u; flags %x", display, n, seen[at].drawn, drawn, flags);
+        }
+    }
+    seen[at].drawn = drawn;
+    const uint32_t due = __atomic_load_n(&gWholeDue, __ATOMIC_SEQ_CST);
+    /* another display's end isn't this picture's */
+    if (due && (!seen[at].size || seen[at].size == __atomic_load_n(&gWholeSize, __ATOMIC_SEQ_CST))) {
+        const uint32_t surface = __atomic_exchange_n(&gWholeDue, 0u, __ATOMIC_SEQ_CST);
+        malum_gpu_lock();
+        if (surface && gGpuFd >= 0) malum_gpu_msg(MG_WHOLE, &surface, sizeof surface, NULL, 0);
+        malum_gpu_unlock();
+    }
+    const BOOL ok = gOrigFinish(self, cmd, update, flags, info);
+    if (b[0]) ravyn_public_log(b);
+    return ok;
+}
+static void malum_install_finish_hook(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    id cls = objc_getClass("CAWindowServerDisplay");
+    void *m = cls ? class_getInstanceMethod(cls, @selector(finishExternalUpdate:withFlags:debugInfo:)) : NULL;
+    const char *types = m ? method_getTypeEncoding(m) : NULL;
+    const int same = types && !strcmp(types, "B36@0:8^v16I24Q28");
+    if (same) {
+        gOrigFinish = (MalumFinishFn)method_getImplementation(m);
+        method_setImplementation(m, (MalumIMP)malum_finish_update);
+    }
+    char b[160];
+    snprintf(b, sizeof b, "finished pictures: %s (%.60s)", same ? "WindowServer says when" : "unknown, the monitor waits instead", types ? types : "no such method");
+    ravyn_public_log(b);
+}
+#endif
 static uint32_t malum_scanout_slot(RavynV3DMTLTexture *tex) {
     static uint32_t ids[2], last;
     if (!tex->_iosurface || tex->_width < 640 || tex->_height < 480 ||
         (uint64_t)tex->_width * tex->_height * 4u > (32u << 20)) /* the renderer's buffers are at most this large */
         return 0;
+#ifdef MALUM_STOCK_MAC
+    return malum_mac_screen(tex);
+#endif
+    static int test = -1; /* desktop.sh try: the one screen there is */
+    if (test < 0) test = getenv("WINDFALL_DESKTOP_TEST") != NULL;
     /* A virtual display's framebuffers are half-float, and no other screen-sized target is. A real display's (Pectin
      * reports one to WindowServer) are BGRA8, as backdrops are: those go by name. */
-    if (tex->_pixelFormat != 115u && (tex->_pixelFormat != 80u || !malum_is_framebuffer(tex->_iosurface))) return 0;
+    if (!test && tex->_pixelFormat != 115u && (tex->_pixelFormat != 80u || !malum_is_framebuffer(tex->_iosurface))) return 0;
     /* a display mode this small is rare, and half-float layers of the size are not */
     if (tex->_pixelFormat == 115u && (tex->_width < 1024 || tex->_height < 700) && !malum_is_framebuffer(tex->_iosurface)) return 0;
     const uint32_t sid = IOSurfaceGetID(tex->_iosurface);
@@ -4433,6 +4866,16 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         r.status == 0) {
 #if TARGET_ALTRA
         malum_scanout_tag(tex, p.slot, r.slot, r.w != 0);
+        /* a draw refused: perhaps for want of a texture that is not there after all, so all are sent again */
+        gKept.now += r.refused ? KEPT_FRAMES + 1u : 1u;
+        malum_gpu_keep_less(0);
+#ifdef MALUM_STOCK_MAC
+        __atomic_store_n(&gPresented, p.surface, __ATOMIC_RELAXED);
+        if (p.slot) {
+            __atomic_store_n(&gWholeSize, (uint64_t)p.w << 32 | p.h, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&gWholeDue, p.surface, __ATOMIC_SEQ_CST);
+        }
+#endif
 #endif
         size_t bpp = (tex->_pixelFormat == 115u || tex->_pixelFormat == 113u) ? 8 : 4;
         uint32_t x1 = r.x + r.w, y1 = r.y + r.h;
@@ -4446,10 +4889,23 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
             uint8_t *dst = (uint8_t *)tex->_contents;
             size_t pitch = tex->_pitch, off = (size_t)r.x * bpp, n = (size_t)(x1 - r.x) * bpp;
             uint32_t y0 = r.y, rows = y1 - r.y, band = 64u;
+            /* 550/551: alpha is in a plane of its own, which the renderer doesn't send. A display's hardware blends with it: a Mac's
+             * 4K monitor stayed black but for the pointer. A display's picture is opaque, any other's texels where they were drawn */
+            uint8_t *alpha = (tex->_pixelFormat == 550u || tex->_pixelFormat == 551u) && y1 <= tex->_height &&
+                                     (size_t)(y1 - 1) * tex->_alphaPitch + x1 <= tex->_alphaLen ? (uint8_t *)tex->_alphaContents : NULL;
+            const size_t alphaPitch = tex->_alphaPitch;
+            const uint32_t ax0 = r.x, ax1 = x1;
+            const int opaque = alpha && malum_is_framebuffer(tex->_iosurface);
             dispatch_apply((rows + band - 1u) / band, NULL, ^(size_t k) { /* NULL: DISPATCH_APPLY_AUTO */
                 uint32_t a = y0 + (uint32_t)k * band, b = a + band < y1 ? a + band : y1;
                 for (uint32_t y = a; y < b; y++)
                     memcpy(dst + (size_t)y * pitch + off, gGpuFb + (size_t)y * MG_FB_STRIDE + off, n);
+                for (uint32_t y = a; alpha && y < b; y++) {
+                    uint8_t *to = alpha + (size_t)y * alphaPitch;
+                    const uint32_t *px = (const uint32_t *)(gGpuFb + (size_t)y * MG_FB_STRIDE);
+                    if (opaque) memset(to + ax0, 0xff, ax1 - ax0);
+                    else for (uint32_t x = ax0; x < ax1; x++) to[x] = px[x] ? 0xff : 0;
+                }
             });
         }
         uint64_t t2 = malum_gpu_now() / 1000u;
@@ -4467,15 +4923,15 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
         ok = 1;
         if (((++gGpuStat[2]) % 20) == 1) {
 #if TARGET_ALTRA
-            char b[360];
+            char b[420];
             /* wait: the renderer finishing the frame; copy: into the drawable; gap: WindowServer between presents */
-            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u; avg us wait %llu copy %llu gap %llu; texture checks %u, %llu KiB, %llu us, largest %ux%u format %u",
+            snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u; avg us wait %llu copy %llu gap %llu; texture checks %u, %llu KiB, %llu us, largest %ux%u format %u; found %u; surface %u, %ux%u format %lu",
                      gGpuStat[2], r.x, r.y, r.w, r.h, r.draws, r.drawn, r.refused, gGpuStat[0],
                      (unsigned long long)tWait / 20u, (unsigned long long)tCopy / 20u, (unsigned long long)tGap / 20u,
                      gHashN / 20u, (unsigned long long)gHashBytes / 20480u, (unsigned long long)gHashNs / 20000u, gHashBig[0],
-                     gHashBig[1], gHashBig[2]);
+                     gHashBig[1], gHashBig[2], gKeptFound / 20u, p.surface, p.w, p.h, (unsigned long)tex->_pixelFormat);
             tWait = tCopy = tGap = 0;
-            gHashN = 0, gHashBytes = gHashNs = 0, gHashBig[0] = gHashBig[1] = 0;
+            gHashN = gKeptFound = 0, gHashBytes = gHashNs = 0, gHashBig[0] = gHashBig[1] = 0;
 #else
             char b[160];
             snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u",
@@ -4713,6 +5169,9 @@ static int gRavynCommitLog = 0;
     malum_blocks_add(&_completed, (id)block);
 }
 - (void)addCommittedHandler:(void (^)(id))block { [self addCompletedHandler:block]; }
+/* Swift's `await scheduled()` and `await completed()` */
+- (void)__waitUntilScheduledAsync:(void (^)(id))block { [self addScheduledHandler:block]; }
+- (void)__waitUntilCompletedAsync:(void (^)(id))block { [self addCompletedHandler:block]; }
 - (void)encodeSignalEvent:(id)ev value:(uint64_t)val {
     RAVYN_TRACE("cb sigEv ev=%p val=%llu", ev, (unsigned long long)val);
     if (ev && strcmp(object_getClassName(ev), "RavynV3DMTLEvent") == 0) {
@@ -4825,6 +5284,9 @@ RAVYN_RESOLVE_FALLBACK
         if (getenv("RAVYN_NO_METAL_WS")) { return nil; }
         gRavynIsWS = 1;
         malum_install_fc_hooks();
+#ifdef MALUM_STOCK_MAC
+        malum_install_finish_hook();
+#endif
 #if TARGET_ALTRA
     } else {
         return malum_app_device(port);
@@ -4962,6 +5424,22 @@ RAVYN_RESOLVE_FALLBACK
     /* Direct zero-copy userspace IOSurface mapping (plus lazy V3D MMU import via Selector 8
      * in ravyn_tex_ensure_gpu_va) so both CPU and VideoCore VII share physical RAM zero-copy! */
     CFRetain(iosurface);
+#if TARGET_ALTRA
+    if (malum_surface_tiled(iosurface)) {
+        const int one = plane < IOSurfaceGetPlaneCount(iosurface);
+        RavynV3DMTLTexture *tiled = [[RavynV3DMTLTexture alloc] init];
+        tiled->_device = self;
+        tiled->_iosurface = iosurface;
+        tiled->_tiled = 1;
+        tiled->_ioLockOpts = 1u; /* nothing here writes it */
+        tiled->_srcKind |= 16;
+        tiled->_pixelFormat = desc ? [desc pixelFormat] : 80;
+        tiled->_width = one ? IOSurfaceGetWidthOfPlane(iosurface, plane) : IOSurfaceGetWidth(iosurface);
+        tiled->_height = one ? IOSurfaceGetHeightOfPlane(iosurface, plane) : IOSurfaceGetHeight(iosurface);
+        ravyn_tex_register(tiled);
+        return tiled;
+    }
+#endif
     uint32_t lockOpts = 0u;
     kern_return_t lkr = IOSurfaceLock(iosurface, 0u, NULL);
     if (lkr != KERN_SUCCESS) {
@@ -5194,7 +5672,14 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
 }
 - (id)newSharedEvent { return [self newEvent]; }
 - (id)newSharedEventWithHandle:(id)h { (void)h; return [self newEvent]; }
-- (id)newSharedEventWithMachPort:(mach_port_t)p { (void)p; return [self newEvent]; }
+/* WindowServer's picture-is-ready event for a display. It makes one only for a device of the family Apple7, which this isn't: a
+ * real IOSurfaceSharedEvent would have to be signaled */
+- (id)newSharedEventWithMachPort:(mach_port_t)p {
+    static int told;
+    if (!told++) ravyn_public_log("a shared event that nothing signals: a display may wait for it");
+    (void)p;
+    return [self newEvent];
+}
 /* macOS 27 WindowServer / SkyLight / CompositorMetal / QuartzCore SPIs */
 - (BOOL)supportPriorityBand { return NO; }
 - (BOOL)supportDynamicAttributeStride { return NO; }
@@ -5344,9 +5829,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newRenderPipelineStateWithDescriptor:desc error:&err];
     if (handler) {
-        struct ravyn_block_literal *b = (struct ravyn_block_literal *)handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }
@@ -5391,9 +5874,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newComputePipelineStateWithFunction:MALUM_KERNEL_OF(desc) error:&err];
     if (handler) {
-        struct ravyn_block_literal *b = (struct ravyn_block_literal *)handler;
-        uintptr_t fn = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fn) ((void (*)(void *, id, id, id))fn)(b, pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }
@@ -5407,9 +5888,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
     (void)opts; NSError *err = nil;
     id pso = [self newComputePipelineStateWithFunction:fn error:&err];
     if (handler) {
-        struct ravyn_block_literal *b = (struct ravyn_block_literal *)handler;
-        uintptr_t fnPtr = (uintptr_t)b->invoke & 0x00007FFFFFFFFFFFULL;
-        if (fnPtr) ((void (*)(void *, id, id, id))fnPtr)(b, pso, nil, err);
+        RAVYN_CALL_BLOCK(handler, (pso, nil, err), id, id, id);
     }
     if (pso) [pso release];
 }

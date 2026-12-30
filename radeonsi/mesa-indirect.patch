@@ -1,0 +1,29 @@
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -615,9 +615,15 @@
+             zink_batch_reference_resource_move(ctx, zink_resource(index_buffer));
+          else
+             zink_batch_reference_resource(ctx, zink_resource(index_buffer));
+-      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
++      } else {
++         /* Windfall: where an indirect draw's indices start, as in radeonsi: its own first index is counted from there */
++         index_offset = dindirect && dindirect->buffer ? draws[0].start * index_size : 0;
++      }
++      if (!dinfo->has_user_indices &&
++          (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size || ctx->index_offset != index_offset)) {
+          ctx->index_buffer = index_buffer = dinfo->index.resource;
+          ctx->index_size = dinfo->index_size;
++         ctx->index_offset = index_offset;
+          zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
+       }
+       assert(index_size <= 4 && index_size != 3);
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -2065,6 +2065,7 @@
+ 
+    struct pipe_resource *index_buffer; //last index buffer
+    unsigned index_size;
++   unsigned index_offset;
+ 
+    unsigned rp_counter;
+    unsigned last_transfer_sync;

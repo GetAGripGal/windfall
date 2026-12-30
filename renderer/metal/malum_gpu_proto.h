@@ -62,11 +62,18 @@ enum {
     MG_COMPUTE = 9,
     MG_COPY = 10, /* pixels between two textures that are here */
     MG_MIPS = 11, /* uint64_t texture ID: its smaller levels from its largest; older renderers ignore it */
+    MG_FRAME = 12, /* texture contents that an app left in VRAM, with MG_CAP_FRAMES */
+    MG_VIDEO = 13, /* texture contents as YCbCr, with MG_CAP_VIDEO */
+    MG_WHOLE = 14, /* uint32_t IOSurface ID: WindowServer has finished the picture in it, which can take several presents. No
+                    * answer; only a stock Mac's add-on sends it, and a renderer that doesn't know it goes on without */
 #endif
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
 #define MG_CAP_SAME (1u << 1) /* draws may carry MG_SAME lengths */
+#define MG_CAP_FRAMES (1u << 3) /* MG_FRAME (malum_frame.h) */
+#define MG_CAP_VIDEO (1u << 4) /* MG_VIDEO */
+#define MG_CAP_KEEP (1u << 5) /* the client keeps textures it may draw with again, and takes them over (malum_kept.h) */
 #define MG_CAP_RING (1u << 2) /* requests after HELLO go through MG_RING; the FIFO then only says the client has gone */
 
 /* MG_RING: a shared byte ring for requests. XNU's FIFO holds 8 KB, so a frame of 1.3 MB took ~160 sleeps and wakes.
@@ -144,6 +151,19 @@ struct mg_compute {
     uint32_t smp[16]; /* MG_SAMPLER() */
     uint32_t imageblock; /* width | height << 16; 0: one pixel per thread */
     uint64_t tex[16];
+};
+/* at: the card's address, 0 for a frame that the plug-in can't use: apps then stop leaving theirs there */
+struct mg_frame {
+    uint64_t id, at;
+    uint32_t w, h, fmt, pitch, sw, pad;
+};
+/* 8-bit 4:2:0: h rows of ypitch bytes, then (h + 1) / 2 of cpitch with Cb and Cr in turn; both pitches are multiples of 4. With
+ * y, cb and cr from 0 to 1 and the last two less 128 / 255: red = l + red * cr, green = l - green_cb * cb - green_cr * cr,
+ * blue = l + blue * cb, l = (y - zero) * scale. */
+struct mg_video {
+    uint64_t id;
+    uint32_t w, h, ypitch, cpitch;
+    float scale, zero, red, green_cb, green_cr, blue;
 };
 struct mg_copy {
     uint64_t src, dst;

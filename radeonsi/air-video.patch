@@ -1,0 +1,190 @@
+Video pictures as YCbCr 4:2:0, which the card makes RGB of
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -197,6 +197,8 @@
+    void *resolve_cso[2][2]; /* the least or the most depth; 0: it alone, 1: and its sample's stencil */
+    void *round_cso;
+    void *changed_cso;
++   void *video_cso; /* rwa_texture_video, and what it sends */
++   struct pipe_resource *video_how, *video_words;
+    struct pipe_resource *round_res[32];
+ 
+    /* what has a name, by it, for shaders that follow pointers; and what buffer_names made last */
+@@ -3174,6 +3176,10 @@
+       delete_compute_state(device, device->changed_cso);
+    if (device->round_cso)
+       delete_compute_state(device, device->round_cso);
++   if (device->video_cso)
++      delete_compute_state(device, device->video_cso);
++   pipe_resource_reference(&device->video_how, NULL);
++   pipe_resource_reference(&device->video_words, NULL);
+    pipe_resource_reference(&device->names_res, NULL);
+    for (unsigned i = 0; i < device->num_names_old; i++)
+       pipe_resource_reference(&device->names_old[i], NULL);
+@@ -9673,9 +9679,147 @@
+    if (device->software)
+       pipe->flush(pipe, NULL, 0);
+    return unwaited ? 0 : finish_or_say_why(device, true, "rounding of texels", why, why_size);
++}
++
++/* a word of struct rwa_video */
++static nir_def *
++video_word(nir_builder *b, size_t at)
++{
++   return nir_load_ssbo(b, 1, 32, nir_imm_int(b, 0), nir_imm_int(b, (int)at), .align_mul = 4);
++}
++
++/* the word with the byte at x in a row of the picture, that byte lowest */
++static nir_def *
++video_bytes(nir_builder *b, nir_def *x, nir_def *row)
++{
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *word = nir_image_load(b, 4, 32, nir_imm_int(b, 1), nir_vec4(b, nir_ushr_imm(b, x, 2), row, zero, zero), zero, zero,
++                                  .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_R32_UINT, .access = ACCESS_NON_WRITEABLE,
++                                  .dest_type = nir_type_uint32);
++   return nir_ushr(b, nir_channel(b, word, 0), nir_ishl_imm(b, nir_iand_imm(b, x, 3), 3));
++}
++
++static void *
++video_state(struct rwa_device *device)
++{
++   nir_builder nb = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, device->nir_options, "video"), *b = &nb;
++   b->shader->info.workgroup_size[0] = b->shader->info.workgroup_size[1] = 8;
++   b->shader->info.workgroup_size[2] = 1;
++   b->shader->info.num_ssbos = 1;
++#define WORD(field) video_word(b, offsetof(struct rwa_video, field))
++   nir_def *zero = nir_imm_int(b, 0), *id = nir_load_global_invocation_id(b, 32);
++   nir_def *x = nir_channel(b, id, 0), *y = nir_channel(b, id, 1), *w = WORD(width), *h = WORD(height);
++   nir_push_if(b, nir_iand(b, nir_ult(b, x, w), nir_ult(b, y, h)));
++
++   nir_def *luma = nir_fmul_imm(b, nir_u2f32(b, nir_iand_imm(b, video_bytes(b, x, y), 255)), 1 / 255.0);
++   luma = nir_fmul(b, nir_fsub(b, luma, WORD(luma_zero)), WORD(luma_scale));
++
++   /* The pairs are at the left one of two pixels and between two rows, as in nearly all video */
++   nir_def *right = nir_iadd_imm(b, nir_ushr_imm(b, nir_iadd_imm(b, w, 1), 1), -1);
++   nir_def *last = nir_iadd_imm(b, nir_ushr_imm(b, nir_iadd_imm(b, h, 1), 1), -1);
++   nir_def *odd = nir_iand_imm(b, y, 1), *cx = nir_ushr_imm(b, x, 1), *cy = nir_ushr_imm(b, y, 1);
++   nir_def *xs[2] = { cx, nir_umin(b, nir_iadd(b, cx, nir_iand_imm(b, x, 1)), right) };
++   nir_def *ys[2] = { cy, nir_imax(b, nir_imin(b, nir_iadd(b, cy, nir_iadd_imm(b, nir_ishl_imm(b, odd, 1), -1)), last), zero) };
++   nir_def *sum[2] = { nir_imm_float(b, 0), nir_imm_float(b, 0) };
++   for (unsigned i = 0; i < 4; i++) {
++      nir_def *pair = video_bytes(b, nir_ishl_imm(b, xs[i % 2], 1), nir_iadd(b, h, ys[i / 2]));
++      for (unsigned c = 0; c < 2; c++) {
++         nir_def *v = nir_u2f32(b, nir_iand_imm(b, nir_ushr_imm(b, pair, 8 * c), 255));
++         sum[c] = nir_fadd(b, sum[c], nir_fmul_imm(b, v, (i < 2 ? 0.375 : 0.125) / 255.0));
++      }
++   }
++   nir_def *cb = nir_fadd_imm(b, sum[0], -128 / 255.0), *cr = nir_fadd_imm(b, sum[1], -128 / 255.0);
++   nir_def *rgba = nir_vec4(b, nir_fadd(b, luma, nir_fmul(b, cr, WORD(red))),
++                            nir_fsub(b, nir_fsub(b, luma, nir_fmul(b, cb, WORD(green_cb))), nir_fmul(b, cr, WORD(green_cr))),
++                            nir_fadd(b, luma, nir_fmul(b, cb, WORD(blue))), nir_imm_float(b, 1));
++#undef WORD
++   nir_image_store(b, zero, nir_vec4(b, x, y, zero, zero), zero, nir_fsat(b, rgba), zero, .image_dim = GLSL_SAMPLER_DIM_2D,
++                   .access = ACCESS_NON_READABLE, .src_type = nir_type_float32);
++   nir_pop_if(b, NULL);
++   nir_shader_gather_info(b->shader, nir_shader_get_entrypoint(b->shader));
++   for (unsigned i = 0; i < 2; i++) { /* as in round_state */
++      BITSET_SET(b->shader->info.images_used, i);
++      nir_variable *image = nir_variable_create(b->shader, nir_var_image,
++                                                glsl_image_type(GLSL_SAMPLER_DIM_2D, false, i ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT),
++                                                i ? "words" : "texels");
++      image->data.binding = image->data.driver_location = i;
++      image->data.access = i ? ACCESS_NON_WRITEABLE : ACCESS_NON_READABLE;
++      if (i)
++         image->data.image.format = PIPE_FORMAT_R32_UINT;
++   }
++   finalize_for_gallium(b->shader, device->screen);
++   return device->pipe->create_compute_state(device->pipe, &(struct pipe_compute_state){ .ir_type = PIPE_SHADER_IR_NIR,
++                                                                                         .prog = b->shader });
+ }
+ 
+ int
++rwa_texture_video(struct rwa_texture *t, const struct rwa_video *how, const void *bytes, size_t size, char *why, size_t why_size)
++{
++   struct rwa_device *device = t->device;
++   struct pipe_context *pipe = device->pipe;
++   const unsigned rows = DIV_ROUND_UP(how->height, 2), across = MAX2(how->luma_pitch, how->chroma_pitch) / 4;
++
++   rwa_targets_done(device);
++   if (t->res->format != PIPE_FORMAT_R8G8B8A8_UNORM || t->res->nr_samples > 1 || !(t->res->bind & PIPE_BIND_SHADER_IMAGE) ||
++       how->width != t->res->width0 || how->height != t->res->height0) {
++      say(why, why_size, "this texture can't take a video picture");
++      return -1;
++   }
++   if ((how->luma_pitch | how->chroma_at | how->chroma_pitch) & 3 || how->luma_pitch < how->width ||
++       how->chroma_pitch < 2 * DIV_ROUND_UP(how->width, 2) || (size_t)how->luma_pitch * how->height > how->chroma_at ||
++       how->chroma_at + (size_t)rows * how->chroma_pitch > size) {
++      say(why, why_size, "%zu bytes are no video picture of %ux%u", size, how->width, how->height);
++      return -1;
++   }
++   if (!device->video_cso && !(device->video_cso = video_state(device))) {
++      say(why, why_size, "no pipeline for video pictures");
++      return -1;
++   }
++   struct pipe_resource *words = device->video_words;
++   if (words && (words->width0 != across || words->height0 != how->height + rows))
++      pipe_resource_reference(&device->video_words, NULL);
++   if (!device->video_words)
++      device->video_words = device->screen->resource_create(device->screen, &(struct pipe_resource){
++         .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32_UINT, .usage = PIPE_USAGE_DEFAULT,
++         .bind = PIPE_BIND_SHADER_IMAGE | PIPE_BIND_SAMPLER_VIEW, .width0 = across, .height0 = how->height + rows, .depth0 = 1, .array_size = 1});
++   if (!device->video_how)
++      device->video_how = pipe_buffer_create(device->screen, PIPE_BIND_SHADER_BUFFER, PIPE_USAGE_DEFAULT, sizeof(*how));
++   words = device->video_words;
++   size_t at = 0;
++   struct pipe_box luma, chroma;
++   u_box_2d(0, 0, (int)how->luma_pitch / 4, (int)how->height, &luma);
++   u_box_2d(0, (int)how->height, (int)how->chroma_pitch / 4, (int)rows, &chroma);
++   pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
++   /* a texture, not a buffer: those took NVK much longer to send in a USB4 dock */
++   if (!words || !device->video_how || !to_card(device, device->video_how, NULL, (const uint8_t *)how, &at, sizeof(*how)) ||
++       !texels_move(device, words, 0, &luma, (uint8_t *)bytes, how->luma_pitch, how->luma_pitch * how->height, true) ||
++       !texels_move(device, words, 0, &chroma, (uint8_t *)bytes + how->chroma_at, how->chroma_pitch, how->chroma_pitch * rows, true)) {
++      say(why, why_size, "no memory to send a video picture to the GPU");
++      return -1;
++   }
++   const struct pipe_image_view images[2] = {
++      { .resource = t->res, .format = PIPE_FORMAT_R8G8B8A8_UNORM, .access = PIPE_IMAGE_ACCESS_WRITE,
++        .shader_access = PIPE_IMAGE_ACCESS_WRITE, .u.tex.level = t->view_level, .u.tex.first_layer = t->view_slice,
++        .u.tex.last_layer = t->view_slice },
++      { .resource = words, .format = PIPE_FORMAT_R32_UINT, .access = PIPE_IMAGE_ACCESS_READ, .shader_access = PIPE_IMAGE_ACCESS_READ },
++   };
++   const struct pipe_shader_buffer buffer = { .buffer = device->video_how, .buffer_size = sizeof(*how) };
++   const struct pipe_grid_info grid = { .work_dim = 2, .block = { 8, 8, 1 },
++                                        .grid = { DIV_ROUND_UP(how->width, 8), DIV_ROUND_UP(how->height, 8), 1 } };
++   pipe->bind_compute_state(pipe, device->video_cso);
++   pipe->set_shader_images(pipe, MESA_SHADER_COMPUTE, 0, 2, 0, images);
++   pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 1, &buffer, 0);
++   pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
++   pipe->launch_grid(pipe, &grid);
++   pipe->memory_barrier(pipe, PIPE_BARRIER_ALL);
++   pipe->set_shader_images(pipe, MESA_SHADER_COMPUTE, 0, 0, 2, NULL);
++   pipe->set_shader_buffers(pipe, MESA_SHADER_COMPUTE, 0, 1, NULL, 0);
++   if (device->software)
++      pipe->flush(pipe, NULL, 0);
++   return 0;
++}
++
++int
+ rwa_dispatch_tiles(struct rwa_compute *compute, const struct rwa_bindings *bindings,
+                    const struct rwa_buffer_bind *table, unsigned table_count,
+                    const unsigned tile[2], const unsigned threads[2], char *why, size_t why_size)
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -790,6 +790,16 @@
+ 	uint32_t codes[RWA_ROUND_SQUARES];
+ };
+ int rwa_texture_round(struct rwa_texture *texture, const struct rwa_rounding *to, const unsigned at[2], char *why,
++		      size_t why_size);
++
++/* Fills an RGBA8Unorm texture with a picture in 8-bit YCbCr 4:2:0: `luma_rows` rows of `luma_pitch` bytes, then half as many
++ * of pairs in `chroma_pitch`, both multiples of 4. Red is luma_scale * (y - luma_zero) + red * cr, with y, cb and cr from
++ * 0 to 1 and 128 / 255 taken from the last two; the card does it, after the draws before. */
++struct rwa_video {
++	uint32_t width, height, luma_pitch, chroma_at, chroma_pitch, pad;
++	float luma_scale, luma_zero, red, green_cb, green_cr, blue;
++};
++int rwa_texture_video(struct rwa_texture *texture, const struct rwa_video *how, const void *bytes, size_t size, char *why,
+ 		      size_t why_size);
+ 
+ /* A render pass's load actions alone, for a pass that draws nothing (air_metal.c). */

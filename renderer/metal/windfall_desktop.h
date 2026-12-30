@@ -49,11 +49,12 @@ static int wf_keeps_dying(void) {
 }
 
 __attribute__((visibility("default"))) id addon_desktop_device(mach_port_t port) {
-    if (!wf_exists(WF_DESKTOP_ON)) {
+    const int test = getenv("WINDFALL_DESKTOP_TEST") != NULL; /* hosts/mac-desktop: an ordinary program by WindowServer's name */
+    if (!test && !wf_exists(WF_DESKTOP_ON)) {
         if (*__error() != 2 /* ENOENT */) ravyn_public_log("windfall: cannot read " WF_DESKTOP_ON);
         return nil;
     }
-    if (wf_keeps_dying()) {
+    if (!test && wf_keeps_dying()) {
         ravyn_public_log("windfall: WindowServer started too often with the renderer; using the host's own device");
         return nil;
     }
@@ -71,3 +72,6 @@ __attribute__((visibility("default"))) id addon_desktop_device(mach_port_t port)
     ravyn_public_log(b);
     return [[RavynV3DMTLDevice alloc] initWithAcceleratorPort:port options:0];
 }
+
+/* The same for any other program that ADDON_APPS_LIST names: a renderer of its own on the card (MalumAppMetal.m) */
+__attribute__((visibility("default"))) id addon_app_device(mach_port_t port) { return malum_app_device(port); }

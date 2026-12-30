@@ -1,0 +1,423 @@
+diff --git a/src/gallium/drivers/zink/meson.build b/src/gallium/drivers/zink/meson.build
+--- a/src/gallium/drivers/zink/meson.build
++++ b/src/gallium/drivers/zink/meson.build
+@@ -55,10 +55,14 @@
+ )
+ 
+ zink_c_args = []
++zink_cpp_args = []
+ inc_zink_vk = []
+ zink_link_args = []
+ 
+-if host_machine.system() == 'darwin'
++if host_machine.system() == 'darwin' and with_nouveau_vk
++  zink_c_args += ['-DWINDFALL_NVK']
++  zink_cpp_args = ['-DWINDFALL_NVK'] # NVK is in the same program
++elif host_machine.system() == 'darwin'
+ 
+   # MoltenVK options
+   if with_moltenvk_dir != ''
+@@ -106,6 +110,7 @@
+     idep_vulkan_wsi_defines, idep_vulkan_util, dep_libdrm, vulkan_wsi_deps, idep_ntv,
+   ],
+   c_args: zink_c_args,
++  cpp_args: zink_cpp_args,
+ )
+ 
+ zink_deps = [libzink]
+diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
+--- a/src/gallium/drivers/zink/zink_instance.py
++++ b/src/gallium/drivers/zink/zink_instance.py
+@@ -81,7 +81,7 @@
+ 
+ #include <vulkan/vulkan_core.h>
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -253,7 +253,7 @@
+ 
+    VkInstanceCreateInfo ici = {0};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+    ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+ #endif
+    ici.pApplicationInfo = &ai;
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -48,7 +48,7 @@
+ #include "util/os_file.h"
+ #include "frontend/winsys_handle.h"
+ 
+-#if !defined(__APPLE__)
++#if !defined(__APPLE__) || defined(WINDFALL_NVK)
+ #define ZINK_USE_DMABUF
+ #endif
+ 
+@@ -60,7 +60,7 @@
+ #define DRM_FORMAT_MOD_LINEAR 0
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -62,6 +62,12 @@
+ #endif
+ #endif
+ 
++#ifdef WINDFALL_NVK
++/* NVK's own, as there is no Vulkan loader on macOS */
++PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
++PFN_vkVoidFunction vk_common_GetDeviceProcAddr(VkDevice device, const char *name);
++#endif
++
+ static int num_screens = 0;
+ bool zink_tracing = false;
+ 
+@@ -80,7 +86,7 @@
+ #endif
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WINDFALL_NVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -3515,6 +3521,10 @@
+ 
+    u_trace_state_init();
+ 
++#if defined(__APPLE__) && defined(WINDFALL_NVK)
++   screen->vk_GetInstanceProcAddr = vk_icdGetInstanceProcAddr;
++   screen->vk_GetDeviceProcAddr = vk_common_GetDeviceProcAddr;
++#else
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+@@ -3530,6 +3540,7 @@
+          mesa_loge("ZINK: failed to get proc address");
+       goto fail;
+    }
++#endif
+ 
+    if (config) {
+       driParseConfigFiles(config->options, config->options_info,
+diff --git a/src/nouveau/compiler/nak_nir_lower_fs_inputs.c b/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
+--- a/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
++++ b/src/nouveau/compiler/nak_nir_lower_fs_inputs.c
+@@ -341,16 +341,11 @@
+       /* pixld.covmask returns the coverage mask for the entire pixel being
+        * shaded, not the set of samples covered by the current FS invocation.
+        * We need to mask off excess samples in order to get the GL/Vulkan
+-       * behavior.
++       * behavior. The shaders here are Metal's, whose [[sample_mask]] is the
++       * entire pixel's too.
+        */
+       if (b->shader->info.fs.uses_sample_shading) {
+-         /* Mask off just the current sample */
+-         nir_def *sample = nir_load_sample_id(b);
+-         nir_def *mask = nir_ishl(b, nir_imm_int(b, 1), sample);
+-         mask = nir_iand(b, &intrin->def, mask);
+-         nir_def_rewrite_uses_after(&intrin->def, mask);
+-
+-         return true;
++         return false;
+       } else if (ctx->fs_key && ctx->fs_key->force_sample_shading) {
+          /* In this case we don't know up-front how many passes will be run so
+           * we need to take the per-pass sample mask from the driver and AND
+diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -92,12 +92,6 @@
+   'nvk_wsi.h',
+   'layers/nvk_app_workarounds.c',
+   'layers/nvk_app_workarounds.h',
+-  'nvkmd/nouveau/nvkmd_nouveau.h',
+-  'nvkmd/nouveau/nvkmd_nouveau_ctx.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_dev.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_mem.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_pdev.c',
+-  'nvkmd/nouveau/nvkmd_nouveau_va.c',
+   'nvkmd/nvkmd.c',
+   'nvkmd/nvkmd.h',
+ )
+@@ -154,6 +148,24 @@
+   ],
+ )
+ 
++if host_machine.system() != 'darwin'
++  nvk_files += files(
++    'nvkmd/nouveau/nvkmd_nouveau.h',
++    'nvkmd/nouveau/nvkmd_nouveau_ctx.c',
++    'nvkmd/nouveau/nvkmd_nouveau_dev.c',
++    'nvkmd/nouveau/nvkmd_nouveau_mem.c',
++    'nvkmd/nouveau/nvkmd_nouveau_pdev.c',
++    'nvkmd/nouveau/nvkmd_nouveau_va.c',
++  )
++endif
++
++# Windfall's kernel module in place of nouveau (radeonsi/nvkmd_windfall.c there)
++windfall_nvk_args = []
++if fs.exists('nvkmd/nvkmd_windfall.c')
++  nvk_files += files('nvkmd/nvkmd_windfall.c')
++  windfall_nvk_args = ['-DWINDFALL_NVK']
++endif
++
+ nvk_deps = [
+   dep_libdrm,
+   dep_elf,
+@@ -290,7 +302,7 @@
+   include_directories : nvk_include_directories,
+   dependencies : nvk_deps,
+   link_with : [libnvk_rs],
+-  c_args : [no_override_init_args, nvk_flags],
++  c_args : [no_override_init_args, nvk_flags, windfall_nvk_args],
+   gnu_symbol_visibility : 'hidden',
+ )
+ 
+diff --git a/src/nouveau/vulkan/nvk_cmd_meta.c b/src/nouveau/vulkan/nvk_cmd_meta.c
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -421,6 +421,15 @@
+    nvk_meta_end_compute(cmd, &save);
+ }
+ 
++/* Windfall reads each finished frame back into host memory and sends textures from there, and the copy engine is made for that.
++ * WINDFALL_NVIDIA_COPY=shader goes back to the shaders */
++static bool
++use_copy_engine(void)
++{
++   const char *how = getenv("WINDFALL_NVIDIA_COPY");
++   return !how || strcmp(how, "shader");
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
+                             const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
+@@ -429,7 +438,7 @@
+    VK_FROM_HANDLE(nvk_image, src, pCopyMemoryInfo->image);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) &&
++   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) && !use_copy_engine() &&
+        nvk_meta_image_copy_compute_supported(src)) {
+       nvk_cmd_copy_image_to_memory_meta(cmd, pCopyMemoryInfo);
+    } else {
+@@ -463,7 +472,9 @@
+    VK_FROM_HANDLE(nvk_image, dst, pCopyMemoryInfo->image);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
++   if (use_copy_engine()) {
++      nvk_cmd_copy_memory_to_image_ce(cmd, pCopyMemoryInfo);
++   } else if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
+        nvk_meta_image_copy_gfx_supported(dst)) {
+       nvk_cmd_copy_memory_to_image_meta(cmd, pCopyMemoryInfo,
+                                         VK_PIPELINE_BIND_POINT_GRAPHICS);
+@@ -519,7 +531,10 @@ nvk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+    bool is_depth_to_color = !vk_format_is_depth_or_stencil(dst->vk.format) &&
+                             vk_format_is_depth_or_stencil(src->vk.format);
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
++   if (use_copy_engine() && src->vk.tiling == VK_IMAGE_TILING_LINEAR) {
++      /* Another program's frame (nvkmd_windfall.c): the shaders' texture cache may still have the last one there */
++      nvk_cmd_copy_image_ce(cmd, pCopyImageInfo);
++   } else if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
+        nvk_meta_image_copy_gfx_supported(src) &&
+        nvk_meta_image_copy_gfx_supported(dst) && !is_depth_to_color) {
+       nvk_cmd_copy_image_meta(cmd, pCopyImageInfo,
+diff --git a/src/nouveau/vulkan/nvk_descriptor_set.c b/src/nouveau/vulkan/nvk_descriptor_set.c
+--- a/src/nouveau/vulkan/nvk_descriptor_set.c
++++ b/src/nouveau/vulkan/nvk_descriptor_set.c
+@@ -154,8 +154,10 @@
+       }
+    }
+ 
+-   if (descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
+-       descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
++   /* Zink has no sampler where a shader only fetches texels, which takes none */
++   if ((descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
++        descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
++       info->sampler != VK_NULL_HANDLE) {
+       VK_FROM_HANDLE(nvk_sampler, sampler, info->sampler);
+ 
+       *plane_count = MAX2(*plane_count, sampler->plane_count);
+diff --git a/src/nouveau/vulkan/nvk_drirc_gen.py b/src/nouveau/vulkan/nvk_drirc_gen.py
+--- a/src/nouveau/vulkan/nvk_drirc_gen.py
++++ b/src/nouveau/vulkan/nvk_drirc_gen.py
+@@ -39,7 +39,8 @@
+           "Override compute shader version to force recompilation when NVK_BUILD_ID_OVERRIDE is enabled.",
+           c_name="override_compute_shader_version"),
+ 
+-        B("nvk_ssbo_align_4b", False, c_name="ssbo_align_4b"),
++        # Windfall: Metal binds buffers at any multiple of 4 bytes, and each vector in them has its own alignment
++        B("nvk_ssbo_align_4b", True, c_name="ssbo_align_4b"),
+     ]
+ 
+     drirc_gen.add_common_vk_options(debug_options, features_options, misc_options,
+diff --git a/src/nouveau/vulkan/nvk_image.c b/src/nouveau/vulkan/nvk_image.c
+--- a/src/nouveau/vulkan/nvk_image.c
++++ b/src/nouveau/vulkan/nvk_image.c
+@@ -11,6 +11,7 @@
+ #include "nvk_format.h"
+ #include "nvk_physical_device.h"
+ #include "nvkmd/nvkmd.h"
++#include "nvkmd/nvkmd_windfall.h"
+ 
+ #include "util/detect_os.h"
+ #include "vk_android.h"
+@@ -1666,9 +1667,15 @@
+                                     plane->va->size_B);
+          if (result != VK_SUCCESS)
+             return result;
++
++         /* Windfall's ranges have no address before that */
++         plane->addr = plane->va->addr;
+       }
+    } else {
+       plane->addr = mem->mem->va->addr + offset_B;
++      const uint64_t placed = image->vk.tiling == VK_IMAGE_TILING_LINEAR ? nvkmd_windfall_placed(plane->nil.size_B) : 0;
++      if (placed)
++         plane->addr = placed;
+    }
+ 
+    if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) {
+diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -128,6 +128,19 @@
+       instance->debug_flags |= NVK_DEBUG_ZERO_MEMORY;
+ }
+ 
++#ifdef WINDFALL_NVK
++/* The card of Windfall's kernel module, or else what Linux has */
++static VkResult
++nvk_enumerate_windfall(struct vk_instance *instance)
++{
++   struct vk_physical_device *pdev = NULL;
++   VkResult result = nvk_create_drm_physical_device(instance, NULL, &pdev);
++   if (result == VK_SUCCESS)
++      list_addtail(&pdev->link, &instance->physical_devices.list);
++   return result;
++}
++#endif
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+                    const VkAllocationCallbacks *pAllocator,
+@@ -163,6 +176,9 @@
+ 
+    instance->vk.physical_devices.try_create_for_drm =
+       nvk_create_drm_physical_device;
++#ifdef WINDFALL_NVK
++   instance->vk.physical_devices.enumerate = nvk_enumerate_windfall;
++#endif
+    instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
+ 
+    const struct build_id_note *note =
+@@ -174,7 +190,7 @@
+    }
+ 
+    unsigned build_id_len = build_id_length(note);
+-   if (build_id_len < BUILD_ID_EXPECTED_HASH_LENGTH) {
++   if (build_id_len < (DETECT_OS_APPLE ? 16 : BUILD_ID_EXPECTED_HASH_LENGTH)) { /* on macOS a UUID */
+       result = vk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED,
+                         "build-id too short.  It needs to be a SHA");
+       goto fail_init;
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -31,7 +31,9 @@
+ #include "vk_shader_module.h"
+ #include "vulkan/wsi/wsi_common.h"
+ 
++#ifndef __APPLE__
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "nv_push.h"
+ #include "cl90c0.h"
+diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.c b/src/nouveau/vulkan/nvkmd/nvkmd.c
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.c
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
+@@ -4,7 +4,12 @@
+  */
+ 
+ #include "nvkmd.h"
++#ifndef __APPLE__
+ #include "nouveau/nvkmd_nouveau.h"
++#endif
++#ifdef WINDFALL_NVK
++#include "nvkmd_windfall.h"
++#endif
+ #include "nv_push.h"
+ #include "util/cache_ops.h"
+ #include "util/u_math.h"
+@@ -88,8 +93,16 @@
+                               enum nvk_debug debug_flags,
+                               struct nvkmd_pdev **pdev_out)
+ {
++#ifdef WINDFALL_NVK
++   if (!drm_device) /* nvk_enumerate_windfall() */
++      return nvkmd_windfall_try_create_pdev(log_obj, debug_flags, pdev_out);
++#endif
++#ifdef __APPLE__
++   return VK_ERROR_INCOMPATIBLE_DRIVER;
++#else
+    return nvkmd_nouveau_try_create_pdev(drm_device, log_obj,
+                                         debug_flags, pdev_out);
++#endif
+ }
+ 
+ VkResult MUST_CHECK
+diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -111,7 +111,7 @@
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -196,7 +196,7 @@
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -80,7 +80,7 @@
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's

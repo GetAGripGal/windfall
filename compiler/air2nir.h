@@ -124,6 +124,13 @@ struct mf_air_info {
    bool writes_layer, reads_layer;
    /* vertex: writes [[point_size]]; fragment: reads [[point_coord]] (2t) */
    bool writes_point_size, reads_point_coord;
+   /* with mf_air_keep_int64: follows buffer addresses it finds in memory (argument buffers), stores through some */
+   bool loads_addresses, stores_addresses;
+   /* samples, reads or asks about textures it finds in memory: their instructions have a texture_handle source, the 64 bits
+    * from there (0: no texture). Those that pick one of the constexpr samplers from a constant list have a sampler_handle
+    * source, its number; listed_samplers: the samplers in such lists, one bit each. */
+   bool texture_handles;
+   uint32_t listed_samplers;
 };
 
 /* By default air2nir lowers SIMD-group reductions, scans and relative
@@ -134,12 +141,24 @@ void mf_air_keep_subgroup_ops(bool keep);
 /* fully unroll loops around simdgroup_matrix calls (default on; off to retry a spilling kernel) */
 void mf_air_matrix_unroll(bool on);
 void mf_air_keep_int64(bool keep);
+/* Offsets into buffers are 32 bits by default. true: 64 bits, for buffers of more than 4 GiB, which costs some
+ * arithmetic. Only for back ends that keep 64-bit integers and take 64-bit offsets in the buffer intrinsics. */
+void mf_air_wide_offsets(bool on);
 /* Turns reads of a texture that the kernel also writes into nir_image_load (its first source: the texture index), so
  * that a read after a write sees it. For back ends with image loads. */
 void mf_air_image_loads(bool on);
 /* [[threads_per_grid]] as nir_load_global_size, for back ends that know it. By default it is threadgroups times
  * threadgroup size, too large when dispatchThreads: ends in partial threadgroups. */
 void mf_air_global_size(bool on);
+/* Barriers of a threadgroup are for the memory that their mem_flags name. Off, they are for buffers in any case. */
+void mf_air_barrier_flags(bool on);
+
+/* Read constant tables at run-time indices with load_constant from the shader's constant_data, for backends that support
+ * it (ACO, NAK). Off: selects between the words. */
+void mf_air_constant_tables(bool on);
+/* Private arrays of more words than this that are indexed at run time stay arrays; smaller ones become branches over SSA
+ * values. Default: all do. */
+void mf_air_private_words(uint32_t most);
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a
  * message in 'err' when the function uses something the prototype does not

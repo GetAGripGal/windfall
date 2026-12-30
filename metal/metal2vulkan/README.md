@@ -18,7 +18,7 @@ git checkout b9a53082df8e6e95a979919c80d7e5118435c8ef
 git apply ../windfall/metal/metal2vulkan/corpus-metal.patch
 cargo build --release -p metal2vulkan-validation --bin corpus-metal
 
-export M2V_METAL_DEVICE=MalumAppDevice # or WindfallDevice
+export M2V_METAL_DEVICE=AppDevice # or WindfallDevice
 target/release/corpus-metal --identity # prints the device it found, and runs nothing on it
 
 cases=../windfall/metal/metal2vulkan/cases.py
@@ -34,12 +34,28 @@ macOS's own compiler in place of Apple's Metal tools, and put everything in `~/m
 
 ```sh
 ./setup.sh                            # once: downloads and builds
-./run.sh identity MalumAppDevice
-./run.sh simple MalumAppDevice 20
-python3 cases.py report ~/m2v/src ~/m2v/runs/MalumAppDevice-simple
+./run.sh identity AppDevice
+./run.sh simple AppDevice 20
+python3 cases.py report ~/m2v/src ~/m2v/runs/AppDevice-simple
 ```
 
 Use another `--out` folder for each device and build. The same command again runs only the cases that haven't finished.
+
+### The conformance suite
+
+metal2vulkan also has about 3,550 Metal programs with what an M3 Max answered: passes, copies, textures, samplers and
+indirect commands, not only shaders. This runs them, without Xcode, in `~/m2v/conformance`:
+
+```sh
+./conformance.sh AppDevice ~/m2v/conformance-app.tsv
+```
+
+It prints how many cases ended with each verdict, and writes one line for each case. `exact`, `announced` (a difference
+the suite allows) and `skipped` are fine. `divergent` is another result, `refused` an error. `fault` and `ended` stopped
+the program, which goes on with the next case. After a `hang` the run stops: check the card first, then give the same
+command again. On a Pi, run `sudo windfall apps conformance` first, and `sudo windfall apps off` afterwards.
+
+### Groups of the older cases
 
 | Group | Cases | What they are |
 |---|---:|---|

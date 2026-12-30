@@ -11,14 +11,24 @@
  *               [3] VRAM MC base, [4] client area offset, [5] its bytes,
  *               [6] last fence. With 9 outputs: [7] WF_ABI_VERSION,
  *               [8] WF_CAP_* bits. A kernel before ABI 1 returns 7.
- *   1 SUBMIT    in[0] IB MC address, [1] dwords -> out[0] fence sequence
- *   2 WAIT      in[0] sequence, [1] timeout us -> out[0] last sequence
+ *   1 SUBMIT    in[0] IB MC address, [1] dwords -> out[0] fence sequence.
+ *               Optional in[2] WF_SUBMIT_URGENT (root, WF_CAP_TURNS): the
+ *               desktop's, ahead of what other clients have waiting; or
+ *               WF_SUBMIT_COMPUTE (WF_CAP_QUEUES): the buffer holds only what
+ *               a compute queue runs. Without it in a client's first
+ *               submission, that client stays on the graphics ring
+ *   2 WAIT      in[0] sequence, [1] timeout us -> out[0] last sequence: all
+ *               of this client's submissions up to it are done. With
+ *               WF_CAP_TURNS a client's submissions run in order, but
+ *               another's with a higher sequence may finish before them
  *   3 HANDOFF   root: in[0] ring offset, [1] ring dwords, [2] wptr,
  *               [3] fence offset, [4] last sequence, [5] VRAM MC base,
  *               [6] client area offset, [7] its bytes. For a GFX10 card (Navi
  *               22) also [8] 10, [9] CP_RB0_RPTR, [10] CP_RB0_WPTR (its _HI
  *               follows), [11] the HDP flush and [12] the HDP invalidate
- *               register, as dword offsets, [13] VRAM MiB
+ *               register, as dword offsets, [13] VRAM MiB, and with compute
+ *               queues [14] their offset, [15] WF_QUEUES(). For an Nvidia
+ *               card see windfall_nvidia.h
  *   4 ALLOC     in[0] bytes, [1] WF_ALLOC_* flags -> out[0] offset
  *   5 FREE      in[0] offset ALLOC returned
  *   6 IDS       (WF_CAP_IDS) out[0] PCI device, [1] revision, [2] subsystem
@@ -29,7 +39,14 @@
  *               [3] bytes per row: the host's display copies its frames
  *               there. Width 0 stops it
  *   8 HOST      (WF_CAP_HOST_WINDOW) out[0] bus address of the host window,
- *               [1] its bytes
+ *               [1] its bytes. With 4 outputs: [2] bus address of memory that
+ *               is only for the card's HD Audio controller, [3] its bytes, 0
+ *               if the host has no such controller to offer. A HANDOFF leaves
+ *               that memory alone. Older kernels return 2.
+ *               On the Pi 5 the window is made of pieces: [0] is then only
+ *               where shaders see it, and with in[0], an offset, [0]
+ *               is that byte's bus address and [1] how many bytes follow it
+ *               without a gap. Older kernels ignore in[0]
  *   9 HOSTALLOC (WF_CAP_HOSTALLOC) in[0] bytes (up to 32 MiB) -> out[0] bus
  *               address of contiguous host RAM, [1] index
  *  10 HOSTFREE  (WF_CAP_HOSTALLOC) in[0] index
@@ -68,6 +85,33 @@
  *               for none: that and the one just given stay as they are until
  *               the next call. Width 0 stops it: the host shows
  *               WindowServer's surfaces again
+ *  14 TURNS     (WF_CAP_TURNS) root: in[0] 0, or WF_TURNS_ON or _OFF, for
+ *               taking turns or first come, first served. out[0] whether
+ *               clients take turns, [1] submissions held now, then of those
+ *               that ended since the last call [2] how many were urgent, [3]
+ *               microseconds they waited, together, [4] the longest wait, [5]
+ *               the card's time on them, and [6-9] the same of the others
+ *  15 PUSH      (WF_CAP_CHANNELS) the structure input is an array of up to
+ *               WF_PUSH_MAX wf_nv_entry() (windfall_nvidia.h): commands that
+ *               run one after the other on a channel that is this client's
+ *               alone, with nothing of anyone's between them. in[0] 0 ->
+ *               out[0] sequence, which counts this client's PUSHes, and from
+ *               the first on that is what its WAIT takes and gives. A client
+ *               that has PUSHed can't SUBMIT. Busy: no room yet.
+ *               kIOReturnNoResources: other clients have all the channels.
+ *               With WF_CAP_COPY_CHANNELS in[0] may be WF_PUSH_COPY: to the
+ *               client's channel on another copy engine, which runs beside
+ *               the first and counts for itself. Optional in[1]: a sequence
+ *               of the client's other channel that has to be done before
+ *               these commands start. WAIT takes WF_PUSH_COPY as in[2]
+ *  16 SCREEN    (WF_CAP_NVIDIA, on a host with CURSOR_FLIP) root: what
+ *               windfall-nvidia is to show on the card's monitor. in[0] the
+ *               aperture offset of WF_GLYPH_SIDE x WF_GLYPH_SIDE BGRA8
+ *               pixels, where the kernel writes the pointer's picture
+ *               (premultiplied); 0 stops that. out[0] the scanout buffer
+ *               (0 to 2) of the framebuffer that WindowServer swapped in
+ *               last, + 1, or 0 for none yet, [1] the pointer's top left
+ *               corner x | y << 32, both signed, [2] whether it shows
  *
  * clientMemoryForType: WF_MAP_* below. A new HANDOFF forgets all VRAM and
  * host-window allocations.
@@ -95,8 +139,13 @@ enum {
     WF_SEL_SCANOUT = 11,
     WF_SEL_DISPLAY = 12,
     WF_SEL_VGA = 13,
-    WF_SEL_COUNT = 14,
+    WF_SEL_TURNS = 14,
+    WF_SEL_PUSH = 15,
+    WF_SEL_SCREEN = 16,
+    WF_SEL_COUNT = 17,
 };
+enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
+enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4 };
 
@@ -128,6 +177,15 @@ struct wf_display {
 #define WF_CAP_VGA (1u << 10)          /* VGA */
 #define WF_CAP_GFX11 (1u << 11)        /* with WF_CAP_GFX10: a GFX11 card, whose packets are the same but whose shaders are not */
 #define WF_CAP_GFX12 (1u << 12)        /* with WF_CAP_GFX10, not GFX11: a GFX12 card; fences with wf12_release, other shaders */
+#define WF_CAP_TURNS (1u << 13)        /* clients take turns on the card (docs/gpu-queues.md); SUBMIT in[2], TURNS */
+#define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
+#define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
+#define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
+#define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
+#define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
+#define WF_GLYPH_SIDE 128u             /* SCREEN */
+#define WF_PUSH_MAX 128u               /* entries in one PUSH */
+#define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
 
 /* ALLOC in[1] */
@@ -140,11 +198,28 @@ struct wf_display {
 /* What WF_ALLOC_TOP leaves, so that an app can still draw on a card that a large model fills */
 static inline uint64_t wf_reserve(uint64_t clientBytes) { return clientBytes > 4ull << 30 ? 512ull << 20 : 0; }
 
+/* The compute queues windfall-amdgpu starts (HANDOFF in[14] and [15]). Each has WF_QUEUE_BYTES of VRAM: the ring, where
+ * the card reports how far it has read, its write pointer in dwords (64 bits, never wraps), and a fence, all starting at
+ * whatever windfall-amdgpu's tests left. */
+#define WF_QUEUES_MAX 8u
+#define WF_QUEUE_BYTES 0x10000u
+#define WF_QUEUE_DWORDS 1024u
+#define WF_QUEUE_RPTR 0x1000u
+#define WF_QUEUE_WPTR 0x1040u
+#define WF_QUEUE_FENCE 0x1080u
+/* What makes the card look at the write pointer: with POLL, 1 << queue in register a; with REGISTER, the pointer in
+ * registers a and a + 1 once register b selects the queue (WF_QUEUE_SELECT). Dword offsets. */
+enum { WF_KICK_POLL = 1, WF_KICK_REGISTER = 2 };
+#define WF_QUEUES(count, kick, a, b) ((uint64_t)(count) | (uint64_t)(kick) << 8 | (uint64_t)(a) << 16 | (uint64_t)(b) << 40)
+#define WF_QUEUE_SELECT(q) (1u << 2 | ((q) >> 2) | ((q) & 3u) << 8) /* GRBM_GFX_CNTL: ME 1, 4 queues in each pipe */
+
 /* clientMemoryForType */
 #define WF_MAP_VRAM 0u          /* the VRAM aperture, write-combined */
 #define WF_MAP_REGS 1u          /* the register BAR, uncached, root only (WF_CAP_IDS) */
 #define WF_MAP_ROM 2u           /* the kernel's copy of the option ROM (WF_CAP_IDS) */
 #define WF_MAP_HOST_WINDOW 3u   /* the host window: cached if WF_CAP_COHERENT, else write-combined */
+#define WF_MAP_SOUND 4u         /* the card's HD Audio controller's registers, uncached, root only (HOST out[3]) */
+#define WF_MAP_SOUND_MEMORY 5u  /* the memory for it, root only: cached if WF_CAP_COHERENT, else write-combined */
 #define WF_MAP_HOSTALLOC 0x10u  /* + HOSTALLOC index: write-combined */
 #define WF_MAP_CACHED 0x100u    /* with a host type: cacheable; on a non-coherent host the client cleans */
 

@@ -11,8 +11,14 @@
  *           (paco_texture_offset, paco_sampler_offset)
  *   s[2:4]  grid size in threadgroups (x, y, z)
  *   s[5:7]  grid size in threads (x, y, z): less than whole threadgroups when the last ones are partial
- *   s8..s10 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
+ *   s[8:9]  GFX12: this part's first threadgroup (y, z). The hardware counts those in 16 bits, so a grid with more
+ *           than PACO_GFX12_MAX_GROUPS goes in parts. Unused before GFX12
+ *   s10..12 threadgroup id (x, y, z), loaded by the hardware (TGID_*_EN); on GFX12 in ttmp9 and ttmp7 instead
  *   v0..v2  thread position in the threadgroup (TIDIG_COMP_CNT 2)
+ *
+ * On an Nvidia card (PACO_SM86, PACO_SM120) constant buffer 0 starts with a struct paco_nv_args, and the binding table follows it.
+ * A launch there has whole threadgroups only, so a grid with partial ones takes up to eight launches of the same code,
+ * each with its own threadgroup size and first threadgroup.
  */
 #ifndef WINDFALL_PACO_H
 #define WINDFALL_PACO_H
@@ -20,13 +26,16 @@
 #include <stdint.h>
 
 #define PACO_MAGIC 0x4f434150u /* "PACO" */
-#define PACO_VERSION 4u
+#define PACO_VERSION 5u
 #define PACO_GFX8 8u    /* Polaris: gfx803 */
 #define PACO_GFX10 10u  /* Navi 22: gfx1031, wave64 */
 #define PACO_GFX10_1 101u /* Navi 14: gfx1012, wave64. RDNA1 lacks some of RDNA2's instructions and has hazards of its own */
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
 #define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
-#define PACO_USER_SGPRS 8u
+#define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
+#define PACO_SM120 120u /* Nvidia GB20x (Blackwell), shader model 12.0 */
+#define PACO_USER_SGPRS 10u
+#define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u
 #define PACO_TEXTURE_SLOTS 32u
@@ -36,29 +45,43 @@
 #define PACO_TABLE_MAX_BYTES (PACO_TABLE_SLOTS * PACO_TABLE_ENTRY_BYTES + PACO_TEXTURE_SLOTS * PACO_TEXTURE_BYTES + \
                               PACO_SAMPLER_SLOTS * PACO_SAMPLER_BYTES)
 
+struct paco_nv_args {
+   uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
+   uint32_t grid[3], zero1;   /* and in threads */
+   uint32_t first[3], zero2;  /* this launch's first threadgroup */
+   uint64_t code_end;         /* the kernel's constant tables are the last bytes of its code */
+   uint32_t zero3[2];
+};
+
+/* What the card's constant cache is given to read a buffer at a multiple of 64 bytes, and 64 KiB from there on */
+static inline uint64_t paco_nv_constants(uint32_t gfx, uint64_t address) {
+   const uint64_t size = (64u << 10) / 16u;
+   return gfx == PACO_SM120 ? address >> 6 | size << 51 : address >> 4 | size << 45;
+}
+
 struct paco_header {
    uint32_t magic;
    uint32_t version;
-   uint32_t rsrc1;          /* COMPUTE_PGM_RSRC1 */
-   uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2 */
+   uint32_t rsrc1;          /* COMPUTE_PGM_RSRC1; Nvidia: control barriers */
+   uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2; Nvidia: slots whose table entry has a paco_nv_constants in place of the size */
    uint32_t code_dw;
    uint32_t local[3];       /* threadgroup size the kernel was compiled for */
    uint32_t user_sgprs;
    uint32_t buffer_mask;    /* Metal buffer slots the kernel uses */
    uint32_t lds_bytes;
-   uint32_t scratch_bytes_per_wave;
+   uint32_t scratch_bytes_per_wave; /* Nvidia: per warp of 32 threads */
    uint32_t num_sgprs;
-   uint32_t num_vgprs;
+   uint32_t num_vgprs;      /* Nvidia: registers */
    uint32_t write_mask;     /* buffer slots the kernel may store to or atomically update */
    uint32_t texture_mask;   /* Metal texture slots the kernel uses */
    uint32_t texture_write_mask; /* ... of those, the ones it stores to */
    uint32_t sampler_mask;   /* Metal sampler slots the kernel uses (constexpr samplers are in the code) */
-   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11 or PACO_GFX12 */
+   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120 */
 };
 
 /* As windfall-aco --gfx takes it. */
 static inline const char *paco_gfx_name(uint32_t gfx) {
-   return gfx == PACO_GFX12 ? "12" : gfx == PACO_GFX11 ? "11" : gfx == PACO_GFX10_1 ? "10.1" : gfx == PACO_GFX10 ? "10" : gfx == PACO_GFX8 ? "8" : "?";
+   return gfx == PACO_GFX12 ? "12" : gfx == PACO_GFX11 ? "11" : gfx == PACO_GFX10_1 ? "10.1" : gfx == PACO_GFX10 ? "10" : gfx == PACO_GFX8 ? "8" : gfx == PACO_SM86 ? "sm86" : gfx == PACO_SM120 ? "sm120" : "?";
 }
 
 /* The binding table holds only what the kernel uses, since the CPU writes it over PCIe for every

@@ -7,6 +7,7 @@
  * the plug-in's buffer copies can fill and read, as radeonsi does on macOS,
  * where 2D tiling still goes wrong. Mesa's addrlib computes the layout, since
  * the GPU derives the address of every level past 0 itself.
+ * Nvidia cards are different: paco_nv_texture.c.
  */
 #include <math.h>
 #include <pthread.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 
 #include "paco_compile.h"
+#include "paco_nak.h"
 #include "paco_texture.h"
 
 #include "ac_descriptors.h"
@@ -100,8 +102,8 @@ static const struct {
    {252, PIPE_FORMAT_Z32_FLOAT},
 };
 
-static enum pipe_format
-pipe_format_of(uint32_t mtl)
+enum pipe_format
+paco_pipe_format(uint32_t mtl)
 {
    for (unsigned i = 0; i < ARRAY_SIZE(k_formats); i++)
       if (k_formats[i].mtl == mtl)
@@ -112,12 +114,13 @@ pipe_format_of(uint32_t mtl)
 uint32_t
 paco_format_bytes(uint32_t mtl_format)
 {
-   const enum pipe_format f = pipe_format_of(mtl_format);
-   return f == PIPE_FORMAT_NONE ? 0 : util_format_get_blocksize(f);
+   const enum pipe_format f = paco_pipe_format(mtl_format);
+   return f == PIPE_FORMAT_NONE || (paco_is_nvidia() && !paco_nv_format(f)) ? 0 : util_format_get_blocksize(f);
 }
 
 /* addrlib's rule for linear-aligned surfaces: 64 texels, and 256 bytes. RDNA1 always takes the width rounded up to 256
- * bytes (paco_texture_layout), so there an app that rounds up to more would never get it right. */
+ * bytes (paco_texture_layout), so there an app that rounds up to more would never get it right. Nvidia cards need only
+ * 32 bytes. */
 uint32_t
 paco_linear_pitch_align(uint32_t mtl_format)
 {
@@ -187,7 +190,7 @@ paco_texture_layout(struct paco_texture_layout *t, uint32_t bytes_per_row, char 
    }
    if (bytes_per_row) {
       const uint32_t align = paco_linear_pitch_align(t->format);
-      if (t->levels != 1 || t->layers != 1 || t->depth != 1) {
+      if (t->levels != 1 || t->layers != 1 || t->depth != 1 || (paco_is_nvidia() && t->type != PACO_TEX_2D)) {
          snprintf(err, errlen, "a texture on a buffer must have one level and one slice");
          return false;
       }
@@ -213,6 +216,11 @@ paco_texture_layout(struct paco_texture_layout *t, uint32_t bytes_per_row, char 
       /* the last row ends at its last texel: that is all of the buffer the app must have */
       t->size = (uint64_t)bytes_per_row * (t->height - 1) + (uint64_t)t->width * t->bpp;
       return true;
+   }
+   if (paco_is_nvidia()) {
+      if (!paco_nv_layout(t, paco_pipe_format(t->format)))
+         snprintf(err, errlen, "no layout for a %ux%ux%u texture", t->width, t->height, t->depth);
+      return t->size != 0;
    }
    struct radeon_surf surf;
    if (!compute_surface(t, &surf)) {
@@ -242,17 +250,27 @@ static const uint8_t k_hw_type[] = {
    [PACO_TEX_3D] = V_008F1C_SQ_RSRC_IMG_3D,
 };
 
+/* Whether a texture has what the view asks for, in texels of the same size */
+bool
+paco_view_fits(const struct paco_texture_layout *t, const struct paco_texture_view *v)
+{
+   const enum pipe_format format = paco_pipe_format(v->format);
+   const bool cube = v->type == PACO_TEX_CUBE || v->type == PACO_TEX_CUBE_ARRAY;
+   const bool plain = v->type == PACO_TEX_1D || v->type == PACO_TEX_2D;
+   return format != PIPE_FORMAT_NONE && util_format_get_blocksize(format) == t->bpp && v->type <= PACO_TEX_3D &&
+          v->type != 4 && (v->type == PACO_TEX_3D) == (t->type == PACO_TEX_3D) && v->levels && v->layers &&
+          v->first_level + v->levels <= t->levels && v->first_layer + v->layers <= t->layers && !(cube && v->layers % 6) &&
+          !(plain && v->layers != 1);
+}
+
 bool
 paco_texture_descriptor(const struct paco_texture_layout *t, const struct paco_texture_view *v, uint64_t va,
                         uint32_t desc[8])
 {
-   const enum pipe_format format = pipe_format_of(v->format);
+   const enum pipe_format format = paco_pipe_format(v->format);
    const bool cube = v->type == PACO_TEX_CUBE || v->type == PACO_TEX_CUBE_ARRAY;
    const bool plain = v->type == PACO_TEX_1D || v->type == PACO_TEX_2D;
-   if (format == PIPE_FORMAT_NONE || util_format_get_blocksize(format) != t->bpp || v->type > PACO_TEX_3D ||
-       v->type == 4 || (v->type == PACO_TEX_3D) != (t->type == PACO_TEX_3D) || !v->levels || !v->layers ||
-       v->first_level + v->levels > t->levels || v->first_layer + v->layers > t->layers || (cube && v->layers % 6) ||
-       (plain && v->layers != 1) || va % PACO_TEX_BASE_ALIGN)
+   if (!paco_view_fits(t, v) || va % PACO_TEX_BASE_ALIGN || paco_is_nvidia())
       return false;
    struct radeon_surf surf;
    if (!compute_surface(t, &surf))
@@ -357,13 +375,13 @@ paco_sampler_descriptor(const struct paco_sampler *s, uint32_t desc[4])
 }
 
 void
-paco_inline_sampler_descriptor(uint64_t bits, uint32_t desc[4])
+paco_inline_sampler(uint64_t bits, struct paco_sampler *s)
 {
    static const uint8_t address[8] = {4, 0, 2, 3, 5, 1, 0, 0};
    static const uint8_t compare[16] = {0, 1, 3, 4, 6, 2, 5, 7};
-   const struct paco_sampler s = {
-      .mag_linear = bits >> 9 & 1,
-      .min_linear = bits >> 11 & 1,
+   *s = (struct paco_sampler){
+      .mag_linear = (bits >> 9 & 3) != 0,
+      .min_linear = (bits >> 11 & 3) != 0,
       .mip = bits >> 13 & 3,
       .address = {address[bits & 7], address[bits >> 3 & 7], address[bits >> 6 & 7]},
       .border = bits >> 56 & 3,
@@ -373,5 +391,78 @@ paco_inline_sampler_descriptor(uint64_t bits, uint32_t desc[4])
       .lod_min = _mesa_half_to_float((uint16_t)(bits >> 24)),
       .lod_max = _mesa_half_to_float((uint16_t)(bits >> 40)),
    };
-   paco_sampler_descriptor(&s, desc);
+   /* Apple's compiler writes clamp_to_border as clamp_to_zero, with a color */
+   for (unsigned i = 0; i < 3; i++)
+      if (s->border && s->address[i] == 4)
+         s->address[i] = 5;
+}
+
+bool
+paco_inline_sampler_is_bicubic(uint64_t bits)
+{
+   return (bits >> 9 & 3) == 2 || (bits >> 11 & 3) == 2;
+}
+
+static bool
+in_class(enum pipe_format f, enum paco_format_class c)
+{
+   return c == PACO_FORMAT_FLOAT32 ? util_format_is_float(f) &&
+                                        util_format_get_component_bits(f, UTIL_FORMAT_COLORSPACE_RGB, 0) == 32
+          : c == PACO_FORMAT_UNORM ? util_format_is_unorm(f) || util_format_is_srgb(f)
+                                   : util_format_is_snorm(f);
+}
+
+void
+paco_nv_texture_entry(const struct paco_texture_view *v, uint32_t first, uint32_t entry[8])
+{
+   memset(entry, 0, 8 * sizeof(*entry));
+   if (!v)
+      return;
+   entry[0] = first;
+   entry[1] = v->levels;
+   for (unsigned c = PACO_FORMAT_FLOAT32; c <= PACO_FORMAT_SNORM; c++)
+      if (in_class(paco_pipe_format(v->format), (enum paco_format_class)c))
+         entry[2] = 1 + c;
+}
+
+uint32_t
+paco_format_field_mask(void)
+{
+   if (paco_is_nvidia())
+      return ~0u;
+   pthread_once(&g_once, texture_init);
+   const enum amd_gfx_level gfx = g_tex_info.gfx_level;
+   return gfx >= GFX12   ? S_00A004_FORMAT_GFX12(~0u)
+          : gfx >= GFX11 ? 0xffu << 20 /* the bit above is MAX_MIP's */
+          : gfx >= GFX10 ? S_00A004_FORMAT_GFX10(~0u)
+                         : S_008F14_DATA_FORMAT(~0u) | S_008F14_NUM_FORMAT(~0u);
+}
+
+unsigned
+paco_format_fields(enum paco_format_class c, uint32_t fields[32])
+{
+   const uint32_t mask = paco_format_field_mask();
+   unsigned n = 0;
+   if (paco_is_nvidia()) {
+      fields[0] = 1 + c;
+      return 1;
+   }
+   for (unsigned i = 0; i < ARRAY_SIZE(k_formats) && n < 32; i++) {
+      const enum pipe_format f = (enum pipe_format)k_formats[i].pipe;
+      if (!in_class(f, c))
+         continue;
+      const uint32_t mtl = k_formats[i].mtl;
+      struct paco_texture_layout t = {.format = mtl, .type = PACO_TEX_2D, .width = 1, .height = 1, .depth = 1, .layers = 1, .levels = 1};
+      const struct paco_texture_view v = {.format = mtl, .type = PACO_TEX_2D, .levels = 1, .layers = 1, .swizzle = {2, 3, 4, 5}};
+      uint32_t desc[8];
+      char err[128];
+      if (!paco_texture_layout(&t, 0, err, sizeof(err)) || !paco_texture_descriptor(&t, &v, 0, desc))
+         continue;
+      unsigned j = 0;
+      while (j < n && fields[j] != (desc[1] & mask))
+         j++;
+      if (j == n)
+         fields[n++] = desc[1] & mask;
+   }
+   return n;
 }

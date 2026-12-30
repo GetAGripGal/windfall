@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-// The HD Audio controller on an AMD card's second PCI function, for stereo sound at 48 kHz over HDMI and DisplayPort.
+// The HD Audio controller on an AMD or Nvidia card's second PCI function, for stereo sound at 48 kHz over HDMI and DisplayPort.
 // From the Intel High Definition Audio Specification 1.0a. The AMD verbs (0x77x, 0x78x, 0xf8x) are facts from the
-// comments and constants of Linux's atihdmi.c; none of its code (GPL) is here.
+// comments and constants of Linux's atihdmi.c; none of its code (GPL) is here. An Nvidia codec takes the specification's own
+// verbs for HDMI (7.3.3.33 to 7.3.3.41).
 // No operating system calls: sound_mac.cpp runs it on macOS, and hda_sim.cpp against a simulated controller.
 #include <cstdint>
 #include <cstdio>
@@ -52,13 +53,23 @@ public:
         for (unsigned i = 0; i < count; ++i) {
             const uint32_t sense = verb(outputs[i].pin, 0xf09, 0);
             if (gone) return -1;
-            if (sense >> 31) return int(i);
+            if (sense >> 31 && (amd || sense >> 30 & 1)) return int(i); // Nvidia: with its ELD, or it has no sound
         }
         return -1;
     }
     // Its name, as the display engine was told. `out` has 19 bytes.
     void name(int output, char *out) {
         const uint32_t pin = outputs[output].pin;
+        if (!amd) {
+            const uint32_t length = eld(pin, 4) & 31;
+            uint32_t i = 0;
+            for (; i < length && i < 18; ++i) {
+                const uint32_t c = eld(pin, 20 + i);
+                out[i] = c < 0x20 || c > 0x7e ? '?' : char(c);
+            }
+            out[i] = 0;
+            return;
+        }
         verb(pin, 0x780, 2); // ATI: sink information, by index; 2 is the length
         uint32_t n = verb(pin, 0xf81, 0) & 0xff;
         if (n > 18) n = 18;
@@ -68,6 +79,11 @@ public:
             out[i] = c && (c < 0x20 || c > 0x7e) ? '?' : char(c);
         }
         out[n] = 0;
+    }
+
+    // Whether it is on DisplayPort, where the codec says so (Nvidia).
+    void port(int output, bool &dp) {
+        if (!amd) dp = (eld(outputs[output].pin, 5) >> 2 & 3) == 1;
     }
 
     // Plays the ring over and over, from its start.
@@ -85,28 +101,26 @@ public:
         }
         bus.clean(bus.ram, kRingBytes + 16 * kParts);
         w8(stream + 3, 0x1c);                   // SDSTS: clear what is left
-        w8(stream + 2, kTag << 4);
+        const uint32_t lines = amd || !(parameter(outputs[output].converter, 9) & 0x20) ? 0 : r16(kGcap) >> 1 & 3; // how many wires carry it, as Linux does
+        w8(stream + 2, kTag << 4 | lines);
+        if (!amd) verb(outputs[output].converter, 0x724, lines); // the converter's end
         w32(stream + 8, kRingBytes);            // SDCBL
         w16(stream + 12, kParts - 1);           // SDLVI
         w16(stream + 18, kFormat);              // SDFMT
         w32(stream + 24, uint32_t(bus.bus + kBdl));
         w32(stream + 28, uint32_t((bus.bus + kBdl) >> 32));
 
-        verb(o.pin, 0x705, 0), verb(o.converter, 0x705, 0);    // power: D0
-        verb(o.pin, 0x701, o.choice);                          // which converter
-        verb(o.converter, 0x2, kFormat);
-        verb(o.converter, 0x70d, 1);                           // digital
-        verb(o.converter, 0x706, kTag << 4);
-        if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
-        verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
-        verb(o.pin, 0x789, 0);                                 // ATI: channels in pairs
-        verb(o.pin, 0x777, 1);                                 // ATI: channels 0 and 1 on, the others off
-        for (uint32_t v = 0x778; v <= 0x77a; ++v) verb(o.pin, v, 0);
-        verb(o.pin, 0x707, 0x40);                              // output on
+        connect(o);
         if (gone) return false;
         w8(stream, r8(stream) | 2); // RUN
         playing = &o;
         return true;
+    }
+    // For a stream that runs on through a new mode: sets the output up again if it forgot the stream.
+    void keep() {
+        if (!playing) return;
+        const bool same = verb(playing->converter, 0xf06, 0) == kTag << 4 && verb(playing->pin, 0xf07, 0) == 0x40;
+        if (!same && !gone) printf("Sound: the output forgot its stream\n"), connect(*playing);
     }
     void stop() {
         w8(stream, r8(stream) & ~2);
@@ -139,7 +153,7 @@ private:
     uint32_t codec = 0, stream = 0x80, count = 0, asked = 0;
     Output outputs[8] = {};
     const Output *playing = nullptr;
-    bool gone = false;
+    bool gone = false, amd = true;
 
     uint8_t r8(uint32_t r) const { return bus.regs[r]; }
     uint16_t r16(uint32_t r) const { return *reinterpret_cast<volatile uint16_t *>(bus.regs + r); }
@@ -156,6 +170,42 @@ private:
     }
     bool fail(const char *what) { return printf("Sound: %s\n", what), gone = true, false; }
 
+    void connect(const Output &o) {
+        verb(o.pin, 0x705, 0), verb(o.converter, 0x705, 0);    // power: D0
+        verb(o.pin, 0x701, o.choice);                          // which converter
+        verb(o.converter, 0x2, kFormat);
+        verb(o.converter, 0x70d, 1);                           // digital
+        if (amd) verb(o.converter, 0x706, kTag << 4);
+        if (o.amplifier) verb(o.pin, 0x3, 0xb000);             // not muted
+        if (!amd) {
+            infoframe(o);
+            verb(o.pin, 0x707, 0x40);
+            verb(o.converter, 0x706, kTag << 4); // last, as Linux does
+            return;
+        }
+        verb(o.pin, 0x771, 0), verb(o.pin, 0x772, 0);          // ATI: front left and right; no downmix
+        verb(o.pin, 0x789, 0);                                 // ATI: channels in pairs
+        verb(o.pin, 0x777, 1);                                 // ATI: channels 0 and 1 on, the others off
+        for (uint32_t v = 0x778; v <= 0x77a; ++v) verb(o.pin, v, 0);
+        verb(o.pin, 0x707, 0x40);                              // output on
+    }
+    uint32_t eld(uint32_t pin, uint32_t at) {
+        const uint32_t v = verb(pin, 0xf2f, at);
+        return v >> 31 ? v & 0xff : 0;
+    }
+    // CTA-861's for sound, which the monitor needs: stereo, front left and right. DisplayPort's header has no sum, but these cards
+    // want one there too, as for HDMI (Linux: nv_dp_workaround)
+    void infoframe(const Output &o) {
+        const bool dp = (eld(o.pin, 5) >> 2 & 3) == 1;
+        const uint8_t hdmi[14] = {0x84, 1, 10, 0x70, 1}, port[14] = {0x84, 0x1b, 0x11 << 2, 0x1c, 1}; // the fourth: the sum of all is 0
+        verb(o.converter, 0x72d, 1);                           // two channels
+        verb(o.pin, 0x734, 0x00), verb(o.pin, 0x734, 0x11);    // each in its own place
+        verb(o.pin, 0x730, 0);                                 // the first packet, from its first byte on
+        verb(o.pin, 0x732, 0);                                 // not sent while it changes
+        for (uint32_t i = 0; i < sizeof hdmi; ++i) verb(o.pin, 0x731, dp ? port[i] : hdmi[i]);
+        verb(o.pin, 0x730, 0);
+        verb(o.pin, 0x732, 0xc0);                              // with every frame
+    }
     void start_rings() { // 256 commands of 4 bytes, 256 answers of 8
         w8(kCorbCtl, 0), w8(kRirbCtl, 0);
         wait([&] { return !(r8(kCorbCtl) & 2) && !(r8(kRirbCtl) & 2); });
@@ -204,6 +254,7 @@ private:
 
     bool find_outputs() {
         count = 0;
+        amd = parameter(0, 0) >> 16 == 0x1002;
         const uint32_t groups = parameter(0, 4);
         for (uint32_t g = groups >> 16 & 0xff, end = g + (groups & 0xff); g < end && !gone; ++g) {
             if ((parameter(g, 5) & 0x7f) != 1) continue; // an audio function group

@@ -17,7 +17,8 @@
  *   --card wrote ($AC_WINDFALL_CARD), by amdgpu's rules. Its buffers are at their MC addresses too, through a page table
  *   that maps all of VRAM and the host window, and it needs no tiling tables.
  * - Everything runs on the one GFX ring the kernel owns: a submission's IBs go to SUBMIT in order, and fences and
- *   syncobjs are the kernel's sequence numbers.
+ *   syncobjs are the kernel's sequence numbers. With WF_CAP_TURNS other processes' work may go between two of them or
+ *   ahead (docs/gpu-queues.md), never this process's own.
  * - As root it programs the tiling tables amdgpu would have (GB_TILE_MODE*, GB_MACROTILE_MODE*), from the same
  *   recording, because addrlib lays surfaces out by them.
  */
@@ -39,6 +40,7 @@
 typedef unsigned io_object_t, io_connect_t;
 extern unsigned mach_task_self_;
 void *IOServiceMatching(const char *name);
+void *IOServiceNameMatching(const char *name);
 io_object_t IOServiceGetMatchingService(unsigned main_port, void *matching);
 int IOServiceOpen(io_object_t service, unsigned task, uint32_t type, io_connect_t *connect);
 int IOServiceClose(io_connect_t connect);
@@ -51,8 +53,15 @@ int IOObjectRelease(io_object_t object);
 
 void vram_fixup_install(void *base, uint64_t size); /* vram_fixup.c */
 
+/* As wf_find_accelerator (windfall_service.h): a driver extension's service (hosts/mac) has this as its name only. */
+static io_object_t find_accelerator(void)
+{
+   const io_object_t s = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   return s ? s : IOServiceGetMatchingService(0, IOServiceNameMatching("WindfallAccelerator"));
+}
+
 enum { SEL_INFO = 0, SEL_SUBMIT = 1, SEL_WAIT = 2, SEL_ALLOC = 4, SEL_FREE = 5, SEL_HOST = 8, SEL_HOSTALLOC = 9,
-       SEL_VGA = 13 };
+       SEL_HOSTFREE = 10, SEL_VGA = 13 };
 /* windfall_abi.h: INFO's capability bits and ALLOC's flags */
 enum { CAP_HOST_WINDOW = 1u << 0, CAP_COHERENT = 1u << 1, CAP_HOSTALLOC = 1u << 2, CAP_GFX10 = 1u << 8, CAP_VGA = 1u << 10 };
 enum { ALLOC_HIGH = 1, ALLOC_HOST = 2, ALLOC_TOP = 4 };
@@ -265,6 +274,7 @@ static int replay(const char *fn, uint64_t a, uint64_t b, uint64_t c, void *out,
 
 /* -------------------------------------------------------------------------------------------------- the card */
 
+#define HOST_BLOCKS 8
 struct ac_drm_device {
    io_connect_t conn;
    int fd;
@@ -273,14 +283,18 @@ struct ac_drm_device {
    uint64_t heap_offset;  /* this process's block, in aperture offsets */
    uint64_t client_offset; /* where processes' blocks start; below it is windfall-amdgpu's own (scanout at 16 MiB) */
    uint64_t heap_size;
-   uint8_t *host;         /* CPU mapping of GTT: the kext's host window (cached; the GPU's DMA snoops), or on a host
-                           * without one a HOSTALLOC region (write-combined, so no cache maintenance) */
-   uint64_t host_mc;      /* its GPU address, which is its physical (Altra) or PCIe bus (Pi 5) address */
-   uint64_t gtt_size;
+   /* GTT: the kext's host window, or on a host without one (Pi 5) up to HOST_BLOCKS regions from HOSTALLOC */
+   struct {
+      uint8_t *cpu;       /* cached: the GPU's DMA snoops the window; for HOSTALLOC's see host_sync */
+      uint64_t mc, size;  /* its GPU address: physical (Altra) or on the PCIe bus (Pi 5) */
+   } host[HOST_BLOCKS];
+   unsigned nhosts;
+   uint64_t gtt_size, gtt_block; /* all of it, and the largest buffer that fits */
    bool plain_map;        /* the CPU mapping of VRAM is uncached, not write-combined */
    uint64_t low_vram;     /* Navi: VRAM below this is also at its offset, a 32-bit address */
    bool split;            /* there is client VRAM above low_vram: HEAP_LOW is a heap of its own */
    bool spare;            /* ... but HEAP_VRAM has run out there, and takes what it finds below too */
+   uint64_t vram_size;     /* all of the card's */
    uint64_t aperture_size; /* VRAM the CPU reaches; offsets from here on are GPU-only (the high heap) */
    uint64_t high_offset, high_size; /* this process's GPU-only VRAM, above the aperture (WF_ALLOC_HIGH) */
    uint64_t step[4], taken[4]; /* by enum heap: the least to ask the kernel for at a time when the heap grows up to
@@ -289,6 +303,7 @@ struct ac_drm_device {
    pthread_mutex_t lock;
    struct util_sync_provider sync;
 };
+static bool low32(const struct ac_drm_device *d);
 static struct ac_drm_device *the_dev; /* the sync provider's callbacks find the device here */
 
 /* --- VRAM: a first-fit list of free ranges in the process's block ----------------------------------------- */
@@ -301,18 +316,22 @@ static struct range *free_list, *gtt_free_list, *high_free_list;
 
 /* Offsets from HOST_OFFSET on are in the host window (the kext's ALLOC flag 2 returns them so): GTT. */
 #define HOST_OFFSET (1ull << 48)
+/* From one block to the next: the free list never joins two of them */
+#define HOST_SPAN (1ull << 32)
+static unsigned block_of(uint64_t offset) { return (unsigned)((offset - HOST_OFFSET) / HOST_SPAN); }
 static uint64_t mc_of(const struct ac_drm_device *d, uint64_t offset)
 {
-   return offset >= HOST_OFFSET ? d->host_mc + (offset - HOST_OFFSET) : d->fb_mc + offset;
+   return offset >= HOST_OFFSET ? d->host[block_of(offset)].mc + offset % HOST_SPAN : d->fb_mc + offset;
 }
 static uint8_t *cpu_of(const struct ac_drm_device *d, uint64_t offset)
 {
    if (offset >= HOST_OFFSET)
-      return d->host + (offset - HOST_OFFSET);
+      return d->host[block_of(offset)].cpu + offset % HOST_SPAN;
    return offset < d->aperture_size ? d->aperture + offset : NULL; /* the high heap has no CPU mapping */
 }
 enum heap { HEAP_VRAM, HEAP_GTT, HEAP_HIGH, HEAP_LOW };
 #define LOW_MOST (512ull << 20)
+#define HEAP_LEAST (96ull << 20) /* Maps runs out of memory with 64 MiB */
 static struct range **list_of(const struct ac_drm_device *d, uint64_t offset)
 {
    return offset >= HOST_OFFSET ? &gtt_free_list : offset >= d->aperture_size ? &high_free_list : &free_list;
@@ -385,6 +404,40 @@ static void heap_free(struct ac_drm_device *d, uint64_t offset, uint64_t size)
    pthread_mutex_unlock(&d->lock);
 }
 
+/* What is left in a heap, in pieces of any size */
+static uint64_t free_bytes(struct ac_drm_device *d, struct range **list)
+{
+   uint64_t bytes = 0;
+   pthread_mutex_lock(&d->lock);
+   for (const struct range *r = *list; r; r = r->next)
+      bytes += r->size;
+   pthread_mutex_unlock(&d->lock);
+   return bytes;
+}
+static uint64_t free_mib(struct ac_drm_device *d, struct range **list) { return free_bytes(d, list) >> 20; }
+
+/* Whether to log that memory ran out: 10 times, then once in 10 s. An app that goes on without it asks thousands of
+ * times a second, and Maps wrote 313,000 lines in two minutes. */
+static bool tell_full(void)
+{
+   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+   static uint64_t last_s, told, untold;
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   pthread_mutex_lock(&lock);
+   const bool tell = told < 10 || (uint64_t)t.tv_sec - last_s >= 10;
+   const uint64_t before = tell ? untold : 0;
+   if (tell)
+      told++, untold = 0, last_s = (uint64_t)t.tv_sec;
+   else
+      untold++;
+   pthread_mutex_unlock(&lock);
+   if (before)
+      LOG("memory ran out %llu more times\n", (unsigned long long)before);
+   return tell;
+}
+#define LOG_FULL(...) do { if (tell_full()) LOG(__VA_ARGS__); } while (0)
+
 /* --- buffers ----------------------------------------------------------------------------------------------- */
 
 struct amdgpu_bo {
@@ -414,16 +467,17 @@ static unsigned nuser_fences;
  * dropped before the CPU reads what the GPU wrote. */
 static void host_sync_range(const struct ac_drm_device *d, uint64_t offset, uint64_t size)
 {
-   const uintptr_t end = (uintptr_t)d->host + offset + size;
-   for (uintptr_t a = ((uintptr_t)d->host + offset) & ~63ull; a < end; a += 64)
+   const uintptr_t start = (uintptr_t)cpu_of(d, offset), end = start + size;
+   for (uintptr_t a = start & ~63ull; a < end; a += 64)
       __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
 }
-/* the whole GTT block: after a wait, which can't tell what the GPU wrote */
+/* all of GTT: after a wait, which can't tell what the GPU wrote */
 static void host_sync(const struct ac_drm_device *d)
 {
-   if (!d->host || (d->caps & CAP_COHERENT))
+   if (!d->nhosts || (d->caps & CAP_COHERENT))
       return;
-   host_sync_range(d, 0, d->gtt_size);
+   for (unsigned i = 0; i < d->nhosts; i++)
+      host_sync_range(d, HOST_OFFSET + i * HOST_SPAN, d->host[i].size);
    __asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -449,7 +503,8 @@ static bool wait_seq(struct ac_drm_device *d, uint64_t seq, int64_t timeout_ns)
    if (timeout_ns == INT64_MAX)
       in[1] = 60ull * 1000 * 1000; /* the kernel takes microseconds: a minute, then report a hang */
    int r = IOConnectCallScalarMethod(d->conn, SEL_WAIT, in, 2, &out, &n);
-   host_sync(d); /* what the GPU wrote to host memory, not the CPU's old lines */
+   if (out > last_done) /* what the GPU wrote to host memory, not the CPU's old lines; nothing new if it got no further */
+      host_sync(d);
    pthread_mutex_lock(&d->lock);
    note_done(out);
    pthread_mutex_unlock(&d->lock);
@@ -743,7 +798,7 @@ static struct util_sync_provider *sync_clone(struct util_sync_provider *p)
 
 /* --- tiling: what amdgpu writes at start-up (gfx_8_0_d.h offsets, checked against amdgpu on the Astra's Linux) */
 
-/* Pectin's own register mapping (root), for a kernel without WF_CAP_IDS: the PCIe1 function whose BAR 5
+/* The Pi module's own register mapping (root), for a kernel without WF_CAP_IDS: the PCIe1 function whose BAR 5
  * (AC_WINDFALL_REGS_BAR) maps, which is the GPU's register BAR and not its HDMI audio's. */
 static bool map_pcie1_registers(uint64_t *addr)
 {
@@ -796,7 +851,7 @@ static void program_tiling(struct ac_drm_device *d)
 __attribute__((constructor)) static void avoid_broken_surfaces(void)
 {
    /* Polaris only: Navi's tiling (swizzle modes) needs no tables, and it starts with everything on */
-   io_object_t svc = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   io_object_t svc = find_accelerator();
    io_connect_t conn = 0;
    if (svc && !IOServiceOpen(svc, mach_task_self_, 0, &conn)) {
       uint64_t info[9] = {0};
@@ -826,7 +881,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    struct ac_drm_device *d = calloc(1, sizeof(*d));
    pthread_mutex_init(&d->lock, NULL);
    d->fd = fd;
-   io_object_t svc = IOServiceGetMatchingService(0, IOServiceMatching("WindfallAccelerator"));
+   io_object_t svc = find_accelerator();
    if (!svc || IOServiceOpen(svc, mach_task_self_, 0, &d->conn)) {
       LOG("no WindfallAccelerator\n");
       return -ENODEV;
@@ -840,6 +895,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    d->fb_mc = info[3];
    d->client_offset = info[4];
    d->aperture_size = info[1];
+   d->vram_size = info[2] << 20;
    d->caps = n >= 9 ? (uint32_t)info[8] : CAP_HOST_WINDOW | CAP_COHERENT; /* before ABI 1: the Altra's kext */
    LOG("kernel: INFO gave %u values, ABI %llu, capabilities 0x%x\n", n, (unsigned long long)(n >= 9 ? info[7] : 0),
        d->caps);
@@ -868,14 +924,22 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
    const char *gtt_step = d->caps & CAP_COHERENT ? getenv("AC_WINDFALL_GTT_STEP_MB") : NULL;
    d->step[HEAP_VRAM] = step ? strtoull(step, NULL, 0) << 20 : 0;
    d->step[HEAP_GTT] = gtt_step ? strtoull(gtt_step, NULL, 0) << 20 : 0;
+   if (!getenv("AC_WINDFALL_HEAP_MB") && info[5] < d->heap_size * 2)
+      d->heap_size = 16ull << 20; /* a stock Mac's dock: 32 MiB of the window for every process; what is mapped can be GTT */
    if (d->step[HEAP_VRAM] > d->heap_size)
       d->step[HEAP_VRAM] = 0;
-   const uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
-   const uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
-   uint64_t in[2] = {high, ALLOC_HIGH};
-   n = 1;
-   if (high && (info[2] << 20) > d->aperture_size &&
-       !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n)) {
+   uint64_t first = d->step[HEAP_VRAM] ? d->step[HEAP_VRAM] : d->heap_size;
+   uint64_t high = (getenv("AC_WINDFALL_HIGH_MB") ? strtoull(getenv("AC_WINDFALL_HIGH_MB"), NULL, 0) : 1024) << 20;
+   bool have_high = false;
+   if (high && (info[2] << 20) > d->aperture_size)
+      for (;; high /= 2) { /* other processes have some: less is better than none */
+         uint64_t in[2] = {high, ALLOC_HIGH};
+         n = 1;
+         have_high = !IOConnectCallScalarMethod(d->conn, SEL_ALLOC, in, 2, &d->high_offset, &n);
+         if (have_high || high < (256ull << 20))
+            break;
+      }
+   if (have_high) {
       d->high_size = high;
       high_free_list = calloc(1, sizeof(*high_free_list));
       *high_free_list = (struct range){d->high_offset, high, NULL};
@@ -889,15 +953,35 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
        !IOConnectMapMemory64(d->conn, 3, mach_task_self_, &addr, &size, 1)) {
       if (d->step[HEAP_GTT] > gtt)
          d->step[HEAP_GTT] = 0;
-      const uint64_t first_gtt = d->step[HEAP_GTT] ? d->step[HEAP_GTT] : gtt;
+      uint64_t first_gtt = d->step[HEAP_GTT] ? d->step[HEAP_GTT] : gtt;
+      const uint64_t least = first_gtt < (16ull << 20) ? first_gtt : 16ull << 20;
       uint64_t want[2] = {first_gtt, ALLOC_HOST}, off = 0;
-      n = 1;
-      if (IOConnectCallScalarMethod(d->conn, SEL_ALLOC, want, 2, &off, &n)) {
+      bool none = true;
+      /* Other processes share the window: less of it is better than none. On a Mac the share of one that has ended comes
+       * back a second later, so wait for that. */
+      for (unsigned waited = 0; none && waited < 30; ++waited) {
+         if (waited)
+            usleep(100000);
+         for (want[0] = first_gtt; want[0] >= least; want[0] /= 2) {
+            n = 1;
+            none = IOConnectCallScalarMethod(d->conn, SEL_ALLOC, want, 2, &off, &n) != 0;
+            if (!none)
+               break;
+         }
+      }
+      if (!none && want[0] < first_gtt) {
+         first_gtt = want[0];
+         if (!d->step[HEAP_GTT])
+            gtt = first_gtt;
+      }
+      if (none) {
          LOG("no %llu MiB in the host window for GTT\n", (unsigned long long)(first_gtt >> 20));
       } else {
-         d->host = (uint8_t *)(uintptr_t)addr;
-         d->host_mc = host[0];
-         d->gtt_size = gtt;
+         d->host[0].cpu = (uint8_t *)(uintptr_t)addr;
+         d->host[0].mc = host[0];
+         d->host[0].size = gtt;
+         d->nhosts = 1;
+         d->gtt_size = d->gtt_block = gtt;
          gtt_free_list = calloc(1, sizeof(*gtt_free_list));
          *gtt_free_list = (struct range){off, first_gtt, NULL};
          d->taken[HEAP_GTT] = first_gtt;
@@ -905,30 +989,41 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
              (unsigned long long)mc_of(d, off));
       }
    } else if (gtt && (d->caps & CAP_HOSTALLOC)) {
-      /* no host window (Pi 5): one HOSTALLOC region of contiguous RAM, at most 32 MiB, mapped write-combined; once
-       * the desktop has run a while a big block may not be free, so smaller ones down to 2 MiB */
+      /* no host window (Pi 5): HOSTALLOC regions of contiguous RAM, at most 32 MiB together. Once the desktop has run
+       * a while a big one may not be free, so several smaller ones, down to 2 MiB. The kernel has 16 for everyone. */
       if (gtt > (32ull << 20))
          gtt = 32ull << 20;
-      uint64_t out[2] = {0};
-      int hr = -1;
-      for (; gtt >= (2ull << 20); gtt >>= 1) {
+      for (uint64_t block = gtt; block >= (2ull << 20) && d->nhosts < HOST_BLOCKS && d->gtt_size < gtt;) {
+         uint64_t out[2] = {0};
          n = 2;
-         if (!(hr = IOConnectCallScalarMethod(d->conn, SEL_HOSTALLOC, &gtt, 1, out, &n)))
+         if (d->gtt_size + block > gtt || IOConnectCallScalarMethod(d->conn, SEL_HOSTALLOC, &block, 1, out, &n)) {
+            block >>= 1;
+            continue;
+         }
+         /* where 32-bit buffers are in GTT, all of it needs the same upper half */
+         const bool apart = d->nhosts && !(d->caps & CAP_GFX10) && low32(d) && out[0] >> 32 != d->host[0].mc >> 32;
+         if (apart || IOConnectMapMemory64(d->conn, MAP_HOSTALLOC + (uint32_t)out[1], mach_task_self_, &addr, &size, 1)) {
+            n = 0;
+            IOConnectCallScalarMethod(d->conn, SEL_HOSTFREE, &out[1], 1, NULL, &n);
             break;
-      }
-      if (!hr && !IOConnectMapMemory64(d->conn, MAP_HOSTALLOC + (uint32_t)out[1], mach_task_self_, &addr, &size, 1)) {
-         d->host = (uint8_t *)(uintptr_t)addr;
-         d->host_mc = out[0];
-         d->gtt_size = gtt;
-         gtt_free_list = calloc(1, sizeof(*gtt_free_list));
-         *gtt_free_list = (struct range){HOST_OFFSET, gtt, NULL};
-         LOG("GTT: %llu MiB of host RAM (HOSTALLOC) at bus 0x%llx\n", (unsigned long long)(gtt >> 20),
+         }
+         /* the kernel hands out regions that others gave back, also larger ones: all of it is ours then */
+         const uint64_t got = size > gtt - d->gtt_size ? gtt - d->gtt_size : size;
+         const unsigned i = d->nhosts++;
+         d->host[i].cpu = (uint8_t *)(uintptr_t)addr;
+         d->host[i].mc = out[0];
+         d->host[i].size = got;
+         d->gtt_size += got;
+         if (got > d->gtt_block)
+            d->gtt_block = got;
+         heap_free(d, HOST_OFFSET + i * HOST_SPAN, got);
+         LOG("GTT: %llu MiB of host RAM (HOSTALLOC) at bus 0x%llx\n", (unsigned long long)(got >> 20),
              (unsigned long long)out[0]);
-      } else {
-         LOG("no host RAM for GTT (HOSTALLOC): GTT buffers go to VRAM\n");
       }
+      if (!d->nhosts)
+         LOG("no host RAM for GTT (HOSTALLOC): GTT buffers go to VRAM\n");
    }
-   if (!d->host)
+   if (!d->nhosts)
       LOG("no GTT: GTT buffers go to VRAM (kernel capabilities 0x%x)\n", d->caps);
    d->sync = (struct util_sync_provider){
       .create = sync_create, .destroy = sync_destroy, .handle_to_fd = sync_nofd, .fd_to_handle = sync_fd_to_handle,
@@ -945,7 +1040,15 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
       program_tiling(d);
    }
    d->split = d->low_vram && info[4] + info[5] > d->low_vram;
-   if (!kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset)) {
+   bool have = kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset);
+   /* Other processes have most of the window (on the Pi 5 with the third app): a smaller heap is better than no card */
+   for (const uint64_t less = first / 8; !have && !d->step[HEAP_VRAM] && first - less >= HEAP_LEAST;) {
+      first -= less;
+      have = kernel_alloc(d, HEAP_VRAM, first, &d->heap_offset);
+   }
+   if (!d->step[HEAP_VRAM])
+      d->heap_size = first;
+   if (!have) {
       LOG("no %llu MiB of VRAM for this process\n", (unsigned long long)(first >> 20));
       return -ENOMEM;
    }
@@ -956,7 +1059,7 @@ int ac_drm_device_initialize(int fd, bool is_virtio, uint32_t *major, uint32_t *
       if (!heap_grow(d, HEAP_LOW, d->step[HEAP_LOW], 0)) {
          /* as when it runs out later: host memory has 32-bit addresses too, if the window is below 4 GiB */
          LOG("no VRAM with 32-bit addresses left for this process\n");
-         if (!d->host || d->host_mc >> 32)
+         if (!d->nhosts || d->host[0].mc >> 32)
             return -ENOMEM;
       }
    } else if (!d->low_vram && ((d->fb_mc + d->heap_offset) >> 32) != ((d->fb_mc + d->heap_offset + first - 1) >> 32)) {
@@ -1118,7 +1221,7 @@ void ac_drm_cs_chunk_fence_info_to_data(uint32_t bo_handle, uint64_t offset, str
  * has_vm_always_valid is off here. The whole block at every submission took a fifth of the submit thread's time. */
 static void host_sync_submit(ac_drm_device *dev, int nchunks, const struct drm_amdgpu_cs_chunk *chunks)
 {
-   if (!dev->host || (dev->caps & CAP_COHERENT))
+   if (!dev->nhosts || (dev->caps & CAP_COHERENT))
       return;
    static int whole = -1; /* AC_WINDFALL_SYNC_ALL=1, to compare: the whole block each time */
    if (whole < 0)
@@ -1128,8 +1231,9 @@ static void host_sync_submit(ac_drm_device *dev, int nchunks, const struct drm_a
       const void *data = (const void *)(uintptr_t)chunks[i].chunk_data;
       if (chunks[i].chunk_id == AMDGPU_CHUNK_ID_IB) {
          const struct drm_amdgpu_cs_chunk_ib *ib = data;
-         if (ib->va_start >= dev->host_mc && ib->va_start + ib->ib_bytes <= dev->host_mc + dev->gtt_size)
-            host_sync_range(dev, ib->va_start - dev->host_mc, ib->ib_bytes);
+         for (unsigned h = 0; h < dev->nhosts; h++)
+            if (ib->va_start >= dev->host[h].mc && ib->va_start + ib->ib_bytes <= dev->host[h].mc + dev->host[h].size)
+               host_sync_range(dev, HOST_OFFSET + h * HOST_SPAN + (ib->va_start - dev->host[h].mc), ib->ib_bytes);
       } else if (chunks[i].chunk_id == AMDGPU_CHUNK_ID_BO_HANDLES) {
          const struct drm_amdgpu_bo_list_in *list = data;
          const struct drm_amdgpu_bo_list_entry *e = (const void *)(uintptr_t)list->bo_info_ptr;
@@ -1138,7 +1242,7 @@ static void host_sync_submit(ac_drm_device *dev, int nchunks, const struct drm_a
          for (uint32_t k = 0; k < list->bo_number; k++) {
             const struct amdgpu_bo *b = e[k].bo_handle < nbos ? bos[e[k].bo_handle] : NULL;
             if (b && b->offset >= HOST_OFFSET)
-               host_sync_range(dev, b->offset - HOST_OFFSET, b->size);
+               host_sync_range(dev, b->offset, b->size);
          }
          pthread_mutex_unlock(&dev->lock);
       }
@@ -1206,7 +1310,10 @@ int ac_drm_cs_submit_raw2(ac_drm_device *dev, uint32_t ctx_id, uint32_t bo_list,
    (void)*(volatile uint32_t *)dev->aperture;
    __asm__ volatile("dsb sy" ::: "memory");
    host_sync_submit(dev, nchunks, chunks);
-   /* The one ring runs everything in order, so input dependencies are already met. */
+   static int urgent = -1; /* WF_SUBMIT_URGENT: malum_gpud sets it when it draws the screen; =0, to compare: an app's turn */
+   if (urgent < 0)
+      urgent = getenv("AC_WINDFALL_URGENT") && atoi(getenv("AC_WINDFALL_URGENT"));
+   /* This process's submissions run in order, so input dependencies are already met. */
    for (int i = 0; i < nchunks; i++) {
       if (chunks[i].chunk_id != AMDGPU_CHUNK_ID_IB)
          continue;
@@ -1216,11 +1323,11 @@ int ac_drm_cs_submit_raw2(ac_drm_device *dev, uint32_t ctx_id, uint32_t bo_list,
          free(signal);
          return -EINVAL;
       }
-      uint64_t in[2] = {ib->va_start, ib->ib_bytes / 4}, out = 0;
+      uint64_t in[3] = {ib->va_start, ib->ib_bytes / 4, urgent}, out = 0;
       uint32_t n = 1;
       int r;
-      /* a full ring (kIOReturnBusy) drains as the GPU works: wait for it, up to the hang timeout */
-      for (int tries = 0; (r = IOConnectCallScalarMethod(dev->conn, SEL_SUBMIT, in, 2, &out, &n)) == IO_BUSY &&
+      /* a full ring, or too many of this process's held (kIOReturnBusy), drains as the GPU works: wait for it, up to the hang timeout */
+      for (int tries = 0; (r = IOConnectCallScalarMethod(dev->conn, SEL_SUBMIT, in, 3, &out, &n)) == IO_BUSY &&
                           tries < 60000; tries++) {
          usleep(1000);
          n = 1;
@@ -1387,13 +1494,13 @@ const char *ac_drm_get_marketing_name(ac_drm_device *dev)
 static bool low32(const struct ac_drm_device *d)
 {
    const char *e = getenv("AC_WINDFALL_LOW32");
-   return d->low_vram || (d->host && !(e && e[0] == '0'));
+   return d->low_vram || (d->nhosts && !(e && e[0] == '0'));
 }
 
 int ac_drm_query_sw_info(ac_drm_device *dev, enum amdgpu_sw_info what, void *value)
 {
    if (what == amdgpu_sw_info_address32_hi && low32(dev)) {
-      *(uint32_t *)value = dev->low_vram ? 0 : (uint32_t)(dev->host_mc >> 32);
+      *(uint32_t *)value = dev->low_vram ? 0 : (uint32_t)(dev->host[0].mc >> 32);
       return 0;
    }
    if (what == amdgpu_sw_info_address32_hi) {
@@ -1423,6 +1530,38 @@ void ac_drm_query_has_vm_always_valid(ac_drm_device *dev, struct radeon_info *in
 
 /* --- buffers ------------------------------------------------------------------------------------------------- */
 
+/* The Pi 5 has little GTT, and command buffers in VRAM cost the most: stores there that aren't aligned fault and are
+ * done again one by one. So the last of it is theirs. mesa-ib.patch says which buffers they are. */
+#define COMMANDS_KEEP (2ull << 20)
+/* Where the CPU's caches are snooped GTT is larger, but copies that wait to be submitted can fill it, and the first of
+ * them needs its shader sent through it: without room for that none ever ends. So some is kept for both. */
+#define CODE_KEEP (4ull << 20)
+static __thread int for_commands; /* 1: in GTT or not at all, as a smaller one may still fit; 2: anywhere */
+void ac_windfall_for_commands(int how);
+void ac_windfall_for_commands(int how) { for_commands = how; }
+/* Draws and dispatches that radeonsi gave up for want of memory (mesa-memory.patch), for who waits for them to say so */
+static unsigned left_out;
+void ac_windfall_left_out(void);
+unsigned ac_windfall_left_outs(void);
+void ac_windfall_left_out(void)
+{
+   __atomic_add_fetch(&left_out, 1, __ATOMIC_RELAXED);
+   LOG_FULL("no memory for a draw or a dispatch: left out\n");
+}
+unsigned ac_windfall_left_outs(void) { return __atomic_load_n(&left_out, __ATOMIC_RELAXED); }
+static bool gtt_left(struct ac_drm_device *d, uint64_t size)
+{
+   if ((d->caps & CAP_COHERENT) && !for_commands && d->gtt_size >= 4 * CODE_KEEP) {
+      reclaim(d, false);
+      while (free_bytes(d, &gtt_free_list) < size + CODE_KEEP)
+         if (!heap_grow(d, HEAP_GTT, size + CODE_KEEP, 0) && !reclaim(d, true))
+            return false;
+      return true;
+   }
+   return for_commands || (d->caps & CAP_COHERENT) || d->gtt_size < 4 * COMMANDS_KEEP ||
+          free_bytes(d, &gtt_free_list) >= size + COMMANDS_KEEP;
+}
+
 static struct amdgpu_bo *new_bo(ac_drm_device *dev, uint64_t offset, uint64_t size, uint64_t align, bool imported);
 int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_drm_bo *bo)
 {
@@ -1433,29 +1572,43 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    const bool high = high_free_list && !(req->preferred_heap & AMDGPU_GEM_DOMAIN_GTT) &&
                      ((req->flags & AMDGPU_GEM_CREATE_NO_CPU_ACCESS) ||
                       (!(req->flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) && req->alloc_size >= (4u << 20)));
-   const bool in_gtt = gtt && vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset);
+   const bool in_gtt = gtt && gtt_left(dev, req->alloc_size) && vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset);
    bool in_vram = !gtt && ((high && vram_alloc(dev, HEAP_HIGH, req->alloc_size, req->phys_alignment, &offset)) ||
                            vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset));
-   if (!in_gtt && !in_vram && req->alloc_size <= (gtt ? dev->gtt_size : dev->heap_size)) {
+   static uint64_t emptied[2], asked[2];
+   if ((in_gtt || in_vram) && asked[gtt] == req->alloc_size)
+      emptied[gtt] = 0; /* it helped */
+   if (!in_gtt && !in_vram && req->alloc_size <= (gtt ? dev->gtt_block : dev->heap_size)) {
       /* Mesa's cache may hold the rest of the heap in idle buffers: it empties the cache after -EAGAIN and asks again.
-       * Once in 100 ms is enough, also when the heap is too small for what is in use (a race only empties it once
-       * more). */
-      static uint64_t emptied;
+       * Where that didn't help, once in 100 ms is enough: the heap is too small for what is in use (a race only empties
+       * it once more). */
       struct timespec t;
       clock_gettime(CLOCK_MONOTONIC, &t);
       const uint64_t now_ms = (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-      if (now_ms - emptied > 100) {
-         emptied = now_ms;
+      if (now_ms - emptied[gtt] > 100) {
+         emptied[gtt] = now_ms;
+         asked[gtt] = req->alloc_size;
          return -EAGAIN;
       }
+      asked[gtt] = 0;
+   }
+   if (gtt && !in_gtt && for_commands == 1 && !(dev->caps & CAP_COHERENT))
+      return -ENOMEM;
+   static bool commands_spilled;
+   if (gtt && !in_gtt && for_commands && !commands_spilled) {
+      commands_spilled = true;
+      LOG("GTT has no %llu KiB for command buffers: slow in VRAM (told once)\n", (unsigned long long)(req->alloc_size >> 10));
    }
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);
    /* A full card: host memory, as Linux does. Only where the CPU's caches are snooped is there enough of it. */
-   if (!in_gtt && !in_vram && (gtt || !dev->split || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
+   if (!in_gtt && !in_vram && (gtt || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
                                !vram_alloc(dev, HEAP_GTT, req->alloc_size, req->phys_alignment, &offset))) {
-      LOG("out of VRAM for %llu bytes (AC_WINDFALL_HEAP_MB is %llu)\n", (unsigned long long)req->alloc_size,
-          (unsigned long long)(dev->heap_size >> 20));
+      LOG_FULL("out of VRAM for %llu bytes: %llu of %llu MiB free (AC_WINDFALL_HEAP_MB), %llu of %llu GPU-only "
+          "(AC_WINDFALL_HIGH_MB), %llu of %llu GTT\n", (unsigned long long)req->alloc_size,
+          (unsigned long long)free_mib(dev, &free_list), (unsigned long long)(dev->heap_size >> 20),
+          (unsigned long long)free_mib(dev, &high_free_list), (unsigned long long)(dev->high_size >> 20),
+          (unsigned long long)free_mib(dev, &gtt_free_list), (unsigned long long)(dev->gtt_size >> 20));
       return -ENOMEM;
    }
    static bool spilled; /* a racing thread only logs it twice */
@@ -1546,6 +1699,54 @@ unsigned ac_windfall_scanout_alloc(uint64_t bytes, uint64_t *mc)
    *mc = the_dev->fb_mc + scan_offset;
    return (unsigned)(scan_offset >> 20);
 }
+/* Frames that the desktop's renderer reads from this process's VRAM (renderer/metal/rwa/malum_app_frames.h): blocks of the
+ * kernel's allocator, each at a whole MiB, whose number is its name. 0: none. The kernel takes them back with the process. */
+#define FRAMES 64
+static struct { uint64_t block, offset, size; } frames[FRAMES];
+unsigned ac_windfall_frame_alloc(uint64_t bytes, uint64_t *mc)
+{
+   unsigned i = 0;
+   while (i < FRAMES && frames[i].size)
+      i++;
+   if (!the_dev || !bytes || i == FRAMES)
+      return 0;
+   const uint64_t mib = 1ull << 20, size = (bytes + 2 * mib - 1) & ~(mib - 1); /* room to start on a whole MiB */
+   uint64_t in[2] = {size, ALLOC_HIGH}, offset = 0;
+   uint32_t n = 1;
+   if (IOConnectCallScalarMethod(the_dev->conn, SEL_ALLOC, in, 2, &offset, &n)) {
+      in[1] = the_dev->split ? ALLOC_TOP : 0, n = 1;
+      if (IOConnectCallScalarMethod(the_dev->conn, SEL_ALLOC, in, 2, &offset, &n))
+         return 0;
+   }
+   frames[i].block = offset;
+   frames[i].offset = (offset + mib - 1) & ~(mib - 1);
+   frames[i].size = offset + size - frames[i].offset;
+   *mc = the_dev->fb_mc + frames[i].offset;
+   return (unsigned)(frames[i].offset >> 20);
+}
+void ac_windfall_frame_free(unsigned name)
+{
+   for (unsigned i = 0; i < FRAMES; i++) {
+      if (!frames[i].size || frames[i].offset >> 20 != name)
+         continue;
+      uint32_t n = 0;
+      IOConnectCallScalarMethod(the_dev->conn, SEL_FREE, &frames[i].block, 1, NULL, &n);
+      frames[i].size = 0;
+   }
+}
+/* The name for the next import of another process's frame, at the address that it told; 0 where no process has VRAM */
+static __thread uint64_t guest_offset, guest_size;
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   guest_size = 0;
+   bytes = (bytes + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1); /* as frame_alloc made it */
+   if (!the_dev || mc < the_dev->fb_mc + the_dev->client_offset || mc - the_dev->fb_mc >= the_dev->vram_size ||
+       bytes > the_dev->vram_size - (mc - the_dev->fb_mc) || (mc - the_dev->fb_mc) & ((1u << 20) - 1))
+      return 0;
+   guest_offset = mc - the_dev->fb_mc;
+   guest_size = bytes;
+   return (unsigned)(guest_offset >> 20);
+}
 /* Frames for the host's second screen (WF_SEL_VGA): a block of the kext's host window beside GTT, in place of the last
  * one. Returns the name an import takes, 0 for none; the next MiB is the next name. */
 #define IMPORT_HOST (1u << 30)
@@ -1594,9 +1795,14 @@ int ac_drm_bo_import(ac_drm_device *dev, enum amdgpu_bo_handle_type type, uint32
       out->bo.abo = new_bo(dev, at, out->alloc_size, 1ull << 16, true);
       return 0;
    }
-   const bool own = scan_size && offset >= scan_offset && offset < scan_offset + scan_size;
+   bool own = scan_size && offset >= scan_offset && offset < scan_offset + scan_size;
    if (own && bytes > scan_offset + scan_size - offset)
       bytes = scan_offset + scan_size - offset;
+   for (unsigned i = 0; i < FRAMES && !own; i++)
+      if (frames[i].size && frames[i].offset == offset)
+         own = true, bytes = frames[i].size;
+   if (!own && guest_size && guest_offset == offset)
+      own = true, bytes = guest_size, guest_size = 0;
    if (type != amdgpu_bo_handle_type_dma_buf_fd || !shared ||
        (!own && (geteuid() != 0 || offset + IMPORT_BYTES > dev->client_offset))) {
       LOG("import of VRAM +%u MiB refused: root only, and below the processes' area at +%llu MiB\n", shared,
@@ -1605,7 +1811,8 @@ int ac_drm_bo_import(ac_drm_device *dev, enum amdgpu_bo_handle_type type, uint32
    }
    out->bo.abo = new_bo(dev, offset, bytes, 1ull << 16, true);
    out->alloc_size = bytes;
-   LOG("imported VRAM +%u MiB (MC 0x%llx)\n", shared, (unsigned long long)mc_of(dev, offset));
+   if (!own) /* a window being resized would fill the log */
+      LOG("imported VRAM +%u MiB (MC 0x%llx)\n", shared, (unsigned long long)mc_of(dev, offset));
    return 0;
 }
 int ac_drm_create_bo_from_user_mem(ac_drm_device *dev, void *cpu, uint64_t size, ac_drm_bo *bo)
@@ -1652,7 +1859,7 @@ int ac_drm_va_range_alloc(ac_drm_device *dev, enum amdgpu_gpu_va_range type, uin
        * has no contents yet */
       uint64_t offset;
       /* on Navi 22 a host window above 4 GiB (Pi 5) has no 32-bit addresses, VRAM's start does */
-      const bool want_host = low32(dev) && !(dev->low_vram && dev->host_mc >> 32);
+      const bool want_host = low32(dev) && !(dev->low_vram && dev->host[0].mc >> 32);
       bool low = (flags & AMDGPU_VA_RANGE_32_BIT) && pending->offset + pending->size <= dev->low_vram;
       const bool misplaced = dev->low_vram && !want_host ? !low : (pending->offset >= HOST_OFFSET) != want_host;
       if ((flags & AMDGPU_VA_RANGE_32_BIT) && !low && misplaced) {
@@ -1662,7 +1869,7 @@ int ac_drm_va_range_alloc(ac_drm_device *dev, enum amdgpu_gpu_va_range type, uin
             pending->offset = offset;
             low = offset + pending->size <= dev->low_vram;
          } else {
-            LOG("no room for a 32-bit buffer of %llu bytes in %s\n", (unsigned long long)pending->size,
+            LOG_FULL("no room for a 32-bit buffer of %llu bytes in %s\n", (unsigned long long)pending->size,
                 want_host ? "GTT (AC_WINDFALL_GTT_MB)" : "VRAM (AC_WINDFALL_HEAP_MB)");
             pending = NULL;
             free(va);
@@ -1670,7 +1877,7 @@ int ac_drm_va_range_alloc(ac_drm_device *dev, enum amdgpu_gpu_va_range type, uin
          }
       }
       if ((flags & AMDGPU_VA_RANGE_32_BIT) && dev->low_vram && !low && mc_of(dev, pending->offset) >> 32) {
-         LOG("no 32-bit address left for a buffer of %llu bytes\n", (unsigned long long)pending->size);
+         LOG_FULL("no 32-bit address left for a buffer of %llu bytes\n", (unsigned long long)pending->size);
          pending = NULL; /* the GPU would read another address, and a hang there stops every process */
          free(va);
          return -ENOMEM;

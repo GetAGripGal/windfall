@@ -1,0 +1,123 @@
+<!-- SPDX-License-Identifier: MIT -->
+# The macOS desktop on an Nvidia card: design
+
+The design comes from reading Mesa 26.3.3 and Windfall's own code on 2026-12-27; what a card has to confirm is marked **open**.
+
+State: on an RTX 3060 in Linux, the renderer draws through Zink, NVK and Windfall's own bring-up without nouveau (2026-12-27): 30 of the 34 kinds of command in `renderer/test/test_nvidia.sh` are right, and the card stops cleanly afterwards. In macOS on the Altra it replays a recording of the desktop beside WindowServer correctly, at about 10 ms a frame (3fc97af, third boot): all 531 shaders build, no draw is refused, and both screens match the CPU renderer's. 25 of 28 textures match; the other three are levels of one small blur texture, with no visible effect. WindowServer itself ran on it for about 20 minutes in the fifth boot (27fc241), with no crash, no refused draw and steady memory (310 MB): Notification Center, Control Center, Spotlight, Finder and System Settings match the CPU renderer's pictures. The first live run had ended with a shader compiler crash, fixed since. macos-on-ampere's startup job (`harness/astra-nvidia`) starts it from boot: 3 of 3 boots on 2026-12-27 came up on the card. App windows are still drawn by the CPU. Metal compute stays right there (136 of 136 checks). The RTX PRO 6000 Blackwell came up as WindowServer's renderer on its first start (2026-12-29), at 3840x2160 and 60 Hz: 57 to 58 frames a second while a window is dragged, no draw refused, and System Settings, Safari, Maps and Chess draw on it.
+
+| Kinds of command | Right | Wrong |
+|---|---|---|
+| Zink on lavapipe, Mesa's Vulkan driver for the CPU | 52 of 53 | `slots` |
+| RTX 3060, NVK over nouveau | 29 | `slots`, `orders`, `imageblock`, `blocks`, `commands` |
+| RTX 3060, NVK over Windfall | 30 | `slots`, `orders`, `imageblock`, `commands` |
+| RTX PRO 6000 Blackwell, NVK over Windfall (2026-12-29, with the fixes since) | 49 | `slots`, `orders`, `imageblock` |
+
+- `slots`, a shader with 64 textures and 64 images, is refused so far. Shaders with up to 128 pairs of a texture and a sampler work (`pairs`).
+- `legacies`, the alpha test of Apple's OpenGL layer: Vulkan has none, so the shader drops the pixel itself, with the draw's reference value from a constant buffer.
+- `chain`, shaders that follow buffer addresses in memory, works on Zink since the merge, not run on a card.
+- `orders` and `imageblock`, Metal's raster order groups and imageblocks in fragment functions, need fragment shader interlock, which NVK doesn't have.
+- `blocks` is wrong only over nouveau, probably because the Altra damages writes to write-combined VRAM. Windfall's mapping isn't write-combined.
+- `commands`, indirect command buffers that a kernel writes, had wrong buffers: Zink forgot the first buffer's number in shaders with 64-bit accesses whose first buffers are unused. That is fixed in `radeonsi/mesa-zink.patch`. It is right on the RTX PRO 6000 Blackwell since.
+- Mesa's older driver, nvc0, stopped the card's channel in the first check, a copy into a texture, so Zink stays the plan.
+
+What the runs in macOS found:
+
+- Shaders that return halves, as nearly all of Core Animation's do, drew the bits of the half: black. Vulkan takes 16-bit values out of a fragment shader only with `storageInputOutput16`, which NVK and lavapipe lack. The renderer now widens them (`radeonsi/air-nvidia.patch`), with a check of its own (`halves`). The second boot confirmed it.
+- Zink refused A8Unorm textures that shaders write or draw into, though NVK has the format (`radeonsi/mesa-zink.patch`).
+- Without a Vulkan loader there is no `vkEnumerateInstanceLayerProperties`, and a macOS program's ID is shorter than NVK wants. Both stopped the renderer at its start and are fixed.
+- Shaders that read what their target holds (`[[color(0)]]`), as Core Animation's do for rounded corners, could read nothing: Zink binds that texture only for programs that also have uniforms. Fixed in `radeonsi/mesa-zink.patch`, with a check of its own (`faded`), which also reads the second of two targets. NVK also needs a barrier before each such draw, as radeonsi does. The corners are right on the card since.
+- The time per frame is one wait, for the copy of the finished picture (1920x1080, 16.6 MB) back into host memory: about 150 MB/s. The clocks aren't the cause, as `--clocks max` changes nothing. NVK copies with a compute shader there; Windfall now has it use the card's copy engine (`WINDFALL_NVIDIA_COPY=shader` goes back). On the card that takes 8 ms instead of 110. `windfall-nvidia serve` also prints the PCIe link now: gen 4 x16 at work, gen 1 when idle.
+- NAK, NVK's shader compiler, panicked on a shader of Notification Center's that compares a constant for being a number. Fixed for the renderer and for Metal compute (`mesa/patches/nak-unordered.patch`), with a check of its own (`unordered`).
+- Dragging a window takes 28 to 34 ms a frame, no better than on the CPU, but the renderer uses 8 to 14% of a core for it instead of 375%. About 23 ms of that is the renderer waiting for WindowServer, 7 ms the copy for VGA.
+- 4,094 of the 4,096 draw states that Core Animation has used on that machine compile on the card. The other two read a BGR10A2Unorm texture. The renderer asks for every texture to be writable by kernels, which NVK doesn't have for that format. It now asks again without that. Not run on the card.
+- Apps' windows are drawn on the card too since the runs `nvidia-apps-1` and `-2` of 2026-12-27, a renderer and a channel for each app. Twelve apps were right on HDMI, macOS's icons included, and no draw was refused. Dragging a window with them open takes 17.2 ms a frame, and WebGL in Safari runs at 58 to 60 fps in 1280x720. An app's renderer takes 28 to 124 MB, once 382.
+- What the first of those runs had wrong: icons without their picture, two programs that lost the card, and two crashes. The points on several color targets, deep threadgroups and small stacks below are about them. Of 13 Metal tests that had gone wrong only on this card, 9 are exact now.
+- While a WebGL page animated, the desktop took 33 ms a frame. About half of its renderer's work was uploading textures: the CPU wrote them into VRAM at 0.6 GB/s, which macOS maps as Device memory. They now go through host memory and the card's copy engine, and the desktop takes 16.7 to 17.7 ms a frame beside the page (`nvidia-apps-3`, 2026-12-27).
+- Constants that the card itself has just written, texels of a cube view, and stores to a thread's memory in another size were wrong. All three are fixed, with checks of their own (`late`, `faced`, `punned`), and the three Metal tests that showed them are exact on the card.
+- **Open:** of those 13 Metal tests, 127 for 128 in a blend, and writes to an RGB9E5 texture, which are refused. `sinpi` and `tanpi` are computed without the card's own sine since, and are closer than Apple's on an RTX A2000 (`renderer/test/app_exact_mac.m`, 2026-12-30; the two Metal tests themselves weren't run again).
+- BC5 texels are the card's own, and stay different: between a block's two ends it is up to 0.026 from the exact value (0.056 for signed ones), and Apple's GPU, which has weights in steps of 1/64, up to 0.007 (0.018).
+- **Open:** swapping the renderer under a running WindowServer froze the screen for up to 5 minutes (3 to 7 seconds with [PR 236](https://github.com/geerlingguy/windfall/pull/236)) and loses pictures that WindowServer keeps, such as the desktop's drive icons, until they are drawn again. A desktop that starts on the card has them from the start (3 of 3 boots on 2026-12-27).
+
+## The path
+
+```text
+WindowServer → Metal plug-in → malum_gpud → AIR to NIR → Zink → NVK → WindfallAccelerator → card
+```
+
+The renderer (`malum_gpud`) draws through Mesa's Gallium interface, and only the driver below it is AMD's. For GA10x cards Mesa offers Zink, which turns Gallium into Vulkan, on NVK, its Vulkan driver. NVK uses NAK and NIL, which Windfall's Metal compute already builds for macOS.
+
+## The other candidate: nvc0
+
+Mesa's older Gallium driver for Nvidia, nvc0, also lists these cards: their 3D class (0xc797) in `nvc0_screen.c`, and their instructions in its own shader compiler. It would skip Vulkan altogether, and what it needs from Linux is one library of about 1,800 lines (`winsys/nouveau/drm`) that Windfall could replace, as `ac_windfall_drm.c` does for AMD.
+
+| | Zink on NVK | nvc0 |
+|---|---|---|
+| Between the renderer and the card | two drivers | one |
+| Shader compiler | NAK, already used by Windfall's Metal compute | its own, new to Windfall |
+| Constant buffers per shader (Metal has 31) | 32 | 15 |
+| Images per shader without handles | 32 | 8 |
+| Mesa's own choice for these cards | yes, since Turing (`loader.c`) | no, only on request |
+
+Zink on NVK is the plan, for the limits and because Mesa's developers use it on these cards. nvc0 is the way out if Zink fails, so step 1 runs both.
+
+## What each part needs
+
+1. **NVK on our kernel module.** NVK keeps all that depends on the kernel driver behind one interface, `nvkmd` (about 1,500 lines for Linux's nouveau). A second backend, `nvkmd/windfall`, answers it with `ALLOC`, `SUBMIT` and `WAIT`:
+   - Memory: VRAM from `ALLOC`, host memory from the host window, both at the fixed addresses they have now.
+   - Images: NVK wants to choose the kind of each page. Our page tables are made once, by `serve`. So an image gets its memory's address in the second mapping (`WF_NV_TILED`), which is right for color and for 32-bit float depth. 16-bit depth, 24-bit depth and stencil have kinds of their own: more fixed mappings, or `serve` changes pages on request. No compression at first, which costs speed.
+   - Sparse resources: left out.
+   - Fences: the kernel's sequence numbers, as `radeonsi/ac_windfall_drm.c` does for AMD's.
+   Written: `radeonsi/nvkmd_windfall.c`. The kinds of pages are six more fixed mappings (`wf_nv_kind()`), and commands go through `PUSH` instead of `SUBMIT`. NVK starts on it and sends its commands, checked by a stand-in for the kernel in Linux (`renderer/test/test_nvidia.sh WORKDIR windfall`), and it draws on the RTX 3060 in Linux.
+2. **A channel for each client.** At first all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault then also stops only one client: `serve` marks its channel (`WF_NV_LOST`), so nobody waits for it any more, and the client's next `PUSH` fails. 
+   Written: `serve` makes 32 channels (seven before the end of December 2026). The first is still everyone's, for `SUBMIT`, and `PUSH` gives a client one of the others (`kernel/windfall_channels.hpp`, `ci/kernel/turns_test.sh`). Three channels run on the real firmware, two of them at once. **Open:** more programs that draw at once than there are channels: the rest get an error and draw on the CPU.
+   Up to eight clients get a second channel, on a copy engine that works beside the drawing (`Compute::open_copies()`, on a card only on an RTX A2000 so far). `PUSH` takes the number of the client's other channel to wait for, the kernel module checks it and writes the wait into the ring itself. NVK shows it as a transfer queue, and Zink sends pictures for host memory there (`radeonsi/mesa-picture-copies.patch`): the copy waits for the drawing, and later drawing into the same texture waits for the copy. `renderer/test/test_app_pictures.sh` checks that on a Mac without a card. Not on Blackwell: Nvidia's published headers don't have the bits for the wait.
+3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
+4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink has a third. What it had to change:
+   - Zink has one unit for a texture and its sampler, where Metal chooses the two apart: each pair in use gets a unit.
+   - Constant buffer 0 belongs to OpenGL, so Metal's move up by one and a shader's constant tables go into 0.
+   - Threadgroup memory whose size only the dispatch knows becomes part of the shader, as Vulkan has no such size.
+   - The last reference to a buffer goes back through the context. Zink otherwise frees what its commands still use.
+   - Zink itself listed a texture twice that a shader both reads and asks for its size, which overwrote memory in lavapipe (`radeonsi/mesa-zink.patch`).
+   - Division: the card multiplies with a reciprocal, which is zero for the largest divisors, so the renderer corrects it as it does for AMD's cards.
+   - Zink let a shader read one color target. The shaders that macOS draws its icons with read two, so now it can be all eight.
+   - The card takes threadgroups of 1024x1024x64 threads at most and stops the program at a deeper one (`SKEDCHECK16_CTA_THREAD_DIMENSION_ZERO`), where Metal takes 1,024 threads in any shape. The renderer makes a deep group a flat one.
+   - A thread of macOS has 512 KB of stack by default, too little for NVK's shader compiler, so Mesa's threads now get 8 MB.
+   - Not done: raster order without fragment shader interlock, and textures by handle, for more than 32 in a shader.
+5. **macOS.** Mesa's NVK and Zink have to build with Zig for macOS, as radeonsi does. Large uploads are slow today (0.6 GB/s by the CPU), so the card's copy engine is worth using.
+
+   Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in, and it runs.
+6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. Until that is written for NVK, WindowServer gets each frame through the CPU. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
+
+## WindowServer goes on while the card draws
+
+On the Ampere Altra, with the RTX A4000. Other cards need `WINDFALL_AHEAD=1` in `serve`'s environment; without it nothing changes for them.
+
+1. **Unchanged pictures cross once.** Core Animation makes a new Metal texture over the same memory for each frame and drops it afterwards. For a scrolling window that was about 30 pictures, 11 to 14 MB a frame. WindowServer's plug-in now hashes such memory once per command buffer, and the renderer keeps up to 512 of these textures (192 MiB), named by their content (`renderer/metal/malum_kept.h`).
+2. **The answer to a present comes before the card has drawn it** (`renderer/metal/rwa/malum_ahead.h`). WindowServer is at most one frame ahead. A frame may come in several presents: Core Animation ends its command buffer in the middle of one when a window's round corners need what is below them. Frames that read an app's own card memory still wait, as the app may draw into it after the answer.
+3. **The monitor shows only finished frames.** The renderer and `serve` share a small file (`include/windfall_ahead.h`): which buffers are unfinished, and which one the monitor reads. The renderer writes first and then looks, and `serve` does the same, so one of the two always sees the other.
+4. **Errors arrive one frame later.** The counts of a frame that was answered early go into the next answer. A frame that fails late is never shown, and the next one waits for its own result.
+
+To compare on a running desktop: `touch /private/var/run/windfall-nvidia.wait` makes WindowServer wait for each frame again, within a second, and deleting it ends that. The pictures of point 1 stay on either way.
+
+
+Each step has its own check, and the riskiest parts that need no macOS come first.
+
+| Step | Checked by |
+|---|---|
+| 1. The renderer on Zink and on nvc0, on the machine's Linux with nouveau | `renderer/test/test_nvidia.sh`, then a recording replayed and compared with radeonsi's textures (`cmptex.py`) |
+| 2. Several channels in `windfall-nvidia` | the simulator, then `compute` on two channels at once, in Linux. After that the renderer on NVK over our own bring-up, still in Linux: `nvidia/test-linux.sh serve` |
+| 3. `nvkmd/windfall` | a triangle and a texture through NVK, first against the self-test's stand-in for the kernel in Linux, then in macOS |
+| 4. The kernel gives each client a channel | `windfall-metal-test` beside step 3's test |
+| 5. The renderer for macOS | a recording replayed beside WindowServer, then the desktop itself |
+
+Step 1 needs neither the kernel module nor our own bring-up, and it answers the largest question: whether the renderer's shaders and state survive Zink. If they don't, nvc0's result from the same step says whether it can take over.
+
+## On the card
+
+What to run next on the RTX 3060, in this order. Each step needs the one before it, once or twice is enough, and a failure ends the session with its logs kept.
+
+1. Linux with nouveau: `renderer/test/test_nvidia.sh WORKDIR zink /dev/dri/renderD128`. Done, 29 of 34 right.
+2. Linux without nouveau, as root: `nvidia/test-linux.sh compute OUTDIR FWDIR`. Three channels, two of them at once. Done.
+3. The same way: `nvidia/test-linux.sh serve OUTDIR FWDIR renderer/test/test_nvidia.sh WORKDIR windfall` (after one run without a card, which builds everything and needs no root). Then `nvidia/test-linux.sh restore OUTDIR`. Done, 30 of 34 right. `commands` should be right the next time.
+4. macOS: a payload whose kernel has `PUSH`, `windfall-nvidia serve`, and the renderer from `WINDFALL_NVIDIA=1 renderer/build.sh zig` with a recording (`rec_replay`), beside WindowServer. Done, with the results above.
+5. The desktop itself. Done, by swapping the renderer under a running WindowServer. Next: a desktop that starts on the card, and the merged code on the card.

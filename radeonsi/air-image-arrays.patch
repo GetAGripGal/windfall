@@ -1,0 +1,251 @@
+diff --git a/air_intrinsics.c b/air_intrinsics.c
+--- a/air_intrinsics.c
++++ b/air_intrinsics.c
+@@ -3428,13 +3428,13 @@
+             (t->dim == GLSL_SAMPLER_DIM_1D || t->dim == GLSL_SAMPLER_DIM_BUF ? 1 :
+              t->dim == GLSL_SAMPLER_DIM_3D ? 3 : 2) + (t->is_array ? 1 : 0);
+          return nir_image_size(&c->b, n, 32, index, lod ? lod : nir_imm_int(&c->b, 0),
+-                               .image_dim = t->dim, .image_array = t->is_array);
++                               .range_base = tex->binding, .image_dim = t->dim, .image_array = t->is_array);
+       }
+       case nir_texop_query_levels:
+-         return nir_image_levels(&c->b, 32, index, .image_dim = t->dim,
++         return nir_image_levels(&c->b, 32, index, .range_base = tex->binding, .image_dim = t->dim,
+                                  .image_array = t->is_array);
+       default:
+-         return nir_image_samples(&c->b, 32, index, .image_dim = t->dim,
++         return nir_image_samples(&c->b, 32, index, .range_base = tex->binding, .image_dim = t->dim,
+                                   .image_array = t->is_array);
+       }
+    }
+@@ -3515,7 +3515,7 @@
+       nir_def *place = nir_vec(b, ch, num), *texel;
+       if (tex.is_image) {
+          nir_def *image = tex.index ? nir_iadd_imm(b, tex.index, tex.binding) : nir_imm_int(b, tex.binding);
+-         texel = nir_image_load(b, 4, bits, image, nir_pad_vector(b, place, 4), none, none, .image_dim = t->dim,
++         texel = nir_image_load(b, 4, bits, image, nir_pad_vector(b, place, 4), none, none, .range_base = tex.binding, .image_dim = t->dim,
+                                 .image_array = t->is_array, .dest_type = type);
+       } else {
+          nir_tex_instr *f = nir_tex_instr_create(c->nir, 1 + (tex.index != NULL) + !t->is_buffer);
+@@ -3902,7 +3902,7 @@
+                                     : nir_imm_int(&c->b, tex.binding),
+                    nir_pad_vector(&c->b, to, 4), nir_imm_int(&c->b, 0),
+                    nir_pad_vector_imm_int(&c->b, v, 0, 4), nir_imm_int(&c->b, 0),
+-                   .image_dim = GLSL_SAMPLER_DIM_2D, .image_array = array,
++                   .range_base = tex.binding, .image_dim = GLSL_SAMPLER_DIM_2D, .image_array = array,
+                    .src_type = (kind == 'f' ? nir_type_float : nir_type_uint) | v->bit_size);
+    nir_store_reg(&c->b, nir_iadd_imm(&c->b, x, 1), rx);
+    air_loop_end(c, &lx);
+@@ -4002,7 +4002,7 @@
+             v = nir_image_load(&c->b, 4, bits, tex.index ? nir_iadd_imm(&c->b, tex.index, tex.binding)
+                                                          : nir_imm_int(&c->b, tex.binding),
+                                nir_pad_vector(&c->b, xy, 4), nir_imm_int(&c->b, 0), nir_imm_int(&c->b, 0),
+-                               .image_dim = t.dim, .image_array = array, .dest_type = type);
++                               .range_base = tex.binding, .image_dim = t.dim, .image_array = array, .dest_type = type);
+          } else {
+             nir_tex_instr *q = nir_tex_instr_create(c->nir, 2 + (tex.index != NULL));
+             q->op = nir_texop_txf;
+@@ -4362,7 +4362,7 @@
+          if (op != nir_atomic_op_umin && op != nir_atomic_op_umax)
+             return air_error(c, "intrinsic: air.%s of 64 bits", n->part[0]);
+          nir_image_atomic(&c->b, 64, tex.index ? nir_iadd_imm(&c->b, tex.index, tex.binding) : nir_imm_int(&c->b, tex.binding),
+-                          nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4), nir_imm_int(&c->b, 0), v, .image_dim = t.dim,
++                          nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4), nir_imm_int(&c->b, 0), v, .range_base = tex.binding, .image_dim = t.dim,
+                           .image_array = t.is_array, .format = PIPE_FORMAT_R64_UINT, .atomic_op = op);
+          return true;
+       }
+@@ -4374,12 +4374,12 @@
+          nir_def *at = nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4), *zero = nir_imm_int(&c->b, 0);
+          const nir_alu_type type = sgn ? nir_type_int32 : nir_type_uint32;
+          if (store) {
+-            nir_image_store(&c->b, image, at, zero, nir_pad_vector(&c->b, v, 4), zero, .image_dim = t.dim,
++            nir_image_store(&c->b, image, at, zero, nir_pad_vector(&c->b, v, 4), zero, .range_base = tex.binding, .image_dim = t.dim,
+                             .image_array = t.is_array, .src_type = type, .access = ACCESS_COHERENT);
+             return true;
+          }
+          if (load) {
+-            nir_def *texel = nir_image_load(&c->b, 4, 32, image, at, zero, zero, .image_dim = t.dim,
++            nir_def *texel = nir_image_load(&c->b, 4, 32, image, at, zero, zero, .range_base = tex.binding, .image_dim = t.dim,
+                                             .image_array = t.is_array, .dest_type = type, .access = ACCESS_COHERENT);
+             air_set(c, &in->base, air_val_ssa(c, texel));
+             return true;
+@@ -4388,7 +4388,7 @@
+          nir_def *old = air_load_ptr(c, expected->ptr, &u32, 4);
+          if (!old)
+             return false;
+-         nir_def *found = nir_image_atomic_swap(&c->b, 32, image, at, zero, old, v, .image_dim = t.dim,
++         nir_def *found = nir_image_atomic_swap(&c->b, 32, image, at, zero, old, v, .range_base = tex.binding, .image_dim = t.dim,
+                                                 .image_array = t.is_array,
+                                                 .format = sgn ? PIPE_FORMAT_R32_SINT : PIPE_FORMAT_R32_UINT,
+                                                 .atomic_op = nir_atomic_op_cmpxchg);
+@@ -4402,7 +4402,7 @@
+                                                 : nir_imm_int(&c->b, tex.binding),
+                                       nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4),
+                                       nir_imm_int(&c->b, 0), v,
+-                                      .image_dim = t.dim, .image_array = t.is_array,
++                                      .range_base = tex.binding, .image_dim = t.dim, .image_array = t.is_array,
+                                       .format = sgn ? PIPE_FORMAT_R32_SINT : PIPE_FORMAT_R32_UINT,
+                                       .atomic_op = op);
+       const struct air_type *rt = in->base.type;
+@@ -4450,7 +4450,7 @@
+                       nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4),
+                       nir_imm_int(&c->b, 0), nir_pad_vector(&c->b, value, 4),
+                       nir_imm_int(&c->b, 0),
+-                      .image_dim = t.dim, .image_array = t.is_array,
++                      .range_base = tex.binding, .image_dim = t.dim, .image_array = t.is_array,
+                       .src_type = dest_type);
+       return true;
+    }
+@@ -4511,7 +4511,7 @@
+                                     nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4),
+                                     nir_imm_int(&c->b, t.is_ms ? extra : 0),
+                                     nir_imm_int(&c->b, t.is_ms ? 0 : extra),
+-                                    .image_dim = t.dim, .image_array = t.is_array,
++                                    .range_base = tex.binding, .image_dim = t.dim, .image_array = t.is_array,
+                                     .dest_type = dest_type);
+       set_tex_result(c, in, ulongs ? ulong_texel(c, res) : halves ? air_f2fN(&c->b, res, 16) : res);
+       return true;
+diff --git a/air_metal.c b/air_metal.c
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -113,11 +113,11 @@
+ #define RWA_MAX_SAMPLERS 32
+ /* how many textures and images the screen has slots for, and whether a shader can take them by handle (air_place_textures) */
+ static unsigned texture_slots = RWA_MAX_TEXTURES, image_slots = 64;
+-static bool takes_handles;
++static bool takes_handles, fixed_images;
+ static nir_shader *air_to_nir_kept(struct rwa_device *device, void *mem_ctx, const void *bitcode, size_t size, const char *entry,
+                                    const struct air_to_nir_options *opts, const nir_shader_compiler_options *nir_options,
+                                    struct air_shader_info *info, const char **error);
+-#define RWA_SLOTS .texture_slots = texture_slots, .image_slots = image_slots, .handles = takes_handles
++#define RWA_SLOTS .texture_slots = texture_slots, .image_slots = image_slots, .handles = takes_handles, .fixed_images = fixed_images
+ 
+ struct stage_cache_entry {
+    blake3_hash key;
+@@ -3080,6 +3080,7 @@
+    if (is_zink(device->screen) || is_nvc0(device->screen)) {
+       const struct pipe_shader_caps *caps = &device->screen->shader_caps[MESA_SHADER_FRAGMENT];
+       texture_slots = MIN2(caps->max_sampler_views, 32), image_slots = caps->max_shader_images;
++      fixed_images = true;
+    }
+    if (strstr(device->screen->get_name(device->screen), "radeonsi"))
+       texture_slots = 32, image_slots = 16, takes_handles = true; /* SI_NUM_SAMPLERS, SI_NUM_IMAGES */
+@@ -9849,7 +9850,7 @@
+       _mesa_blake3_update(&h, c->more, sizeof(c->more));
+       _mesa_blake3_update(&h, &c->undefined, sizeof(c->undefined));
+    }
+-   const unsigned slots[3] = { o->texture_slots, o->image_slots, o->handles };
++   const unsigned slots[3] = { o->texture_slots, o->image_slots, o->handles | o->fixed_images << 1 };
+    _mesa_blake3_update(&h, slots, sizeof(slots));
+    _mesa_blake3_final(&h, hash);
+    uint8_t tagged[sizeof(hash) + 4] = "TEX";
+@@ -10999,7 +11000,7 @@
+    }
+    _mesa_blake3_update(&h, &opts->library_wrapper, sizeof(opts->library_wrapper));
+    _mesa_blake3_update(&h, &opts->mesh_vertex, sizeof(opts->mesh_vertex));
+-   _mesa_blake3_update(&h, (unsigned[]){ opts->texture_slots, opts->image_slots, opts->handles }, 3 * sizeof(unsigned));
++   _mesa_blake3_update(&h, (unsigned[]){ opts->texture_slots, opts->image_slots, opts->handles | opts->fixed_images << 1 }, 3 * sizeof(unsigned));
+    /* and the layout a [[stage_in]] is read out of: one kernel or post-tessellation vertex function
+     * under two layouts is two translations */
+    _mesa_blake3_update(&h, &opts->sample_count, sizeof(opts->sample_count));
+diff --git a/air_to_nir.c b/air_to_nir.c
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -10073,6 +10073,63 @@
+    return any_image;
+ }
+ 
++struct picked_images {
++   const struct air_shader_info *info;
++   bool failed;
++};
++
++/* the instruction with the image numbered from + index, for an index in [lo, hi) */
++static nir_def *
++pick_image(nir_builder *b, nir_intrinsic_instr *in, nir_def *index, unsigned from, unsigned lo, unsigned hi)
++{
++   if (hi - lo == 1) {
++      nir_intrinsic_instr *copy = nir_instr_as_intrinsic(nir_instr_clone(b->shader, &in->instr));
++      copy->src[0] = nir_src_for_ssa(nir_imm_int(b, from + lo));
++      nir_builder_instr_insert(b, &copy->instr);
++      return nir_intrinsic_infos[in->intrinsic].has_dest ? &copy->def : NULL;
++   }
++   const unsigned mid = (lo + hi) / 2;
++   nir_push_if(b, nir_ult_imm(b, index, mid));
++   nir_def *low = pick_image(b, in, index, from, lo, mid);
++   nir_if *otherwise = nir_push_else(b, NULL);
++   nir_def *high = pick_image(b, in, index, from, mid, hi);
++   nir_pop_if(b, otherwise);
++   return low ? nir_if_phi(b, low, high) : NULL;
++}
++
++/* An image taken out of an array at run time, for a driver that wants its number fixed (air_to_nir_options.fixed_images):
++ * a branch for each element. Past the array's end nothing is written, and zero is read. */
++static bool
++fix_image(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   struct picked_images *p = data;
++   if (strncmp(nir_intrinsic_infos[in->intrinsic].name, "image_", 6) ||
++       strstr(nir_intrinsic_infos[in->intrinsic].name, "deref") || nir_src_is_const(in->src[0]))
++      return false;
++   const unsigned from = nir_intrinsic_range_base(in);
++   unsigned count = 0, param = 0;
++   for (unsigned i = 0; i < p->info->num_resources; i++) {
++      const struct air_resource *r = &p->info->resources[i];
++      if (r->kind == AIR_RESOURCE_IMAGE && r->in_array && r->index == from + count && (!count || r->param == param))
++         param = r->param, count++;
++   }
++   if (!count) {
++      p->failed = true;
++      return false;
++   }
++   b->cursor = nir_before_instr(&in->instr);
++   nir_def *index = nir_iadd_imm(b, nir_u2u32(b, in->src[0].ssa), -(int)from);
++   const bool result = nir_intrinsic_infos[in->intrinsic].has_dest;
++   nir_def *zero = result ? nir_imm_zero(b, in->def.num_components, in->def.bit_size) : NULL;
++   nir_push_if(b, nir_ult_imm(b, index, count));
++   nir_def *picked = pick_image(b, in, index, from, 0, count);
++   nir_pop_if(b, NULL);
++   if (result)
++      nir_def_rewrite_uses(&in->def, nir_if_phi(b, picked, zero));
++   nir_instr_remove(&in->instr);
++   return true;
++}
++
+ struct placement {
+    uint8_t slot[AIR_MAX_TEXTURES]; /* by index */
+    unsigned handles;               /* or the constant buffer of the handles, plus 1 */
+@@ -11412,7 +11469,20 @@
+       }
+       info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
+       air_find_written_buffers(c.nir, info);
+-      const bool any_image = air_find_unused_resources(c.nir, info);
++      bool any_image = air_find_unused_resources(c.nir, info);
++      if (any_image && options && options->fixed_images) {
++         struct picked_images picked = { .info = info };
++         NIR_PASS(_, c.nir, nir_shader_intrinsics_pass, fix_image, nir_metadata_none, &picked);
++         if (picked.failed) {
++            if (error)
++               *error = ralloc_strdup(mem_ctx, "interface: an image that the shader picks while it runs, not out of an "
++                                               "array<texture2d<...>, n> argument: not on this GPU");
++            ralloc_free(c.nir);
++            ralloc_free(ctx);
++            return NULL;
++         }
++         any_image = false;
++      }
+       air_lower_bicubic(c.nir, info);
+       air_place_textures(c.nir, info, options, any_image);
+    }
+diff --git a/nir_air.h b/nir_air.h
+--- a/nir_air.h
++++ b/nir_air.h
+@@ -493,6 +493,8 @@
+    unsigned texture_slots, image_slots;
+    /* and it takes textures by handle too: see air_shader_info.handles */
+    bool handles;
++   /* or images by a number known when it is compiled only: one picked at run time is picked by branches */
++   bool fixed_images;
+ };
+ 
+ /* Translates one AIR module (one function of a .metallib). entry_point may

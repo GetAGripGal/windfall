@@ -1,10 +1,50 @@
-# windfall-amdgpu
+# AMD cards
 
-An experimental display bring-up tool for an AMD Polaris card (tested target: Radeon RX 460, DCE 11.2) on the Pi 5's external PCIe lane. It runs on the Pi as root and drives the card's own AtomBIOS display tables through the same interpreter the kernel uses to post the card ([kernel/atom_bios.cpp](../../../kernel/atom_bios.cpp)).
+## Compatibility
+
+✅ works, Untested: the chip is supported but nobody has tried the card, ➖ needs driver changes first.
+
+| Card | Chip | PCI ID (1002:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
+|---|---|---|:---:|:---:|:---:|
+| RX 460 | Polaris 11 | 67ef | ✅ | ✅ | ✅ |
+| RX 560 | Polaris 21 | 67ef, 67ff | Untested | Untested | Untested |
+| RX 580 | Polaris 20 | 67df | ✅ | ✅ | ✅ |
+| RX 470, 480, 570, 590 | Polaris 10, 20, 30 | 67df | Untested | Untested | Untested |
+| RX 540, 550 | Polaris 12 | 6980-699f | Untested | Untested | ➖ |
+| RX 5600 XT, 5700, 5700 XT | Navi 10 | 731f | ➖ | ➖ | ➖ |
+| Radeon Pro W5700 | Navi 10 | 7312 | ➖ | ➖ | ➖ |
+| RX 5500 XT | Navi 14 | 7340 | ➖ | ➖ | ➖ |
+| Radeon Pro W5500 <sup>1</sup> | Navi 14 | 7341 | ➖ | ➖ | ➖ |
+| RX 6800, 6800 XT, 6900 XT, 6950 XT | Navi 21 | 73bf, 73af, 73a5 | ➖ | ➖ | ➖ |
+| PRO W6800 | Navi 21 | 73a3 | ➖ | ➖ | ➖ |
+| RX 6700 XT | Navi 22 | 73df | ✅ | ✅ | ✅ |
+| RX 6700, 6750 XT | Navi 22 | 73df | Untested | Untested | Untested |
+| RX 6600, 6600 XT, 6650 XT | Navi 23 | 73ff, 73ef | ➖ | ➖ | ➖ |
+| PRO W6600 | Navi 23 | 73e3 | ➖ | ➖ | ➖ |
+| RX 6400, 6500 XT | Navi 24 | 743f | ➖ | ➖ | ➖ |
+| PRO W6400 | Navi 24 | 7422 | ➖ | ➖ | ➖ |
+| RX 7900 GRE, 7900 XT, 7900 XTX | Navi 31 | 744c | ➖ | ➖ | ➖ |
+| PRO W7800, W7900 | Navi 31 | 745e, 7449, 7448, 744a | ➖ | ➖ | ➖ |
+| PRO W7700 | Navi 32 | 7470 | ✅ | ✅ | ✅ |
+| RX 7700 XT, 7800 XT | Navi 32 | 747e | ➖ | ➖ | ➖ |
+| RX 7600, 7600 XT, PRO W7600 | Navi 33 | 7480 | ➖ | ➖ | ➖ |
+| PRO W7500 | Navi 33 | 7489 | ➖ | ➖ | ➖ |
+| RX 9070 XT | Navi 48 | 7550 | ✅ | ✅ | ✅ |
+| RX 9070, 9070 GRE | Navi 48 | 7550 | Untested | Untested | Untested |
+| Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
+| RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
+
+<sup>1</sup> In progress: it runs compute kernels under Linux ([#115](https://github.com/geerlingguy/windfall/pull/115)).
+
+What works on each tested card is in the [main README](../README.md#supported-features).
+
+## windfall-amdgpu
+
+`windfall-amdgpu` starts the card and handles its firmware, power management and displays. It began as a display bring-up tool for a Radeon RX 460 on the Pi 5's external PCIe lane. It runs as root and drives the card's own AtomBIOS display tables through the same interpreter the kernel uses to post the card ([kernel/atom_bios.cpp](../kernel/atom_bios.cpp)).
 
 Requirements: a kernel with `pcie1_devices.cpp` that posts the card at boot and publishes `WindfallPCIUserClient`. The user client maps the register BAR (uncached) and the VRAM BAR (write-combined) into the tool. It refuses non-root callers.
 
-## Build
+### Build
 
 ```sh
 amdgpu/build.sh
@@ -12,7 +52,7 @@ amdgpu/build.sh
 
 The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 
-## Run
+### Run
 
 | Command | What it does |
 | --- | --- |
@@ -28,6 +68,7 @@ The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 | `sudo windfall-amdgpu run-kernel FILE.paco` | Brings the ring up as `gfx-test` does, then runs a Metal kernel compiled by `windfall-aco` and checks its results (`--check fill-buffer`). See [Metal kernels](#metal-kernels). |
 | `sudo windfall-amdgpu gfx-init` | Brings the GPU up like `gfx-test`, without the tests, then hands the GFX ring to the kernel's `WindfallAccelerator`. Run it again after `gfx-test` or `run-kernel`, which restart the ring behind the kernel's back. |
 | `windfall-amdgpu client-run FILE.paco` | No root needed. After `gfx-init`, runs the same checks as `run-kernel` through `WindfallAccelerator`: the tool maps only VRAM, writes indirect buffers into a 4 MiB client area and submits them to the kernel's ring. |
+| `sudo windfall-amdgpu turns [on\|off]` | How long the desktop's and other programs' work waited for the card since the last call. `off` runs it in the order it comes, to compare. See [GPU queues](../docs/gpu-queues.md). |
 
 Options: `--connector N`, `--mode edid|1080p|720p|1024x768`, `--hdmi` (HDMI encoder mode instead of DVI), `-v` (trace every command table).
 
@@ -41,16 +82,16 @@ Use `--size WxH`, `--fps N`, and `--gray` (with `-pix_fmt gray`) for other mater
 
 The scanout buffer is linear XRGB8888 at VRAM offset 16 MiB.
 
-### DisplayPort
+## DisplayPort
 
-The PRO W7700 (on the Altra) and the RX 6700 XT (on the Pi) drive a real monitor at 3840x2160 and 60 Hz, and the PRO W7700 on the Pi one at 2560x1440. Active adapters have run only against a simulated monitor (`ci/gfx10_sim.sh`, `ci/gfx11_sim.sh`). On Polaris the code has not run at all.
+The PRO W7700 and the RX 9070 XT (on the Altra) and the RX 6700 XT (on the Pi) drive a real monitor at 3840x2160 and 60 Hz, and the PRO W7700 on the Pi one at 2560x1440. Active adapters have run only against a simulated monitor (`ci/gfx10_sim.sh`, `ci/gfx11_sim.sh`). On Polaris, an RX 580 (on the Altra) drives one at 1920x1080 and 60 Hz, next to an HDMI monitor with the same picture; its larger modes are untested. There the link status read "not trained" right after `modeset` and "trained" about half a minute later.
 
 - `modeset` reads what the monitor can do and its EDID over the AUX channel, then trains the slowest link that carries the mode, on all lanes. If that fails it tries faster and narrower ones ([dp_link.hpp](dp_link.hpp)).
 - A passive DisplayPort to HDMI adapter gets HDMI, up to 165 MHz unless it says more. An active one is a DisplayPort monitor to the card, and limits the modes to what it carries.
 - The fastest rate used is 5.4 Gbit/s a lane: 715 MHz with four lanes, enough for 3840x2160 at 60 Hz. On Polaris modes stop at 340 MHz.
 - On the Pi, `modeset --mode edid` picks the largest size up to 340 MHz, because the Pi's own display gets the same mode: 2560x1440 on a 4K monitor. `modeset --mode 3840x2160@60` sets 4K by hand.
 - `info` (Polaris) and `display-edid` (Navi) tell what is connected and whether the link is trained.
-- On Navi `display-watch` looks at the link once a second and trains it again when the monitor lost it, or came back on another connector. On Polaris `desk-auto.sh` does that when a cable is plugged in.
+- On Navi `display-watch` looks at the link once a second and trains it again when the monitor lost it, or came back on another connector. With several monitors connected, the first connector that has one gets the desktop, also when that monitor comes back later. On Polaris `desk-auto.sh` does that when a cable is plugged in.
 - Missing: 8.1 Gbit/s, compression (DSC), several monitors on one connector (MST), and audio.
 
 ## Extending the desktop
@@ -148,21 +189,27 @@ What the first card showed:
 
 `--fw` needs these linux-firmware files: `psp_13_0_10_sos`, `smu_13_0_10`, `sdma_6_0_3` and `gc_11_0_3_` `pfp`, `me`, `mec`, `mes_2`, `mes1`, `imu` and `rlc`, and `dcn_3_2_0_dmcub` for the display (each `.bin`).
 
-#### Video encoder
+#### Video encoder and decoder
 
-`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0) for the first program that asks and shares it over a Unix
+`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0 on Navi 32, 5.0 on Navi 48) for the first program that asks and shares it over a Unix
 socket ([video/protocol.hpp](../video/protocol.hpp)). To try it without VideoToolbox, with raw frames:
 
 ```sh
 ffmpeg -i in.mp4 -t 10 -pix_fmt nv12 -f rawvideo in.nv12
 windfall-amdgpu encode in.nv12 --size 1920x1080 --fps 30    # in.nv12.h264 and in.nv12.hevc
+windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, raw frames again
 ```
 
 - `vcn_encode.hpp` writes the encoder's commands and the streams' headers: one reference picture, no B pictures
+- `vcn_decode.hpp` writes the decoder's commands. The card reads a picture's slices itself, but has to be told everything about
+  the stream and its reference pictures: [video/stream.hpp](../video/stream.hpp) finds that out, in the program that decodes
 - `navi_video.inc` starts the block and runs one command buffer at a time. The card ignores writes to some of the block's
   registers, such as the firmware's address, so the PSP gets the firmware and a list of register values and sets them itself
-- `video_server.cpp` owns every buffer the encoder writes to, so a program that crashes can't leave it writing into freed VRAM
-- `ci/gfx11_sim.sh` runs all of it against a simulated card and has ffmpeg read the streams
+- The CPU reads VRAM at about 35 MB/s over the Pi's PCIe, 90 ms for a 1080p picture. So on the Pi the decoder writes its pictures
+  straight to RAM, through page table entries that reach only the service's own buffer, and programs get them as shared memory
+- `video_server.cpp` owns every buffer the card writes to, so a program that crashes can't leave it writing into freed VRAM
+- `ci/gfx11_sim.sh` and `ci/gfx12_sim.sh` run all of it against a simulated card and have ffmpeg read the streams; `ci/video_stream.sh` checks the
+  reading of headers
 
 ### Navi 14 (Radeon Pro W5500)
 
@@ -191,7 +238,7 @@ RDNA1 can't be told a texture's row pitch. A texture on a buffer works only if i
 
 ### Navi 48 (RX 9070, RX 9070 XT)
 
-An RX 9070 XT runs under macOS on an Ampere Altra (2026-12-24, `navi48-mac-1` to `-4`): the desktop on HDMI from boot, resolution changes, Metal compute with textures, apps' windows and power management, also after a cold start. The tool takes PCI ID 7550 with the same commands as Navi 32, and `fw-check --chip navi48`. DisplayPort has only run on simulated cards. Kernels for it come from `windfall-aco --gfx 12`. [gfx12.cpp](gfx12.cpp) follows Linux 6.18's amdgpu and takes the same steps as Navi 32. The differences:
+An RX 9070 XT runs under macOS on an Ampere Altra (2026-12-24, `navi48-mac-1` to `-4`): the desktop on HDMI from boot, resolution changes, Metal compute with textures, apps' windows and power management, also after a cold start. The tool takes PCI ID 7550 with the same commands as Navi 32, and `fw-check --chip navi48`. A [DisplayPort monitor](#displayport) works at up to 3840x2160 and 60 Hz (2026-12-26), also after a replug; that code was checked step by step against Linux 6.18 and [AMDRadeonRDNA4](https://github.com/RX4Darwin/AMDRadeonRDNA4). Kernels for it come from `windfall-aco --gfx 12`. [gfx12.cpp](gfx12.cpp) follows Linux 6.18's amdgpu and takes the same steps as Navi 32. The differences:
 
 - The security processor reserves its memory while the card boots; the tool asks where it is and stays below it.
 - Page table entries have another format, and the clear state is a list that only the RLC reads.
@@ -207,16 +254,18 @@ An RX 9070 XT runs under macOS on an Ampere Altra (2026-12-24, `navi48-mac-1` to
 
 `--fw` needs these linux-firmware files: `psp_14_0_3_sos`, `smu_14_0_3`, `sdma_7_0_1` and `gc_12_0_1_` `pfp`, `me`, `mec`, `uni_mes`, `imu` and `rlc`, and `dcn_4_0_1_dmcub` (each `.bin`).
 
+It runs on a Raspberry Pi 5 too (2026-12-28): the desktop at 1920x1080 over HDMI and DisplayPort with a hardware pointer, sound over HDMI, Metal compute and apps' windows, at 12 to 15 W idle. There `gfx-init` runs the card's VBIOS first.
+
 ## Metal kernels
 
-`windfall-aco` compiles a Metal kernel for the card: Pectin's own AIR translator ([air2nir.c](../../../compiler/air2nir.c)) turns the kernel's AIR into NIR, and Mesa's ACO compiler, the back end of the RADV Vulkan driver, turns that into GCN 3 machine code. It runs on the Mac, at build time:
+`windfall-aco` compiles a Metal kernel for the card: Pectin's own AIR translator ([air2nir.c](../compiler/air2nir.c)) turns the kernel's AIR into NIR, and Mesa's ACO compiler, the back end of the RADV Vulkan driver, turns that into GCN 3 machine code. It runs on the Mac, at build time:
 
 ```
 aco/build.sh
 build/windfall-aco/windfall-aco --builtin fill_buffer -o fill.paco
 ```
 
-The build uses the same pinned Mesa archive and patches as [third_party/mesa/build.sh](../../../third_party/mesa/build.sh), plus [amd-compiler.patch](../../../third_party/mesa/patches/amd-compiler.patch), which builds ACO and its support libraries without libdrm. It unpacks and builds them in `build/windfall-aco`, so the Metal plug-in's own Mesa build is untouched. LLVM comes from Homebrew, as for `graphics/build.sh`. `--air FILE --kernel NAME` compiles a kernel from an AIR file instead of the built-in one, `--local X,Y,Z` sets the threadgroup size (default 64,1,1), and `--nir` and `--disasm` print the NIR and the machine code.
+The build uses the same pinned Mesa archive and patches as [third_party/mesa/build.sh](../../../third_party/mesa/build.sh), plus [amd-compiler.patch](../mesa/patches/amd-compiler.patch), which builds ACO and its support libraries without libdrm. It unpacks and builds them in `build/windfall-aco`, so the Metal plug-in's own Mesa build is untouched. LLVM comes from Homebrew, as for `graphics/build.sh`. `--air FILE --kernel NAME` compiles a kernel from an AIR file instead of the built-in one, `--local X,Y,Z` sets the threadgroup size (default 64,1,1), and `--nir` and `--disasm` print the NIR and the machine code.
 
 The kernel ABI, in [paco.h](paco.h): buffers bound at Metal `[[buffer(n)]]` slots become global memory accesses through a binding table whose VRAM address the kernel receives in its first two user SGPRs, followed by the grid size in threadgroups. Textures, samplers, threadgroup buffers and imageblocks are not supported yet, and the threadgroup size is fixed at compile time.
 

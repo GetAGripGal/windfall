@@ -870,6 +870,8 @@ bool display_power(const Gpu &g, uint32_t mhz) {
 #define DCN41 0
 #define OFFSET(name) reg##name
 #include "navi_display.inc"
+#define VCN5 0
+constexpr uint64_t kPteUc = uint64_t(kMtypeUc) << 48; // MTYPE_NV10
 #include "navi_video.inc"
 
 bool print_metrics(const Gpu &g) {
@@ -1401,6 +1403,8 @@ int gfx11_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, co
 int gfx11_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display_port(bus, vbios); }
 bool gfx11_sound_connected(const Bus &bus, bool &dp) { return sound_connected(bus, dp); }
 bool gfx11_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
+uint32_t gfx11_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) { return monitor_id(bus, vbios); }
+void gfx11_flush(const Bus &bus) { Gpu(bus).flush(); }
 const ScreenCalls kGfx11ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
 int gfx11_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds) {
     return display_watch(bus, fwDir, vbios, host, rounds);
@@ -1438,7 +1442,7 @@ int gfx11_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile) {
 }
 
 std::unique_ptr<VideoBlock> gfx11_video(const Bus &bus, const char *fwDir) {
-    auto v = std::make_unique<Vcn4>(bus);
+    auto v = std::make_unique<Vcn>(bus);
     if (!v->start(fwDir)) v.reset();
     return v;
 }

@@ -3,6 +3,9 @@
 
 --addon: AddonDesktop.bundle instead, for a host with the add-on slot (include/addon_slot.h): the host's own plug-in
 loads it and asks addon_desktop_device() for a device. Its classes get other names, because Malum's plug-in has the same.
+
+MALUM_ARM64E=apple: the arm64e slice from Apple's own compiler, with signed pointers. The other way, the arm64 code relabelled,
+is enough for processors that don't check them (the Altra's, the Pi's), not for Apple's.
 """
 import glob
 import os
@@ -64,6 +67,7 @@ install-name: '/usr/lib/libSystem.B.dylib'
 exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
+      - ___chkstk_darwin
       - _malloc
       - _calloc
       - _free
@@ -76,6 +80,8 @@ exports:
       - _getenv
       - _getprogname
       - _mach_task_self_
+      - _vm_read_overwrite
+      - _mach_port_deallocate
       - _os_log_type_enabled
       - __os_log_default
       - __os_log_impl
@@ -83,6 +89,10 @@ exports:
       - _vsnprintf
       - _read
       - _poll
+      - _stat
+      - _fstat
+      - _select
+      - _ioctl
       - _fcntl
       - ___error
       - _clock_gettime_nsec_np
@@ -99,6 +109,9 @@ exports:
       - _fchmod
       - _sigaction
       - _dladdr
+      - _sysctlbyname
+      - _mprotect
+      - __dyld_register_func_for_add_image
       - ___stack_chk_fail
       - ___stack_chk_guard
       - __NSConcreteGlobalBlock
@@ -106,7 +119,10 @@ exports:
       - _bzero
       - _realloc
       - _kill
+      - _dlopen
+      - _dlsym
       - _pthread_self
+      - _pthread_main_np
       - _notify_register_check
       - _notify_set_state
       - _notify_get_state
@@ -114,6 +130,8 @@ exports:
       - _os_sync_wait_on_address_with_timeout
       - _os_sync_wake_by_address_all
       - _dispatch_async
+      - __dispatch_main_q
+      - _dispatch_sync
       - _dispatch_apply
       - _dispatch_queue_create
       - _dispatch_data_create
@@ -131,7 +149,13 @@ exports:
       - _objc_msgSend
       - _objc_msgSendSuper2
       - _objc_getClass
+      - _objc_setAssociatedObject
+      - _objc_getAssociatedObject
       - _class_getInstanceMethod
+      - _class_getInstanceVariable
+      - _ivar_getOffset
+      - _method_getImplementation
+      - _method_getTypeEncoding
       - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
@@ -141,10 +165,16 @@ exports:
       - _objc_autoreleaseReturnValue
       - _objc_retainAutoreleasedReturnValue
       - _objc_storeStrong
+      - _objc_initWeak
+      - _objc_storeWeak
+      - _objc_moveWeak
+      - _objc_destroyWeak
+      - _objc_loadWeakRetained
       - _protocol_getName
       - _sel_getName
       - _sel_registerName
       - _object_getClassName
+      - _objc_opt_respondsToSelector
       - __objc_empty_cache
     objc-classes:
       - NSObject
@@ -193,6 +223,7 @@ exports:
       - _IOConnectMapMemory64
       - _IOConnectUnmapMemory64
       - _IORegistryEntryGetRegistryEntryID
+      - _IORegistryEntryGetProperty
       - _IOObjectRetain
       - _IOObjectRelease
 ...
@@ -206,13 +237,17 @@ exports:
     symbols:
       - _IOSurfaceCreate
       - _IOSurfaceGetID
+      - _IOSurfaceLookupFromMachPort
       - _IOSurfaceGetSeed
+      - _IOSurfaceGetUseCount
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress
       - _IOSurfaceGetWidth
       - _IOSurfaceGetHeight
       - _IOSurfaceGetBytesPerRow
+      - _IOSurfaceGetBytesPerElement
+      - _IOSurfaceGetBytesPerElementOfPlane
       - _IOSurfaceGetAllocSize
       - _IOSurfaceGetPlaneCount
       - _IOSurfaceGetBaseAddressOfPlane
@@ -235,6 +270,14 @@ exports:
       - _MTLDevice
       - _MTLObjectWithLabel
       - MTLTextureDescriptor
+      - MTLType
+      - MTLStructType
+      - MTLStructMember
+      - MTLArrayType
+      - MTLPointerType
+      - MTLTextureReferenceType
+      - MTLRenderPipelineReflection
+      - MTLComputePipelineReflection
 ...
 """,
 }
@@ -354,6 +397,22 @@ def make_universal(arm64_path: Path, arm64e_path: Path, out_path: Path) -> None:
     out_path.write_bytes(hdr)
 
 
+def apple_arm64e(source: Path, out: Path) -> None:
+    clang = subprocess.check_output(["xcrun", "-f", "clang"], text=True).strip()
+    res_inc = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip() + "/include"
+    obj = out.with_suffix(".arm64e.o")
+    subprocess.run([
+        clang, "-target", "arm64e-apple-macos26.0", "-x", "objective-c",
+        "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-I", str(SRC_M.parents[2] / "include"), "-isystem", res_inc,
+        "-O2", "-fno-stack-protector", "-fno-builtin", "-fno-objc-arc",
+        *(["-DTARGET_ALTRA=1", "-DWINDFALL_ADDON=1", "-fvisibility=hidden"] if ADDON else []),
+        "-c", str(source), "-o", str(obj),
+    ], check=True)
+    subprocess.run(["xcrun", "ld", "-arch", "arm64e", "-platform_version", "macos", "26.0", "26.0", "-bundle", str(obj),
+                    *(str(TBD / name) for name in TBDS), "-o", str(out)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "-i", NAME, str(out)], check=True)
+
+
 def plain_calls() -> list[str]:
     """Plain objc_msgSend calls, as PectinMetal has them, where clang is new enough to make stubs of them."""
     flags = ("-fno-objc-msgsend-selector-stubs", "-fno-objc-msgsend-class-selector-stubs")
@@ -388,8 +447,11 @@ size_t strlen(const char *s);
     info = INFO_PLIST
     if ADDON:
         src = src.replace('#include "windfall_desktop.h"', (SRC_M.parent / "windfall_desktop.h").read_text())
+        for name in ("MalumAppMetal.m", "malum_app_gl.h", "malum_app_rays.h", "malum_app_tables.h", "malum_app_ratemap.h", "malum_app_indirect.h", "malum_app_window.h", "malum_app_reflect.h", "malum_app_vm.h"):  # inlined, so that their classes are renamed too
+            src = src.replace(f'#include "{name}"', (SRC_M.parent / name).read_text())
         for name in ("RavynV3DMTL", "RavynV3DMetal"):
             src = src.replace(name, name.replace("RavynV3D", "WindfallDesktop"))
+        src = src.replace("MalumApp", "WindfallApp")
         info = info.replace("com.ravynos.RavynV3DMetal", "org.windfall.AddonDesktop").replace(
             "RavynV3DMetal", NAME).replace("RavynV3DMTLDevice", "WindfallDesktopMTLDevice")
     patched_m = WORK / f"{NAME}_m27.m"
@@ -401,7 +463,7 @@ size_t strlen(const char *s);
 
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
-        "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-isystem", res_inc,
+        "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-I", str(SRC_M.parents[2] / "include"), "-isystem", res_inc,
         "-O2", "-fno-stack-protector", "-fno-builtin",
         "-fobjc-runtime=macosx-15.0", "-fno-objc-arc",
         *(["-DTARGET_ALTRA=1", "-DWINDFALL_ADDON=1", "-fvisibility=hidden", *plain_calls()] if ADDON else []),
@@ -422,7 +484,10 @@ size_t strlen(const char *s);
         "-o", str(arm64_bin),
     ], check=True)
 
-    convert_arm64_to_arm64e_chained(arm64_bin, arm64e_bin)
+    if os.environ.get("MALUM_ARM64E") == "apple":
+        apple_arm64e(patched_m, arm64e_bin)
+    else:
+        convert_arm64_to_arm64e_chained(arm64_bin, arm64e_bin)
     cd_arm64 = compute_cdhash(arm64_bin.read_bytes()).hex()
     cd_arm64e = compute_cdhash(arm64e_bin.read_bytes()).hex()
 

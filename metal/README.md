@@ -1,8 +1,8 @@
 # WindfallMetal
 
-A compute-only Metal device for Polaris GPUs (tested on an RX 460, Polaris 11)
-on the Raspberry Pi 5's PCIe1 lane. Work in progress: stage 4c of the RX 460
-Metal plan.
+A compute-only Metal device for the AMD cards in the [README](../README.md#compatibility), on the
+Raspberry Pi 5 and the Ampere Altra. Nvidia's RTX 3060 is in progress, buffers and compute only: see
+[nvidia/README.md](../nvidia/README.md#metal-compute).
 
 | Piece | Where it runs | Privileges |
 | --- | --- | --- |
@@ -35,9 +35,38 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory (kernels that spill registers or index private arrays),
-indirect dispatch, and argument buffers. A kernel that needs one of these
+scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
+than fit in threadgroup memory, or any on GFX8),
+samplers in argument buffers, and writing a texture from one. A kernel that needs one of these
 fails at pipeline creation with an error.
+
+Argument buffers with buffers and values work: a kernel follows a buffer's
+address from memory, reads, writes and does atomics through it, and passes it
+around. Not run on a card yet. The app has to name such buffers with
+`useResource:usage:`, as Metal demands: that is how the plug-in knows which host
+copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
+back after it. `useHeap:` does this for private heaps only, whose memory needs
+no copies.
+
+Kernels sample, read and measure textures from argument buffers too, and each
+thread can take another one, also from an array of them. They can pick from a
+constant array of `constexpr` samplers in the same way. What the argument buffer
+holds is the texture's `gpuResourceID`; the app names the texture with
+`useResource:usage:`. Not run on a card yet. Cube textures can only be sampled
+this way, and `filter::bicubic` isn't supported with it.
+
+Argument encoders from a list (`newArgumentEncoderWithArguments:`, which
+Blender's Cycles uses) write buffers, textures and values into an argument
+buffer. Samplers are left out. `test_arguments.m` compares the encoders with
+those of the Mac's own GPU, and runs kernels that use what is in the buffer.
+`newArgumentEncoderWithBufferIndex:` of a function isn't
+supported.
+
+Indirect command buffers work for compute if the CPU fills them. Kernels can't
+fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
+
+An indirect dispatch waits for the work before it, because the CPU reads the
+threadgroup counts.
 
 ## Design notes
 
@@ -45,13 +74,19 @@ fails at pipeline creation with an error.
   CPU: unaligned accesses and the `DC ZVA` that `memset` and `memcpy` use fault
   on it. Apps get a host copy from `-contents` instead. Before a command buffer
   uses a buffer, the copy goes to VRAM with aligned stores if its hash changed
-  since the two last matched. After the GPU writes a range, that range is read
+  since the two last matched. From 32 MiB on it is looked at in pieces of 16 MiB,
+  and pieces that stay the same are watched for writes instead of hashed
+  (`host_changes.h`). After the GPU writes a range, that range is read
   back. Stage 5 (GART, system-memory buffers) removes the copies.
 - **Shared buffers stay on the card until the app looks.** Until something calls
   a shared buffer's `-contents`, the CPU can't see its memory, so what the GPU
   writes isn't read back. The first call copies it, and from then on the buffer
   is kept in step as above. `WINDFALL_UNREAD=0` turns this off.
   `WINDFALL_STATS=1` lists what still crosses PCIe, by kind and size.
+- What comes back of a shared buffer after a kernel: from where it is bound to where the kernel's stores can end for that
+  grid (`paco_write_end`), which the compiler works out from the index's arithmetic. If it can't, because an index comes from
+  memory or a loop, everything up to the buffer's end. `WINDFALL_WRITE_ENDS=0` always reads back all of it, and
+  `WINDFALL_WRITE_ENDS=check` does too and prints `WRITE END WRONG` if something behind that end changed.
 - **Managed buffers copy only what the app asks for.** With
   `MTLStorageModeManaged`, `didModifyRange:` says what goes to VRAM and
   `synchronizeResource:` what comes back, so nothing is hashed or read back
@@ -72,20 +107,25 @@ fails at pipeline creation with an error.
   ACO for a fixed threadgroup size. A pipeline compiles 64x1x1 when created,
   to report errors and size `maxTotalThreadsPerThreadgroup`, and any other
   size the first time it's dispatched with it.
-- **Textures are linear.** `aco/paco_texture.c` lays a texture out as rows of
+- **Textures are linear on AMD cards** (tiled on Nvidia's, see `nvidia/README.md`). `aco/paco_texture.c` lays a texture out as rows of
   texels, so the copy kernel can fill and read it, and makes the descriptor the
   GPU's image instructions use. The pixel format is in the descriptor, so a
   kernel compiles once for all of them. Descriptors follow the buffers' entries
   in the binding table (`amdgpu/paco.h`). They name GB_TILE_MODE8, which must
   be amdgpu's (linear aligned): start the card with
-  `gfx-init --tiling card.rec`. Linear is slower to sample than tiled.
+  `gfx-init --tiling card.rec` (an RX 470 to 590 needs no recording). Linear is slower to sample than tiled.
   `aco/test/test.sh` checks layouts, descriptors and kernels without a GPU.
 - **Blits are Metal kernels.** The fill and copy kernels are Pectin's own
   (`compiler/mfcs_fill_buffer.metal`, `mfcs_copy_bytes.metal`),
   compiled for gfx803 by `windfall-aco` when the bundle is built.
-- **One submission per operation.** Every blit is submitted and waited for, so
-  `commit` returns with the command buffer complete. That's correct but slow.
-  Batching comes once compute works.
+- **Work reaches the card early.** A command buffer's operations go into one
+  submission, or into two or more when the card has nothing to do while they
+  are recorded (`WINDFALL_EARLY=0` turns that off). One that only copies up
+  to 64 KiB into private memory counts as completed once it is submitted:
+  whatever can see the copy runs after it (`WINDFALL_QUICK=0` turns that off).
+  llama.cpp waits for six of those per token. `WINDFALL_PROFILE=submits` lists
+  when the card started and ended the last submissions, and how long it was
+  idle before each.
 - **One process at a time.** VRAM is allocated inside the process. Two
   processes using the device would overlap. Kernel-side allocation is part of
   stage 4d.

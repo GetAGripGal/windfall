@@ -1,0 +1,206 @@
+NAK: let instructions share scoreboards. A warp has six, and each load takes one for its result and often one for its
+address. With none left NAK waited for the oldest one, so that a warp had about three loads under way and waited for memory
+once every three. The scoreboards are counters: any number of instructions up to 63 can use the same one, and a wait on it
+is for all of them. And loads of global memory start early, not 32 cycles before their first use. Mesa's license (MIT).
+--- a/src/nouveau/compiler/nak/calc_instr_deps.rs
++++ b/src/nouveau/compiler/nak/calc_instr_deps.rs
+@@ -3,7 +3,9 @@
+ 
+ use crate::api::{GetDebugFlags, DEBUG};
+ use crate::ir::*;
+-use crate::opt_instr_sched_common::estimate_block_weight;
++use crate::opt_instr_sched_common::{
++    estimate_block_weight, estimate_variable_latency,
++};
+ use crate::reg_tracker::{RegRefIterable, RegTracker, SparseRegTracker};
+ 
+ use compiler::dataflow::{BackwardDataflow, ForwardDataflow};
+@@ -227,17 +229,16 @@
+         debug_assert!(self.active.is_empty());
+     }
+ 
+-    pub fn dep_is_waited_after(
++    /// The first wait on the dep, if it's after this instruction
++    pub fn dep_wait_after(
+         &self,
+         dep: usize,
+         block_idx: usize,
+         ip: usize,
+-    ) -> bool {
+-        if let Some(wait) = self.deps[dep].first_wait {
+-            wait > (block_idx, ip)
+-        } else {
+-            false
+-        }
++    ) -> Option<(usize, usize)> {
++        self.deps[dep]
++            .first_wait
++            .filter(|&wait| wait > (block_idx, ip))
+     }
+ 
+     pub fn get_instr_deps(
+@@ -257,52 +258,88 @@
+     }
+ }
+ 
++/// One of a warp's six scoreboards. They are counters: each instruction that
++/// signals one adds to it when it's issued and takes that away when it's done,
++/// and a wait ends at zero. So several instructions can share one.
++#[derive(Clone, Default)]
++struct Bar {
++    deps: Vec<usize>,
++    /// The first instruction that waits on it
++    first_wait: (usize, usize),
++    /// Whether the instructions that signal it access memory
++    memory: bool,
++}
++
+ struct BarAlloc {
+-    num_bars: u8,
+-    bar_dep: [usize; 6],
++    bars: [Bar; 6],
+ }
+ 
+ impl BarAlloc {
++    /// The counters go up to 63.
++    const MAX_SHARED: usize = 32;
++
+     pub fn new() -> BarAlloc {
+         BarAlloc {
+-            num_bars: 6,
+-            bar_dep: [usize::MAX; 6],
++            bars: Default::default(),
+         }
+     }
+ 
+-    pub fn bar_is_free(&self, bar: u8) -> bool {
+-        debug_assert!(bar < self.num_bars);
+-        self.bar_dep[usize::from(bar)] == usize::MAX
+-    }
+-
+-    pub fn set_bar_dep(&mut self, bar: u8, dep: usize) {
+-        debug_assert!(self.bar_is_free(bar));
+-        self.bar_dep[usize::from(bar)] = dep;
++    /// Finds a scoreboard for a new dep that wait waits on.  The best one is
++    /// waited on at the same place.  Otherwise the dep gets one of its own,
++    /// and when there is none left it shares one: whoever waits first then
++    /// waits for all of them, so not for memory if it needn't.
++    pub fn alloc(
++        &mut self,
++        dep: usize,
++        wait: (usize, usize),
++        memory: bool,
++        not: Option<u8>,
++    ) -> Option<u8> {
++        let bar = (0..6_u8)
++            .filter(|&i| {
++                Some(i) != not
++                    && self.bars[usize::from(i)].deps.len() < Self::MAX_SHARED
++            })
++            .min_by_key(|&i| {
++                let b = &self.bars[usize::from(i)];
++                let distance = |a: (usize, usize), b: (usize, usize)| {
++                    if a.0 == b.0 {
++                        a.1.abs_diff(b.1)
++                    } else {
++                        usize::MAX
++                    }
++                };
++                if b.deps.is_empty() {
++                    (1, false, 0)
++                } else if b.memory == memory && b.first_wait == wait {
++                    (0, false, 0)
++                } else {
++                    (
++                        2 + usize::from(b.memory != memory),
++                        b.first_wait < wait,
++                        distance(b.first_wait, wait),
++                    )
++                }
++            })?;
++        let b = &mut self.bars[usize::from(bar)];
++        if b.deps.is_empty() {
++            b.first_wait = wait;
++            b.memory = memory;
++        } else {
++            b.first_wait = std::cmp::min(b.first_wait, wait);
++            b.memory |= memory;
++        }
++        b.deps.push(dep);
++        Some(bar)
+     }
+ 
++    /// Every instruction that signalled the scoreboard is done
+     pub fn free_bar(&mut self, bar: u8) {
+-        debug_assert!(!self.bar_is_free(bar));
+-        self.bar_dep[usize::from(bar)] = usize::MAX;
+-    }
+-
+-    pub fn try_find_free_bar(&self) -> Option<u8> {
+-        (0..self.num_bars).find(|&bar| self.bar_is_free(bar))
+-    }
+-
+-    pub fn free_some_bar(&mut self) -> u8 {
+-        // Get the oldest by looking for the one with the smallest dep
+-        let mut bar = 0;
+-        for b in 1..self.num_bars {
+-            if self.bar_dep[usize::from(b)] < self.bar_dep[usize::from(bar)] {
+-                bar = b;
+-            }
+-        }
+-        self.free_bar(bar);
+-        bar
++        self.bars[usize::from(bar)].deps.clear();
+     }
+ 
+     pub fn get_bar_for_dep(&self, dep: usize) -> Option<u8> {
+-        (0..self.num_bars).find(|&bar| self.bar_dep[usize::from(bar)] == dep)
++        (0..6).find(|&bar| self.bars[usize::from(bar)].deps.contains(&dep))
+     }
+ }
+ 
+@@ -722,23 +759,15 @@
+             }
+ 
+             let (rd_dep, wr_dep) = deps.get_instr_deps(bi, ip);
+-            if deps.dep_is_waited_after(rd_dep, bi, ip) {
+-                let rd_bar = bars.try_find_free_bar().unwrap_or_else(|| {
+-                    let bar = bars.free_some_bar();
+-                    instr.deps.add_wt_bar(bar);
+-                    bar
+-                });
+-                bars.set_bar_dep(rd_bar, rd_dep);
+-                instr.deps.set_rd_bar(rd_bar);
+-            }
+-            if deps.dep_is_waited_after(wr_dep, bi, ip) {
+-                let wr_bar = bars.try_find_free_bar().unwrap_or_else(|| {
+-                    let bar = bars.free_some_bar();
+-                    instr.deps.add_wt_bar(bar);
+-                    bar
+-                });
+-                bars.set_bar_dep(wr_bar, wr_dep);
+-                instr.deps.set_wr_bar(wr_bar);
++            let memory = estimate_variable_latency(sm, &instr.op) > 16;
++            let mut rd_bar = None;
++            if let Some(wait) = deps.dep_wait_after(rd_dep, bi, ip) {
++                rd_bar = bars.alloc(rd_dep, wait, false, None);
++                instr.deps.set_rd_bar(rd_bar.unwrap());
++            }
++            if let Some(wait) = deps.dep_wait_after(wr_dep, bi, ip) {
++                let wr_bar = bars.alloc(wr_dep, wait, memory, rd_bar);
++                instr.deps.set_wr_bar(wr_bar.unwrap());
+             }
+         }
+     }
+--- a/src/nouveau/compiler/nak/opt_instr_sched_common.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
+@@ -301,6 +301,9 @@
+ 
+         // Memory ops
+         Op::Ldc(_) | Op::Ldcg(_) => 4,
++        // Global memory is far away: with 32 cycles a load ends up right
++        // before its first use, and the warp waits for each one in turn.
++        Op::Ld(ld) if matches!(ld.access.space, MemSpace::Global(_)) => 300,
+ 
+         Op::Ld(_)
+         | Op::Ldsm(_)

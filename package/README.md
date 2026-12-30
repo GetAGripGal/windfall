@@ -17,9 +17,34 @@ Malum's slot has only been tested there with a small test driver.
 The desktop needs a host that shares its display through the slot: Pectin since `72c8b22`, Malum since `d4f64e3`. Without
 that, `windfall mirror` doesn't work, and a desktop drawn by the card is slow.
 
-Navi cards (the RX 6700 XT and the PRO W7700) have a PCIe switch on their board. The kernel module numbers its buses,
+Navi cards (the RX 6700 XT, the PRO W7700 and the RX 9070 XT) have a PCIe switch on their board. The kernel module numbers its buses,
 enlarges the card's VRAM window to 1 GiB and publishes the card; `windfall start` then posts it and loads its firmware.
-Such a card drives one display: the RX 6700 XT's HDMI port, or a DisplayPort monitor or passive HDMI adapter on either.
+Such a card drives one display: an HDMI port, or a DisplayPort monitor or passive HDMI adapter.
+
+## Nvidia cards
+
+An RTX A2000 12GB (2026-12-28), an RTX A4000, an RTX 3080 Ti (2026-12-29) and an RTX 3060 (2026-12-30) give the Pi Metal compute. Other cards with a GA102 to GA107 chip, such as
+the RTX 30 series, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
+`sudo windfall nvidia start --monitor any` shows the desktop on the card's own ports too (2026-12-28, an HDMI monitor on the A2000's
+Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you name](#apps-drawn-by-the-card) and the desktop
+(`sudo windfall desktop on`), and [encode and decode video](#video-encoding-and-decoding). `sudo windfall nvidia stop`, then
+`sudo windfall nvidia video-test [STREAM.h264|STREAM.hevc ...]` tests the video engines alone. `mirror` is for AMD cards.
+
+- The kernel module gives the card a VRAM window of up to 1 GiB, and sets 128 to 256 MiB of the Pi's RAM aside for it at boot.
+  If the card has no Metal device, `ioreg -rk WindfallState` shows what the module made of it.
+- launchd's `org.windfall.nvidia` starts the card at boot. The first time it downloads the card's firmware (61 MiB) and tries
+  again until there is internet. It logs to `/var/log/windfall.log`.
+- `sudo windfall nvidia stop` and `start` stop and start the card. `start --clocks max` keeps its clocks high, also after
+  restarts; a plain `start` goes back.
+- `sudo windfall nvidia start --monitor any` also shows the desktop on the first monitor on the card's HDMI or DisplayPort (`hdmi` or
+  `dp`: only there). The card copies each picture out of the Pi's RAM. Without a monitor on the Pi, the desktop takes the size of the
+  card's, up to 2560x1440 unless `--mode 3840x2160` asks for more: 4K takes about 40 ms a picture over the Pi's one PCIe lane.
+- `sudo windfall nvidia compute` is the card's own test, with the job stopped.
+- If the log says "NOT stopped cleanly", or `windfall-nvidia` was killed, cut the card's power before the next start: nothing
+  on the Pi can reset it.
+- Without Homebrew's `rust`, `bindgen` and `cbindgen` on the Mac that builds the package, Metal leaves the card alone. The
+  renderer for apps also needs `libclc`, `spirv-llvm-translator`, `spirv-tools`, `bison` and `flex`.
+- The Pi's PCIe doesn't snoop the CPU's caches, so host memory isn't coherent for the renderer (`radeonsi/mesa-snoop.patch`).
 
 ## The mirror
 
@@ -30,24 +55,35 @@ Keep the mirror on when the card draws the desktop. The mirror also sends the ca
 without it the CPU copies every frame: window drags on an RX 460 run at 52-60 fps with the mirror and about 18 fps
 without.
 
+With several monitors on a Navi card, the first one gets the picture. `sudo windfall mirror on 2 1920x1080@60` picks
+connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goes back.
+
 [amdgpu/README.md](../amdgpu/README.md#extending-the-desktop) has more on the mirror.
 
-## Video encoding
+## Video encoding and decoding
 
-The PRO W7700 encodes H.264 and HEVC (8 bits, 4:2:0, up to 4096 and 8192 pixels wide). `windfall video` runs a program in
-which macOS's VideoToolbox finds that encoder, here Homebrew's ffmpeg:
+The PRO W7700, the RX 9070 XT, the RTX 3060, the RTX A2000, the RTX A4000 and the RTX 3080 Ti encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
+decode). `windfall video` runs a program in which macOS's VideoToolbox finds the card, here Homebrew's ffmpeg:
 
 ```sh
 windfall video ffmpeg -i in.mp4 -c:v h264_videotoolbox -b:v 8M -c:a copy out.mp4
 windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -q:v 60 -tag:v hvc1 -c:a copy out.mp4
+windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M -tag:v hvc1 -c:a copy out.mp4
 ```
+
+The first two decode on the CPU, the last one on the card too. Interlaced H.264 stays with macOS's own decoder.
+
+Under `windfall video`, programs that ask VideoToolbox for OpenGL-compatible pictures, as ffmpeg does, get ordinary ones. For the
+others VideoToolbox copies every picture once more, which takes 70 ms at 1080p on the Pi.
 
 ffmpeg asks for a key frame every 12 pictures; `-g 240` spends those bits on quality instead.
 
-- `windfall-amdgpu video` (launchd's `org.windfall.video`) owns the encoder, shares it between programs and turns it off when
+- `windfall-amdgpu video` (launchd's `org.windfall.video`) owns the card's video block, shares it between programs and turns it off when
   no one has used it for 5 seconds. It logs to `/var/log/windfall.log`.
-- `WindfallVideo.dylib` gives VideoToolbox the encoder. macOS loads encoder plug-ins only from Apple, so `windfall video` puts
+- `WindfallVideo.dylib` gives VideoToolbox the encoder and the decoder. macOS loads such plug-ins only from Apple, so `windfall video` puts
   it into the program with `DYLD_INSERT_LIBRARIES`. `WINDFALL_VIDEO_LOG=1` shows what the program asks for.
+
+HandBrake works too, with its VideoToolbox encoders: `windfall video HandBrakeCLI -i in.mp4 -o out.mp4 -e vt_h265 -b 8000`.
 
 OBS records with it too. macOS names the encoders "Dynamically Registered avc1 Video Encoder" (H.264) and "... hvc1 ..."
 (HEVC); pick one in OBS's advanced output settings:
@@ -59,16 +95,22 @@ windfall video /Applications/OBS.app/Contents/MacOS/OBS
 On the Pi 5, set OBS to its Metal renderer first (`Renderer=Metal` under `[Video]` in `~/Library/Application
 Support/obs-studio/global.ini`): with OpenGL, which macOS draws in software there, OBS writes no recording.
 
-Without `windfall video`, programs keep macOS's own encoders.
+On the Ampere Altra with an RX 9070 XT, OBS records with either renderer. 1080p encodes at about 115 fps there, 4K at 47 (HEVC) and
+61 (H.264).
+
+Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, a monitor that lists sound in its EDID shows up as a sound output while it is connected: stereo at
-48 kHz, over HDMI, DisplayPort or a passive adapter. Two parts do that, and both start by themselves:
+On a Navi card, or an Nvidia card that shows the desktop on its own port (heard on an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti), a monitor that
+lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
+passive adapter. Two parts do that, and both start by themselves:
 
 - `/Library/Audio/Plug-Ins/HAL/WindfallSound.driver`, a Core Audio plug-in, hands the samples over
 - `windfall-amdgpu audio` (launchd's `org.windfall.audio`) has the card's HD Audio controller, and logs to
   `/var/log/windfall.log`
+
+The card sends silence between sounds: a monitor can stay mute for a moment when sound starts, and would swallow short ones.
 
 The RX 6700 XT sends sound over HDMI only in modes above 165 MHz (not at 1920x1080 and 60 Hz), and Polaris cards send
 none.
@@ -76,9 +118,34 @@ none.
 ## The desktop drawn by the card
 
 It is drawn by radeonsi (tested on the RX 460, RX 580, RX 6700 XT and PRO W7700). A Polaris card needs `card.rec`, a
-[recording](../README.md#card-recording) of the same card model; a Navi card needs none. `pipelines.bin` is optional:
+[recording](../README.md#card-recording) of the same card model; a Navi card needs none. An Nvidia card needs none either: Mesa's Zink and
+NVK draw there, and `windfall nvidia stop` refuses while the desktop is on. The desktop is then only on the card's own monitor (`windfall nvidia start --monitor any`): the Pi's
+screen keeps its last picture. Without a monitor on the card at the start, the Pi's GPU goes on drawing. `pipelines.bin` is optional:
 it lists the shaders to build at boot, as an earlier run logged them, and without it the first session stutters. Before the restart, let `/var/log/windfall-desktop.log` reach "warmed" (no
 such line without `pipelines.bin`).
+
+## Apps drawn by the card
+
+The Pi's own GPU draws apps' Metal graphics unless you name them. Maps works this way on the PRO W7700; other apps and
+cards are untested, and apps that use OpenGL, such as Chess, stay as they are.
+
+```sh
+sudo windfall apps Maps               # or several names, or all
+sudo windfall apps off
+```
+
+It takes effect when an app is next opened, with the desktop drawn by either GPU. Names are those of the programs, as Activity
+Monitor shows them. It needs a host that asks the add-on for apps too (`addon_app_device` in
+[include/addon_slot.h](../include/addon_slot.h)); with an older one nothing changes. A program named here sees the card
+once, as the device that draws. With `all`, or without its name, it also sees Windfall's compute-only device, unless its
+bundle says that it is a game: games that went looking for the fastest card picked that one and failed. Another app that
+does so has to be named, or started with `WINDFALL_SYSTEM=0`. `WINDFALL_SYSTEM=1` shows the device to any program.
+
+Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). On Navi cards it has
+up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 64 and 512 MiB, and up to 16 MiB of the
+Pi's RAM. An app for which there isn't enough left is drawn by the Pi's GPU: beside the desktop's 160 MiB, there is room
+for about two apps on a Navi card and one on a Polaris card with a 256 MiB window. So name the ones that need it rather
+than all.
 
 ## Switching the desktop off and on
 

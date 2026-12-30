@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Checks hda.hpp and sound_ring.hpp against a simulated HD Audio controller with an AMD-like codec. ci/hda_sim.sh runs it.
+// Checks hda.hpp and sound_ring.hpp against a simulated HD Audio controller with an AMD-like codec and an Nvidia-like one. ci/hda_sim.sh runs it.
 // The controller's memory is a page that every register access goes through step() for, so it runs in its own thread.
 #include "hda.hpp"
 #include "sound_ring.hpp"
@@ -29,10 +29,12 @@ struct Controller {
         std::atomic_thread_fence(std::memory_order_seq_cst);
     }
     static constexpr uint64_t kBus = 0x1080000000; // above 4 GiB, as on the Pi
-    std::atomic<bool> quit{false}, dead{false}, monitor{true};
+    std::atomic<bool> quit{false}, dead{false}, monitor{true}, silent{false};
     std::atomic<int> problems{0};
+    uint32_t vendor = 0x1002aa01, port = 0;       // port: 1 is DisplayPort, for Nvidia's ELD
+    std::vector<uint8_t> packet;                  // the infoframe
     std::map<uint32_t, uint32_t> set; // node << 16 | verb: the last payload
-    uint32_t rirb = 0, sink = 0, answers = 0;
+    uint32_t at_ = 0, rirb = 0, sink = 0, answers = 0;
     std::thread thread;
 
     volatile uint32_t &r32(uint32_t r) { return *reinterpret_cast<volatile uint32_t *>(regs + r); }
@@ -49,6 +51,7 @@ struct Controller {
         if (c >> 28) bad("a command for another codec", c);
         const bool pin = node == 3 || node == 5;
         if (id == 0xf00) {
+            if (node == 0 && v == 0) return vendor;
             if (node == 0 && v == 4) return 1 << 16 | 1;
             if (node == 1 && v == 5) return 1;
             if (node == 1 && v == 4) return 2 << 16 | 4;
@@ -57,7 +60,22 @@ struct Controller {
             return 0;
         }
         if (id == 0xf02) return node - 1;
-        if (id == 0xf09) return node == 5 && monitor ? 3u << 30 : 0;
+        if (id == 0xf09) return node == 5 && monitor ? (silent ? 2u : 3u) << 30 : 0;
+        if (id == 0xf06 || id == 0xf07) return set[node << 16 | (id - 0x800)];
+        const bool amdOnly = (id >= 0x771 && id <= 0x77a) || (id >= 0x780 && id <= 0x789) || id == 0xf81;
+        const bool others = id == 0xf2f || id == 0x72d || id == 0x734 || (id >= 0x730 && id <= 0x732);
+        if (vendor >> 16 == 0x1002 ? others : amdOnly) return bad("another maker's verb", id), 0;
+        if (id == 0xf2f) {
+            static constexpr uint8_t kName[] = {'D', 'E', 'L', 'L', 7};
+            const uint32_t b = v == 4 ? 3 << 5 | 5 : v == 5 ? 1 << 4 | port << 2 : v >= 20 && v < 25 ? kName[v - 20] : 0;
+            return 1u << 31 | b;
+        }
+        if (id == 0x730 && v == 0) return at_ = 0, 0;
+        if (id == 0x731) {
+            if (set[node << 16 | 0x732]) bad("the packet changes while it is sent", v);
+            if (at_ == 0) packet.clear();
+            return ++at_, packet.push_back(uint8_t(v)), 0;
+        }
         if (id == 0x780) return sink = v, 0;
         if (id == 0xf81) return sink == 2 ? 4 : sink >= 5 && sink < 9 ? uint32_t("LG\1K"[sink - 5]) : 0;
         set[node << 16 | id] = v;
@@ -124,6 +142,12 @@ bool check_controller() {
     hda.written(16384 * 5 + 16370, 16384 * 6 + 26); // across the ring's end
     for (uint32_t i = 0; i < 40; ++i)
         if (reinterpret_cast<int16_t *>(c->ram)[(16370 + i) % 16384 * 2] != int16_t(i + 1)) return printf("sample %u is not in RAM\n", i), false;
+    c->set[4 << 16 | 0x70d] = 7;
+    hda.keep(); // nothing to do
+    if (!is(4, 0x70d, 7)) return false;
+    c->set[4 << 16 | 0x706] = c->set[5 << 16 | 0x707] = 0; // a new mode
+    hda.keep();
+    if (!is(4, 0x70d, 1) || !is(4, 0x706, 0x10) || !is(5, 0x707, 0x40) || !(c->regs[sd] & 2)) return false;
     c->r32(sd + 4) = 65532;
     if (hda.position() != 16383) return false;
     hda.stop();
@@ -131,6 +155,33 @@ bool check_controller() {
     if (c->regs[sd] & 2 || !is(4, 0x706, 0) || hda.monitor() != -1 || hda.lost()) return printf("it does not stop\n"), false;
     c->dead = true;
     return hda.monitor() == -1 && hda.lost() && !c->problems;
+}
+
+// An Nvidia card's codec: the monitor's name and connector come from its ELD, and the infoframe is ours to send
+bool check_nvidia(bool dp) {
+    auto c = std::make_unique<Controller>();
+    c->vendor = 0x10de009f, c->port = dp;
+    windfall::Hda hda({c->regs, c->cpu, Controller::kBus, [](uint32_t us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); },
+                       [&](const volatile void *p, uint32_t n) { c->clean(p, n); }});
+    if (!hda.open()) return false;
+    c->silent = true; // connected, but without an ELD
+    if (hda.monitor() != -1) return printf("a monitor without sound counts\n"), false;
+    c->silent = false;
+    if (hda.monitor() != 1) return false;
+    char name[19];
+    bool port = !dp;
+    hda.name(1, name), hda.port(1, port);
+    if (strcmp(name, "DELL?") || port != dp) return printf("its name reads '%s', DisplayPort %d\n", name, port), false;
+    if (!hda.start(1)) return false;
+    hda.keep();
+    const auto set = [&](uint32_t node, uint32_t verb) { return c->set[node << 16 | verb]; };
+    if (set(4, 2) != 0x11 || set(4, 0x706) != 0x10 || set(4, 0x72d) != 1 || set(5, 0x707) != 0x40 || set(5, 0x732) != 0xc0) return printf("the output is set up wrong\n"), false;
+    uint8_t sum = 0;
+    for (const uint8_t b : c->packet) sum = uint8_t(sum + b);
+    const auto &p = c->packet;
+    if (p.size() != 14 || p[1] != (dp ? 0x1b : 1) || p[2] != (dp ? 0x44 : 10) || p[4] != 1 || sum) return printf("the infoframe is wrong\n"), false;
+    hda.stop();
+    return p[0] == 0x84 && !c->problems;
 }
 
 // An hour is too long for CI: 60 seconds in 2 ms steps, by a controller clock 200 ppm fast that moves 64 bytes at a time.
@@ -172,6 +223,16 @@ bool check_clock() {
     }
     for (const int16_t v : out)
         if (v) return printf("an old sample stays\n"), false;
+    // The next app joins the clock while it runs
+    const uint64_t join = s->consumed + 600;
+    s->ring[join % WF_SOUND_FRAMES * 2] = 1;
+    bool heard = false;
+    for (unsigned i = 0; i < 20; ++i) {
+        now += 5 * 54000; // the pace without a player
+        clock.tick(uint32_t(uint64_t(double(now - t0) / kTicks * kRate) % WF_SOUND_FRAMES), now, out.data());
+        if (clock.frames() < join) heard |= out[join % WF_SOUND_FRAMES * 2] == 32767;
+    }
+    if (!heard) return printf("the next sound is lost\n"), false;
     // The thread sleeps for 1.5 seconds: the count goes on in the right lap
     now += uint64_t(1.5 * kTicks);
     const double real = double(now - t0) / kTicks * kRate;
@@ -191,6 +252,8 @@ int main() {
     int failed = 0;
     const auto check = [&](const char *name, bool pass) { printf("SIM %s: %s\n", pass ? "PASS" : "FAIL", name), failed += !pass; };
     check("the sound controller", check_controller());
+    check("an Nvidia card's, on HDMI", check_nvidia(false));
+    check("an Nvidia card's, on DisplayPort", check_nvidia(true));
     check("the clock and the samples", check_clock());
     return failed != 0;
 }

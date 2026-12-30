@@ -1,0 +1,95 @@
+Loops entered at several places (a switch into a loop). The search for the blocks of such a loop could stop early, by
+the order of a pointer set, and the shader then lost its end. A loop also picks its next block again in each round,
+so that choice is a variable. Inside another loop, a block that belongs after such a loop could end up in it.
+
+--- a/src/compiler/nir/nir_lower_goto_ifs.c
++++ b/src/compiler/nir/nir_lower_goto_ifs.c
+@@ -74,6 +74,9 @@ struct strct_lvl {
+    /** Reach set from inside_outside if irreducable */
+    struct set *reach;
+ 
++   /** Blocks outside the loop if irreducible */
++   struct set *outside;
++
+    /** True if a skip region starts with this level */
+    bool skip_start;
+ 
+@@ -361,8 +364,7 @@ loop_routing_start(struct routes *routing, nir_builder *b,
+    routing->regular = loop_path;
+    routing->loop_backup = routing_backup;
+ 
+-   if (outside != NULL)
+-      routing->outside = _mesa_set_union(routing->outside, outside, mem_ctx);
++   routing->outside = _mesa_set_union(routing->outside, outside, mem_ctx);
+ 
+    if (break_needed) {
+       struct path_fork *fork = rzalloc(mem_ctx, struct path_fork);
+@@ -628,30 +630,38 @@ handle_irreducible(struct set *remaining, struct strct_lvl *curr_level,
+       _mesa_set_add(curr_level->blocks, candidate);
+ 
+       candidate = NULL;
+-      set_foreach(remaining, entry) {
+-         nir_block *remaining_block = (nir_block *)entry->key;
+-         if (!_mesa_set_search(curr_level->blocks, remaining_block) &&
+-             _mesa_set_intersects(&remaining_block->dom_frontier,
+-                                  curr_level->blocks)) {
+-            if (_mesa_set_search(old_candidates, remaining_block)) {
+-               _mesa_set_add(curr_level->blocks, remaining_block);
+-            } else {
+-               candidate = remaining_block;
+-               break;
++      /* again after each block added: one that came earlier may reach it */
++      bool added;
++      do {
++         added = false;
++         set_foreach(remaining, entry) {
++            nir_block *remaining_block = (nir_block *)entry->key;
++            if (!_mesa_set_search(curr_level->blocks, remaining_block) &&
++                _mesa_set_intersects(&remaining_block->dom_frontier,
++                                     curr_level->blocks)) {
++               if (_mesa_set_search(old_candidates, remaining_block)) {
++                  _mesa_set_add(curr_level->blocks, remaining_block);
++                  added = true;
++               } else {
++                  candidate = remaining_block;
++                  break;
++               }
+             }
+          }
+-      }
++      } while (added && !candidate);
+    }
+    _mesa_set_destroy(old_candidates, NULL);
+    old_candidates = NULL;
+ 
+    struct set *loop_heads = _mesa_set_clone(curr_level->blocks, curr_level);
+    curr_level->reach = _mesa_pointer_set_create(curr_level);
++   curr_level->outside = _mesa_pointer_set_create(curr_level);
+    set_foreach(curr_level->blocks, entry) {
+       _mesa_set_remove_key(remaining, entry->key);
+-      inside_outside((nir_block *)entry->key, loop_heads, remaining,
++      inside_outside((nir_block *)entry->key, loop_heads, curr_level->outside,
+                      curr_level->reach, brk_reachable, mem_ctx);
+    }
++   _mesa_set_add_set(remaining, curr_level->outside);
+    _mesa_set_destroy(loop_heads, NULL);
+ }
+ 
+@@ -810,7 +820,7 @@ organize_levels(struct list_head *levels, struct set *remaining,
+    struct path path_after_skip;
+ 
+    list_for_each_entry_rev(struct strct_lvl, level, levels, link) {
+-      bool need_var = !(is_domminated && level->link.prev == levels);
++      bool need_var = level->irreducible || !(is_domminated && level->link.prev == levels);
+       level->out_path = routing->regular;
+       if (level->skip_end) {
+          path_after_skip = routing->regular;
+@@ -878,7 +888,7 @@ plant_levels(struct list_head *levels, struct routes *routing,
+       struct path in_path = routing->regular;
+       routing->regular = level->out_path;
+       if (level->irreducible)
+-         loop_routing_start(routing, b, in_path, level->reach, NULL, mem_ctx);
++         loop_routing_start(routing, b, in_path, level->reach, level->outside, mem_ctx);
+       select_blocks(routing, b, in_path, mem_ctx);
+       if (level->irreducible)
+          loop_routing_end(routing, b);

@@ -1,0 +1,47 @@
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -4171,6 +4171,24 @@
+    return true;
+ }
+ 
++/* The member an offset that is known only at run time starts from: what is constant in it */
++static const struct air_argbuf_member *
++argbuf_member_from(const struct air_argbuf *ab, nir_def *offset)
++{
++   uint64_t from = 0;
++   for (nir_scalar s = nir_get_scalar(offset, 0); nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd;) {
++      const nir_scalar a = nir_scalar_chase_alu_src(s, 0), b = nir_scalar_chase_alu_src(s, 1);
++      if (!nir_scalar_is_const(a) && !nir_scalar_is_const(b))
++         break;
++      from += nir_scalar_as_uint(nir_scalar_is_const(a) ? a : b);
++      s = nir_scalar_is_const(a) ? b : a;
++   }
++   for (unsigned i = 0; i < ab->num_members; i++)
++      if (ab->members[i].offset == from)
++         return &ab->members[i];
++   return NULL;
++}
++
+ static struct air_val *
+ argbuf_load(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+             unsigned align)
+@@ -4221,11 +4239,17 @@
+           * is, which a read in bounds never needs. A texture of another shape among them is
+           * refused where it is sampled, as any choice between two textures of two shapes. */
+          struct air_val *chosen = NULL;
+-         unsigned n = 0;
++         unsigned n = 0, of = 0;
++         /* out of an array (Godot's array<texture3d<float, access::write>, 8>, next to a texture it samples): one of that */
++         const struct air_argbuf_member *from = argbuf_member_from(ab, ptr.offset);
++         for (unsigned i = 0; from && i < ab->num_members; i++)
++            of += ab->members[i].node == from->node;
++         if (from && (of < 2 || !from->node || (from->value && !from->pipeline) || from->addrspace != type->addrspace))
++            from = NULL;
+          nir_def *at = nir_u2u32(&c->b, ptr.offset);
+          for (unsigned i = ab->num_members; i-- > 0;) {
+             const struct air_argbuf_member *m = &ab->members[i];
+-            if ((m->value && !m->pipeline) || m->addrspace != type->addrspace || n == 32)
++            if ((m->value && !m->pipeline) || m->addrspace != type->addrspace || n == 32 || (from && m->node != from->node))
+                continue;
+             struct air_ptr mp = ptr;
+             mp.offset = nir_imm_int(&c->b, (int)m->offset);

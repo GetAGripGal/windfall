@@ -8,7 +8,7 @@
  * uses, plus the analyses those passes query. Equivalent pipeline string:
  *
  *   globalopt,always-inline,cgscc(inline),
- *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg)
+ *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
  *
  * dse: a store that nothing reads, e.g. of a texture into a struct whose other
  * fields are written in a loop (so SROA keeps it in private memory), would
@@ -53,6 +53,9 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/IPO/GlobalOpt.h"
 #include "llvm/Transforms/IPO/Inliner.h"
@@ -62,6 +65,7 @@
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/LowerSwitch.h"
 
@@ -289,6 +293,132 @@ struct FoldMatrixLaneShuffles : PassInfoMixin<FoldMatrixLaneShuffles> {
    }
 };
 
+/* InstCombine narrows integers to widths that no shader has (i2, i7). Each becomes an i32 or i64 that holds
+ * it zero-extended. A function with an instruction not listed in known() stays as it is, for air2nir to refuse. */
+struct WidenOddIntegers : PassInfoMixin<WidenOddIntegers> {
+   static unsigned width(const Type *t)
+   {
+      const unsigned n = t->isIntOrIntVectorTy() ? t->getScalarSizeInBits() : 0;
+      return n == 1 || n == 8 || n == 16 || n == 32 || n == 64 ? 0 : n;
+   }
+   static Type *wide(Type *t) { return t->getWithNewBitWidth(width(t) > 32 ? 64 : 32); }
+
+   static bool known(const Instruction &i)
+   {
+      if (width(i.getType()) > 64 || any_of(i.operands(), [](const Use &u) { return width(u->getType()) > 64; }))
+         return false;
+      if (const auto *call = dyn_cast<IntrinsicInst>(&i)) {
+         switch (call->getIntrinsicID()) {
+         case Intrinsic::bitreverse: case Intrinsic::bswap: case Intrinsic::ctpop: case Intrinsic::ctlz: case Intrinsic::cttz:
+         case Intrinsic::umin: case Intrinsic::umax: case Intrinsic::smin: case Intrinsic::smax: return true;
+         default: return false;
+         }
+      }
+      return isa<BinaryOperator, ICmpInst, SelectInst, PHINode, FreezeInst, TruncInst, ZExtInst, SExtInst, UIToFPInst,
+                 SIToFPInst, ExtractElementInst, InsertElementInst, ShuffleVectorInst>(i);
+   }
+
+   PreservedAnalyses run(Function &f, FunctionAnalysisManager &)
+   {
+      if (f.isDeclaration())
+         return PreservedAnalyses::all();
+      const bool cut = removeUnreachableBlocks(f); /* the walk below doesn't reach them */
+      SmallVector<Instruction *, 32> work;
+      ReversePostOrderTraversal<Function *> order(&f);
+      for (BasicBlock *bb : order)
+         for (Instruction &i : *bb)
+            if (width(i.getType()) || any_of(i.operands(), [](const Use &u) { return width(u->getType()); })) {
+               if (!known(i))
+                  return cut ? PreservedAnalyses::none() : PreservedAnalyses::all();
+               work.push_back(&i);
+            }
+      DenseMap<Value *, Value *> now;
+      for (Instruction *i : work)
+         if (auto *phi = dyn_cast<PHINode>(i))
+            now[phi] = PHINode::Create(wide(phi->getType()), phi->getNumIncomingValues(), "", phi->getIterator());
+      for (Instruction *i : work)
+         if (!isa<PHINode>(i))
+            now[i] = widen(*i, now);
+      for (Instruction *i : work)
+         if (auto *phi = dyn_cast<PHINode>(i))
+            for (unsigned k = 0; k < phi->getNumIncomingValues(); k++) {
+               IRBuilder<> b(phi->getIncomingBlock(k)->getTerminator());
+               cast<PHINode>(now[phi])->addIncoming(value(b, phi->getIncomingValue(k), now), phi->getIncomingBlock(k));
+            }
+      for (Instruction *i : work) {
+         if (!width(i->getType()))
+            i->replaceAllUsesWith(now[i]);
+         i->dropAllReferences();
+      }
+      for (Instruction *i : work)
+         i->eraseFromParent();
+      return work.empty() && !cut ? PreservedAnalyses::all() : PreservedAnalyses::none();
+   }
+
+   /* what stands for v: only constants are not in the map */
+   static Value *value(IRBuilder<> &b, Value *v, DenseMap<Value *, Value *> &now)
+   {
+      if (Value *n = now.lookup(v))
+         return n;
+      return width(v->getType()) ? b.CreateZExt(v, wide(v->getType())) : v;
+   }
+   static Value *mask(IRBuilder<> &b, Value *v, unsigned n)
+   {
+      return b.CreateAnd(v, ConstantInt::get(v->getType(), maskTrailingOnes<uint64_t>(n)));
+   }
+
+   static Value *widen(Instruction &i, DenseMap<Value *, Value *> &now)
+   {
+      IRBuilder<> b(&i);
+      const unsigned to = width(i.getType());
+      const auto in = [&](unsigned k) { return value(b, i.getOperand(k), now); };
+      const auto sign = [&](unsigned k) { /* sign-extended */
+         Value *v = in(k);
+         const unsigned n = width(i.getOperand(k)->getType());
+         if (!n)
+            return v;
+         Constant *up = ConstantInt::get(v->getType(), v->getType()->getScalarSizeInBits() - n);
+         return b.CreateAShr(b.CreateShl(v, up), up);
+      };
+      const auto out = [&](Value *v) { return to ? mask(b, v, to) : v; };
+      Type *t = to ? wide(i.getType()) : i.getType();
+      if (auto *op = dyn_cast<BinaryOperator>(&i)) {
+         const auto code = op->getOpcode();
+         if (code == Instruction::SDiv || code == Instruction::SRem)
+            return out(b.CreateBinOp(code, sign(0), sign(1)));
+         if (code == Instruction::AShr)
+            return out(b.CreateAShr(sign(0), in(1)));
+         return out(b.CreateBinOp(code, in(0), in(1)));
+      }
+      if (auto *cmp = dyn_cast<ICmpInst>(&i))
+         return cmp->isSigned() ? b.CreateICmp(cmp->getPredicate(), sign(0), sign(1)) : b.CreateICmp(cmp->getPredicate(), in(0), in(1));
+      if (auto *call = dyn_cast<IntrinsicInst>(&i)) {
+         const Intrinsic::ID id = call->getIntrinsicID();
+         Constant *spare = ConstantInt::get(t, t->getScalarSizeInBits() - to);
+         switch (id) {
+         case Intrinsic::bitreverse: case Intrinsic::bswap: return b.CreateLShr(b.CreateUnaryIntrinsic(id, in(0)), spare);
+         case Intrinsic::ctpop: return b.CreateUnaryIntrinsic(id, in(0));
+         case Intrinsic::ctlz: return b.CreateSub(b.CreateBinaryIntrinsic(id, in(0), b.getFalse()), spare);
+         case Intrinsic::cttz: /* the bit above it stops the count for 0 */
+            return b.CreateBinaryIntrinsic(id, b.CreateOr(in(0), ConstantInt::get(t, uint64_t(1) << to)), b.getFalse());
+         case Intrinsic::smin: case Intrinsic::smax: return out(b.CreateBinaryIntrinsic(id, sign(0), sign(1)));
+         default: return b.CreateBinaryIntrinsic(id, in(0), in(1));
+         }
+      }
+      switch (i.getOpcode()) {
+      case Instruction::Select: return b.CreateSelect(in(0), in(1), in(2));
+      case Instruction::Freeze: return out(b.CreateFreeze(in(0)));
+      case Instruction::Trunc: case Instruction::ZExt: return out(b.CreateZExtOrTrunc(in(0), t));
+      case Instruction::SExt: return out(b.CreateSExtOrTrunc(sign(0), t));
+      case Instruction::UIToFP: return b.CreateUIToFP(in(0), t);
+      case Instruction::SIToFP: return b.CreateSIToFP(sign(0), t);
+      case Instruction::ExtractElement: return b.CreateExtractElement(in(0), in(1));
+      case Instruction::InsertElement: return b.CreateInsertElement(in(0), in(1), in(2));
+      default: return b.CreateShuffleVector(in(0), in(1), cast<ShuffleVectorInst>(i).getShuffleMask());
+      }
+   }
+};
+
 extern "C" int mf_air_matrix_unroll_enabled(void);
 
 extern "C" int
@@ -363,6 +493,7 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
    fpm.addPass(DSEPass());
    fpm.addPass(LowerSwitchPass());
    fpm.addPass(SimplifyCFGPass());
+   fpm.addPass(LowerSwitchPass());   /* SimplifyCFG turns compare chains back into switches */
    if ((module_uses_simdgroup_matrix(*m) || module_indexes_large_array(*m)) && mf_air_matrix_unroll_enabled() && !getenv("MFCS_NO_MATRIX_UNROLL")) {
       fpm.addPass(LoopSimplifyPass());   /* preheaders/dedicated exits for trip counts */
       fpm.addPass(MarkMatrixLoopsForUnroll());
@@ -371,10 +502,11 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
       fpm.addPass(EarlyCSEPass(/*UseMemorySSA=*/false));
       fpm.addPass(InstCombinePass());
       fpm.addPass(SimplifyCFGPass());
-      fpm.addPass(LowerSwitchPass());   /* SimplifyCFG turns compare chains back into switches */
+      fpm.addPass(LowerSwitchPass());
       fpm.addPass(FoldMatrixLaneShuffles());
    }
 
+   fpm.addPass(WidenOddIntegers()); /* last: InstCombine would narrow them again */
    ModulePassManager mpm;
    mpm.addPass(GlobalOptPass());
    mpm.addPass(AlwaysInlinerPass());
