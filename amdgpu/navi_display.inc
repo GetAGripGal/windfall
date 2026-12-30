@@ -13,6 +13,7 @@
 // The display engine, read only: which timing generators run, and what the hubs scan out. dcn_3_0_0_offset.h and
 // dcn_3_2_0_offset.h; the instances are evenly spaced.
 constexpr uint32_t kPipes = DCN32 ? 4 : DCN20 ? 5 : 6, kPins = DCN41 ? 4 : DCN32 || DCN20 ? 5 : 6;
+constexpr uint32_t kLinks = DCN20 ? 6 : kPins; // Navi 14 has five pins, but a W5500's bottom port is on link F
 #define DCN_REG(block, name, i) (REG(DMU, block##0_##name) + (i) * (OFFSET(block##1_##name) - OFFSET(block##0_##name)))
 void print_display(const Gpu &g, const char *when) {
     uint32_t running = 0, before[kPipes], after[kPipes];
@@ -878,6 +879,8 @@ void connect_link(const Gpu &g, const Port &port) {
 #elif DCN20
     update(g, FRONT(DIG, DIG_FE_CNTL), 7, port.pipe); // DIG_SOURCE_SELECT
     g.wr(DCN_REG(DIG, DIG_BE_CNTL, port.phy), port.hpd << 28 | 3u << 16 | 1u << (8 + front_of(port)));
+    // The clock channel's bits come from the link's own block (dcn10_link_encoder_enable_tmds_output_with_clk_pattern_wa)
+    g.wr(DCN_REG(DIG, DIG_CLOCK_PATTERN, port.phy), 0x1f);
 #else
     const uint32_t front = FRONT(DIG, DIG_FE_CNTL);
     g.wr(front, (g.rd(front) & ~7u) | 0x100 | port.pipe); // DIG_SOURCE_SELECT; bit 8 as amdgpu leaves it
@@ -1014,7 +1017,7 @@ void show_dp(const Gpu &g, const Port &port, uint32_t khz, const windfall::DpLin
 
 // The link that gets a pipe's picture now. False if there is none.
 bool link_in_use(const Gpu &g, uint32_t pipe, Port &out) {
-    for (uint32_t phy = 0; phy < kPins; ++phy) {
+    for (uint32_t phy = 0; phy < kLinks; ++phy) {
         const uint32_t v = g.rd(DCN_REG(DIG, DIG_BE_CNTL, phy)), front = DCN41 ? phy : pipe;
         if (!(v >> (8 + front) & 1)) continue;
 #if DCN41
@@ -1301,9 +1304,10 @@ int display_status(const Bus &bus) {
     ROW(HUBPREQ, DCN_VM_SYSTEM_APERTURE_HIGH_ADDR);
     ROW(HUBPREQ, DCN_VM_MX_L1_TLB_CNTL);
     ROW(DIG, DIG_FE_CNTL);
-    ROW(DIG, DIG_BE_CNTL);
-    ROW(DIG, DIG_BE_EN_CNTL);
     ROW(DIG, HDMI_CONTROL);
+    for (unsigned i = 0; i < kLinks; ++i)
+        printf("  Link %u: DIG_BE_CNTL %08x, DIG_BE_EN_CNTL %08x, DIG_CLOCK_PATTERN %08x\n", i, g.rd(DCN_REG(DIG, DIG_BE_CNTL, i)),
+               g.rd(DCN_REG(DIG, DIG_BE_EN_CNTL, i)), g.rd(DCN_REG(DIG, DIG_CLOCK_PATTERN, i)));
 #undef ROW
     return 0;
 }

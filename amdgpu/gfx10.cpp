@@ -933,25 +933,34 @@ bool limit_pcie(const Gpu &g, const PPTable_t &t) {
             return false;
     return true;
 }
+// The regulators' own telemetry (smu_v11_0_get_gfx_vdd, SMUIO 11.0.0): plane 0 is VDD_GFX, plane 1 VDD_SOC.
+void print_voltages(const Gpu &g) {
+    const uint32_t a = g.rd(0x16804), b = g.rd(0x16805); // mmSMUSVI0_TEL_PLANE0, _PLANE1
+    const auto mv = [](uint32_t v) { return (6200 - int(v >> 16 & 0x1ff) * 25) / 4; };
+    printf("    graphics %d mV, SoC %d mV (0x%x, 0x%x)\n", mv(a), mv(b), a, b);
+}
 // Instead of EnableAllSmuFeatures: the last line printed names the feature after which the SMU stopped answering.
 bool step_features(const Gpu &g, uint64_t want) {
     const auto one = [&](unsigned bit) {
         const uint64_t m = f(bit);
         uint64_t on = 0;
         printf("  feature %u\n", bit);
+        print_voltages(g);
         fflush(stdout);
         const bool ok = smu_call(g, "enable a feature", bit < 32 ? PPSMC_MSG_EnableSmuFeaturesLow : PPSMC_MSG_EnableSmuFeaturesHigh,
                                  uint32_t(bit < 32 ? m : m >> 32));
         sleep_us(200000); // it may stop only after its answer
         if (!ok || !smu_features(g, on)) return false;
+        print_voltages(g);
         if (!(on & m)) printf("    did not come on (0x%llx)\n", (unsigned long long)on);
         return true;
     };
     for (unsigned bit = 0; bit < 64; ++bit) // the limits come first
         if (kSmuGuards & want & f(bit) && !one(bit)) return false;
+    const uint64_t engine = f(FEATURE_DPM_GFXCLK_BIT); // last, as a W5500 on the Pi stops there
     for (unsigned bit = 0; bit < 64; ++bit)
-        if (want & ~kSmuGuards & f(bit) && !one(bit)) return false;
-    return true;
+        if (want & ~kSmuGuards & ~engine & f(bit) && !one(bit)) return false;
+    return !(want & engine) || one(FEATURE_DPM_GFXCLK_BIT);
 }
 bool shows_picture(const Gpu &g) {
     for (uint32_t i = 0; i < kPipes; ++i)
@@ -983,6 +992,15 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
     if (!tell_displays(g, 0)) return true;
 #else
     const uint32_t hotspot = t.TemperatureLimit[TEMP_HOTSPOT];
+#endif
+#if GFX10_1
+    if (power.step) { // everything needed to look into it elsewhere
+        printf("Engine clock source %u, %u to %u mV, regulators 0x%x 0x%x, overrides 0x%x; the table:\n", t.GfxclkSource,
+               t.MinVoltageGfx / 4, t.MaxVoltageGfx / 4, t.VddGfxVrMapping, t.VddSocVrMapping, t.DebugOverrides);
+        for (size_t i = 0; i < sizeof t; ++i)
+            printf("%02x%s", reinterpret_cast<const uint8_t *>(&t)[i], i % 64 == 63 || i + 1 == sizeof t ? "\n" : "");
+        if (power.pll) t.GfxclkSource = 0;
+    }
 #endif
     printf("Power management: up to %u MHz engine, %u W, %u C hotspot\n", t.FreqTableGfx[1], t.SocketPowerLimitAc[0], hotspot);
     g.fill(kSmuTools, kSmuToolBytes, 0);
