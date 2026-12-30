@@ -1748,6 +1748,50 @@ static int copies(struct side *s, const uint8_t *air, uint32_t n) {
     }
     return 0;
 }
+/* a kernel's copies to and from sRGB textures: into one, out of one, into one that isn't made for writes (Chess's blur does that,
+ * and Metal lets it), and into a view of a plain texture. Nvidia's cards have no sRGB images */
+static int curves(struct side *s, const uint8_t *air, uint32_t n) {
+    static const uint8_t texel[4] = {10, 90, 200, 40};
+    static const struct { uint32_t in, out, usage; } t[] = {{70, 81, 3}, {81, 70, 3}, {70, 71, 5}, {70, 80, 3 + 16}};
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = COPY;
+    code(&k->code, "copy", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    for (uint32_t i = 0; i < sizeof t / sizeof *t; i++) {
+        uint32_t to = 1101 + 3 * i;
+        for (uint32_t w = 0; w < 2; w++) {
+            struct ma_texture *m = add(MA_TEXTURE, sizeof *m);
+            *m = (struct ma_texture){m->h, 1100 + 3 * i + w, w ? t[i].out : t[i].in, 2, 1, 1, 1, 1, 1, 1, w ? t[i].usage : 3, 0, 0, 0};
+            struct ma_tex_io *x = add(MA_TEX_WRITE, sizeof *x + 4);
+            x->tex = 1100 + 3 * i + w, x->stride = 4, x->size[0] = x->size[1] = x->size[2] = 1;
+            if (!w) memcpy(x + 1, texel, 4);
+        }
+        if (t[i].usage & 16) {
+            struct ma_view *v = add(MA_VIEW, sizeof *v);
+            *v = (struct ma_view){v->h, 1102 + 3 * i, to, 81, 0, 1, 0, 1, 2};
+            to = 1102 + 3 * i;
+        }
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = COPY, d->s.tex[0] = 1100 + 3 * i, d->s.tex[1] = to;
+        for (int j = 0; j < 3; j++) d->size[j] = d->groups[j] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        struct ma_tex_io *r = add(MA_TEX_READ, sizeof *r);
+        r->tex = 1101 + 3 * i, r->stride = 4, r->size[0] = r->size[1] = r->size[2] = 1;
+        if (post(s)) return 1;
+        len = 0;
+        const int bgra_in = t[i].in == 81, bgra_out = t[i].out == 80 || t[i].out == 81;
+        for (int c = 0; c < 4; c++) {
+            double v = texel[bgra_in && c < 3 ? 2 - c : c] / 255.;
+            if (c < 3) v = bgra_in ? (v <= .04045 ? v / 12.92 : pow((v + .055) / 1.055, 2.4)) : v <= .0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - .055;
+            const int is = s->data[bgra_out && c < 3 ? 2 - c : c], want = (int)(v * 255 + .5);
+            if (is < want - 1 || is > want + 1)
+                return printf("a kernel's copy from format %u to %u%s: channel %d is %d, not %d\n", t[i].in, t[i].out, t[i].usage & 16 ? " through an sRGB view" : "", c, is, want), 1;
+        }
+    }
+    return 0;
+}
 /* threadgroups deeper than Nvidia's cards take, whole ones and with the last ones cut off: each thread's place in its group */
 static int deep(struct side *s, const uint8_t *air, uint32_t n) {
     static const uint32_t size[3] = {3, 2, 100}, grid[2][3] = {{6, 4, 200}, {5, 3, 150}};
@@ -2523,6 +2567,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(kept, 1)
     CHECK(high, air[39], n[39])
     CHECK(copies, air[40], n[40])
+    CHECK(curves, air[40], n[40])
     CHECK(calls, air + 41, n + 41)
     CHECK(picks, air, n)
     CHECK(deep, air[50], n[50])

@@ -90,6 +90,12 @@ static BOOL app_apple_family(NSInteger f) {
     last = f == 1009 || (f == 1008 && last == 1009) ? f : 0;
     return godot && f <= 1007;
 }
+/* Chess on a stock Mac draws with Metal only for an Apple2 GPU, and else with OpenGL on the Mac's own; Apple's image filters that
+ * it blurs its reflections with want an Apple1 */
+static BOOL app_chess_family(NSInteger f) {
+    const char *prog = getprogname();
+    return (f == 1001 || f == 1002) && prog && !strcmp(prog, "Chess") && getenv("WINDFALL_3D");
+}
 /* To find out what a program needs: WINDFALL_APP_FAMILIES=2002,5001 has it see these families too, and tells of each one that it asks
  * for. They promise more than works here, so it is only for tests */
 static BOOL app_test_family(NSInteger f, BOOL known) {
@@ -3310,9 +3316,9 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
 - (id)counterSets { return nil; }
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
- * WebKit and Godot are the exceptions (app_webgl, app_apple_family) */
+ * WebKit, Godot and Chess are the exceptions (app_webgl, app_apple_family, app_chess_family) */
 - (BOOL)supportsFamily:(NSInteger)f {
-    return app_test_family(f, f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f));
+    return app_test_family(f, f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f) || app_chess_family(f));
 }
 /* macOS GPU family 1, versions 1 and 2, that every Mac has. By them wgpu (Veloren) knows a Mac, border colors and depth clipping */
 - (BOOL)supportsFeatureSet:(NSUInteger)f { return f == 10000 || f == 10001; }
