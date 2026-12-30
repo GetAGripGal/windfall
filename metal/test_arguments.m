@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Argument encoders (argument_encoder.h) against what an Apple GPU said about the same lists, and against the encoders of a
 // Metal device here: length, alignment, where values go, and the bytes that buffers leave. With no name that is the Mac's
-// own GPU, which needs no card. Then kernels follow the addresses in such a buffer. With the card's name it is the plug-in's encoder, on the card's buffers.
+// own GPU, which needs no card. Then kernels follow the addresses in such a buffer, and sample the textures. With the card's name it is the plug-in's encoder, on the card's buffers.
 // clang -O2 -fno-objc-arc -framework Metal -framework Foundation -framework CoreGraphics test_arguments.m -o test_arguments
 // test_arguments [part of the device's name]
 #include "argument_encoder.h"
@@ -63,11 +63,22 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "    device uint *to = i & 1 ? own : a.out; for (uint k = 0; k < i % 5; ++k) to += 2; to[i] = i + 1000; }\n"
     "kernel void walk(constant args &a [[buffer(0)]], device uint *own [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
     "    uint sum = 0; for (device node *n = a.list + i % 4; n; n = n->next) sum += n->value; own[i] = sum; }\n";
+/* Textures from lists in memory and samplers from a constant one, each thread its own, as Blender's Cycles has them */
+static NSString *const kTextureSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
+    "struct flat { texture2d<float, access::sample> tex; };\nstruct solid { texture3d<float, access::sample> tex; };\n"
+    "struct lists { device flat *flats; device solid *solids; };\n"
+    "constant constexpr array<sampler, 4> samplers = {sampler(address::repeat, filter::nearest), sampler(address::clamp_to_edge, filter::nearest),\n"
+    "    sampler(address::clamp_to_zero, filter::nearest), sampler(address::repeat, filter::linear)};\n"
+    "kernel void pick(constant lists &a [[buffer(0)]], device float4 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+    "    const uint t = i % 5, s = i / 5 % 4; const float x = (float(i / 20) + 0.3) / 25 - 0.5;\n"
+    "    out[i * 3] = a.flats[t].tex.sample(samplers[s], float2(x, 0.375));\n"
+    "    out[i * 3 + 1] = a.solids[t].tex.sample(samplers[s], float3(x, 0.375, 0.75));\n"
+    "    out[i * 3 + 2] = float4(a.flats[t].tex.get_width(), a.solids[t].tex.get_depth(), a.flats[t].tex.read(uint2(i % 4, 2)).xy); }\n";
 enum { kThreads = 1000 };
 struct node { uint64_t next; uint32_t value, pad; };
 
 static BOOL dispatch(id<MTLCommandQueue> q, id<MTLComputePipelineState> p, id<MTLBuffer> args, id<MTLBuffer> own,
-                     const id<MTLResource> *used, NSUInteger count) {
+                     const id<MTLResource> *used, NSUInteger count, MTLResourceUsage usage) {
     id<MTLCommandBuffer> cb = [q commandBuffer];
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e setComputePipelineState:p];
@@ -75,7 +86,7 @@ static BOOL dispatch(id<MTLCommandQueue> q, id<MTLComputePipelineState> p, id<MT
     if (own) [e setBuffer:own offset:0 atIndex:1];
     else [e setBytes:&(uint32_t){7} length:4 atIndex:1];
     [e useResource:used[0] usage:MTLResourceUsageRead];
-    [e useResources:used count:count usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    [e useResources:used count:count usage:usage];
     [e dispatchThreads:MTLSizeMake(kThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     [e endEncoding];
     [cb commit];
@@ -112,7 +123,7 @@ static void run_kernels(id<MTLDevice> dev) {
             for (uint32_t k = 0; k < 4; ++k) v[i * 4 + k] = (float)(k + round);
         }
         sum[1] = round;
-        const BOOL ran = dispatch(q, p[0], args, nil, (const id<MTLResource> *)b, 5);
+        const BOOL ran = dispatch(q, p[0], args, nil, (const id<MTLResource> *)b, 5, MTLResourceUsageRead | MTLResourceUsageWrite);
         uint32_t wrong = 0;
         for (uint32_t i = 0; i < kThreads; ++i) {
             wrong += out[i] != (i * i + round) * 3 + 7;
@@ -124,7 +135,7 @@ static void run_kernels(id<MTLDevice> dev) {
     id<MTLBuffer> own = [dev newBufferWithLength:(kThreads + 16) * 4 options:MTLResourceStorageModeShared];
     uint32_t wrong = 0;
     memset(out, 0, kThreads * 4);
-    BOOL ran = dispatch(q, p[1], args, own, (const id<MTLResource> *)b, 5);
+    BOOL ran = dispatch(q, p[1], args, own, (const id<MTLResource> *)b, 5, MTLResourceUsageRead | MTLResourceUsageWrite);
     static uint32_t want[2][kThreads + 16];
     for (uint32_t i = 0; i < kThreads; ++i) want[i & 1][i + i % 5 * 2] = 1; /* several threads can store to one place */
     for (uint32_t i = 0; i < kThreads + 8; ++i) {
@@ -136,11 +147,11 @@ static void run_kernels(id<MTLDevice> dev) {
     }
     check(ran && !wrong, "an address or the kernel's own buffer, whichever a thread picks");
 
-    /* the plug-in says tier 1, since its argument buffers hold no textures yet */
+    /* the plug-in says tier 1, since its argument buffers hold no samplers yet */
     if (dev.argumentBuffersSupport < MTLArgumentBuffersTier2 && strcmp(object_getClassName(dev), "WindfallDevice")) return (void)printf("      no addresses inside buffers on this device\n");
     struct node *n = b[4].contents;
     for (uint32_t i = 0; i < 100; ++i) n[i] = (struct node){i + 4 < 100 ? b[4].gpuAddress + (i + 4) * sizeof *n : 0, i, 0};
-    ran = dispatch(q, p[2], args, own, (const id<MTLResource> *)b, 5);
+    ran = dispatch(q, p[2], args, own, (const id<MTLResource> *)b, 5, MTLResourceUsageRead | MTLResourceUsageWrite);
     wrong = 0;
     for (uint32_t i = 0; i < kThreads; ++i) {
         uint32_t s = 0;
@@ -148,6 +159,79 @@ static void run_kernels(id<MTLDevice> dev) {
         wrong += ((uint32_t *)own.contents)[i] != s;
     }
     check(ran && !wrong, "linked lists");
+}
+
+/* Red of texel x in row 1 of texture t (plane 1 of a 3D one), of 255; the widths differ */
+enum { kTextures = 5, kHeight = 4, kDepth = 2 };
+static uint32_t texel(uint32_t t, uint32_t x, BOOL solid) { return 20 + t * 40 + x * 7 + (solid ? 3 : 0); }
+static float sampled(uint32_t t, uint32_t s, float at, BOOL solid) {
+    const int n = 4 + (int)t;
+    const float u = at * (float)n - (s == 3 ? 0.5f : 0);
+    const int i = (int)__builtin_floorf(u);
+    if (s == 1) return (float)texel(t, (uint32_t)(i < 0 ? 0 : i >= n ? n - 1 : i), solid) / 255;
+    if (s == 2) return i < 0 || i >= n ? 0 : (float)texel(t, (uint32_t)i, solid) / 255;
+    const float a = (float)texel(t, (uint32_t)((i + 4 * n) % n), solid), b = (float)texel(t, (uint32_t)((i + 1 + 4 * n) % n), solid);
+    return (s == 3 ? a + (b - a) * (u - (float)i) : a) / 255;
+}
+static void run_textures(id<MTLDevice> dev) {
+    printf("Textures from memory\n");
+    if (dev.argumentBuffersSupport < MTLArgumentBuffersTier2 && strcmp(object_getClassName(dev), "WindfallDevice")) return (void)printf("      no lists of textures on this device\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:kTextureSource options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pick"] error:&err] : nil;
+    check(p != nil, "the kernel compiles");
+    if (!p) return (void)printf("      %s\n", err.description.UTF8String);
+    const struct arg one[kMost] = {{0, 58}}, two[kMost] = {{0, 60, 2}};
+    WindfallArgumentEncoder *e = new_argument_encoder(dev, list_of(one)), *lists2 = new_argument_encoder(dev, list_of(two));
+    id<MTLArgumentEncoder> theirs = [dev newArgumentEncoderWithArguments:list_of(one)];
+    id<MTLBuffer> list[2], again = [dev newBufferWithLength:kTextures * 8 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> args = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    id<MTLResource> used[2 + 2 * kTextures];
+    int same = 1;
+    [lists2 setArgumentBuffer:args offset:0];
+    for (uint32_t k = 0; k < 2; ++k) {
+        used[k] = list[k] = [dev newBufferWithLength:kTextures * 8 options:MTLResourceStorageModeShared];
+        [lists2 setBuffer:list[k] offset:0 atIndex:k];
+        for (uint32_t t = 0; t < kTextures; ++t) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 + t height:kHeight mipmapped:NO];
+            if (k) {
+                d.textureType = MTLTextureType3D;
+                d.depth = kDepth;
+            }
+            id<MTLTexture> tex = [dev newTextureWithDescriptor:d];
+            uint8_t texels[kDepth][kHeight][4 + kTextures][4];
+            for (uint32_t z = 0; z < kDepth; ++z)
+                for (uint32_t y = 0; y < kHeight; ++y)
+                    for (uint32_t x = 0; x < 4 + t; ++x) {
+                        uint8_t *c = texels[z][y][x];
+                        c[0] = (uint8_t)(y == 1 && z == k ? texel(t, x, k) : 0);
+                        c[1] = (uint8_t)(y * 9 + x);
+                        c[2] = 0;
+                        c[3] = 255;
+                    }
+            for (uint32_t z = 0; z < (k ? kDepth : 1u); ++z)
+                [tex replaceRegion:MTLRegionMake3D(0, 0, z, 4 + t, kHeight, 1) mipmapLevel:0 slice:0 withBytes:texels[z] bytesPerRow:sizeof texels[0][0] bytesPerImage:sizeof texels[0]];
+            used[2 + k * kTextures + t] = tex;
+            [e setArgumentBuffer:list[k] offset:t * 8];
+            [e setTexture:tex atIndex:0];
+            [theirs setArgumentBuffer:again offset:t * 8];
+            [theirs setTexture:tex atIndex:0];
+        }
+        same &= !memcmp(list[k].contents, again.contents, kTextures * 8) && *(uint64_t *)list[k].contents;
+    }
+    check(same, "the same bytes as the device's encoder");
+    id<MTLBuffer> own = [dev newBufferWithLength:kThreads * 48 options:MTLResourceStorageModeShared];
+    const BOOL ran = dispatch([dev newCommandQueue], p, args, own, used, 2 + 2 * kTextures, MTLResourceUsageRead);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < kThreads; ++i) {
+        const float(*o)[4] = (const float(*)[4])own.contents + i * 3, x = ((float)(i / 20) + 0.3f) / 25 - 0.5f;
+        const uint32_t t = i % 5, s = i / 5 % 4;
+        const float want[6] = {sampled(t, s, x, NO), sampled(t, s, x, YES), (float)(4 + t), kDepth, 0, (float)(18 + i % 4) / 255};
+        const float got[6] = {o[0][0], o[1][0], o[2][0], o[2][1], o[2][2], o[2][3]};
+        for (int k = 0; k < 6; ++k)
+            if (!(__builtin_fabsf(got[k] - want[k]) <= 0.003f) && wrong++ < 16) printf("      thread %u, value %d: %f, not %f\n", i, k, (double)got[k], (double)want[k]);
+    }
+    check(ran && !wrong, "each thread samples its own texture with its own sampler");
 }
 
 int main(int argc, char **argv) {
@@ -217,6 +301,7 @@ int main(int argc, char **argv) {
         [e setBuffer:target offset:0 atIndex:10];
         check(![e constantDataAtIndex:0], "a private argument buffer is left alone");
         run_kernels(dev);
+        run_textures(dev);
         printf("%d failed\n", failed);
     }
     return failed != 0;

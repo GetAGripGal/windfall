@@ -112,6 +112,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
       - name: Buffer addresses from argument buffers
         run: LLVM_CONFIG=llvm-config-21 aco/test/addresses.sh
+      - name: Textures from argument buffers
+        run: LLVM_CONFIG=llvm-config-21 aco/test/handles.sh
       - name: Spilled registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
       - name: Private arrays in scratch memory
