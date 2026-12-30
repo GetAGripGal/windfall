@@ -284,21 +284,30 @@ void card_rom() {
 // An Nvidia card: channels whose entries lead to commands in VRAM, and a doorbell
 struct NvidiaCard {
     static constexpr uint64_t kRing = 0x10000, kStride = 0x10000, kFence = 0x8000, kUserd = 0x100000, kBase = 1ull << 37;
-    static constexpr uint32_t kDoorbell = 5u << 16 | 3u, kCount = 3;
+    static constexpr uint32_t kDoorbell = 5u << 16 | 3u, kCopyDoorbell = 2u << 16 | 3u, kDrawing = 3, kCopies = 2, kCount = kDrawing + kCopies;
     std::vector<uint32_t> vram = std::vector<uint32_t>(4 * kMiB / 4);
     uint32_t get[kCount] = {}, dma = 0, dmaOff = 0;
     std::vector<uint64_t> ran[kCount]; // the clients' entries
-    bool run = true, unplugged = false, bad = false;
+    bool run = true, unplugged = false, bad = false, held[kCount] = {};
     void kick(uint32_t channel) {
-        while (run && get[channel] != vram[(kUserd + channel * kStride + WF_NV_GP_PUT) / 4]) {
+        while (run && !held[channel] && get[channel] != vram[(kUserd + channel * kStride + WF_NV_GP_PUT) / 4]) {
             const uint64_t at = (kRing + channel * kStride + get[channel] * 8) / 4, entry = uint64_t(vram[at + 1]) << 32 | vram[at];
             const uint64_t from = (entry & ((1ull << 40) - 1)) - kBase;
-            get[channel] = (get[channel] + 1) % WF_NV_RING_ENTRIES;
-            if (from < kRing || from >= kRing + kCount * kStride) { ran[channel].push_back(entry); continue; }
+            const auto next = [&] { get[channel] = (get[channel] + 1) % WF_NV_RING_ENTRIES; };
+            if (from < kRing || from >= kRing + kCount * kStride) { ran[channel].push_back(entry), next(); continue; }
             const uint32_t *p = &vram[from / 4];
             const uint64_t to = (uint64_t(p[2]) << 32 | p[1]) - kBase;
-            bad |= p[0] != wf_nv_method(WF_NV_HOST, 0x005c, 5) || entry >> 42 != WF_NV_FENCE_DWORDS || to != kRing + channel * kStride + kFence;
-            if (to / 4 < vram.size()) vram[to / 4] = p[3];
+            const bool waits = p[5] == (3u | 1u << 12);
+            const uint64_t first = kRing + kFence, at2 = to - first;
+            bad |= p[0] != wf_nv_method(WF_NV_HOST, 0x005c, 5) || entry >> 42 != WF_NV_FENCE_DWORDS || p[4] || (!waits && p[5] != 0x100001);
+            bad |= waits ? to < first || at2 % kStride || at2 / kStride >= kCount || (at2 / kStride < kDrawing) == (channel < kDrawing) : at2 != channel * kStride;
+            if (bad) return;
+            if (waits && int32_t(vram[to / 4] - p[3]) < 0) return; // goes on when that channel has come so far
+            next();
+            if (waits) continue;
+            vram[to / 4] = p[3];
+            for (uint32_t i = 0; i < kCount; ++i)
+                if (i != channel) kick(i);
         }
     }
 };
@@ -307,8 +316,9 @@ const Io kNvidiaIo = {
     nullptr,
     [](void *c, uint64_t at) { return nvidia(c)->unplugged ? 0xffffffffu : at ? 0u : 0xb76000a1u; },
     [](void *c, uint64_t at, uint32_t v) {
-        const uint32_t channel = v - NvidiaCard::kDoorbell;
-        if (at != WF_NV_DOORBELL || channel >= NvidiaCard::kCount) nvidia(c)->bad = true;
+        const bool copy = v >> 16 == NvidiaCard::kCopyDoorbell >> 16;
+        const uint32_t channel = copy ? v - NvidiaCard::kCopyDoorbell + NvidiaCard::kDrawing : v - NvidiaCard::kDoorbell;
+        if (at != WF_NV_DOORBELL || channel >= (copy ? NvidiaCard::kCount : NvidiaCard::kDrawing)) nvidia(c)->bad = true;
         else nvidia(c)->kick(channel);
     },
     [](void *c, uint64_t at) { return nvidia(c)->unplugged ? 0xffffffffu : nvidia(c)->vram[at / 4]; },
@@ -328,8 +338,8 @@ void channels() {
     a->device = 0x2503, a->nvidia = true;
     a->caps = WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS;
     const std::vector<uint64_t> good = {N::kRing, 2 * WF_NV_RING_ENTRIES, 0, N::kRing + N::kFence, 0, N::kBase, 2 * kMiB, 2 * kMiB, WF_NV_CARD,
-                                        N::kUserd, N::kDoorbell, kMiB, WF_NV_CHANNELS(N::kCount, N::kStride), 64};
-    int one = 0, two = 0, three = 0;
+                                        N::kUserd, N::kDoorbell, kMiB, WF_NV_CHANNELS(N::kDrawing, N::kStride), 64};
+    int one = 0, two = 0, three = 0; // clients
     uint64_t out[9] = {};
     const auto call = [&](const void *client, uint64_t selector, std::vector<uint64_t> in, std::vector<uint64_t> entries = {}) {
         uint32_t room = selector == WF_SEL_INFO ? 9 : selector == WF_SEL_HANDOFF || selector == WF_SEL_FREE ? 0 : 1;
@@ -398,6 +408,96 @@ void channels() {
     hw.unplugged = true;
     check(call(&one, WF_SEL_WAIT, {5, 1000000}) == kNotAttached && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotAttached, "WAIT and PUSH end when it is unplugged");
 }
+
+// Channels on another copy engine, which run beside those for drawing
+void copy_channels() {
+    using N = NvidiaCard;
+    N hw;
+    auto a = std::make_unique<Accel>();
+    a->io = kNvidiaIo, a->io.ctx = &hw;
+    a->vramBytes = 4 * kMiB, a->regsBytes = 16 * kMiB, a->hostBus = 0x80400000, a->hostBytes = 16 * kMiB;
+    a->device = 0x2503, a->nvidia = true, a->caps = WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS;
+    std::vector<uint64_t> good = {N::kRing, 2 * WF_NV_RING_ENTRIES, 0, N::kRing + N::kFence, 0, N::kBase, 2 * kMiB, 2 * kMiB, WF_NV_CARD,
+                                  N::kUserd, N::kDoorbell, kMiB, WF_NV_CHANNELS(N::kDrawing, N::kStride), 64};
+    int one = 0, two = 0, three = 0;
+    uint64_t out[9] = {};
+    const auto call = [&](const void *client, uint64_t selector, std::vector<uint64_t> in, std::vector<uint64_t> entries = {}) {
+        uint32_t room = selector == WF_SEL_INFO ? 9 : selector == WF_SEL_HANDOFF || selector == WF_SEL_FREE ? 0 : 1;
+        return windfall::mac::call(*a, client, selector, in.data(), uint32_t(in.size()), out, &room, entries.data(), entries.size() * 8);
+    };
+    const auto entry = [](uint32_t i) { return wf_nv_entry(N::kBase + 3 * kMiB + i * 64, 8); };
+    const auto draw = [&](const void *c, uint32_t i, uint64_t after = 0) { return call(c, WF_SEL_PUSH, {0, after}, {entry(i)}); };
+    const auto copy = [&](const void *c, uint32_t i, uint64_t after = 0) { return call(c, WF_SEL_PUSH, {WF_PUSH_COPY, after}, {entry(i)}); };
+    const auto drawn = [&](const void *c, uint32_t seq) { return call(c, WF_SEL_WAIT, {seq, 100}) == kSuccess; };
+    const auto copied = [&](const void *c, uint32_t seq) { return call(c, WF_SEL_WAIT, {seq, 100, WF_PUSH_COPY}) == kSuccess; };
+    const auto hold = [&](uint32_t channel, bool on) { hw.held[channel] = on; if (!on) hw.kick(channel); };
+
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && draw(&one, 0) == kSuccess && copy(&one, 1) == kBadArgument, "an older windfall-nvidia: no channels for copies");
+    check(call(&one, WF_SEL_INFO, {}) == kSuccess && out[8] & WF_CAP_CHANNELS && !(out[8] & WF_CAP_COPY_CHANNELS), "and INFO says so");
+    good.push_back(WF_NV_COPIES(WF_NV_MAX_COPIES + 1, N::kCopyDoorbell));
+    check(call(&one, WF_SEL_HANDOFF, good) != kSuccess, "too many of them");
+    good[14] = WF_NV_COPIES(N::kCopies, N::kCopyDoorbell);
+    for (uint32_t i = 1; i < N::kCount; ++i) hw.vram[(N::kRing + i * N::kStride + N::kFence) / 4] = 0xfffffffeu - i * 300; // the numbers come around
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && call(&one, WF_SEL_INFO, {}) == kSuccess && out[8] & WF_CAP_COPY_CHANNELS, "channels for copies");
+
+    // One texture, drawn into and copied again and again. Whichever channel is slower, the other waits for it
+    bool fine = true;
+    uint32_t d = 0, c = 0;
+    hw.ran[1].clear();
+    for (uint32_t i = 0; i < 1500 && fine; ++i) {
+        const uint32_t slow = i % 3; // 1: drawing, 2: the copy
+        hold(1, slow == 1), hold(3, slow == 2);
+        const size_t draws = hw.ran[1].size(), copies = hw.ran[3].size();
+        fine = draw(&one, i, c) == kSuccess && out[0] == ++d && copy(&one, i, d) == kSuccess && out[0] == ++c && draw(&one, i, c) == kSuccess && out[0] == ++d;
+        fine = fine && hw.ran[1].size() - draws == (slow == 1 ? 0 : slow == 2 ? 1 : 2) && hw.ran[3].size() - copies == (slow ? 0 : 1);
+        fine = fine && (!slow || (!copied(&one, c) && !drawn(&one, d))) && (slow != 2 || drawn(&one, d - 1));
+        hold(1, false), hold(3, false);
+        fine = fine && copied(&one, c) && out[0] == c && drawn(&one, d) && out[0] == d;
+    }
+    check(fine && !hw.bad && hw.ran[1].size() == 3000 && hw.ran[3].size() == 1500, "copies wait for drawing, and drawing for copies");
+    check(draw(&one, 0, c + 1) == kBadArgument && copy(&one, 0, d + 1) == kBadArgument && copy(&one, 0, 1ull << 32) == kBadArgument &&
+              call(&one, WF_SEL_PUSH, {2}, {entry(0)}) == kBadArgument, "never for what isn't there yet");
+    check(copy(&two, 0, 1) == kBadArgument && draw(&two, 0, 1) == kBadArgument, "nor for another client's");
+    check(copy(&two, 0) == kSuccess && out[0] == 1 && copied(&two, 1), "copies need no drawing");
+    check(copy(&three, 0) == kNoResources && draw(&three, 0) == kSuccess && !a->blockCount, "and then there is none, but room to draw");
+
+    // A client that ends: its memory is in use until both of its channels are done, whichever is first
+    for (const uint32_t last : {1u, 3u}) {
+        check(call(&one, WF_SEL_ALLOC, {kMiB}) == kSuccess && a->blockCount == 1, "ALLOC");
+        hold(1, true), hold(3, true);
+        check(draw(&one, 0) == kSuccess && copy(&one, 0) == kSuccess, "both at work");
+        client_closed(*a, &one);
+        hold(4 - last, false);
+        check(copy(&three, 0) == (last == 1 ? kSuccess : kBusy) && a->blockCount == 1, "the slower channel keeps what a client left");
+        if (last == 1) client_closed(*a, &three), check(copy(&two, 0) == kSuccess && a->blockCount == 1, "also when the other one has a new client");
+        hold(last, false);
+        check(draw(&one, 0) == kSuccess && out[0] == 1 && !a->blockCount, "and gives it back");
+        client_closed(*a, &three);
+        check(copy(&one, 0) == kSuccess && out[0] == 1, "with its channel");
+        check(draw(&three, 0) == kSuccess, "a third client");
+    }
+
+    // The firmware takes a client's drawing channel off the card, and a copy waits for it
+    const auto lose = [&](uint32_t channel, uint32_t v) { hw.vram[(N::kRing + channel * N::kStride + N::kFence + WF_NV_LOST) / 4] = v; };
+    check(call(&one, WF_SEL_ALLOC, {kMiB}) == kSuccess && a->blockCount == 1, "ALLOC");
+    hold(3, true);
+    check(copy(&one, 1) == kSuccess && call(&one, WF_SEL_INFO, {}) == kSuccess, "a copy that waits for nothing");
+    const uint32_t before = uint32_t(a->channels.channel[3].seq - a->channels.channel[3].base);
+    hold(1, true);
+    check(draw(&one, 2) == kSuccess && copy(&one, 3, out[0]) == kSuccess, "and one that waits for drawing");
+    lose(1, 1);
+    check(!copied(&one, before), "the first still runs");
+    hold(3, false);
+    check(copied(&one, before + 1) && copy(&one, 4) == kNotReady && draw(&one, 4) == kNotReady, "the second never does, and the client hears of it");
+    client_closed(*a, &one);
+    check(!a->blockCount && copy(&two, 1) == kSuccess && copied(&two, 2) && draw(&three, 1) == kSuccess && !hw.bad, "the others go on");
+    client_closed(*a, &two);
+    check(copy(&three, 1) == kSuccess && copy(&one, 1) == kNoResources, "nobody gets a channel that is stuck");
+    lose(1, 0), hold(1, false);
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && draw(&one, 0) == kSuccess && copy(&one, 0, 1) == kSuccess && copied(&one, 1), "until the card starts again");
+    hw.unplugged = true;
+    check(call(&one, WF_SEL_WAIT, {5, 1000000, WF_PUSH_COPY}) == kNotAttached && copy(&one, 0) == kNotAttached, "WAIT ends when it is unplugged");
+}
 } // namespace
 
 int main() {
@@ -408,6 +508,7 @@ int main() {
     windows();
     card_rom();
     channels();
+    copy_channels();
     printf("%d of %d checks passed\n", checks - failures, checks);
     return failures != 0;
 }

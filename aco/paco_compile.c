@@ -105,6 +105,262 @@ note_write(struct lower_state *st, nir_def *index)
    st->written |= slots ? slots : ~0u;
 }
 
+/* ---- where a kernel's stores end ----
+ *
+ * The driver reads back what a kernel may have written. For that, an upper bound of each store's offset that is linear in
+ * the number of threadgroups. It takes 32-bit sums and products as if they never wrapped: a wrapped value is only smaller.
+ * Anything else, like an offset from memory, a loop's counter or a negative number, has no bound, and the driver reads
+ * back all of the buffer. */
+struct bounds {
+   const unsigned *local;
+   struct paco_kernel *out;
+   uint32_t unknown; /* slots with a store that has no bound */
+   unsigned steps;
+};
+
+static const struct paco_bound no_bound = {.base = UINT64_MAX};
+
+static bool
+has_bound(struct paco_bound a)
+{
+   return a.base != UINT64_MAX;
+}
+
+static bool
+is_constant(struct paco_bound a)
+{
+   return has_bound(a) && !a.per[0] && !a.per[1] && !a.per[2];
+}
+
+static struct paco_bound
+bound_sum(struct paco_bound a, struct paco_bound b)
+{
+   bool over = !has_bound(a) || !has_bound(b) || __builtin_add_overflow(a.base, b.base, &a.base);
+   for (unsigned i = 0; i < 3; i++)
+      over |= __builtin_add_overflow(a.per[i], b.per[i], &a.per[i]);
+   return over ? no_bound : a;
+}
+
+static struct paco_bound
+bound_times(struct paco_bound a, uint64_t n)
+{
+   bool over = !has_bound(a) || __builtin_mul_overflow(a.base, n, &a.base);
+   for (unsigned i = 0; i < 3; i++)
+      over |= __builtin_mul_overflow(a.per[i], n, &a.per[i]);
+   return over ? no_bound : a;
+}
+
+static struct paco_bound
+bound_over(struct paco_bound a, uint64_t n)
+{
+   if (!has_bound(a) || !n)
+      return no_bound;
+   a.base = DIV_ROUND_UP(a.base, n);
+   for (unsigned i = 0; i < 3; i++)
+      a.per[i] = DIV_ROUND_UP(a.per[i], n);
+   return a;
+}
+
+static struct paco_bound
+bound_either(struct paco_bound a, struct paco_bound b)
+{
+   if (!has_bound(a) || !has_bound(b))
+      return no_bound;
+   a.base = MAX2(a.base, b.base);
+   for (unsigned i = 0; i < 3; i++)
+      a.per[i] = MAX2(a.per[i], b.per[i]);
+   return a;
+}
+
+/* Of two bounds that both hold, the one for the value: a small constant, or else what depends on the grid */
+static struct paco_bound
+bound_both(struct paco_bound a, struct paco_bound b)
+{
+   if (!has_bound(a) || !has_bound(b))
+      return has_bound(a) ? a : b;
+   if (is_constant(a) && is_constant(b))
+      return a.base < b.base ? a : b;
+   const struct paco_bound c = is_constant(a) ? a : b, other = is_constant(a) ? b : a;
+   return is_constant(c) && c.base < 1u << 16 ? c : other;
+}
+
+/* a, if it is also right to read the 32-bit value as a signed number */
+static struct paco_bound
+bound_signed(struct bounds *st, struct paco_bound a, unsigned bits)
+{
+   if (!has_bound(a) || (bits != 32 && !(is_constant(a) && a.base < 1ull << (bits - 1))))
+      return no_bound;
+   if (bits == 32)
+      st->out->ends.nonnegative = bound_either(st->out->ends.nonnegative, a);
+   return a;
+}
+
+static struct paco_bound
+bound_of(struct bounds *st, nir_scalar s, unsigned depth)
+{
+   s = nir_scalar_chase_movs(s);
+   if (nir_scalar_is_const(s))
+      return (struct paco_bound){.base = nir_scalar_as_uint(s)};
+   if (depth == 64 || !st->steps)
+      return no_bound;
+   st->steps--;
+   const unsigned bits = s.def->bit_size;
+   const nir_instr *instr = nir_def_instr(s.def);
+   if (instr->type == nir_instr_type_phi) {
+      struct paco_bound r = {0};
+      nir_foreach_phi_src(src, nir_instr_as_phi((nir_instr *)instr))
+         r = bound_either(r, bound_of(st, nir_get_scalar(src->src.ssa, s.comp), depth + 1));
+      return r;
+   }
+   if (nir_scalar_is_intrinsic(s)) {
+      const unsigned i = s.comp, *local = st->local;
+      struct paco_bound r = {0};
+      switch (nir_scalar_intrinsic_op(s)) {
+      case nir_intrinsic_load_workgroup_id:
+         r.per[i] = 1;
+         return r;
+      case nir_intrinsic_load_num_workgroups:
+         r.base = r.per[i] = 1;
+         return r;
+      case nir_intrinsic_load_global_invocation_id:
+         r.base = local[i] - 1;
+         r.per[i] = local[i];
+         return r;
+      case nir_intrinsic_load_global_size:
+         r.base = r.per[i] = local[i];
+         return r;
+      case nir_intrinsic_load_local_invocation_id:
+         r.base = local[i] - 1;
+         return r;
+      case nir_intrinsic_load_workgroup_size:
+         r.base = local[i];
+         return r;
+      case nir_intrinsic_load_local_invocation_index:
+         r.base = local[0] * local[1] * local[2] - 1;
+         return r;
+      default:
+         return no_bound;
+      }
+   }
+   if (!nir_scalar_is_alu(s))
+      return no_bound;
+   const nir_op op = nir_scalar_alu_op(s);
+   struct paco_bound a, b;
+#define SRC(n) bound_of(st, nir_scalar_chase_alu_src(s, n), depth + 1)
+   switch (op) {
+   case nir_op_u2u8:
+   case nir_op_u2u16:
+   case nir_op_u2u32:
+   case nir_op_u2u64:
+      return SRC(0);
+   case nir_op_i2i8:
+   case nir_op_i2i16:
+   case nir_op_i2i32:
+   case nir_op_i2i64: {
+      const unsigned from = nir_scalar_chase_alu_src(s, 0).def->bit_size;
+      a = SRC(0);
+      return from >= bits ? a : bound_signed(st, a, from);
+   }
+   case nir_op_iadd:
+   case nir_op_ior: /* never more than the sum */
+   case nir_op_ixor:
+      a = SRC(0);
+      return bound_sum(a, SRC(1));
+   case nir_op_imul:
+   case nir_op_amul:
+      a = SRC(0);
+      b = SRC(1);
+      return is_constant(a) ? bound_times(b, a.base) : is_constant(b) ? bound_times(a, b.base) : no_bound;
+   case nir_op_ishl:
+   case nir_op_ushr: {
+      const nir_scalar by = nir_scalar_chase_alu_src(s, 1);
+      if (!nir_scalar_is_const(by))
+         return op == nir_op_ushr ? SRC(0) : no_bound;
+      const uint64_t n = 1ull << (nir_scalar_as_uint(by) & (bits - 1));
+      a = SRC(0);
+      return op == nir_op_ishl ? bound_times(a, n) : bound_over(a, n);
+   }
+   case nir_op_udiv:
+   case nir_op_idiv:
+   case nir_op_umod:
+   case nir_op_imod:
+   case nir_op_irem: {
+      const nir_scalar by = nir_scalar_chase_alu_src(s, 1);
+      const bool whole = op == nir_op_udiv || op == nir_op_umod;
+      if (!nir_scalar_is_const(by) || !nir_scalar_as_uint(by) || (!whole && nir_scalar_as_int(by) < 0))
+         return no_bound;
+      const uint64_t n = nir_scalar_as_uint(by);
+      const struct paco_bound rest = {.base = n - 1};
+      a = SRC(0);
+      if (op == nir_op_umod)
+         return bound_both(a, rest);
+      if (!whole)
+         a = bound_signed(st, a, bits);
+      if (!has_bound(a))
+         return no_bound;
+      return op == nir_op_udiv || op == nir_op_idiv ? bound_over(a, n) : bound_both(a, rest);
+   }
+   case nir_op_extract_u8:
+   case nir_op_extract_u16:
+      return (struct paco_bound){.base = op == nir_op_extract_u8 ? 0xff : 0xffff};
+   case nir_op_iand:
+   case nir_op_umin:
+      a = SRC(0);
+      return bound_both(a, SRC(1));
+   case nir_op_umax:
+      a = SRC(0);
+      return bound_either(a, SRC(1));
+   case nir_op_bcsel:
+      a = SRC(1);
+      return bound_either(a, SRC(2));
+   default:
+      return no_bound;
+   }
+#undef SRC
+}
+
+static bool
+note_write_end(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   struct bounds *st = data;
+   unsigned slot = 0, bytes = in->def.bit_size / 8;
+   switch (in->intrinsic) {
+   case nir_intrinsic_store_ssbo:
+      slot = 1;
+      bytes = in->src[0].ssa->num_components * in->src[0].ssa->bit_size / 8;
+      break;
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+      break;
+   case nir_intrinsic_load_ssbo_address: /* anything may happen through it */
+      bytes = 0;
+      break;
+   default:
+      return false;
+   }
+   const uint32_t slots = index_slots(nir_get_scalar(in->src[slot].ssa, 0), 0);
+   st->steps = 4096;
+   const struct paco_bound at = bytes ? bound_of(st, nir_get_scalar(in->src[slot + 1].ssa, 0), 0) : no_bound;
+   const struct paco_bound end = bound_sum(at, (struct paco_bound){.base = bytes});
+   if (!slots || !has_bound(end)) {
+      st->unknown |= slots ? slots : ~0u;
+      return false;
+   }
+   u_foreach_bit (i, slots)
+      st->out->ends.slot[i] = bound_either(st->out->ends.slot[i], end);
+   return false;
+}
+
+/* Before lower_buffers */
+static void
+find_write_ends(nir_shader *s, const unsigned local[3], struct paco_kernel *out)
+{
+   struct bounds st = {.local = local, .out = out};
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, note_write_end, nir_metadata_all, &st);
+   out->ends.bounded = ~st.unknown;
+}
+
 /* VRAM address of the buffer bound at Metal slot 'index' */
 static nir_def *
 slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned component)
@@ -1248,6 +1504,7 @@ compile_nvidia(nir_shader *s, const char *kernel, const unsigned local[3], const
    };
    if ((air->texture_mask || air->texture_handles) && !lower_texture_access(s, &st, kernel, err, errlen))
       return false;
+   find_write_ends(s, local, out);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
    paco_nak_lower_simd(s);
@@ -1454,6 +1711,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, ac_nir_lower_resinfo, g_info.gfx_level);
       NIR_PASS(_, s, nir_shader_instructions_pass, lower_descriptor_query, nir_metadata_control_flow, NULL);
    }
+   find_write_ends(s, local, out);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_partial_groups, nir_metadata_control_flow, &st);

@@ -321,7 +321,7 @@ In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
-<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 163 on the RTX A2000.
+<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 183 on the RTX A2000 (with its own copy engine, PR 377).
 
 <sup>3</sup> In a window.
 
