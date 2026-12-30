@@ -7594,7 +7594,9 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
 
    LLVMContextRef lctx = LLVMContextCreate();
    LLVMMemoryBufferRef mb = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode, size, "air");
-   if (LLVMParseBitcodeInContext2(lctx, mb, &c.mod)) {
+   const bool unreadable = LLVMParseBitcodeInContext2(lctx, mb, &c.mod);
+   LLVMDisposeMemoryBuffer(mb);
+   if (unreadable) {
       snprintf(err, err_size, "bitcode does not parse");
       LLVMContextDispose(lctx);
       return NULL;
