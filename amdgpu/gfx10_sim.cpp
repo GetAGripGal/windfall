@@ -7,20 +7,25 @@
 #ifndef GFX10_1
 #define GFX10_1 0
 #endif
+#include "desktop.hpp"
+#include "displays.hpp"
 #include "dp_sim.hpp"
 #include "gfx10.hpp"
 #include "stock_mac.hpp"
 #include "modes.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if GFX10_1
@@ -77,6 +82,7 @@ const Block kBlocks[kIps] = {
     {271, GFX10_1 ? 2 : 3, 0, GFX10_1 ? 2 : 0, {0x12, 0xc0, 0x34c0, 0x9000, 0x2403c00}},
 };
 #define REG(ip, name) (kBlocks[ip].base[mm##name##_BASE_IDX] + mm##name)
+#define EACH(block, name, i) (REG(DMU, block##0_##name) + (i) * (REG(DMU, block##1_##name) - REG(DMU, block##0_##name)))
 
 enum Fault { NONE, UNPOSTED, PSP_RUNS, NO_DISCOVERY, REFUSE_FIRMWARE, RLC_STUCK, SHADER_WRONG, NO_FAN, REFUSE_POWER, REFUSE_FETCH, kFaults };
 const char *const kFaultNames[] = {"a good card", "a card that is not posted", "a PSP that already runs",
@@ -335,7 +341,9 @@ struct Card {
     // Is the blank longer than the change of the memory clock the display engine was told of?
     bool blank_allows() {
         const uint32_t need = reg[REG(DMU, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A)] & 0xffff;
-        return need && (reg[REG(DMU, HUBPREQ0_DCN_GLOBAL_TTU_CNTL)] & 0xffff) > need;
+        for (uint32_t i = 0; i < 4; ++i)
+            if (reg[EACH(OTG, OTG_CONTROL, i)] & 1 && (reg[EACH(HUBPREQ, DCN_GLOBAL_TTU_CNTL, i)] & 0xffff) <= need) return false;
+        return need;
     }
     // One 4K monitor with HDMI 2.0 on DDC4: 3840x2160 at 60 Hz preferred, and 2560x1440, 1920x1080 and 1280x720
     static std::vector<uint8_t> edid() {
@@ -358,11 +366,13 @@ struct Card {
         return e;
     }
     uint8_t scdc[256] = {}; // the monitor's scrambling registers
+    static constexpr uint32_t kLink = 0, kHdmiLink = GFX10_1 ? 5 : 1; // the second one, on DDC5, is there for check_heads only
     void i2c_transfer(uint32_t control) {
-        const uint32_t setup = reg[REG(DMU, DC_I2C_DDC4_SETUP)], first = reg[REG(DMU, DC_I2C_TRANSACTION0)];
-        const uint32_t second = reg[REG(DMU, DC_I2C_TRANSACTION1)], count = first >> 16;
+        const bool other = second && (control >> 8 & 7) == 4;
+        const uint32_t setup = reg[other ? REG(DMU, DC_I2C_DDC5_SETUP) : REG(DMU, DC_I2C_DDC4_SETUP)], first = reg[REG(DMU, DC_I2C_TRANSACTION0)];
+        const uint32_t next = reg[REG(DMU, DC_I2C_TRANSACTION1)], count = first >> 16;
         const bool reads = control >> 20 & 3;
-        if ((control >> 8 & 7) != 3 || !(setup >> 6 & 1)) bad("I2C on a line without a monitor", control);
+        if ((!other && (control >> 8 & 7) != 3) || !(setup >> 6 & 1)) bad("I2C on a line without a monitor", control);
         if ((first & 0xffff) != (reads ? 0x1100u : 0x3100u) || !count || i2cWritten != count + 1 + reads) bad("odd I2C transactions", first);
         i2cWritten = 0;
         const uint8_t to = i2c[0] >> 1, at = i2c[1];
@@ -370,11 +380,12 @@ struct Card {
         if (to == 0x54 && !reads) scdc[at] = i2c[2];
         scdc[0x21] = scdc[0x20] == 3 && reg[REG(DMU, DIG0_HDMI_CONTROL)] >> 1 & 1; // the signal has to be scrambled too
         if (!reads) return;
-        if ((second & 0xffff) != 0x3101 || i2c[count + 1] != (i2c[0] | 1)) bad("odd I2C read", second);
-        for (uint32_t i = 0; i < second >> 16; ++i) i2c[count + 2 + i] = to == 0x54 ? scdc[uint8_t(at + i)] : edid()[(at + i) % 256];
+        if ((next & 0xffff) != 0x3101 || i2c[count + 1] != (i2c[0] | 1)) bad("odd I2C read", next);
+        for (uint32_t i = 0; i < next >> 16; ++i) i2c[count + 2 + i] = to == 0x54 ? scdc[uint8_t(at + i)] : edid()[(at + i) % 256];
     }
     // A DisplayPort monitor on DDC4, and what link 0 sends it
     DpMonitor dp;
+    bool second = false; // another monitor on DDC5
     static DpMonitor::Block aux() {
         return {REG(DMU, DP_AUX3_AUX_CONTROL), REG(DMU, DP_AUX3_AUX_SW_CONTROL), REG(DMU, DP_AUX3_AUX_ARB_CONTROL),
                 REG(DMU, DP_AUX3_AUX_INTERRUPT_CONTROL), REG(DMU, DP_AUX3_AUX_SW_STATUS), REG(DMU, DP_AUX3_AUX_SW_DATA)};
@@ -383,10 +394,11 @@ struct Card {
         if (r == aux().softwareControl && v & 1 && (!(reg[REG(DMU, DC_GPIO_DDC4_MASK)] >> 16 & 1) || reg[REG(DMU, DC_GPIO_AUX_CTRL_5)] >> 15 & 1))
             bad("an AUX request on pins that are DDC lines", v);
         const uint32_t back = reg[REG(DMU, DIG0_DIG_BE_CNTL)];
-        dp.fed = back >> 8 & 1 && !(back >> 16 & 7);
+        dp.fed = back >> 8 & 0x3f && !(back >> 16 & 7);
         dp.pattern = reg[REG(DMU, DP0_DP_LINK_CNTL)] >> 4 & 1 ? 0 : uint8_t(reg[REG(DMU, DP0_DP_DPHY_TRAINING_PATTERN_SEL)] + 1);
         dp.write(aux(), reg, r, v);
-        if (r == REG(DMU, DP0_DP_VID_STREAM_CNTL)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
+        for (uint32_t i = 0; i < 4; ++i)
+            if (r == EACH(DP, DP_VID_STREAM_CNTL, i)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
     }
     void dp_command(const uint32_t *c) { // the display firmware's transmitter command
         const uint8_t link = c[1] & 0xff, action = c[1] >> 8 & 0xff, what = c[1] >> 16 & 0xff, lanes = uint8_t(c[1] >> 24);
@@ -420,16 +432,18 @@ struct Card {
             i2c.resize(300), i2c[i2cAt++] = uint8_t(v >> 8), ++i2cWritten;
         }
         if (r == REG(DMU, DC_I2C_CONTROL) && v & 1) i2c_transfer(v);
-        for (const auto &[gate, state] : {std::pair{REG(DMU, DOMAIN0_PG_CONFIG), REG(DMU, DOMAIN0_PG_STATUS)},
-                                          std::pair{REG(DMU, DOMAIN1_PG_CONFIG), REG(DMU, DOMAIN1_PG_STATUS)}})
-            if (r == gate) {
-                if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
-                reg[state] = v >> 8 & 1 ? 2u << 30 : 0;
-            }
+        for (uint32_t i = 0; i < 4; ++i) { // each pipe, whose hub and scaler have a domain each
+            for (uint32_t domain = 2 * i; domain < 2 * i + 2; ++domain)
+                if (const uint32_t at = domain * (REG(DMU, DOMAIN1_PG_CONFIG) - REG(DMU, DOMAIN0_PG_CONFIG)); r == REG(DMU, DOMAIN0_PG_CONFIG) + at) {
+                    if (!(reg[REG(DMU, DC_IP_REQUEST_CNTL)] & 1)) bad("a pipe's power switched without asking", v);
+                    if (reg[EACH(OTG, OTG_CONTROL, i)] & 1) bad("a running pipe's power is switched", i);
+                    reg[REG(DMU, DOMAIN0_PG_STATUS) + at] = v >> 8 & 1 ? 2u << 30 : 0;
+                }
+            if (r == EACH(OTG, OTG_CLOCK_CONTROL, i)) reg[r] = v | (v & 1) << 8;
+            if (r == EACH(OTG, OTG_CONTROL, i)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
+        }
         if (r == REG(DMU, DENTIST_DISPCLK_CNTL)) reg[r] = v | 3u << 19;
         if (r == REG(DMU, HPD3_DC_HPD_CONTROL)) reg[REG(DMU, HPD3_DC_HPD_INT_STATUS)] = v >> 28 & 1 ? 0x12 : 0;
-        if (r == REG(DMU, OTG0_OTG_CLOCK_CONTROL)) reg[r] = v | (v & 1) << 8;
-        if (r == REG(DMU, OTG0_OTG_CONTROL)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
 #if !GFX10_1
         if (r == REG(DMU, DMCUB_GPINT_DATAIN1) && v == 0x10020000) reg[REG(DMU, DMCUB_SCRATCH7)] = 0xdeaddead;
         if (r == REG(DMU, DMCUB_CNTL) && v & 1u << 16 && !(v & 1u << 17)) {
@@ -474,7 +488,7 @@ struct Card {
             uint32_t &arg = reg[REG(MP1, MP1_SMN_C2PMSG_51)];
             const uint32_t clk = arg >> 16;
             if (v == 0xe) { // number of displays
-                if (arg != 1 || clock < memory) bad("odd number of displays, or during a change of the memory clock", arg);
+                if (!arg || arg > 1u + second || clock < memory) bad("odd number of displays, or during a change of the memory clock", arg);
                 displays = arg;
                 reg[REG(MP1, MP1_SMN_C2PMSG_52)] = 1;
                 return;
@@ -561,7 +575,7 @@ struct Card {
             break;
 #if GFX10_1
         case PPSMC_MSG_NumOfDisplays:
-            if (powerTable ? arg != 1 || clock < memory : arg != 0) bad("odd number of displays, or during a change of the memory clock", arg);
+            if (powerTable ? !arg || arg > 1u + second || clock < memory : arg != 0) bad("odd number of displays, or during a change of the memory clock", arg);
             counted = true, displays = arg;
             break;
         case PPSMC_MSG_GetUMCFWWA:
@@ -915,6 +929,29 @@ bool check_displayport(Card &c, const windfall::amdgpu::Bus &bus, const char *di
            c.reg[REG(DMU, OTG0_PIXEL_RATE_CNTL)] == 0 && (c.reg[REG(DMU, DIG0_DIG_BE_CNTL)] >> 16 & 7) == kHd;
 }
 
+// check_displayport's monitor and another on HDMI, DDC5 and link B, or F as on a W5500
+#define DCN32 0
+#define DCN41 0
+#define NAVI(name) driver::gfx10_##name
+constexpr uint32_t kHdmiMode = kHd << 16, kSecondOut = GFX10_1 ? 1 : 0x4001, kSecondSource = GFX10_1 ? 0xf100 : 0xfff100;
+#include "navi_heads_sim.inc"
+bool check_two(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, windfall::amdgpu::Gfx10Vbios vbios) {
+    std::vector<uint8_t> objects(58), pins(4 + 4 * 8);
+    objects[0] = 58, objects[2] = 1, objects[3] = 4, objects[6] = 2;
+    const uint16_t paths[] = {0x3113, 40, 0x211e, 0, 0, 0, 0x400, 0, 0x310c, 49, GFX10_1 ? 0x2221 : 0x221e, 0, 0, 0, 0x400, 0};
+    const uint8_t records[] = {1, 4, 0x93, 0, 2, 4, 1, 0, 0xff, 1, 4, 0x94, 0, 2, 4, 4, 0, 0xff};
+    memcpy(&objects[8], paths, sizeof paths), memcpy(&objects[40], records, sizeof records);
+    const auto pin = [&](unsigned i, uint32_t r, uint8_t shift, uint8_t id) {
+        memcpy(&pins[4 + 8 * i], &r, 4), pins[8 + 8 * i] = shift, pins[10 + 8 * i] = id;
+    };
+    pins[0] = uint8_t(pins.size());
+    pin(0, REG(DMU, DC_GPIO_HPD_A), 0, 1), pin(1, REG(DMU, DC_GPIO_HPD_A), 24, 4);
+    pin(2, REG(DMU, DC_GPIO_DDC4_A), 8, 0x93), pin(3, REG(DMU, DC_GPIO_DDC5_A), 8, 0x94);
+    vbios.connectors = objects.data(), vbios.gpioPins = pins.data(), vbios.rom = objects.data(), vbios.romBytes = 58;
+    c.second = true, c.reg[REG(DMU, DC_GPIO_DDC4_Y)] = 0;
+    return check_heads(c, bus, dir, vbios) && check_desktop(c, bus, dir, vbios);
+}
+
 bool check_modes() {
     windfall::Monitor m;
     const std::vector<uint8_t> e = Card::edid();
@@ -1067,6 +1104,7 @@ int main(int argc, char **argv) {
         if (f == NONE) c.check_host();
         if (f == NONE && !check_display(c, bus, argv[1], vbios)) c.bad("the display controller got the wrong commands", c.display.size());
         if (f == NONE && !check_displayport(c, bus, argv[1], vbios)) c.bad("the DisplayPort monitor shows nothing", c.display.size());
+        if (f == NONE && !check_two(c, bus, argv[1], vbios)) c.bad("two monitors at once don't work", 0);
         if (f == NONE && !check_card(bus, argv[1])) c.bad("the card's description is wrong", 0);
         const bool ok = !c.problems && (goes_on(Fault(f)) ? r == 0 && c.dispatches == 2 : r != 0);
         printf("SIM %s: %s\n", ok ? "PASS" : "FAIL", kFaultNames[f]);

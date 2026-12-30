@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: MIT
- * windfall_desktop.h - the desktop's frames on an Nvidia card's monitor, where the host's display driver can't say which of the
- * card's buffers belongs to a framebuffer (the Pi 5). `windfall-nvidia serve` makes this small file once a monitor shows
- * something, and has the monitors. The renderer (malum_gpud) copies each frame into one of a few buffers in VRAM and writes
+ * windfall_desktop.h - the desktop's frames on a card's monitors, where the host's display driver can't say which of the
+ * card's buffers belongs to a framebuffer (the Pi 5). `windfall-nvidia serve` or `windfall-amdgpu displays`, below just serve, makes this
+ * small file once a monitor shows something, and has the monitors. The renderer (malum_gpud) copies each frame into one of a few buffers in VRAM and writes
  * here whose it is; `serve` shows it once WindowServer swaps that IOSurface in. */
 #pragma once
 #include <stdint.h>
 
 #define WF_DESKTOP_PATH "/private/tmp/windfall-nvidia.desktop"
 #define WF_DESKTOP_MAGIC 0x44464e57u /* "WNFD" */
-#define WF_DESKTOP_VERSION 4u
+#define WF_DESKTOP_VERSION 5u
 #define WF_DESKTOP_BUFFERS 24u /* at most: four for each display */
 #define WF_DESKTOP_DISPLAYS 6u /* four on the card, then two on the host's own ports */
 
@@ -25,6 +25,7 @@ struct wf_desktop {
     /* by WindowServer's plug-in: for each of the host's displays (first those of its own ports, then the card's), the number + 1 of
      * the one that it mirrors, or 0. macOS draws no frames for it then: it shows the other one's */
     uint32_t follows[WF_DESKTOP_DISPLAYS];
+    int32_t server; /* serve's process ID. Without it, or without the magic number, the buffers may be anyone's */
 };
 
 /* renderer: a buffer for a frame of this surface: one that no monitor shows and that isn't another surface's newest frame, or else

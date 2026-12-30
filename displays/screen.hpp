@@ -3,15 +3,15 @@
 // (MALUM_GPU_SCANOUT, renderer/metal/rwa/malum_gpud.c), the kernel says which one belongs to the framebuffer that WindowServer
 // swapped in last and where the pointer is (WF_SEL_SCREEN), and this shows it. macOS offers the monitor's modes and picks one.
 #pragma once
-#include "display.hpp"
+#include "card.hpp"
 #include "windfall_abi.h"
 
 #include <functional>
 #include <memory>
 
-namespace windfall::nvidia {
+namespace windfall::displays {
 
-struct ScreenHost { // the kernel; each throws Error if it doesn't answer
+struct ScreenHost { // the kernel; each throws std::runtime_error if it doesn't answer
     struct Pick { uint32_t serial, index, width, height; }; // serial: changes with each; the size: of the frames
     struct State { uint32_t slot; int32_t x, y; bool pointer, off = false; }; // slot: + 1, 0 for none yet; off: no signal to the monitor
     std::function<void(const wf_display &)> modes; // a monitor is there
@@ -19,7 +19,7 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
     std::function<void()> hold;            // a mode change begins
     std::function<void(uint32_t)> shown;   // and is over; the rate in mHz
     std::function<State(uint64_t)> state;  // the argument: where in VRAM the pointer's picture goes
-    // A stock Mac (mac_screen.hpp), which draws a display of its own for the monitor: which of its modes to use, for good
+    // A stock Mac (nvidia/mac_screen.hpp), which draws a display of its own for the monitor: which of its modes to use, for good
     std::function<size_t(const std::vector<Mode> &)> choose;
     // Or none: always the frame that was swapped in. Otherwise the buffer to turn to from the one shown, or 0 (wf_ahead_next())
     std::function<uint32_t(uint32_t reads, uint32_t shown, uint32_t swapped)> next;
@@ -32,16 +32,16 @@ struct ScreenHost { // the kernel; each throws Error if it doesn't answer
 
 // The buffers in VRAM, for one screen or shared by several
 struct ScreenMemory {
-    ScreenMemory(Compute &compute, uint32_t mib, bool far, uint32_t count, uint32_t screens = 1);
+    ScreenMemory(const Allocate &allocate, uint32_t mib, uint32_t count, uint32_t screens = 1);
     uint32_t others(uint32_t head) const { // the outputs that the other screens have
         uint32_t ids = 0;
-        for (uint32_t i = 0; i < Display::kHeads; i++) ids |= i == head ? 0 : taken[i];
+        for (uint32_t i = 0; i < Heads::kMost; i++) ids |= i == head ? 0 : taken[i];
         return ids;
     }
     uint32_t black() const { return screens > 1 ? count + 1 : 1; } // a slot that is black at first; with several screens, always
     uint32_t mib, count, screens;
     uint64_t buffers = 0, glyphs = 0, cleared = 0; // cleared: so much of the black buffer
-    uint32_t taken[Display::kHeads] = {}; // by each screen: an output's id
+    uint32_t taken[Heads::kMost] = {}; // by each screen: an output's id
 };
 
 class Screen {
@@ -49,8 +49,8 @@ public:
     static constexpr uint32_t kBuffers = 3, kBufferMiB = 32; // or what the constructor is told
     static constexpr uint32_t kGlyphs = 3; // the pointer's picture, and room for mirror.cpp to make one
     enum Port { Hdmi, DisplayPort, Any }; // Any: the first with a monitor
-    Screen(Compute &compute, Display &display, uint32_t bufferMiB = kBufferMiB, bool far = false, uint32_t buffers = kBuffers); // after Compute::start(), before share(); far: Compute::show_area()
-    Screen(Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head); // one of several
+    Screen(Heads &heads, const Allocate &allocate, uint32_t bufferMiB = kBufferMiB, uint32_t buffers = kBuffers);
+    Screen(Heads &heads, std::shared_ptr<ScreenMemory> memory, uint32_t head); // one of several
     // Looks for a monitor, and shows black in a mode for the host's frames. False: there is none, or no mode fits
     bool begin(ScreenHost host, Port port = Hdmi);
     bool no_monitor() const { return !output_.id; } // begin() found none: it may be called again
@@ -71,22 +71,22 @@ public:
     const Monitor &monitor() const { return output_.monitor; }
 
 private:
-    Display::Picture picture(uint32_t slot) const;
+    Picture picture(uint32_t slot) const;
     bool set(const Mode &mode);
-    void take(const Display::Output &output); // and its modes
-    const Display::Output *find(const std::vector<Display::Output> &outputs) const;
+    void take(const Output &output); // and its modes
+    const Output *find(const std::vector<Output> &outputs) const;
     void draw_black();
     void offer(); // the monitor's modes, to macOS
     void hold(uint32_t slots);
     void look_for_monitor(bool told); // told: by the firmware, that something changed on this port
     bool fits(uint32_t width, uint32_t height) const;
 
-    Display &d_;
+    Heads &d_;
     std::shared_ptr<ScreenMemory> memory_;
     const uint32_t head_ = 0;
     ScreenHost host_;
     Port port_ = Hdmi;
-    Display::Output output_;
+    Output output_;
     std::vector<Mode> modes_;
     Mode now_{};
     uint64_t glyph_ = 0;
@@ -102,4 +102,4 @@ private:
     ScreenHost::State last_{};
 };
 
-} // namespace windfall::nvidia
+} // namespace windfall::displays

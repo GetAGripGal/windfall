@@ -28,10 +28,7 @@
 // 90 MiB free and for serve twice that (test-linux.sh makes one).
 #include "compute.hpp"
 #include "gsp.hpp"
-#include "host_monitors.hpp"
-#include "mirror.hpp"
-#include "screen.hpp"
-#include "screens.hpp"
+#include "displays.hpp"
 #include "sensors.hpp"
 #include "shared_test.hpp"
 #include "video_service.hpp"
@@ -64,8 +61,8 @@
 
 #include "malum_iokit.h"
 #include "kext_bus.hpp"
+#include "kernel_host.hpp"
 #include "windfall_ahead.h"
-#include "windfall_desktop.h"
 #endif
 #ifdef WINDFALL_MAC
 #include "mac_screen.hpp"
@@ -551,26 +548,6 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast) {
 #endif
 
 #ifdef WINDFALL_MALUM
-// For WindowServer's renderer, which runs as _windowserver
-wf_desktop *open_frames(uint32_t vramMib, uint32_t stepMib, uint32_t buffers) {
-    const passwd *const user = getpwnam("_windowserver");
-    unlink(WF_DESKTOP_PATH);
-    const int fd = user ? open(WF_DESKTOP_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) : -1;
-    void *p = MAP_FAILED;
-    if (fd >= 0 && !ftruncate(fd, sizeof(wf_desktop))) p = mmap(nullptr, sizeof(wf_desktop), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    const int error = errno;
-    if (p != MAP_FAILED) {
-        auto *const f = static_cast<wf_desktop *>(p);
-        f->version = WF_DESKTOP_VERSION, f->vram_mib = vramMib, f->step_mib = stepMib, f->buffers = buffers;
-        __atomic_store_n(&f->magic, WF_DESKTOP_MAGIC, __ATOMIC_SEQ_CST);
-        if (!fchown(fd, user->pw_uid, user->pw_gid)) return close(fd), f;
-        munmap(p, sizeof(wf_desktop));
-    }
-    if (fd >= 0) close(fd), unlink(WF_DESKTOP_PATH);
-    printf("the card can't draw the desktop itself: %s: %s\n", WF_DESKTOP_PATH, strerror(error));
-    return nullptr;
-}
-
 // For the renderer, which may tell WindowServer that a frame is done before it is. Tested on the RTX A4000, so only that card has it
 // unless WINDFALL_AHEAD=1 asks for it; 0 turns it off
 wf_ahead *open_ahead(uint32_t id) {
@@ -589,85 +566,8 @@ wf_ahead *open_ahead(uint32_t id) {
     return a;
 }
 
-constexpr uint32_t kHostPorts = 2; // at most
-
-// What the renderer has to know, before and after there is a file for it
-struct Frames {
-    wf_desktop *file = nullptr; // from the renderer, when the card draws the desktop
-    uint32_t shown[WF_DESKTOP_DISPLAYS] = {};
-    static_assert(WF_DESKTOP_DISPLAYS == WF_DISPLAYS + kHostPorts && WF_DESKTOP_BUFFERS >= WF_DISPLAYS * Screens::kBuffers + kHostPorts * HostMonitors::kBuffers);
-    void open(uint32_t vramMib, uint32_t stepMib, uint32_t buffers) {
-        file = open_frames(vramMib, stepMib, buffers);
-        for (uint32_t i = 0; i < WF_DESKTOP_DISPLAYS; i++) hold(i, shown[i]);
-    }
-    void hold(uint32_t display, uint32_t slots) {
-        shown[display] = slots;
-        if (file) __atomic_store_n(&file->shown[display], slots, __ATOMIC_SEQ_CST);
-    }
-    Mirror::Drawn drawn(uint32_t surface) const {
-        const pid_t renderer = file ? __atomic_load_n(&file->renderer, __ATOMIC_SEQ_CST) : 0;
-        if (renderer <= 0 || (kill(renderer, 0) && errno == ESRCH)) return {};
-        Mirror::Drawn d{true};
-        d.slot = wf_desktop_find(file, surface, &d.width, &d.height);
-        return d;
-    }
-    int follows(int display) const { // which of the host's displays that one mirrors, or -1
-        const uint32_t n = file && uint32_t(display) < WF_DESKTOP_DISPLAYS ? __atomic_load_n(&file->follows[display], __ATOMIC_SEQ_CST) : 0;
-        if (!n || n > WF_DESKTOP_DISPLAYS || __atomic_load_n(&file->follows[n - 1], __ATOMIC_SEQ_CST)) return -1; // that one shows its own
-        return int(n) - 1;
-    }
-};
-
-bool look_at(CardBus &bus, int display, Mirror::View &v) {
-    uint64_t o[8] = {};
-    const uint32_t n = bus.scanout(o, display);
-    if (n < 4 || !(display < 0 ? o[0] : o[1])) return false; // one of several may have no picture in RAM
-    v = {.picture = o[0], .width = uint32_t(o[1]), .height = uint32_t(o[1] >> 32), .pitch = uint32_t(o[2]), .flips = uint32_t(o[3]), .swaps = n >= 8 && o[7],
-         .pointer = o[4], .x = int32_t(uint32_t(o[5])), .y = int32_t(uint32_t(o[5] >> 32)),
-         .pointerWidth = uint32_t(o[6] & 0xffff), .pointerHeight = uint32_t(o[6] >> 16 & 0xffff), .pointerPitch = uint32_t(o[6] >> 32),
-         .off = (o[3] & WF_SCANOUT_OFF) != 0, .surface = n >= 8 ? uint32_t(o[7]) : 0};
-    if (!o[0]) v.rate = std::exchange(v.flips, 0);
-    return true;
-}
-
-// display: which one of the host's, where there may be several; or -1. place: which one here, from 0
-std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, Frames &all, int display = -1, uint32_t place = 0, bool own = false) {
-    Mirror::Host host;
-    host.look = [&bus, &all, display](Mirror::View &v) {
-        if (!look_at(bus, display, v)) return false;
-        Mirror::View other;
-        if (const int o = all.follows(display); o >= 0 && look_at(bus, o, other)) v = v.mirroring(other);
-        return true;
-    };
-    host.drawn = [&all](uint32_t surface) { return all.drawn(surface); };
-    host.push = [&bus](uint64_t entry) { return bus.push(entry); };
-    host.done = [&bus](uint64_t sequence) { return bus.done(sequence); };
-    if (bus.caps() & WF_CAP_DISPLAY) host.modes = [&bus, display](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, display < 0 ? 0 : uint64_t(display), &d, out); };
-    host.holds = [&all, place](uint32_t slots) { all.hold(place, slots); };
-    host.own = own;
-    if (display >= 0) host.gone = [&bus, display] { uint64_t out[2]; bus.display(WF_DISPLAY_GONE, uint64_t(display), nullptr, out); };
-    return std::make_unique<Mirror>(c, bus, host, size);
-}
-
-std::unique_ptr<HostMonitors> make_host_monitors(Compute &c, CardBus &bus, uint32_t count, Frames &all) {
-    HostMonitors::Host host;
-    host.target = [&bus, &all](uint32_t display, HostMonitors::Target &t) {
-        uint64_t o[5] = {};
-        const kern_return_t error = bus.scanout_target(display, o);
-        if (static bool told = false; error == kIOReturnUnsupported && !std::exchange(told, true)) printf("the kernel gives no buffer for the host's port %u\n", display + 1), fflush(stdout);
-        if (error == kIOReturnNotReady || error == kIOReturnUnsupported) return HostMonitors::Answer::NoMonitor;
-        if (error != KERN_SUCCESS) return HostMonitors::Answer::Wait;
-        t = {o[0], uint32_t(o[1]), uint32_t(o[1] >> 32), uint32_t(o[2]), uint32_t(o[3]), uint32_t(o[4])};
-        Mirror::View other;
-        if (const int i = all.follows(int(display)); i >= 0 && look_at(bus, i, other)) t.surface = other.surface;
-        return HostMonitors::Answer::Yes;
-    };
-    host.flip = [&bus](uint32_t display, uint32_t index) { return bus.scanout_flip(display, index); };
-    host.push = [&bus](uint64_t entry) { return bus.push(entry); };
-    host.done = [&bus](uint64_t sequence) { return bus.done(sequence); };
-    host.drawn = [&all](uint32_t surface) { return all.drawn(surface); };
-    host.holds = [&all](uint32_t display, uint32_t slots) { all.hold(WF_DISPLAYS + display, slots); };
-    return std::make_unique<HostMonitors>(c, bus, count, host);
+Channel channel_of(CardBus &bus) {
+    return {[&bus](uint64_t entry) { return bus.push(entry); }, [&bus](uint64_t sequence) { return bus.done(sequence); }};
 }
 
 // The kernel's WindfallAccelerator puts its clients' work into the channel; the firmware's messages still come here.
@@ -687,24 +587,23 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     Readout readout(bus, c, info);
     readout.start();
     Display display(c);
+    Heads heads(display);
     std::unique_ptr<Screen> screen;
     std::unique_ptr<Mirror> mirror;
-    std::unique_ptr<Screens> screens; // instead of `screen`: a host that has a display for each of several monitors
-    std::vector<std::unique_ptr<Mirror>> mirrors;
-    CardBus::Displays hosts{};
-    std::unique_ptr<HostMonitors> hostMonitors; // which the card copies its frames to
-    Frames frames;
+    std::unique_ptr<windfall::displays::Desktop> desktop; // instead of `screen`: a host that has a display for each of several monitors
+    windfall::displays::KernelHost kernel(bus.connection());
+    windfall::displays::Frames frames;
     wf_ahead *ahead = nullptr; // for it, when WindowServer's swaps say which buffer to show
     unlink(WF_DESKTOP_PATH);
     // Whatever goes wrong with the monitor, the desktop stays on the other screen
     const auto try_screen = [&](const char *what, auto f) {
         try {
-            if ((!screen && !screens) || f()) return;
-        } catch (const Error &e) {
+            if ((!screen && !desktop) || f()) return;
+        } catch (const std::runtime_error &e) {
             printf("no picture on the card, %s: %s\n", what, e.what());
             fflush(stdout);
         }
-        screen.reset(), screens.reset();
+        screen.reset(), desktop.reset();
         if (ahead) ahead->server = 0;
     };
     if (port) {
@@ -712,17 +611,13 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
         if (bus.caps() & WF_CAP_DISPLAYS && *port == Screen::Any)
-            hosts = bus.displays(drawn), screens = std::make_unique<Screens>(c, display, hosts.count, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); }, Screen::Any,
-                                                                             std::min(hosts.first, kHostPorts) * HostMonitors::kBuffers);
-        else screen = std::make_unique<Screen>(c, display, small ? 16 : Screen::kBufferMiB, bus.caps() & WF_CAP_SCANOUT, small ? 4 : Screen::kBuffers);
+            desktop = std::make_unique<windfall::displays::Desktop>(heads, show_area(c, true), kernel, bus.caps(), drawn, wantMode);
+        else screen = std::make_unique<Screen>(heads, show_area(c, bus.caps() & WF_CAP_SCANOUT), small ? 16 : Screen::kBufferMiB, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
         // A host that draws the desktop itself, into RAM (the Pi 5)
-        if (screens) try_screen("copies", [&] {
-            for (uint32_t i = 0; i < hosts.count; i++) mirrors.push_back(make_mirror(c, bus, wantMode, frames, int(hosts.first + i), i, hosts.first > 0));
-            if (hosts.first) hostMonitors = make_host_monitors(c, bus, std::min(hosts.first, kHostPorts), frames);
-            return true;
-        });
-        else if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(c, bus, wantMode, frames), true; });
+        const auto copier = [&](bool writes) { return std::make_unique<Copier>(c, bus, channel_of(bus), writes); };
+        if (desktop) try_screen("copies", [&] { return desktop->open(copier), true; });
+        else if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(copier(false), kernel, bus.caps(), wantMode, frames), true; });
     }
     // Nor does anything that goes wrong with video
     std::unique_ptr<VideoEngines> engines;
@@ -794,14 +689,14 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             frames.open(screen->vram_mib(), uint32_t(screen->buffer_bytes() >> 20), screen->buffers());
             return true;
         }
-        host.modes = [&](const wf_display &d) { uint64_t out[2]; bus.display(WF_DISPLAY_MODES, 0, &d, out); };
+        host.modes = [&](const wf_display &d) { uint64_t out[2]; kernel.display(WF_DISPLAY_MODES, 0, &d, out); };
         host.wanted = [&] {
             uint64_t out[2] = {};
-            bus.display(WF_DISPLAY_WANTED, 0, nullptr, out);
+            kernel.display(WF_DISPLAY_WANTED, 0, nullptr, out);
             return ScreenHost::Pick{uint32_t(out[0]), uint32_t(out[1] & 0xffff), uint32_t(out[1] >> 16 & 0xffff), uint32_t(out[1] >> 32)};
         };
-        host.hold = [&] { uint64_t out[2]; bus.display(WF_DISPLAY_HOLD, 0, nullptr, out); };
-        host.shown = [&](uint32_t rate) { uint64_t out[2]; bus.display(WF_DISPLAY_SHOWN, rate, nullptr, out); };
+        host.hold = [&] { uint64_t out[2]; kernel.display(WF_DISPLAY_HOLD, 0, nullptr, out); };
+        host.shown = [&](uint32_t rate) { uint64_t out[2]; kernel.display(WF_DISPLAY_SHOWN, rate, nullptr, out); };
         host.state = [&](uint64_t glyph) {
             uint64_t out[3] = {};
             bus.screen(glyph, out);
@@ -844,7 +739,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         FrameClocks frameClocks;
         bool boosted = false, drawing = false, framesTried = false;
         while (!interrupted) {
-            c.watch(screen || screens ? 0 : kFrameClocks ? FrameClocks::kEvery : 100000);
+            c.watch(screen || desktop ? 0 : kFrameClocks ? FrameClocks::kEvery : 100000);
             readout.tick();
             if (const size_t n = service ? engines->check(c) : lost; n != lost) {
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
@@ -869,21 +764,17 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             if (waits && bus.now_us() - looked >= 1000000) try_screen("first picture", first_picture), looked = bus.now_us();
             try_screen("later", [&] {
                 if (screen) return screen->tick(), true;
-                screens->tick();
-                if (hostMonitors && frames.file) hostMonitors->tick(uint64_t(screens->vram_mib()) << 20, uint64_t(screens->buffer_mib()) << 20);
-                if (!framesTried && (hostMonitors || screens->lit())) framesTried = true, frames.open(screens->vram_mib(), screens->buffer_mib(), screens->buffers());
+                desktop->tick();
                 return true;
             });
-            if (screen || screens) bus.delay_us(1000);
+            if (screen || desktop) bus.delay_us(1000);
         }
         if (boosted) c.boost(false);
         if (screen) printf("%u frames on the card's monitor\n", screen->frames());
-        if (screens) printf("%u frames on the card's monitors\n", screens->frames());
-        if (hostMonitors) printf("%" PRIu64 " frames on the host's own monitors\n", hostMonitors->copies());
-        for (const auto &m : mirrors) printf("%" PRIu64 " pictures copied\n", m->copies());
+        if (desktop) desktop->end();
         if (screen && mirror) printf("%" PRIu64 " pictures copied\n", mirror->copies());
         display.stop();
-        if (frames.file) unlink(WF_DESKTOP_PATH);
+        frames.close();
         if (ahead) ahead->server = 0, unlink(WF_AHEAD_PATH);
     } catch (const Error &e) {
         error = e.what();

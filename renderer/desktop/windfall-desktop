@@ -15,7 +15,7 @@ LABEL=org.windfall.desktop
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 FLAG=/Library/GPUBundles/windfall-desktop.on # WindowServer's sandbox lets it read this folder
 LOG=/var/log/windfall-desktop.log
-FRAMES=/private/tmp/windfall-nvidia.desktop # windfall-nvidia makes it when its monitor shows something (windfall_desktop.h)
+FRAMES=/private/tmp/windfall-nvidia.desktop # made when the card's monitor shows something (windfall_desktop.h)
 # the card's firmware, a radeonsi recording from the card (its tiling tables and facts; a Navi card has card.txt from
 # gfx-init instead), and pipelines to build early
 FILES=(malum_gpud windfall-amdgpu firmware card.rec pipelines.bin)
@@ -89,7 +89,8 @@ run) # launchd's job
     echo "$(date '+%F %T') starting"
     renderer=malum_gpud
     settings=(RWA_RADEONSI=/dev/null AC_DRM_REPLAY="$ROOT/card.rec" AC_WINDFALL_CARD="$ROOT/card.txt"
-        AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=160 AC_WINDFALL_GTT_MB=16 MALUM_GPU_MIRROR=1)
+        AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=160 AC_WINDFALL_GTT_MB=16 MALUM_GPU_MIRROR=1
+        MALUM_GPU_DESKTOP="$FRAMES") # windfall-amdgpu displays makes it, once someone has logged in
     if nvidia; then # org.windfall.nvidia starts the card, for the firmware's messages too
         renderer=malum_gpud-nvidia
         settings=(RWA_ZINK=any MALUM_GPU_DESKTOP="$FRAMES")

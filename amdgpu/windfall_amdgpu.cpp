@@ -21,6 +21,7 @@
 
 #include "atom_bios.hpp"
 #include "desktop_mac.hpp"
+#include "displays.hpp"
 #include "direct_frames.hpp"
 #include "dp_link.hpp"
 #include "gfx10.hpp"
@@ -76,6 +77,7 @@
 #include <mach/mach.h>
 #endif
 #include "windfall_service.h"
+#include "kernel_host.hpp"
 #include <libkern/OSCacheControl.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -3271,6 +3273,9 @@ void usage() {
             "usage: sudo windfall-amdgpu [options] info|modeset|pattern|off\n"
             "       sudo windfall-amdgpu play FILE|- [--size WxH] [--fps N] [--gray]\n"
             "       sudo windfall-amdgpu desktop [--fps N] [--left] [--only] [--seconds S] [--cpu-copy] [--capture-main | --scanout [--full-frames]]\n"
+            "       sudo windfall-amdgpu [--fw DIR] displays [--connector N] [--mode WxH] [--desktop card] [--seconds S]\n"
+            "                                         (the Pi, Navi cards, after gfx-init: a macOS display on each monitor, plugged in at any time;\n"
+            "                                          --desktop card: the card draws them; exit 3: the kernel has only one)\n"
             "       sudo windfall-amdgpu snapshot FILE.ppm   (what CRTC 0 shows)\n"
             "                                         (macOS: extend the desktop onto the card; frames go by GPU DMA\n"
             "                                          after gfx-init, else or with --cpu-copy by CPU stores)\n"
@@ -3476,6 +3481,91 @@ int mirror_navi(const Device &dev, const windfall::amdgpu::Bus &bus, windfall::a
 #endif
 }
 
+// `displays`: macOS's displays on all the card's monitors (displays/desktop.hpp). 3: this host can't, so its one display is for
+// `modeset` and `desktop --scanout`.
+constexpr int kNoDisplays = 3;
+bool g_cardDraws = false; // --desktop card: its renderer draws the desktop, for `displays`
+template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bus &bus, [[maybe_unused]] F openHeads, [[maybe_unused]] const char *modeName,
+                                     [[maybe_unused]] double seconds) {
+#if defined(__APPLE__) && !defined(WINDFALL_MAC)
+    namespace displays = windfall::displays;
+    namespace amd = windfall::amdgpu;
+    const uint32_t caps = kernel_caps();
+    if ((caps & (WF_CAP_DISPLAYS | WF_CAP_SCANOUT)) != (WF_CAP_DISPLAYS | WF_CAP_SCANOUT)) return printf("this kernel has no display for each of several monitors\n"), kNoDisplays;
+    g_accel = open_accelerator();
+    uint64_t info[9] = {};
+    uint32_t n = 9;
+    if (IOConnectCallScalarMethod(g_accel, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !info[0]) die("the GPU is not running");
+    mach_vm_address_t aperture = 0;
+    mach_vm_size_t apertureBytes = 0;
+    if (IOConnectMapMemory64(g_accel, WF_MAP_VRAM, mach_task_self(), &aperture, &apertureBytes, kIOMapAnywhere) != KERN_SUCCESS) die("could not map VRAM");
+    // One command buffer for each user of the ring: the displays, the host's own ports, and fill()
+    constexpr uint32_t kPlaces = WF_DISPLAYS + displays::Frames::kHostPorts + 1, kBytes = amd::kCopyDwords * 4;
+    uint64_t in[2] = {uint64_t(kPlaces) * kBytes, 0}, commands = 0;
+    n = 1;
+    if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &commands, &n) != KERN_SUCCESS || commands + in[0] > apertureBytes) die("no VRAM for the copies' commands");
+    amd::CopyRing ring;
+    ring.fbMc = info[3], ring.most = amd::most_copy(caps & (WF_CAP_GFX11 | WF_CAP_GFX12));
+    ring.submit = [&](const uint32_t *from, uint32_t dwords, uint32_t place) {
+        const uint64_t at = commands + uint64_t(place) * kBytes;
+        volatile uint32_t *const to = reinterpret_cast<volatile uint32_t *>(aperture + at);
+        for (uint32_t i = 0; i < dwords; ++i) to[i] = from[i];
+        __asm__ volatile("dsb sy" ::: "memory");
+        return accel_submit(nullptr, ring.fbMc + at, dwords);
+    };
+    ring.done = [](uint32_t fence) {
+        const uint64_t what[2] = {fence, 0};
+        uint64_t last = 0;
+        uint32_t count = 1;
+        return IOConnectCallScalarMethod(g_accel, WF_SEL_WAIT, what, 2, &last, &count) == KERN_SUCCESS;
+    };
+    ring.now_us = [] { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000; };
+    const auto fill = [&](uint32_t value, uint64_t vram, uint64_t bytes) {
+        amd::CopyCommands c(ring);
+        c.fill(value, ring.fbMc + vram, bytes);
+        if (!accel_wait(nullptr, c.submit(kPlaces - 1))) displays::fail("the card doesn't fill its memory");
+    };
+    const auto allocate = [&](uint64_t pictures, uint64_t glyphs) { // at a whole MiB, which the renderer counts in
+        constexpr uint64_t mib = 1 << 20;
+        uint64_t want[2] = {pictures + glyphs + mib, WF_ALLOC_HIGH}, at = 0;
+        uint32_t count = 1;
+        if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, want, 2, &at, &count) != KERN_SUCCESS) {
+            want[1] = WF_ALLOC_TOP, count = 1;
+            if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, want, 2, &at, &count) != KERN_SUCCESS)
+                displays::fail("no %llu MiB of VRAM for the monitors' pictures", (unsigned long long)(want[0] >> 20));
+        }
+        at = (at + mib - 1) & ~(mib - 1);
+        fill(0, at + pictures, glyphs);
+        return displays::Area{at, at + pictures};
+    };
+    struct sigaction action {};
+    action.sa_handler = dmadesk::on_quit;
+    for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &action, nullptr);
+    try {
+        const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
+        windfall::Mode size{};
+        size.hdisplay = uint16_t(want.width), size.vdisplay = uint16_t(want.height);
+        const std::unique_ptr<displays::Heads> heads = openHeads(amd::Fill([&](uint64_t vram, uint64_t bytes) { fill(0xff000000, vram, bytes); }));
+        if (!heads) return printf("the display engine does not start\n"), 1;
+        displays::KernelHost kernel(g_accel);
+        displays::Desktop desktop(*heads, allocate, kernel, caps, g_cardDraws, size);
+        uint32_t place = 0;
+        desktop.open([&](bool) { return std::make_unique<amd::Copier>(ring, place++); });
+        printf("%s draws macOS's displays\n", g_cardDraws ? "the card" : "the host's GPU"), fflush(stdout);
+        const uint64_t begin = ring.now_us();
+        while (!dmadesk::g_quit && (seconds <= 0 || double(ring.now_us() - begin) < seconds * 1e6)) desktop.tick(), usleep(1000);
+        desktop.end();
+        for (uint32_t i = 0; i < displays::Heads::kMost; ++i) heads->hide(i);
+        usleep(100000); // a frame that the renderer had begun
+    } catch (const std::runtime_error &e) {
+        return printf("FAILED: %s\n", e.what()), 1;
+    }
+    return 0;
+#else
+    return printf("displays is for a Pi 5\n"), kNoDisplays;
+#endif
+}
+
 #ifdef WINDFALL_MAC
 // desktop on a stock Mac: a virtual display of macOS's, copied into the picture `modeset` put up
 int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Screen &screen,
@@ -3574,6 +3664,7 @@ int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         windfall::amdgpu::Gfx10Screen screen;
         return windfall::amdgpu::gfx10_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, windfall::amdgpu::kGfx10ScreenCalls, video, scanout, fullFrames) : 1;
     }
+    if (cmd == "displays") return show_displays(bus, [&](windfall::amdgpu::Fill fill) { return windfall::amdgpu::gfx10_heads(bus, fwDir, vbios, std::move(fill)); }, modeName, video.seconds);
     if (cmd == "display-status") return windfall::amdgpu::gfx10_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx10_display_edid(bus, vbios);
     if (cmd == "display-link-on" || cmd == "display-link-off")
@@ -3727,6 +3818,7 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "mirror-off") return mirror(dev, false);
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx11_display_watch);
 #endif
+    if (cmd == "displays") return show_displays(bus, [&](windfall::amdgpu::Fill fill) { return windfall::amdgpu::gfx11_heads(bus, fwDir, vbios, std::move(fill)); }, modeName, video.seconds);
     if (cmd == "display-status") return windfall::amdgpu::gfx11_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx11_display_edid(bus, vbios);
     if (cmd == "describe") { // what gfx-init --card writes, for a card that runs already; nothing may draw meanwhile
@@ -3829,6 +3921,7 @@ int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         windfall::amdgpu::Gfx10Screen screen;
         return navi14::gfx10_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, navi14::kGfx10ScreenCalls, video, scanout, fullFrames) : 1;
     }
+    if (cmd == "displays") return show_displays(bus, [&](windfall::amdgpu::Fill fill) { return navi14::gfx10_heads(bus, fwDir, vbios, std::move(fill)); }, modeName, video.seconds);
     if (cmd == "display-status") return navi14::gfx10_display_status(bus);
     if (cmd == "display-edid") return navi14::gfx10_display_edid(bus, vbios);
     if (cmd == "display-link-on" || cmd == "display-link-off")
@@ -3918,6 +4011,7 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         return windfall::amdgpu::gfx12_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, windfall::amdgpu::kGfx12ScreenCalls, video, scanout, fullFrames) : 1;
     }
 #endif
+    if (cmd == "displays") return show_displays(bus, [&](windfall::amdgpu::Fill fill) { return windfall::amdgpu::gfx12_heads(bus, fwDir, vbios, std::move(fill)); }, modeName, video.seconds);
     if (cmd == "display-status") return windfall::amdgpu::gfx12_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx12_display_edid(bus, vbios);
     if (cmd == "describe") { // what gfx-init --card writes, for a card that runs already; nothing may draw meanwhile
@@ -4012,6 +4106,7 @@ int main(int argc, char **argv) {
         else if (a == "--capture-main") captureMain = true;
         else if (a == "--scanout") scanout = true;
         else if (a == "--full-frames") fullFrames = true;
+        else if (a == "--desktop" && i + 1 < argc && !strcmp(argv[i + 1], "card")) ++i, g_cardDraws = true;
         else if (a == "--own-mode") ownMode = true;
         else if ((a[0] != '-' || a == "-") && command && !video.path) video.path = argv[i];
         else if (a[0] != '-' && !command) command = argv[i];
@@ -4024,7 +4119,7 @@ int main(int argc, char **argv) {
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "power-tables" && cmd != "audio" && cmd != "video" && cmd != "video-door" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
+        cmd != "power" && cmd != "displays" && cmd != "power-tables" && cmd != "audio" && cmd != "video" && cmd != "video-door" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
@@ -4068,6 +4163,7 @@ int main(int argc, char **argv) {
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
 #endif
+    if (cmd == "displays" && !dev.soc15) return printf("Several monitors need a Navi card\n"), kNoDisplays;
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS

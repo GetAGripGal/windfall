@@ -4,6 +4,8 @@
 // packets; it can't tell whether real hardware agrees. The firmware files are made up.
 // Usage: gfx12_sim DIR   (DIR receives the firmware files)
 #include "dp_sim.hpp"
+#include "desktop.hpp"
+#include "displays.hpp"
 #include "gfx12.hpp"
 #include "stock_mac.hpp"
 #include "modes.hpp"
@@ -13,6 +15,7 @@
 #include "../video/client.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <csignal>
 #include <cstdio>
@@ -20,6 +23,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -701,6 +705,8 @@ int main(int argc, char **argv) {
         put_connectors(vbios);
         check("a monitor on a DisplayPort adapter", check_display(card, bus, argv[1], vbios) && !card.problems);
         check("a DisplayPort monitor", check_displayport(card, bus, argv[1], vbios) && !card.problems);
+        check("several monitors", check_heads(card, bus, argv[1], vbios) && !card.problems);
+        check("the desktop on several monitors", check_desktop(card, bus, argv[1], vbios) && !card.problems);
     }
     { // Looking at a card that is only posted must not touch its graphics engine.
         Card card{NONE};

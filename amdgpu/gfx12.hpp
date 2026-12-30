@@ -31,6 +31,7 @@ bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
 // A number that stays the same for one monitor, from its EDID (FNV-1a). 0: it can't be read.
 uint32_t gfx12_monitor_id(const Bus &bus, const Gfx10Vbios &vbios);
 extern const ScreenCalls kGfx12ScreenCalls;
+std::unique_ptr<displays::Heads> gfx12_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill);
 void gfx12_flush(const Bus &bus); // makes what the CPU wrote to VRAM visible to the card
 int gfx12_display_status(const Bus &bus);
 int gfx12_display_edid(const Bus &bus, const Gfx10Vbios &vbios);

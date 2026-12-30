@@ -9,6 +9,9 @@
 #include <utility>
 #include <vector>
 #include <functional>
+#include <memory>
+
+namespace windfall::displays { class Heads; }
 
 namespace windfall::amdgpu {
 
@@ -84,6 +87,10 @@ struct Gfx10Screen {
     uint32_t hubPerPixel = 0;                  // cycles of the hub's timer, 16.16
     uint64_t home = 0, shown = 0;              // GPU addresses: gfx10_modeset's surface, and the one shown now
 };
+// The card's display engine for the desktop on several monitors (displays/), which it switches off first. Empty if it doesn't
+// start. bus and vbios stay in use. fill: makes so many bytes of VRAM black, from an offset on that the CPU may not reach.
+using Fill = std::function<void(uint64_t vram, uint64_t bytes)>;
+std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill);
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
 // What a mirror does with it, on either Navi.
 struct ScreenCalls {
@@ -137,6 +144,7 @@ int gfx10_display_port(const Bus &bus, const Gfx10Vbios &vbios);
 bool gfx10_sound_connected(const Bus &bus, bool &dp);
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
 extern const ScreenCalls kGfx10ScreenCalls;
+std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill);
 int gfx10_display_status(const Bus &bus);
 int gfx10_display_edid(const Bus &bus, const Gfx10Vbios &vbios);
 int gfx10_display_link(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool on);

@@ -7,6 +7,8 @@
 # the mirror; plugging or pulling a cable restarts it with the new set. With --scanout-only the
 # mirror watches the pins itself, so a monitor that answers EDID but never raises its pin is found
 # only when the mirror starts.
+# With --scanout-only, a Navi card and a kernel that has a display for each monitor, `windfall-amdgpu displays` does all of
+# this instead: a macOS display on every monitor, to arrange or mirror in System Settings.
 set -u
 scanout_only=0
 if [ "${1:-}" = --scanout-only ]; then scanout_only=1; shift; fi
@@ -65,6 +67,9 @@ gfx_init() {
         echo "$(date '+%H:%M:%S') gfx-init failed (see ~/Library/Logs/windfall-gfx-init.log)"
 }
 
+many=$scanout_only # 0: not with this card or kernel
+drawn="" # the card draws the desktop (windfall desktop on), as it was when macOS started
+[ ! -e /Library/GPUBundles/windfall-desktop.on ] || drawn=card
 last=""
 moded="" # connectors whose modes are set; a retry after a quick failure keeps them
 while :; do
@@ -74,6 +79,18 @@ while :; do
         last=starting
         moded=""
         sleep 3
+        continue
+    fi
+    if [ $many = 1 ]; then
+        gfx_init
+        echo "$(date '+%H:%M:%S') a display for each monitor"
+        started=$(date +%s)
+        [ "$mode" != edid ] && size=$mode || size=""
+        sudo "$name" displays --fw "$fw" ${port:+--connector "$port"} ${size:+--mode "$size"} ${drawn:+--desktop "$drawn"}
+        status=$?
+        if [ $status = 3 ]; then many=0; continue; fi
+        echo "$(date '+%H:%M:%S') displays stopped (status $status)"
+        if [ $(( $(date +%s) - started )) -lt 5 ]; then sleep 20; else sleep 3; fi
         continue
     fi
     cons=$(pick)

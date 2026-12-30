@@ -210,24 +210,29 @@ cat >"$t/desk/windfall-amdgpu" <<EOF
 echo "\$*" >>"$t/desk/ran"
 case "\$*" in
 *info) printf 'Connector 1: DisplayPort, link 4, monitor present\nConnector 2: DisplayPort, link 1, monitor present\n' ;;
+*displays*) [ -e "$t/many" ] || exit 3 # no: this card or kernel has no display for each monitor
+    kill \$(cat "$t/desk/pid") ;;
 *desktop*) kill \$(cat "$t/desk/pid") ;;
 esac
 EOF
 chmod +x "$t/desk"/*
 mirrors() { # what it ran
     : >"$t/desk/ran"
-    HOME="$t/home" PATH="$t/desk:$PATH" sh -c 'echo $$ >"$1/pid"; exec sh "$2" --scanout-only "$1/windfall-amdgpu"' - \
+    HOME="$t/home" PATH="$t/desk:$PATH" timeout 60 sh -c 'echo $$ >"$1/pid"; exec sh "$2" --scanout-only "$1/windfall-amdgpu"' - \
         "$t/desk" "$inst/desk-auto.sh" >/dev/null 2>&1 || true
     grep -v gfx-ready "$t/desk/ran" | paste -sd'|'
 }
 PATH="$t/desk:$PATH" HOME="$t/home" sh "$inst/desk-agent.sh" install --connector "2 1920x1080@60" /x/windfall-amdgpu >/dev/null
-want="--connector 2 info|modeset --fw firmware --connector 2 --crtc 0 --mode 1920x1080@60|--connector 2 desktop --fps 60 --scanout"
+want="displays --fw firmware --connector 2 --mode 1920x1080@60|--connector 2 info|modeset --fw firmware --connector 2 --crtc 0 --mode 1920x1080@60|--connector 2 desktop --fps 60 --scanout"
 got=$(mirrors)
 [ "$got" = "$want" ] || fail "mirror on connector 2: $got"
 PATH="$t/desk:$PATH" HOME="$t/home" sh "$inst/desk-agent.sh" install /x/windfall-amdgpu >/dev/null
-want="info|modeset --fw firmware --connector 1 --crtc 0 --mode edid|modeset --fw firmware --connector 2 --crtc 1 --mode edid|desktop --fps 60 --scanout"
+want="displays --fw firmware|info|modeset --fw firmware --connector 1 --crtc 0 --mode edid|modeset --fw firmware --connector 2 --crtc 1 --mode edid|desktop --fps 60 --scanout"
 got=$(mirrors)
 [ "$got" = "$want" ] || fail "mirror on every connector: $got"
+touch "$t/many"
+got=$(mirrors)
+[ "$got" = "displays --fw firmware" ] || fail "a display for each monitor: $got"
 
 head -c 2000000 /dev/zero >"$t/pkg/windfall-kernel.so" # a bad package changes nothing
 cp "$t/boot/kernel_2712.img" "$t/before.img"

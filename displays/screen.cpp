@@ -4,9 +4,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <utility>
 
-namespace windfall::nvidia {
+namespace windfall::displays {
 namespace {
 bool same(const Mode &a, const Mode &b) { return a.clock == b.clock && a.htotal == b.htotal && a.vtotal == b.vtotal && a.hdisplay == b.hdisplay && a.vdisplay == b.vdisplay; }
 constexpr uint32_t kWaking = 10240; // ticks in which a monitor may be silent after its standby
@@ -17,18 +18,18 @@ uint32_t pitch_of(uint32_t width) { return (width + 63) / 64 * 64 * 4; } // as t
 bool Screen::fits(uint32_t width, uint32_t height) const { return width && height && uint64_t(pitch_of(width)) * height <= uint64_t(memory_->mib) << 20; }
 uint32_t Screen::pitch() const { return pitch_of(width_); }
 
-ScreenMemory::ScreenMemory(Compute &c, uint32_t mib, bool far, uint32_t count, uint32_t screens) : mib(mib), count(count), screens(screens) {
+ScreenMemory::ScreenMemory(const Allocate &allocate, uint32_t mib, uint32_t count, uint32_t screens) : mib(mib), count(count), screens(screens) {
     const uint32_t all = std::max(count, black());
-    const auto area = c.show_area(uint64_t(all) * mib << 20, uint64_t(screens) * Screen::kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4, far);
-    buffers = area.pictures, glyphs = area.rest;
+    const Area area = allocate(uint64_t(all) * mib << 20, uint64_t(screens) * Screen::kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4);
+    buffers = area.pictures, glyphs = area.glyphs;
 }
-Screen::Screen(Compute &compute, Display &display, uint32_t bufferMiB, bool far, uint32_t buffers)
-    : Screen(display, std::make_shared<ScreenMemory>(compute, bufferMiB, far, buffers), 0) {}
-Screen::Screen(Display &display, std::shared_ptr<ScreenMemory> memory, uint32_t head)
-    : d_(display), memory_(std::move(memory)), head_(head), glyph_(memory_->glyphs + uint64_t(head) * kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4) {}
-Display::Picture Screen::picture(uint32_t slot) const { return {memory_->buffers + (uint64_t(slot - 1) * memory_->mib << 20), width_, height_, pitch_of(width_)}; }
+Screen::Screen(Heads &heads, const Allocate &allocate, uint32_t bufferMiB, uint32_t buffers)
+    : Screen(heads, std::make_shared<ScreenMemory>(allocate, bufferMiB, buffers), 0) {}
+Screen::Screen(Heads &heads, std::shared_ptr<ScreenMemory> memory, uint32_t head)
+    : d_(heads), memory_(std::move(memory)), head_(head), glyph_(memory_->glyphs + uint64_t(head) * kGlyphs * WF_GLYPH_SIDE * WF_GLYPH_SIDE * 4) {}
+Picture Screen::picture(uint32_t slot) const { return {memory_->buffers + (uint64_t(slot - 1) * memory_->mib << 20), width_, height_, pitch_of(width_)}; }
 void Screen::draw_black() {
-    const Display::Picture p = picture(black());
+    const Picture p = picture(black());
     if (memory_->screens == 1) return d_.draw_black(p);
     // Only once, and enough for most sizes at the start: the CPU does it, and the other screens stand still
     const uint64_t most = uint64_t(memory_->mib) << 20, size = std::min(most, std::max<uint64_t>(uint64_t(p.pitch) * p.height, 2560 * 1440 * 4));
@@ -45,7 +46,7 @@ void Screen::withdraw() {
     for (const auto f : {+[](Screen &s) { s.d_.hide(s.head_); }, +[](Screen &s) { s.hold(0); }, +[](Screen &s) { if (s.host_.gone && s.memory_->others(s.head_)) s.host_.gone(); }})
         try {
             f(*this);
-        } catch (const Error &e) {
+        } catch (const std::runtime_error &e) {
             printf("%s\n", e.what()), fflush(stdout);
         }
 }
@@ -58,31 +59,31 @@ bool Screen::set(const Mode &m) {
     try {
         d_.show(output_, m, picture(shown_ ? shown_ : black()), head_);
         dark_ = false;
-    } catch (const Error &e) {
+    } catch (const std::runtime_error &e) {
         host_.shown(m.millihertz()); // macOS doesn't wait for the monitor
-        if (!output_.display_port()) throw;
+        if (!output_.displayPort) throw;
         if (!dark_) printf("the monitor stays dark for now: %s\n", e.what()), fflush(stdout);
         return dark_ = true;
     }
     last_ = {}; // the pointer is hidden again
     host_.shown(m.millihertz());
-    printf("the desktop, %ux%u, is on %s at %ux%u, %.2f Hz\n", width_, height_, output_.name().c_str(), m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
+    printf("the desktop, %ux%u, is on %s at %ux%u, %.2f Hz\n", width_, height_, output_.name.c_str(), m.hdisplay, m.vdisplay, m.millihertz() / 1e3);
     if (const DpLink link = d_.link(head_); link.lanes) printf("its link: %u lanes at %.2f Gbit/s\n", link.lanes, link.rate * 0.27);
     printf(d_.sound(head_) ? "the monitor can play sound\n" : "the monitor has no sound\n");
     fflush(stdout);
     return true;
 }
 
-const Display::Output *Screen::find(const std::vector<Display::Output> &outputs) const {
-    const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return !(memory_->others(head_) & x.id) && x.connected && x.monitorKnown && (port_ == Any || x.hdmi_port() == (port_ == Hdmi)); });
+const Output *Screen::find(const std::vector<Output> &outputs) const {
+    const auto o = std::find_if(outputs.begin(), outputs.end(), [&](const auto &x) { return !(memory_->others(head_) & x.id) && (port_ == Any || x.hdmi == (port_ == Hdmi)); });
     return o == outputs.end() ? nullptr : &*o;
 }
-void Screen::take(const Display::Output &o) {
+void Screen::take(const Output &o) {
     output_ = o;
     memory_->taken[head_] = o.id;
     modes_.clear();
-    for (const Mode &m : output_.monitor.modes)
-        if (output_.can_send(m) && fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
+    for (const Mode &m : output_.modes)
+        if (fits(m.hdisplay, m.vdisplay) && m.hdisplay >= 640 && m.vdisplay >= 480 && modes_.size() < WF_DISPLAY_MAX_MODES) modes_.push_back(m);
 }
 
 // A monitor that is pulled out, and the next one, which may be another or on another port. The card goes on sending its picture
@@ -91,18 +92,18 @@ void Screen::look_for_monitor(bool told) {
     if (!gone_) {
         if (d_.connected(output_) && (!told || d_.same_monitor(output_))) return;
         gone_ = true, goneAt_ = ticks_;
-        printf("the monitor %s is gone from %s\n", output_.monitor.name, output_.name().c_str()), fflush(stdout);
+        printf("the monitor %s is gone from %s\n", output_.monitor.name, output_.name.c_str()), fflush(stdout);
         return;
     }
     try {
-        const auto outputs = d_.outputs(memory_->others(head_));
+        const auto outputs = d_.monitors(memory_->others(head_));
         const auto *const o = find(outputs);
         if (!o) return;
         if (o->id == output_.id && !memcmp(o->edid, output_.edid, sizeof o->edid)) {
             set(now_); // it may have forgotten its link, or that it can play sound
         } else {
             take(*o);
-            printf("the monitor %s is on %s now\n", output_.monitor.name, output_.name().c_str()), fflush(stdout);
+            printf("the monitor %s is on %s now\n", output_.monitor.name, output_.name.c_str()), fflush(stdout);
             offered_ = modes_.empty(); // macOS gets its modes, and picks one
             bool lit = false;
             for (const bool exactly : {true, false})
@@ -111,14 +112,14 @@ void Screen::look_for_monitor(bool told) {
             if (!lit) d_.hide(head_), dark_ = true;
         }
         gone_ = false;
-    } catch (const Error &e) { // pulled out again, or not ready yet
+    } catch (const std::runtime_error &e) { // pulled out again, or not ready yet
         printf("the monitor isn't ready: %s\n", e.what()), fflush(stdout);
     }
 }
 
 bool Screen::begin(ScreenHost host, Port port) {
     host_ = std::move(host), port_ = port;
-    const auto outputs = d_.outputs(memory_->others(head_));
+    const auto outputs = d_.monitors(memory_->others(head_));
     const auto *const o = find(outputs);
     if (!o) {
         if (!std::exchange(told_none_, true)) printf("no %smonitor on %s\n", memory_->others(head_) ? "other " : "", port == Hdmi ? "HDMI" : port == DisplayPort ? "DisplayPort" : "the card");
@@ -223,4 +224,4 @@ void Screen::tick() {
     if ((resized || !same(want, now_)) && !set(want)) printf("%ux%u frames don't fit the mode %ux%u\n", width_, height_, want.hdisplay, want.vdisplay), fflush(stdout);
 }
 
-} // namespace windfall::nvidia
+} // namespace windfall::displays
