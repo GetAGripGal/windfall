@@ -1833,14 +1833,13 @@ static void ahead_open(void) {
     static double next;
     static int never = -1;
     if (never < 0) never = getenv("MALUM_GPU_WAIT") || getenv("MALUM_GPU_SYNC") || getenv("MALUM_GPU_DUMP") || desktop_file;
-    if (never || now_ms() < next || ahead_promised()) return; /* a promised frame needs the file it was promised with */
+    if (never || (now_ms() < next && !ahead.leave)) return;
     next = now_ms() + 1000;
     struct wf_ahead *f = ahead.file;
     const int off = !access(AHEAD_OFF, F_OK);
     if (f && !off && f->server > 0 && (!kill(f->server, 0) || errno != ESRCH)) return;
-    pthread_mutex_lock(&ahead.mu); /* the reader looks at it */
-    ahead.file = NULL;
-    pthread_mutex_unlock(&ahead.mu);
+    if (!ahead_leave()) return; /* a promised frame needs the file it was promised with */
+    ahead_use(NULL);
     if (f) munmap(f, sizeof *f);
     const int fd = off ? -1 : open(WF_AHEAD_PATH, O_RDWR | O_NOFOLLOW);
     struct stat st;
@@ -1853,9 +1852,7 @@ static void ahead_open(void) {
         munmap(f, sizeof *f);
         return;
     }
-    pthread_mutex_lock(&ahead.mu);
-    ahead.file = f;
-    pthread_mutex_unlock(&ahead.mu);
+    ahead_use(f);
     printf("WindowServer needn't wait for its frames: the monitor does\n");
 }
 /* before the frame is written to buffer s (from 0): not while the monitor still reads the one before it there */
@@ -3001,7 +2998,7 @@ int main(int argc, char **argv) {
         printf("client connected\n");
 #if TARGET_ALTRA
         pthread_t reader;
-#ifdef WINDFALL_MIRROR
+#if defined(WINDFALL_MIRROR) || defined(DESK_AHEAD)
         rq_reply_fd = rp;
 #endif
         if (rq_start(rq, &reader)) {

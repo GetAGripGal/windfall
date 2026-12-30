@@ -13,6 +13,7 @@ struct ahead_present { struct mg_present p; uint32_t seq; };
 static struct {
     pthread_mutex_t mu;
     struct wf_ahead *file;
+    int leave;                   /* `file` is to go: no new promises with it */
     int ok;                      /* the last present went the usual way, so what the next one's answer says is known */
     uint32_t w, h;               /* its size */
     int buffer_of[2], last;      /* the buffer (from 0) of each of WindowServer's two framebuffers, and which came last */
@@ -52,7 +53,7 @@ static int ahead_try(const struct ahead_present *q)
 {
     const struct mg_present *m = &q->p;
     const int fb = (int)m->slot - 1;
-    if (!ahead.ok || !ahead.file || !ahead.file->server || ahead.borrowed || ahead.waiting || m->dw || fb < 0 || fb > 1 ||
+    if (!ahead.ok || !ahead.file || ahead.leave || !ahead.file->server || ahead.borrowed || ahead.waiting || m->dw || fb < 0 || fb > 1 ||
         !m->surface || m->w != ahead.w || m->h != ahead.h || fb == ahead.last || ahead.buffer_of[fb] < 0)
         return 0;
     struct mg_reply r = ahead.before; /* what a frame that nobody waited for had to say */
@@ -90,6 +91,21 @@ static uint32_t ahead_promised(void)
     const uint32_t b = ahead.waiting ? ahead.promised : 0;
     pthread_mutex_unlock(&ahead.mu);
     return b;
+}
+/* renderer: stop using the file; 1 once no promised frame needs it. ahead_use() then takes another one, or NULL */
+static int ahead_leave(void)
+{
+    pthread_mutex_lock(&ahead.mu);
+    ahead.leave = 1;
+    const int free = !ahead.waiting;
+    pthread_mutex_unlock(&ahead.mu);
+    return free;
+}
+static void ahead_use(struct wf_ahead *f)
+{
+    pthread_mutex_lock(&ahead.mu);
+    ahead.file = f, ahead.leave = 0;
+    pthread_mutex_unlock(&ahead.mu);
 }
 /* renderer: a present for a screen is done, `r` says how. usual: it is in its buffer and nowhere else.
  * 1 when `r` has still to be sent */

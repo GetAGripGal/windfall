@@ -93,6 +93,10 @@ static void steps(void) {
     q.surface = 0, ahead_comes(&q, ++seq), CHECK(!answered(seq) && draw(2, 1, &b));
     p = frame(1), file.server = 0, ahead_comes(&p, ++seq), CHECK(!answered(seq) && draw(1, 1, &b)); /* no monitor */
     file.server = 1, q = frame(2), ahead_comes(&q, ++seq), CHECK(answered(seq));
+    CHECK(!ahead_leave()); /* another monitor: the promised frame first */
+    ahead_comes(&p, ++seq), CHECK(!answered(seq) && !draw(2, 1, &b) && !answered(seq));
+    CHECK(ahead_leave()), ahead_use(&file);
+    CHECK(draw(1, 1, &b)), ahead_comes(&q, ++seq), CHECK(answered(seq));
     ahead_forget(); /* the client has gone */
     CHECK(!ahead_promised());
     ahead_comes(&p, ++seq), CHECK(!answered(seq) && draw(1, 1, &b));
@@ -141,6 +145,7 @@ static void *renderer(void *a) {
         const uint32_t seq = ring[tail % 8].seq;
         tail++;
         pthread_mutex_unlock(&reqs.mu);
+        if ((n % 500 < 9 || ahead.leave) && ahead_leave()) ahead_use(&file); /* as if it were another monitor's */
         us(rand_r(&r) % 90); /* draws */
         const uint32_t promised = ahead_promised();
         const int b = ahead_take((int)p.slot - 1), ok = n % WF_FAIL != 0;
