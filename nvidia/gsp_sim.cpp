@@ -2337,7 +2337,8 @@ void test_copies_in_order(Card &card, Compute &compute, const Compute::Handoff &
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
              [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
-             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
     a->nvidia = true, a->vramBytes = card.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
     in15[2] = card.bar1_rd32(handoff[9] + WF_NV_GP_PUT);
     int client = 0;
