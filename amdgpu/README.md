@@ -62,6 +62,7 @@ The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 | `sudo windfall-amdgpu pattern` | Redraws the test pattern into the scanout buffer. |
 | `sudo windfall-amdgpu play FILE` | Plays raw video frames into the screen `modeset` set up, scaled by a whole number and centred. Only rows that change are rewritten. |
 | `sudo windfall-amdgpu desktop` | Adds a virtual display the size of the current mode, so macOS extends the desktop onto it, and copies what WindowServer draws there into VRAM. Runs until Ctrl-C. |
+| `sudo windfall-amdgpu display-edid` | Lists the modes of the connected monitors that the card can set. |
 | `sudo windfall-amdgpu off` | Blanks the CRTC and turns the transmitter off. |
 | `sudo windfall-amdgpu gfx-status` | Prints the memory-controller, command-processor and RLC registers. Changes nothing. |
 | `sudo windfall-amdgpu gfx-test` | Loads the graphics microcode, starts the GFX command ring in VRAM, runs three ring tests and dispatches a compute shader. See [Graphics engine](#graphics-engine). |
@@ -70,7 +71,7 @@ The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 | `windfall-amdgpu client-run FILE.paco` | No root needed. After `gfx-init`, runs the same checks as `run-kernel` through `WindfallAccelerator`: the tool maps only VRAM, writes indirect buffers into a 4 MiB client area and submits them to the kernel's ring. |
 | `sudo windfall-amdgpu turns [on\|off]` | How long the desktop's and other programs' work waited for the card since the last call. `off` runs it in the order it comes, to compare. See [GPU queues](../docs/gpu-queues.md). |
 
-Options: `--connector N`, `--mode edid|1080p|720p|1024x768`, `--hdmi` (HDMI encoder mode instead of DVI), `-v` (trace every command table).
+Options: `--connector N`, `--mode edid|1080p|720p|1024x768` or `--mode WxH[@HZ]` with a mode that `display-edid` lists, `--hdmi` (HDMI encoder mode instead of DVI), `-v` (trace every command table).
 
 For `play`, convert a video you have on the Mac with ffmpeg. The default input is 480×360, 1 bit per pixel at 30 fps:
 

@@ -582,7 +582,7 @@ bool check_card(const windfall::amdgpu::Bus &bus, const char *dir) {
     return true;
 }
 
-// What the Pi's mirror does with the 1920x1080 picture: flips, the cursor, and the hot-plug pin.
+// What the Pi's mirror and a Mac's desktop do with the 1920x1080 picture: flips, the cursor, and the hot-plug pin.
 bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Vbios &vbios) {
     windfall::amdgpu::Gfx10Screen s;
     const windfall::amdgpu::ScreenCalls &calls = windfall::amdgpu::kGfx10ScreenCalls;
@@ -591,6 +591,8 @@ bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const windfall::amd
         s.width != 1920 || s.height != 1080 || s.pitch != 1920 || s.home != home || s.shown != home ||
         s.modeWidth != 1920 || s.modeHeight != 1080 || s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536)) // the hub's timer runs at 50 MHz
         return false;
+    const uint32_t id = windfall::amdgpu::gfx10_monitor_id(bus, vbios); // for the desktop on a stock Mac
+    if (!id || id != windfall::amdgpu::gfx10_monitor_id(bus, vbios)) return printf("SIM: the monitor has no lasting number\n"), false;
     uint32_t &inUse = c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE)];
     inUse = uint32_t(home);
     if (calls.flip_pending(bus, s)) return false;

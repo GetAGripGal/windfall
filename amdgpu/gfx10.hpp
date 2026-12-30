@@ -74,6 +74,8 @@ struct Gfx10Screen {
     uint64_t home = 0, shown = 0;              // GPU addresses: gfx10_modeset's surface, and the one shown now
 };
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
+uint32_t gfx10_monitor_id(const Bus &bus, const Gfx10Vbios &vbios); // of the monitor on the link in use, the same each time; 0 without one
+void gfx10_flush(const Bus &bus); // makes the CPU's writes to VRAM visible to the card
 // What a mirror does with it, on either Navi.
 struct ScreenCalls {
     // Shows pictures of w x h, enlarged to the mode with their shape kept, rows of whole 64 pixels. False: it can't.
