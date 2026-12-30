@@ -1066,6 +1066,7 @@ bool print_metrics(const Gpu &g) {
     printf("%u W; edge %u C, hotspot %u C, memory %u C, regulator %u C; fan %u rpm\n", m.AverageSocketPower, m.TemperatureEdge,
            m.TemperatureHotspot, m.TemperatureMem, m.TemperatureVrGfx, m.CurrFanSpeed);
     if (m.ThrottlerStatus) printf("  held back by its limits: THROTTLER bits 0x%x\n", m.ThrottlerStatus);
+    print_voltages(g);
 #else
     printf("engine %u MHz (average %u), memory %u, fabric %u, SoC %u; load %u%%, memory %u%%\n", m.CurrClock[PPCLK_GFXCLK],
            m.AverageGfxclkFrequencyPreDs, m.CurrClock[PPCLK_UCLK], m.CurrClock[PPCLK_FCLK], m.CurrClock[PPCLK_SOCCLK],
