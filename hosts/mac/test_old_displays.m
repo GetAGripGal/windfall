@@ -2,7 +2,7 @@
 /* For test_old_displays.sh.
  *   make display VENDOR                   makes a virtual display as `desktop` does, prints its ID, holds it until it is stopped
  *   make register ID VENDOR PROFILE       as root: puts a display with this ID into ColorSync's list, with a new profile in the file PROFILE
- * GitHub's Mac doesn't put each virtual display into the list by itself, as a Mac with a monitor does. */
+ * The old displays go straight into the list, so that the test doesn't wait for macOS to add each virtual display and drop it again. */
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 
