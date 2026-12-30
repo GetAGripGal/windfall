@@ -15,12 +15,14 @@
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
+#   ./windfall-mac list on|off     the card in the list of Metal devices of apps while it runs, for computing, however they are started. Not in macOS's own
 #   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
 #   ./windfall-mac uninstall       then turn SIP back on (csrutil enable, in Recovery)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP=/Applications/Windfall.app
+PLUGIN=/Library/GPUBundles/WindfallMetal.bundle
 FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124
 NVIDIA_LOG=/tmp/windfall-nvidia.log
 KEEPER_LOG=/tmp/windfall-keeper.log
@@ -157,6 +159,7 @@ Shut down, hold the power button until the startup options appear, open Options 
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
     "$APP/Contents/MacOS/Windfall" install
+    [ ! -d "$PLUGIN" ] || diff -rq "$HERE/WindfallMetal.bundle" "$PLUGIN" >/dev/null || echo "Now run '$0 list on' again: other programs still have the last version"
     for _ in 1 2 3; do old_driver || break; sleep 1; done
     ! old_driver || echo "$REPLUG"
     ;;
@@ -239,6 +242,25 @@ draw)
     fi
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
+list)
+    case "${2:-}" in
+    on)
+        [ -d "$APP" ] || die "Run '$0 install' first"
+        sip_off || die "Metal takes the plug-in only with System Integrity Protection off"
+        sudo mkdir -p "$(dirname "$PLUGIN")"
+        sudo rm -rf "$PLUGIN" # programs that have it open keep the old one
+        sudo cp -R "$HERE/WindfallMetal.bundle" "$PLUGIN"
+        sudo chown -R root:wheel "$PLUGIN"
+        sudo xattr -dr com.apple.quarantine "$PLUGIN" 2>/dev/null || true
+        echo "Apps list the card while it runs. Take it out again with '$0 list off'"
+        ;;
+    off)
+        sudo rm -rf "$PLUGIN"
+        echo "Apps that you open from now on don't list the card"
+        ;;
+    *) die "usage: $0 list on|off" ;;
+    esac
+    ;;
 old-displays) # too many of them, and all displays stall every 5 seconds (old_displays.m)
     tool="$HERE/windfall-old-displays"
     [ "${2:-}" = --forget ] || { [ $# -eq 1 ] || die "usage: $0 old-displays [--forget]"; exec "$tool"; }
@@ -261,6 +283,7 @@ old-displays) # too many of them, and all displays stall every 5 seconds (old_di
 status)
     csrutil status
     systemextensionsctl list | grep -i windfall || echo "The extension is not installed"
+    [ ! -d "$PLUGIN" ] || echo "Apps list the card while it runs (list off ends that)"
     if ! ioreg -rn WindfallAccelerator | grep -q .; then echo "No card has the driver (is the dock on and connected?)"
     elif nvidia_card; then
         if nvidia_tool >/dev/null; then echo "The card is running (log: $NVIDIA_LOG)"; else echo "The driver has the card; it is not started yet"; fi
@@ -272,9 +295,10 @@ status)
     ;;
 uninstall)
     [ -d "$APP" ] || die "$APP is not there"
+    [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN"
     "$APP/Contents/MacOS/Windfall" uninstall
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,20s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,21s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
