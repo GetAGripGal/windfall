@@ -344,7 +344,8 @@ static void forget(struct obj *o) {
     arrive(o);
     if (o->kind == K_ARENA) late_wait(late_sent);
     if (o->kind == K_BUFFER)
-        for (struct obj *r = o->linear, *next; r; r = next) next = r->linear, r->linear = NULL, r->memory = 0;
+        for (struct obj *r = o->linear, *next; r; r = next) /* its bytes may go with it */
+            next = r->linear, r->linear = NULL, r->memory = 0, r->texels = r->texels2 = NULL, r->dirty = 0;
     if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
         for (struct obj **at = &get(o->memory, K_BUFFER)->linear; *at; at = &(*at)->linear)
             if (*at == o) {
@@ -3021,7 +3022,11 @@ static int make_texture(const struct ma_texture *m) {
     if (codes_opaque(m->format) && rwa_texture_swizzle(o->tex, opaque(MA_PLAIN), why, sizeof why)) return -1;
     if (m->mem) {
         struct obj *b = get(m->mem, K_BUFFER);
-        if (!b || m->offset > b->size || (uint64_t)m->stride * m->height > b->size - m->offset)
+        /* what stands in for blocks and codes has other rows, and blocks_write() looks at theirs */
+        const size_t line = codes_plain(m->format) ? (size_t)m->w * codes_bytes(m->format, 0) : o->blocks ? 0 : rwa_texture_row(o->tex);
+        const uint32_t stride = m->height < 2 && m->stride < line ? (uint32_t)line : m->stride;
+        if (stride < line) return bad("rows shorter than the texture");
+        if (!b || !b->buf || m->offset > b->size || (uint64_t)stride * MAX2(m->height, 1) > b->size - m->offset)
             return bad("texels past their buffer's end");
         if (codes_bytes(m->format, 1)) {
             const uint64_t row = (uint64_t)codes_across(m->format, m->w) * codes_bytes(m->format, 1);
@@ -3034,7 +3039,7 @@ static int make_texture(const struct ma_texture *m) {
         b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
-        o->stride = m->stride;
+        o->stride = stride;
     } else if (codes_coarse(m->format) && !codes_bytes(m->format, 1) && m->type == 2 && m->levels == 1 && m->samples < 2 &&
                (uint64_t)m->w * m->height < 1u << 22)
         o->words = calloc((size_t)m->w * m->height, codes_bytes(m->format, 0));

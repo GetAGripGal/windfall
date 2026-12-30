@@ -37,6 +37,12 @@ static struct ma_texture *texture(uint32_t id, uint32_t format, uint32_t type, u
     *t = (struct ma_texture){t->h, id, format, type, w, h, 1, 1, 1, type == 4 ? 4 : 1, usage, 0, 0, 0, 0, 0, 0, 0, 0};
     return t;
 }
+static struct ma_texture *over(uint32_t id, uint32_t format, uint32_t w, uint32_t h, uint32_t buffer, uint32_t stride,
+                               uint64_t offset) {
+    struct ma_texture *t = texture(id, format, 2, w, h, TARGET);
+    t->mem = buffer, t->stride = stride, t->offset = offset;
+    return t;
+}
 static void view(uint32_t of, uint32_t format, uint32_t type, uint32_t level, uint32_t slice) {
     struct ma_view *v = add(MA_VIEW, sizeof *v);
     *v = (struct ma_view){v->h, VIEW, of, format, level, 1, slice, 1, type};
@@ -173,6 +179,23 @@ static void resolve_to_slice(void) { resolves(DEPTHS)->depth_slice = 30000; }
 static void resolve_to_level(void) { resolves(DEPTHS)->depth_level = 9; }
 /* textures larger than Metal has */
 static void slices_16_bits(void) { texture(VIEW, RGBA8, 3, 4, 4, ANY)->layers = 65537, clears(VIEW, 0, 60000); }
+/* textures over a buffer: rows shorter than the texels in them, or no buffer any more */
+static void no_stride(void) { over(OVER, RGBA8, SIDE, SIDE, LAST, 0, 4096), clears(OVER, 0, 0); }
+static void short_stride(void) { over(OVER, RGBA8, 1024, 4, LAST, 16, 4032), clears(OVER, 0, 0); }
+static void short_codes(void) { over(OVER, BGRA10_XR + 2, 1024, 4, LAST, 16, 4032), clears(OVER, 0, 0); }
+static void short_buffer(void) {
+    over(OVER, RGBA8, 4096, 1, LAST, 16, 4032)->type = 9;
+    texels(MA_TEX_READ, OVER, 4096, 1, 16384, 0);
+}
+static void short_blocks(void) {
+    over(OVER, ASTC, 1024, 4, LAST, 16, 4032)->usage = READ;
+    move(MA_COPY_BT, IN, OVER, 1024, 4)->row = 4096;
+}
+static void frees(uint32_t id) { struct ma_free *f = add(MA_FREE, sizeof *f); f->id = id; }
+static void buffer_gone(void) {
+    over(OVER, RGBA8, SIDE, SIDE, IN, 64, 0), frees(IN), frees(OUT), frees(SMALL), frees(LAST), frees(ARENA);
+    texels(MA_TEX_READ, OVER, SIDE, SIDE, 64, 0), memory();
+}
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -219,6 +242,12 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     RIGHT(right_read_only, "a clear of a texture made to be read"),
     RIGHT(right_slice, "a pass over a view of the last of 4 slices in an extended-range format"),
     F(slices_16_bits, "a texture of 65537 slices, and a clear of the 60001st"),
+    F(no_stride, "a texture over a buffer's end with rows of 0 bytes"),
+    F(short_stride, "a texture over a buffer with rows of 16 bytes for 4096"),
+    F(short_codes, "the same in an extended-range format"),
+    F(short_buffer, "the same for a texture buffer"),
+    F(short_blocks, "the same in ASTC"),
+    MAY(buffer_gone, "a texture over a buffer whose memory is gone"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }
