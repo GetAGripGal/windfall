@@ -72,7 +72,7 @@ public:
             }
             if (!running) {
                 host_.log("the Mac is awake again");
-                if (!bring_back(running)) return host_.log("the card did not come back: switch the dock's power off and on, then './windfall-mac start'"), 1;
+                if (!bring_back(running)) return host_.log("the card did not come back: unplug the dock's USB4 cable for a few seconds or switch its power off and on, then './windfall-mac start'"), 1;
                 if (running) host_.log("the card is running again"), last = host_.work(), missing = 0;
                 continue;
             }

@@ -75,7 +75,7 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 ## Sleep, restarts and the dock's power
 
 **Sleep isn't reliable.** On an M4 mini with an RTX A2000 (2026-12-30) the card came back from sleeps of a few seconds, but not from one of
-half a minute or from one of a few minutes: the dock's connection to the card stayed down until its power was switched. A restart with the card running
+half a minute or from one of a few minutes: the dock's connection to the card stayed down until its USB4 cable was unplugged or its power switched. A restart with the card running
 worked. No AMD card has run this yet.
 
 A sleeping Mac turns the connection to the dock off, and the card's firmware doesn't survive that. So `start` leaves `windfall-keeper`
@@ -84,7 +84,7 @@ in the background:
 - Before the Mac sleeps it stops the card, and on wake it starts the card again with the same options. It waits up to a minute for the dock.
 - Before the Mac restarts or shuts down it stops the card too. After a restart, run `start` yourself.
 - The Mac doesn't go to sleep by itself while the card is started. The Apple menu's Sleep still works, so run `stop` before you use it, and if
-  the card doesn't come back, switch the dock's power off and on. `start --sleep yes` allows sleep once no program has used the card for a minute.
+  the card doesn't come back, unplug the dock's USB4 cable for a few seconds, plug it in and run `start`. Switching the dock's power helps too. `start --sleep yes` allows sleep once no program has used the card for a minute.
 - Programs that use the card get errors once it stops. Start them again after the wake, `desktop` and `draw` too.
 - The log is `/tmp/windfall-keeper.log`.
 
