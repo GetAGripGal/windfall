@@ -36,9 +36,14 @@ static NSString *const source = @""
     "    o[p.y * 1024 + p.x] = float4(u.read(p).rg, s.read(p).rg);\n"
     "    o[p.y * 1024 + p.x + 65536] = float4(u.sample(n, float2(p) + 0.5f, level(0)).rg, s.sample(n, float2(p) + 0.5f, level(0)).rg);\n"
     "}\n"
-    "kernel void chosen(device float *o [[buffer(0)]], constant uint &i [[buffer(1)]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
-    "    o[i] = t.sample(s, float2(0.5f), level(0)).r;\n"
+    /* the same kernel with three samplers in four orders */
+    "#define CHOSEN(n) kernel void chosen##n(device float4 *o [[buffer(0)]], constant uint &i [[buffer(1)]], texture2d<float> t [[texture(0)]]) {\\\n"
+    "    constexpr sampler a(mip_filter::nearest, lod_clamp(float(n % 4), 15.0f)), b(mip_filter::nearest, lod_clamp(float((n + 1) % 4), 15.0f)),\\\n"
+    "                      c(mip_filter::nearest, lod_clamp(float((n + 2) % 4), 15.0f));\\\n"
+    "    const float2 p(0.5f);\\\n"
+    "    o[i] = float4(t.sample(a, p, level(0)).r, t.sample(b, p, level(0)).r, t.sample(c, p, level(0)).r, 0);\\\n"
     "}\n"
+    "CHOSEN(0) CHOSEN(1) CHOSEN(2) CHOSEN(3)\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
     "    const float n = simd_sum(1.0f);\n"
@@ -258,29 +263,28 @@ int main(void) {
         say("quad fills over them", filled, 35);
         say("two lines of a 1D array, filled with 0 bytes per row", memcmp(given.contents, sampled.contents, 128) != 0, 1);
 
-        /* a sampler for each dispatch, gone before the next one: a driver may find its successor at the same address */
-        id<MTLBuffer> levels = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
-        id<MTLComputePipelineState> chosen = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"chosen"] error:&error];
-        if (!chosen) return fprintf(stderr, "%s\n", error.description.UTF8String), 2;
+        /* a pipeline for each dispatch, gone before the next one: a driver may find the next one's samplers at the same addresses */
+        id<MTLBuffer> levels = [dev newBufferWithLength:256 * 16 options:MTLResourceStorageModeShared];
         long stale = 0;
-        for (uint32_t i = 0; i < 1024; i++) @autoreleasepool {
-            MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
-            sd.mipFilter = MTLSamplerMipFilterNearest, sd.lodMinClamp = i * 7 % 4;
-            id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:sd];
+        for (uint32_t i = 0; i < 256; i++) @autoreleasepool {
+            NSString *name = [NSString stringWithFormat:@"chosen%u", i * 3 % 4];
+            id<MTLComputePipelineState> chosen = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
+            if (!chosen) return fprintf(stderr, "%s\n", error.description.UTF8String), 2;
             id<MTLCommandBuffer> one = [queue commandBuffer];
             id<MTLComputeCommandEncoder> c = [one computeCommandEncoder];
             [c setComputePipelineState:chosen];
             [c setBuffer:levels offset:0 atIndex:0];
             [c setBytes:&i length:4 atIndex:1];
             [c setTexture:mips atIndex:0];
-            [c setSamplerState:s atIndex:0];
             [c dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
             [c endEncoding];
             [one commit];
             [one waitUntilCompleted];
         }
-        for (uint32_t i = 0; i < 1024; i++) stale += fabsf(((float *)levels.contents)[i] * 255 - (10 + i * 7 % 4)) > 0.01f;
-        say("a new sampler for each dispatch is the one that it uses", stale, 1024);
+        for (uint32_t i = 0; i < 256; i++)
+            for (uint32_t k = 0; k < 3; k++)
+                stale += fabsf(((const float *)levels.contents)[4 * i + k] * 255 - (10 + (i * 3 + k) % 4)) > 0.01f;
+        say("samplers that a new pipeline has are the ones that it uses", stale, 768);
 
         const float *g = sums.contents;
         long off = 0;
