@@ -125,6 +125,11 @@ static NSString *const kComputeSource = @
     "                 uint i [[thread_position_in_grid]]) {\n"
     "    if (i < n) c[i] = a[i] + b[i];\n"
     "}\n"
+    "struct FarArgs { ulong from[2], to; };\n" /* llama.cpp adds such offsets to a buffer bound at its start */
+    "kernel void far_copy(device const uchar *a [[buffer(0)]], device uchar *b [[buffer(1)]], constant FarArgs &k [[buffer(2)]],\n"
+    "                     uint i [[thread_position_in_grid]]) {\n"
+    "    for (uint j = 0; j < 2; ++j) ((device uint *)(b + k.to))[2 * i + j] = ((device const uint *)(a + k.from[j]))[i];\n"
+    "}\n"
     "struct SaxpyParams { float alpha; uint n; };\n"
     "kernel void saxpy(device const float *x [[buffer(0)]], device float *y [[buffer(1)]],\n"
     "                  constant SaxpyParams &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -1129,27 +1134,29 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    uint s = 0; for (int k = 0; k < N; ++k) s = s * 33u + a[k]; return s; }\n"
         "kernel void small(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<96>(i); }\n"
         "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n"
-        "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n";
+        "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n"
+        "kernel void huge(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<2560>(i); }\n";
     printf("Private arrays:\n");
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
-    id<MTLComputePipelineState> p[3] = {nil, nil, nil};
-    static NSString *const names[] = {@"small", @"medium", @"large"};
-    static const uint32_t words[] = {96, 256, 700}; /* in registers, spilled to threadgroup memory, and to scratch too */
-    int count = 0;
-    while (count < 3 && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
+    id<MTLComputePipelineState> p[4] = {nil, nil, nil, nil};
+    static NSString *const names[] = {@"small", @"medium", @"large", @"huge"};
+    static const uint32_t words[] = {96, 256, 700, 2560}; /* in registers, spilled to threadgroup memory, to scratch too, and 320 KiB of it per wave */
     const BOOL nvidia = strstr(dev.name.UTF8String ?: "", "NVIDIA") != NULL;
-    const char *const why = count < 3 ? err.description.UTF8String ?: "" : "";
+    const int all = nvidia ? 4 : 3; /* the AMD cards' compiler makes branches over the whole array instead */
+    int count = 0;
+    while (count < all && lib && (p[count] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[count]] error:&err])) ++count;
+    const char *const why = count < all ? err.description.UTF8String ?: "" : "";
     if ((count && strstr(why, "scratch memory is supported on")) || (nvidia && strstr(why, "scratch"))) {
         printf("  %u words: skipped, no scratch memory on this card yet\n", words[count]);
-    } else if (count < 3) {
+    } else if (count < all) {
         check(NO, [NSString stringWithFormat:@"kernels with private arrays: %s", err.description.UTF8String]);
         return;
     }
     static const uint32_t sizes[] = {64, 300000}; /* one wave, then more than fit on the card at once */
     for (int t = 0; t < 2 && count; ++t) {
         const uint32_t n = sizes[t];
-        id<MTLBuffer> b[3];
+        id<MTLBuffer> b[4];
         for (int k = 0; k < count; ++k) b[k] = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
         const id<MTLComputePipelineState> *const kernels = p;
         const id<MTLBuffer> *const out = b;
@@ -1162,7 +1169,7 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         });
         for (int k = 0; k < count; ++k) {
             const uint32_t N = words[k], *v = b[k].contents;
-            uint32_t wrong = 0, a[700];
+            uint32_t wrong = 0, a[2560];
             for (uint32_t i = 0; i < n; i += t ? 97 : 1) {
                 for (uint32_t j = 0; j < N; ++j) a[j] = i * 31u + j;
                 for (uint32_t r = 0; r < 200; ++r) { const uint32_t at = (i + r * 7u) % N; a[at] += a[(at + 13u) % N] ^ r; }
@@ -2066,7 +2073,7 @@ int main(int argc, char **argv) {
             check(lib != nil, [NSString stringWithFormat:@"compile Metal source to AIR (%.0f ms)%s%s", libS * 1e3,
                                                          lib ? "" : ": ", lib ? "" : err.description.UTF8String]);
             NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pso = [NSMutableDictionary dictionary];
-            for (NSString *name in @[ @"vadd", @"saxpy", @"grid2d", @"grid_size", @"unaligned_tg", @"group_sum", @"count_odd", @"simd_ops", @"simd_matrix" ]) {
+            for (NSString *name in @[ @"vadd", @"saxpy", @"grid2d", @"grid_size", @"unaligned_tg", @"group_sum", @"count_odd", @"simd_ops", @"simd_matrix", @"far_copy" ]) {
                 id<MTLFunction> fn = [lib newFunctionWithName:name];
                 NSError *perr = nil;
                 t = now_s();
@@ -2523,6 +2530,31 @@ int main(int argc, char **argv) {
                     const uint32_t *w = probe.contents;
                     check(ran && w[0] == 0x3c3c3c3c && w[1] == 0x3c3c3c3c && w[2] == 0x3c3c3c3c,
                           @"fill 4 GiB + 4 KiB of a private buffer in one call");
+                    if (pso[@"far_copy"]) {
+                        /* a kernel reads at 0 and at 4 GiB, and writes 2 KiB behind that */
+                        const struct { uint64_t from[2], to; } k = {{0, 4ull << 30}, (4ull << 30) + 2048};
+                        id<MTLBuffer> back = [dev newBufferWithLength:512 options:MTLResourceStorageModeShared];
+                        BOOL far = run(q, ^(id<MTLBlitCommandEncoder> e) {
+                            [e fillBuffer:vast range:NSMakeRange(0, 256) value:0x11];
+                            [e fillBuffer:vast range:NSMakeRange(k.from[1], 256) value:0x22];
+                        });
+                        id<MTLCommandBuffer> cb = [q commandBuffer];
+                        id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                        [e setComputePipelineState:pso[@"far_copy"]];
+                        [e setBuffer:vast offset:0 atIndex:0];
+                        [e setBuffer:vast offset:0 atIndex:1];
+                        [e setBytes:&k length:sizeof k atIndex:2];
+                        [e dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                        [e endEncoding];
+                        [cb commit];
+                        [cb waitUntilCompleted];
+                        far &= cb.status == MTLCommandBufferStatusCompleted && run(q, ^(id<MTLBlitCommandEncoder> b) {
+                            [b copyFromBuffer:vast sourceOffset:k.to toBuffer:back destinationOffset:0 size:512];
+                        });
+                        const uint32_t *f = back.contents;
+                        for (uint32_t j = 0; j < 128; ++j) far &= f[j] == (j & 1 ? 0x22222222u : 0x11111111u);
+                        check(far, @"a kernel reads and writes over 4 GiB into a buffer");
+                    }
                 } else {
                     printf("  fill over 4 GiB: skipped, not enough VRAM\n");
                 }

@@ -39,7 +39,7 @@
     uint32_t coded = 0, decoded = 0, copies = 0;
     Bytes seenInput; // the encoder's: luma, then chroma, width by height
     void video_method(uint32_t m, uint32_t v) {
-        const uint32_t cls = running == 1 ? (gb ? 0xcab5 : 0xc7b5) : (gb ? 0xcf00 : 0xc700) | (running < 0x1b ? 0xb0 : 0xb7);
+        const uint32_t cls = running == 1 || running == kCopies ? (gb ? 0xcab5 : 0xc7b5) : (gb ? 0xcf00 : 0xc700) | (running < 0x1b ? 0xb0 : 0xb7);
         CHECK(m == 0 ? v == cls : now->methods[0] == cls);
         now->methods[m] = v;
         if (m == 0x304 && running != 1) {
@@ -47,7 +47,7 @@
             release();
         }
         if (m != 0x300) return;
-        if (running == 1) copy_engine(v);
+        if (running == 1 || running == kCopies) copy_engine(v);
         else if (running < 0x1b) decode();
         else encode();
     }
@@ -62,10 +62,13 @@
         }
         CHECK((v & ~0x400u) == 0x186 && field(0x41c) == 1);
         const uint64_t to = uint64_t(field(0x408)) << 32 | field(0x40c);
+        if (fault == COPIES_NOTHING && running == kCopies) return;
         ++copies;
         if (v & 0x400) {
-            CHECK(field(0x708) == 0x30004 && field(0x700) == 0);
-            return write(to, Bytes(field(0x418) * 4ull));
+            CHECK(field(0x708) == 0x30004);
+            Bytes b(field(0x418) * 4ull);
+            for (size_t i = 0; i < b.size(); i += 4) set(b, i, field(0x700));
+            return write(to, b);
         }
         write(to, read(uint64_t(field(0x400)) << 32 | field(0x404), field(0x418)));
     }
@@ -150,10 +153,17 @@ void run_video(const Files &files) {
         CHECK(!c.fast(now, busy));
         const auto pass = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = c.fast(now, busy); return fast; };
         CHECK(!pass(20, 25) && pass(1, 60) && pass(20, 25) && pass(7, 0) && !pass(1, 0) && !pass(20, 25));
-        windfall::nvidia::VideoClocks copies(20, 5); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
-        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = copies.fast(now, busy); return fast; };
+        windfall::nvidia::VideoClocks copies(20, 5, 50000); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
+        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 50000, busy += 500 * part, fast = copies.fast(now, busy); return fast; };
         copies.fast(now, busy = 0);
-        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && !copy(9, 3));
+        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && copy(39, 3) && !copy(1, 3));
+        windfall::nvidia::FrameClocks frames; // a blinking cursor, a movement, a pause, then a light one that goes on
+        uint32_t done = 7;
+        const auto draw = [&](uint32_t steps, uint32_t each, int32_t part) { bool fast = false; while (steps--) now += 50000, done += each, fast = frames.fast(now, done, part); return fast; };
+        CHECK(!draw(1, 0, 0));
+        for (int i = 0; i < 10; i++) CHECK(!draw(1, 1, 0) && !draw(9, 0, 0));
+        CHECK(!draw(2, 1, 0) && draw(1, 1, 0) && draw(200, 3, 30) && draw(39, 0, 0) && !draw(1, 0, 0));
+        CHECK(draw(99, 1, 2) && !draw(20, 1, 2) && !draw(200, 1, 50) && !draw(40, 0, 0) && draw(3, 1, -1) && draw(300, 1, -1));
     }
     using namespace windfall;
     current = "video";
@@ -297,7 +307,7 @@ void run_video(const Files &files) {
             CHECK(!windfall::video::Client(nullptr, 0).open(f, path.c_str()));
         }
         Bytes b(0x28); // the decoder's channel goes, and only that
-        set(b, 0, 0x13u), set(b, 4, 42u), set(b, 16, 31u);
+        set(b, 0, 0x13u), set(b, 4, 50u), set(b, 16, 31u);
         card.answer(0x1004, b);
         compute.watch(1000);
         CHECK(engines.check(compute) == 1 && engines.works() == gb && (!gb || engines.decode(0, {}) && engines.clear(0, Compute::kVramBase + handoff[6], 16)));

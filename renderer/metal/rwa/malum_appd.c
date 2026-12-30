@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  * Metal for apps: `malum_gpud --apps` waits for apps and starts `malum_gpud --serve SURFACE` for each, as nobody.
+ * On a card, `malum_gpud --spare PIPE` has opened it before the app comes (malum_app_start.h).
  * One process per app, so a shader that crashes the renderer takes only its own app along, and on the CPU also one that
  * hangs. MALUM_APP_CARD names a build for the graphics card, which goes back to this one if it can't use the card
  * (malum_app_start.h). The protocol is in malum_app_proto.h.
@@ -161,6 +162,7 @@ struct obj {
     struct rwa_texture_decl *decl[2];
     unsigned decls[2];
     uint32_t uses[2], writes[2]; /* a pipeline's buffer indices, by stage */
+    uint32_t extent[2][MA_BUFS]; /* ... the bytes that a stage reads of each, from its offset on; 0: any */
     int handles[2]; /* whether a stage reads argument buffers */
     int near[2];    /* ... and stores nothing through them */
     int reaches[2]; /* ... or may read any buffer that the app declared (MA_USE) */
@@ -1057,7 +1059,10 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
         if (!o) continue;
         if ((copies || o->linear) && !dry && ((streams | p->uses[stage]) >> i & 1)) {
             reading = streams >> i & 1 ? "vertices" : "an argument", writing = "an argument";
-            if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i) : buf_in(o, s->buf[i].offset)) return -1;
+            /* a game may keep its constants for all draws, and for some frames, in one buffer of many megabytes */
+            const uint64_t offset = s->buf[i].offset, extent = streams >> i & 1 ? 0 : p->extent[stage][i];
+            if (streams >> i & 1 && !(p->uses[stage] >> i & 1) ? stream_in(o, &s->buf[i], &p->rs, i)
+                : extent ? buf_in_range(o, offset, offset + extent) : buf_in(o, offset)) return -1;
             if (p->writes[stage] >> i & 1) buf_written(o);
         }
         if (streams >> i & 1) {
@@ -1192,6 +1197,7 @@ static int kernel_code(struct obj *o, struct ma_code c, const struct ma_stage_in
     if (rc) return rc;
     if (rwa_compute_cell_bytes(o->cs) > cell_bytes) cell_bytes = rwa_compute_cell_bytes(o->cs);
     o->uses[0] = rwa_compute_buffers(o->cs, 0), o->writes[0] = rwa_compute_buffers(o->cs, 1);
+    for (unsigned i = 0; i < MA_BUFS; i++) o->extent[0][i] = rwa_compute_extent(o->cs, i);
     o->handles[0] = rwa_compute_handles(o->cs, &(struct rwa_handle){0}, 1);
     o->near[0] = rwa_compute_stores_near(o->cs);
     o->reaches[0] = rwa_compute_reaches(o->cs);
@@ -1273,6 +1279,7 @@ static int render_code(struct obj *o, const struct ma_render_pipe *m, const uint
     if (fs && declare(o, 1, fs, c.fs_len, entry(c.fs))) return -1;
     for (int st = 0; st < 2; st++) {
         o->uses[st] = rwa_render_buffers(o->rp, st, 0), o->writes[st] = rwa_render_buffers(o->rp, st, 1);
+        for (unsigned i = 0; i < MA_BUFS; i++) o->extent[st][i] = rwa_render_extent(o->rp, st, i);
         o->handles[st] = rwa_render_handles(o->rp, st, &(struct rwa_handle){0}, 1);
         o->near[st] = rwa_render_stores_near(o->rp, st);
         o->reaches[st] = rwa_render_reaches(o->rp, st);
@@ -3443,7 +3450,8 @@ static int arena_open(const struct ma_arena *m, struct shm *mem) {
     if (a) *mem = a->m;
     return a ? 0 : -1;
 }
-static int serve(char **argv, uint32_t id, const char *record) {
+/* opened: 1 if a spare has opened the card already */
+static int serve(char **argv, uint32_t id, const char *record, int opened) {
     signal(SIGSEGV, died);
     signal(SIGBUS, died);
     struct shm m;
@@ -3452,7 +3460,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
     data = m.p + MA_DATA;
     uint32_t done = ctl->rep;
     pid_t app = (pid_t)ctl->pid;
-    if (open_device()) {
+    if (!opened && open_device()) {
         printf("app %d: device_open: %s\n", (int)app, why);
         use_software(argv); /* the app hasn't been told of a renderer yet */
         ctl->claimed = MA_NO_RENDERER; /* it needn't wait for one */
@@ -3460,7 +3468,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
         return 1;
     }
     ctl->server = (uint32_t)getpid();
-    ctl->claimed = 2;
+    if (__atomic_exchange_n(&ctl->claimed, 2, __ATOMIC_ACQ_REL) == MA_NO_RENDERER) return 0; /* the app gave up */
     wake_word(&ctl->claimed);
     printf("app %d: ready on %s\n", (int)app, rwa_device_name(dev));
     if (record) rec_start(atoi(record));
@@ -3535,18 +3543,35 @@ static int serve(char **argv, uint32_t id, const char *record) {
 }
 
 #ifdef __APPLE__
+static void renderers_ended(void) {
+    struct started s;
+    struct shm m;
+    int status;
+    while (started_ended(&s, &status)) {
+        if (shm_open_id(s.surface, 1, &m)) continue; /* the app is gone, too */
+        if (claim_back((void *)m.p, s.app))
+            printf("app %d: its renderer ended before it was ready (%s %d), it can have another\n", s.app,
+                   WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        shm_close_it(&m);
+    }
+}
 static int listen_for_apps(const char *self) {
     int fd, token, ready;
-    signal(SIGCHLD, SIG_IGN);
     if (notify_register_file_descriptor(MA_HELLO, &fd, 0, &token) || notify_register_check(MA_READY, &ready)) {
         printf("notify registration failed\n");
         return 1;
     }
+    if (watch_renderers()) return printf("can't watch the renderers: %s\n", strerror(errno)), 1;
     notify_set_state(ready, 1);
     notify_post(MA_READY);
+    start_spares(self);
     printf("waiting for apps\n");
     for (;;) {
         int t;
+        const int hello = wait_for_apps(fd);
+        if (hello < 0) return 1;
+        renderers_ended();
+        if (!hello) continue;
         if (read(fd, &t, sizeof t) != sizeof t && errno != EINTR) return 1;
         uint64_t last = 0;
         notify_get_state(token, &last);
@@ -3555,13 +3580,17 @@ static int listen_for_apps(const char *self) {
             struct shm m;
             if (shm_open_id(id, 1, &m)) continue;
             struct ma_ctl *c = (void *)m.p;
-            if (c->magic == MA_MAGIC && c->version == MA_VERSION && !c->claimed) {
-                c->claimed = 1;
+            uint32_t claimed = 0;
+            if (c->magic == MA_MAGIC && c->version == MA_VERSION &&
+                __atomic_compare_exchange_n(&c->claimed, &claimed, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 printf("app %u: surface %u\n", c->pid, id);
-                start_renderer(self, id, (int)c->pid);
+                const pid_t child = start_renderer(self, id, (int)c->pid);
+                if (child > 0) started_add(child, id, (int)c->pid);
+                else claim_back(c, (int)c->pid);
             }
             shm_close_it(&m);
         }
+        start_spares(self);
     }
 }
 #endif
@@ -3569,7 +3598,13 @@ static int listen_for_apps(const char *self) {
 int malum_appd(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--serve"))
-        return serve(argv, (uint32_t)strtoul(argv[2], NULL, 0), argc == 4 ? argv[3] : NULL);
+        return serve(argv, (uint32_t)strtoul(argv[2], NULL, 0), argc == 4 ? argv[3] : NULL, 0);
+    if (argc == 3 && !strcmp(argv[1], "--spare")) {
+        const int failed = open_device();
+        const uint32_t id = spare_wait(atoi(argv[2]));
+        if (failed) spare_again(argv[0], id);
+        return serve(argv, id, NULL, 1);
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--replay")) return replay(argv[2], argv[3], argc == 5 ? atol(argv[4]) : 0);
 #ifdef __APPLE__
     if (argc == 2 && !strcmp(argv[1], "--apps")) return listen_for_apps(argv[0]);

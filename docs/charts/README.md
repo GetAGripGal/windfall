@@ -8,7 +8,7 @@ Do this in the same pull request as any Windfall work that brings a new benchmar
 
 1. In `index.html`, find the card and computer in `RESULTS`, or copy an entry for a new one. The charts, the contents list, the table and the PNGs all follow from it.
 2. Enter only what was measured, and leave out the rest. Replace a number when a newer run is faster or uses a newer Windfall.
-3. `[4682, 'older driver']` shows a remark beside the number. Use it when a result isn't a fair comparison, and remove it after a rerun.
+3. `[4682, 'older driver']` shows a remark beside the number. Use it when a result isn't a fair comparison, and remove it after a rerun. Qwen4 results that wait for a rerun because of [issue 382](https://github.com/geerlingguy/windfall/issues/382) are listed in `RECHECK`.
 4. Set `gb` to the number in the Geekbench result's address (`browser.geekbench.com/v7/gpu/NUMBER`). Don't put claim links here.
 5. Put the date, the Windfall version and anything unusual in `source`.
 6. Open the page and check the charts, with "Show" set to "All results" to see slower ones too. Then update the tables under "Benchmark results" in the [main README](../../README.md#benchmark-results).

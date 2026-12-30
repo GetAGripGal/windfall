@@ -7,19 +7,23 @@
 namespace windfall {
 
 struct Channel {
+    const Channel *other; // the same client's channel for copies, or for drawing, that this one has waited for
+    bool stuck;           // it waits for what never comes: `other` is off the card
     const void *client; // null: free, or what a client that is gone left on the card still runs
     uint32_t put;       // the ring's next entry
     uint32_t seq, base; // the last fence, and the one before this client's first
     uint32_t seen;      // the newest that has come
     uint16_t after[WF_NV_RING_ENTRIES]; // where the ring stood behind each fence that may be pending
+    bool waits[WF_NV_RING_ENTRIES];     // the commands before that fence wait until `other` has reached
+    uint32_t number[WF_NV_RING_ENTRIES]; // this
 };
 struct Channels {
-    Channel channel[WF_NV_MAX_CHANNELS];
-    uint32_t count, stride;
+    Channel channel[WF_NV_MAX_CHANNELS + WF_NV_MAX_COPIES]; // those for copies come after the first `count`
+    uint32_t count, stride, copies;
 };
 
-inline Channel *channel_of(Channels &c, const void *client) {
-    for (uint32_t i = 1; client && i < c.count; ++i)
+inline Channel *channel_of(Channels &c, const void *client, bool copies = false) {
+    for (uint32_t i = copies ? c.count : 1; client && i < c.count + (copies ? c.copies : 0); ++i)
         if (c.channel[i].client == client) return &c.channel[i];
     return nullptr;
 }

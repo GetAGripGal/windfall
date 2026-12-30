@@ -14,6 +14,7 @@ static inline MTLRegion MTLRegionMake2D(NSUInteger x, NSUInteger y, NSUInteger w
     return r;
 }
 typedef struct { uint8_t red, green, blue, alpha; } MTLTextureSwizzleChannels;
+typedef struct { uint64_t _impl; } MTLResourceID;
 typedef NSUInteger MTLTextureUsage, MTLTextureType, MTLPixelFormat, MTLCompareFunction;
 typedef NSUInteger MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerAddressMode, MTLSamplerBorderColor;
 enum { MTLTextureType2D = 2, MTLTextureType2DArray = 3, MTLTextureType3D = 7 };
@@ -22,6 +23,7 @@ enum { MTLPixelFormatR32Uint = 53, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormat
        MTLPixelFormatRGBA16Float = 115, MTLPixelFormatRGBA32Float = 125 };
 enum { MTLSamplerMinMagFilterNearest = 0, MTLSamplerMinMagFilterLinear = 1 };
 enum { MTLSamplerAddressModeClampToEdge = 0, MTLSamplerAddressModeRepeat = 2 };
+enum { MTLResourceUsageRead = 1, MTLResourceUsageWrite = 2 };
 typedef uint64_t MTLTimestamp;
 typedef NSUInteger MTLResourceOptions, MTLResourceUsage, MTLBarrierScope, MTLPipelineOption, MTLCPUCacheMode;
 typedef NSUInteger MTLStorageMode, MTLHazardTrackingMode, MTLPurgeableState, MTLDispatchType, MTLDeviceLocation;
@@ -71,6 +73,7 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
 @property (readonly) NSUInteger width;
 @property (readonly) NSUInteger height;
 @property (readonly) NSUInteger mipmapLevelCount;
+@property (readonly) MTLResourceID gpuResourceID;
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes
           bytesPerRow:(NSUInteger)bytesPerRow;
 - (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level;
@@ -153,6 +156,13 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg;
 @end
+@protocol MTLArgumentEncoder <NSObject>
+@property (readonly) NSUInteger encodedLength;
+@property (readonly) NSUInteger alignment;
+- (void)setArgumentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset;
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void *)constantDataAtIndex:(NSUInteger)index;
+@end
 @protocol MTLSharedEvent <NSObject>
 @property (readwrite) uint64_t signaledValue;
 @end
@@ -185,6 +195,7 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
                               deallocator:(void (^)(void *, NSUInteger))deallocator;
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray *)arguments;
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor;
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)descriptor;
@@ -236,6 +247,13 @@ NSArray *MTLCopyAllDevices(void);
 @property float lodMaxClamp;
 @property MTLCompareFunction compareFunction;
 @property (copy) NSString *label;
+@end
+@interface MTLArgumentDescriptor : NSObject
+@property NSUInteger dataType; // an MTLDataType
+@property NSUInteger index;
+@property NSUInteger arrayLength;
+@property NSUInteger access;
+@property NSUInteger constantBlockAlignment;
 @end
 @interface MTLLinkedFunctions : NSObject
 @property(nonatomic, copy) NSArray *functions;

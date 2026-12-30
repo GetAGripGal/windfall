@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, DEPTH_FOUR, EXACT, LEFT, LEVELED, BOUNDS, BOUND_LOW, BOUND_OVER };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -195,6 +195,23 @@ static int depths(struct side *s) {
     float z;
     memcpy(&z, s->data, sizeof z);
     if (z != 0.75f) return printf("a depth cleared to 0.75 is read as %g\n", z), 1;
+    /* four samples per texel, each with its own depth: Apple gives them side by side, and Chess finds its board that way */
+    float *deep = (void *)(s->mem + at[SMALL]);
+    for (uint32_t i = 0; i < 64; i++) deep[i] = (float)i / 128;
+    len = 0;
+    struct ma_texture *four = add(MA_TEXTURE, sizeof *four);
+    *four = (struct ma_texture){four->h, DEPTH_FOUR, 252, 4, 4, 4, 1, 1, 1, 4, 5, 0, 0, 0};
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_copy *c = add(MA_COPY_BT, sizeof *c);
+    c->src = BUF0 + SMALL, c->dst = DEPTH_FOUR, c->row = 64, c->image = 256, c->size[0] = c->size[1] = 4, c->size[2] = 1;
+    add(MA_END, sizeof(struct ma_cmd));
+    m = add(MA_TEX_READ, sizeof *m);
+    m->tex = DEPTH_FOUR, m->stride = 32, m->origin[0] = 1, m->origin[1] = 2, m->size[0] = m->size[1] = 2, m->size[2] = 1;
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 16; i++) {
+        memcpy(&z, s->data + 4 * i, sizeof z);
+        if (z != deep[36 + i % 8 + i / 8 * 16]) return printf("sample %u of the depths is %g, not %g\n", i, z, deep[36 + i % 8 + i / 8 * 16]), 1;
+    }
     static const uint32_t formats[2] = {113, 74}; /* RGBA16Uint and RGBA8Sint take the numbers, as far as they fit */
     static const uint8_t cleared[2][8] = {{7, 0, 0, 0, 0xff, 0xff, 2, 0}, {7, 0xfd, 127, 2}};
     for (uint32_t i = 0; i < 2; i++) {
@@ -1705,6 +1722,100 @@ static int swizzles(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     }
     return 0;
 }
+/* a sampler's lowest level is kept in steps of 1/64, rounded down: 2.505 is 2.5, whose nearest level is 2, and 2.52 is over it */
+static int bounds(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1}, low[2] = {2.505f, 2.52f};
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    len = 0;
+    struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[1] + n[6]);
+    r->id = BOUNDS, r->colors = 1, r->samples = 1;
+    r->color[0] = (struct ma_blend){.format = 80, .mask = 15};
+    code(&r->code, "corner", n[1], "texel", n[6]);
+    memcpy(r + 1, air[1], n[1]);
+    memcpy((uint8_t *)(r + 1) + n[1], air[6], n[6]);
+    struct ma_texture *m = add(MA_TEXTURE, sizeof *m);
+    *m = (struct ma_texture){m->h, LEVELED, 80, 2, 8, 8, 1, 1, 4, 1, 1, 0, 0, 0};
+    for (uint32_t l = 0; l < 4; l++) {
+        const uint32_t w = 8 >> l;
+        struct ma_tex_io *t = add(MA_TEX_WRITE, sizeof *t + w * w * 4);
+        t->tex = LEVELED, t->level = l, t->stride = w * 4, t->size[0] = t->size[1] = w, t->size[2] = 1;
+        memset(t + 1, (int)(10 + l), w * w * 4);
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_sampler *f = add(MA_SAMPLER, sizeof *f);
+        f->id = BOUND_LOW + i, f->mip = 1, f->aniso = 1, f->normalized = 1, f->lod_min = low[i], f->lod_max = 1000;
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_draw *d = add(MA_DRAW, sizeof *d);
+        d->pipe = BOUNDS, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+        d->v.buf[0].id = BUF0 + POINTS, d->f.tex[0] = LEVELED, d->f.smp[0] = BOUND_LOW + i;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        len = 0;
+        const uint8_t level = s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * (W / 2)] - 10;
+        if (level != 2 + i) return printf("a lowest level of %g reads level %u\n", low[i], level), 1;
+    }
+    return 0;
+}
+/* a sum over the SIMD group that is used only after a discard counts the pixels that are left, as Apple's compiler has it */
+static int left(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    len = 0;
+    struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[1] + n[59]);
+    r->id = LEFT, r->colors = 1, r->samples = 1;
+    r->color[0] = (struct ma_blend){.format = 80, .mask = 15};
+    code(&r->code, "corner", n[1], "left", n[59]);
+    memcpy(r + 1, air[1], n[1]);
+    memcpy((uint8_t *)(r + 1) + n[1], air[59], n[59]);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_pass *p = add(MA_PASS, sizeof *p);
+    p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+    struct ma_draw *d = add(MA_DRAW, sizeof *d);
+    d->pipe = LEFT, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+    d->v.buf[0].id = BUF0 + POINTS;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t x = 0; x < W; x++) {
+        const uint8_t *t = s->mem + at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x; /* BGRA */
+        if (x & 1 ? t[1] || t[2] : !t[1] || t[1] != t[2]) return printf("pixel %u counts %u of %u\n", x, t[2], t[1]), 1;
+    }
+    return 0;
+}
+/* bytes and 16-bit fields as the floats nearest to them, and sinpi and tanpi within 2 and 4 steps, with their zeros and poles */
+static int exact(struct side *s, const uint8_t *air, uint32_t n) {
+    float *b = (void *)(s->mem + at[SMALL]);
+    memset(b, 0, 512 * 32);
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = EXACT;
+    code(&k->code, "exact", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = EXACT, d->s.buf[0].id = BUF0 + SMALL;
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    d->size[0] = 64, d->groups[0] = 8;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 512; i++) {
+        const uint32_t w = i * 66051;
+        const float *g = b + 8 * i;
+        for (int c = 0; c < 4; c++)
+            if (g[c] != (float)((w >> 8 * c & 255) / 255.)) return printf("byte %u gives %a\n", w >> 8 * c & 255, g[c]), 1;
+        for (int c = 0; c < 2; c++) {
+            const int v = (int16_t)(w >> 16 * c);
+            if (g[4 + c] != (float)(v < -32767 ? -1. : v / 32767.)) return printf("%d of 32767 gives %a\n", v, g[4 + c]), 1;
+        }
+        const double x = M_PI * (i / 128.), sn = i % 128 ? sin(x) : 0, tn = i % 32 ? tan(x) : i % 128 == 0 ? 0 : i % 128 == 32 ? 1 : i % 128 == 96 ? -1 : INFINITY;
+        if (fabs(g[6] - sn) > fabs(sn) * 0x1p-22) return printf("sinpi(%g) gives %a\n", i / 128., g[6]), 1;
+        if (i % 128 == 64 ? !isinf(g[7]) : fabs(g[7] - tn) > (i % 32 ? fabs(tn) * 0x1p-21 : 0)) return printf("tanpi(%g) gives %a\n", i / 128., g[7]), 1;
+    }
+    return 0;
+}
 /* a kernel reads one texture through its swizzle and writes another through that one's, which is the swizzle undone: a channel
  * takes the first component that names it, or its own if none does */
 static int copies(struct side *s, const uint8_t *air, uint32_t n) {
@@ -1745,6 +1856,46 @@ static int copies(struct side *s, const uint8_t *air, uint32_t n) {
         const uint8_t *g = s->data;
         if (memcmp(g, t[i].rgba, 4))
             return printf("a kernel's copy from swizzle %08x to %08x: %u %u %u %u\n", t[i].in, t[i].out, g[0], g[1], g[2], g[3]), 1;
+    }
+    return 0;
+}
+/* a kernel's copies to and from sRGB textures: into one, out of one, into one that isn't made for writes (Chess's blur does that,
+ * and Metal lets it), and into a view of a plain texture. Nvidia's cards have no sRGB images. The kernel is copies' */
+static int curves(struct side *s) {
+    static const uint8_t texel[4] = {10, 90, 200, 40};
+    static const struct { uint32_t in, out, usage; } t[] = {{70, 81, 3}, {81, 70, 3}, {70, 71, 5}, {70, 80, 3 + 16}};
+    len = 0;
+    for (uint32_t i = 0; i < sizeof t / sizeof *t; i++) {
+        uint32_t to = 1101 + 3 * i;
+        for (uint32_t w = 0; w < 2; w++) {
+            struct ma_texture *m = add(MA_TEXTURE, sizeof *m);
+            *m = (struct ma_texture){m->h, 1100 + 3 * i + w, w ? t[i].out : t[i].in, 2, 1, 1, 1, 1, 1, 1, w ? t[i].usage : 3, 0, 0, 0};
+            struct ma_tex_io *x = add(MA_TEX_WRITE, sizeof *x + 4);
+            x->tex = 1100 + 3 * i + w, x->stride = 4, x->size[0] = x->size[1] = x->size[2] = 1;
+            if (!w) memcpy(x + 1, texel, 4);
+        }
+        if (t[i].usage & 16) {
+            struct ma_view *v = add(MA_VIEW, sizeof *v);
+            *v = (struct ma_view){v->h, 1102 + 3 * i, to, 81, 0, 1, 0, 1, 2};
+            to = 1102 + 3 * i;
+        }
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+        d->pipe = COPY, d->s.tex[0] = 1100 + 3 * i, d->s.tex[1] = to;
+        for (int j = 0; j < 3; j++) d->size[j] = d->groups[j] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        struct ma_tex_io *r = add(MA_TEX_READ, sizeof *r);
+        r->tex = 1101 + 3 * i, r->stride = 4, r->size[0] = r->size[1] = r->size[2] = 1;
+        if (post(s)) return 1;
+        len = 0;
+        const int bgra_in = t[i].in == 81, bgra_out = t[i].out == 80 || t[i].out == 81;
+        for (int c = 0; c < 4; c++) {
+            double v = texel[bgra_in && c < 3 ? 2 - c : c] / 255.;
+            if (c < 3) v = bgra_in ? (v <= .04045 ? v / 12.92 : pow((v + .055) / 1.055, 2.4)) : v <= .0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - .055;
+            const int is = s->data[bgra_out && c < 3 ? 2 - c : c], want = (int)(v * 255 + .5);
+            if (is < want - 1 || is > want + 1)
+                return printf("a kernel's copy from format %u to %u%s: channel %d is %d, not %d\n", t[i].in, t[i].out, t[i].usage & 16 ? " through an sRGB view" : "", c, is, want), 1;
+        }
     }
     return 0;
 }
@@ -2468,6 +2619,37 @@ static int kinds(struct side *s) {
 }
 
 /* every kind of command by itself; `alone` says how each went, and goes on after one that is wrong while the renderer lives */
+/* constants that lie apart in one large buffer, as games keep them, each looked for on its own and changed for the next command
+ * buffer; and a kernel that walks on from its constant argument, over the end of what is looked at together (64 KB) */
+static int extents(struct side *s, const uint8_t *air, uint32_t n) {
+    static const uint64_t at_c[3] = {1u << 20, (3u << 19) + 16, (1u << 18) - 32};
+    uint32_t *b = (void *)(s->mem + at[SMALL]);
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = WALK;
+    code(&k->code, "walk", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    for (uint32_t round = 0; round < 3; round++) {
+        memset(b, 0, 3 * 32);
+        for (uint32_t i = 0; i < 2; i++) memcpy(s->mem + at[BIG] + at_c[i], (uint32_t[4]){1000 * i + 10 * round + 1, 1}, 16);
+        for (uint32_t i = 0; i < 8; i++) memcpy(s->mem + at[BIG] + at_c[2] + 16 * i, &(uint32_t){5000 + 100 * round + i}, 4);
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        for (uint32_t i = 0; i < 3; i++) {
+            struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+            d->pipe = i < 2 ? KERNEL : WALK;
+            d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, 32 * i}, d->s.buf[1] = (struct ma_bind){BUF0 + BIG, 0, at_c[i]};
+            for (int j = 0; j < 3; j++) d->size[j] = 1, d->groups[j] = j ? 1 : 8;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        len = 0;
+        for (uint32_t i = 0; i < 24; i++) {
+            const uint32_t want = i < 16 ? 1000 * (i / 8) + 10 * round + 1 + i % 8 : 5000 + 100 * round + i % 8;
+            if (b[i] != want) return printf("round %u: word %u by constants in a large buffer is %u, not %u\n", round, i, b[i], want), 1;
+        }
+    }
+    return 0;
+}
 static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const uint32_t *n) {
     int rc = 0;
 #define CHECK(f, ...) \
@@ -2495,6 +2677,9 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(meshes, air, n)
     CHECK(details, air, n)
     CHECK(swizzles, air, n)
+    CHECK(bounds, air, n)
+    CHECK(left, air, n)
+    CHECK(exact, air[58], n[58])
     CHECK(stencils, air[8], n[8])
     CHECK(stages, air[9], n[9])
     CHECK(flats, air, n)
@@ -2523,6 +2708,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(kept, 1)
     CHECK(high, air[39], n[39])
     CHECK(copies, air[40], n[40])
+    CHECK(curves)
     CHECK(calls, air + 41, n + 41)
     CHECK(picks, air, n)
     CHECK(deep, air[50], n[50])
@@ -2535,6 +2721,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(pairs, air[53], n[53])
     CHECK(arrays, air[54], n[54])
     CHECK(matrices, air[56], n[56])
+    CHECK(extents, air[57], n[57])
     if (alone) { /* llvmpipe by itself has the same limit, and its renderer no way around it */
         CHECK(wide, air[55], n[55])
     }
@@ -2544,10 +2731,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices"};
-    static uint8_t air[57][65536];
-    uint32_t n[57];
-    for (int i = 0; i < 57; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk", "exact", "left"};
+    static uint8_t air[60][65536];
+    uint32_t n[60];
+    for (int i = 0; i < 60; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");

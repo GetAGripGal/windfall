@@ -1,0 +1,42 @@
+Apple's -getBytes: of a multisample texture gives every sample of a texel, side by side. Chess finds what was clicked by
+the depth in one of two samples per texel.
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -5367,6 +5367,9 @@
+ static int
+ samples_fill(struct rwa_texture *t, unsigned level, unsigned layer, const unsigned origin[3], const unsigned size[3],
+              const void *texels, size_t stride, char *why, size_t why_size);
++static int
++samples_copy(struct rwa_buffer *buffer, size_t offset, size_t row, struct rwa_texture *t, unsigned slice, const unsigned origin[3],
++             const unsigned size[3], unsigned aspect, int to_texture, char *why, size_t why_size);
+ 
+ /* Texels to or from `box`, rows `row` and slices `image` bytes apart, a few rows or slices at a time: the driver takes a
+  * second texture as large as the box, and for the 256 MiB that a game (Veloren) sends at once it found no memory. */
+@@ -5504,23 +5507,11 @@
+                                                       : "a stencil aspect");
+       return -1;
+    }
+-   /* A multisample texture has no one texel to give back: it holds nr_samples values
+-    * per texel and this call's answer is one of them, which is the same shape of
+-    * refusal as a depth texel's two aspects -- except that there is nowhere to add a
+-    * sample argument either, because Metal has no call that reads one sample of a
+-    * multisample texture to the processor (-getBytes: refuses one for the storage-mode
+-    * reason rwa_texture_write gives). The two things that read one in Metal are a
+-    * shader (read(coord, sample), which is what this library binds it for) and a
+-    * resolve into a one-sample texture, which this library has not got.
+-    */
++   /* Apple's -getBytes: gives all samples of a texel side by side, as its copies to a buffer do. Chess finds what was clicked
++    * by the depth there */
+    if (texture->res->nr_samples > 1) {
+-      say(why, why_size, "reading texels out of a %s of %u samples per texel: it holds %u "
+-                         "values per texel and the one answer this call can give would be "
+-                         "whichever sample the caller did not mean. Metal reads one with a "
+-                         "shader's read(coord, sample) or with a resolve, and neither is "
+-                         "this call", texture->format_name, texture->res->nr_samples,
+-          texture->res->nr_samples);
+-      return -1;
++      struct rwa_buffer to = { .device = texture->device, .size = stride * size[1], .map = bytes };
++      return samples_copy(&to, 0, stride, texture, layer, origin, size, 0, 0, why, why_size);
+    }
+    if (texture->res->target == PIPE_BUFFER) {
+       unsigned from, n;
