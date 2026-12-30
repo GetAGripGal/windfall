@@ -57,7 +57,8 @@ more than 50 ms after the one before, the longest 74 ms. No draw was refused. Th
 - On the RTX PRO 6000, the clock was a black rectangle after the login until the desktop had loaded. The cause isn't known.
 - If all displays stop for 50 to 67 ms about every 5 seconds, also after `desktop` has ended, macOS probably remembers too many old displays.
   Older versions of `desktop` could add a new one at each start. An M4 mini with macOS 27.2.1 remembered 120. With all but 2 removed, the
-  stalls every 5 seconds were gone. `ls /Library/ColorSync/Profiles/Displays` shows the profiles that macOS has made for them.
+  stalls every 5 seconds were gone. `./windfall-mac old-displays` lists what macOS remembers, and with `--forget`
+  it removes the disconnected ones that `desktop` made. That needs your password.
 - Screen Sharing can hang at "Connecting" if it was open during `on` or `off`. `sudo killall screensharingd` on the Mac frees it.
 
 ## Finding a fault

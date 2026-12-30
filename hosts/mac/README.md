@@ -106,6 +106,10 @@ macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
 the monitor stayed black. `desktop` says so when that happens; log out and in again, or restart the Mac.
 
+If all displays stall for a moment every 5 seconds, `./windfall-mac old-displays` lists the displays that macOS remembers: older versions of
+`desktop` could add one at each start. With `--forget` it removes the disconnected ones that `desktop` made, never a real monitor. It first
+copies macOS's list to a file beside it, and needs your password.
+
 ## Good to know
 
 - **While it is installed, any program on the Mac can control the card.** A driver extension can't ask whether a client is
