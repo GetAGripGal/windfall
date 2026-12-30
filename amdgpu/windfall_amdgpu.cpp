@@ -3820,7 +3820,7 @@ int main(int argc, char **argv) {
 #endif
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
 #ifdef WINDFALL_MAC
-    if (cmd == "video") return video_service({&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision}, fwDir);
+    if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
 #endif
     if (cmd == "regs") {
         // Reads only: --reg OFFSET[:COUNT],... in dwords. GRBM_GFX_INDEX (0xc200, as gfx8.cpp has it) picks one
