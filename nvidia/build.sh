@@ -17,7 +17,7 @@ set -- -std=c++20 -O2 -Wall -Wextra -I"$here/../include" -I"$here/../amdgpu" "$h
 if [ "$mode" = malum ]; then
     "${ZIG:?set ZIG to zig}" c++ -target aarch64-macos.15.0 -mcpu=apple_m1-rcpc_immo-sha3 -DWINDFALL_MALUM "$@" "$here/../amdgpu/IOKit.tbd"
 elif [ "$mode" = pi5 ]; then
-    xcrun clang++ -arch arm64 -mmacosx-version-min=14.0 -mcpu=cortex-a76 -DWINDFALL_MALUM "$@" -framework IOKit -framework CoreFoundation
+    xcrun clang++ -arch arm64 -mmacosx-version-min=14.0 -mcpu=cortex-a76 -DWINDFALL_MALUM -DWINDFALL_PI5 "$@" -framework IOKit -framework CoreFoundation
     codesign -s - -f "$out"
 elif [ "$mode" = mac ]; then
     xcrun clang++ -arch arm64 -mmacosx-version-min=26.0 -DWINDFALL_MALUM -DWINDFALL_MAC -fobjc-arc "$@" "$here/desktop.cpp" "$here/../amdgpu/desktop_mac.mm" \

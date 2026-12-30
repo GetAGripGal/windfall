@@ -73,6 +73,11 @@
 #else
 [[maybe_unused]] constexpr bool kStockMac = false;
 #endif
+#if defined(WINDFALL_MAC) || defined(WINDFALL_PI5)
+[[maybe_unused]] constexpr bool kFrameClocks = true; // the firmware is slow to raise the clocks for a program that draws
+#else
+[[maybe_unused]] constexpr bool kFrameClocks = false;
+#endif
 
 using namespace windfall::nvidia;
 
@@ -839,22 +844,22 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         FrameClocks frameClocks;
         bool boosted = false, drawing = false, framesTried = false;
         while (!interrupted) {
-            c.watch(screen || screens ? 0 : kStockMac ? FrameClocks::kEvery : 100000);
+            c.watch(screen || screens ? 0 : kFrameClocks ? FrameClocks::kEvery : 100000);
             readout.tick();
             if (const size_t n = service ? engines->check(c) : lost; n != lost) {
                 printf("%zu video or copy engines are off the card\n", lost = n), fflush(stdout);
                 if (!engines->works()) service.reset(); // programs use macOS's own from here on
             }
-            if (kStockMac && !fast && frameClocks.due(bus.now_us())) {
+            if (kFrameClocks && !fast && frameClocks.due(bus.now_us())) {
                 const uint32_t ours = copied ? __atomic_load_n(copied, __ATOMIC_ACQUIRE) : 0;
                 drawing = frameClocks.fast(bus.now_us(), c.finished() - ours, readout.busy());
             }
-            if ((service || copies || kStockMac) && !fast) {
+            if ((service || copies || kFrameClocks) && !fast) {
                 const bool video = service && clocks.fast(bus.now_us(), engines->busy_us());
                 const bool copying = copies && copyClocks.fast(bus.now_us(), __atomic_load_n(copies, __ATOMIC_ACQUIRE));
                 if (const bool want = video || copying || drawing; want != boosted) {
                     const bool taken = c.boost(boosted = want);
-                    printf("%s: %s%s\n", drawing ? "a program draws" : copies ? "video or the Mac's frames" : kStockMac ? "programs" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
+                    printf("%s: %s%s\n", drawing ? "a program draws" : copies ? "video or the Mac's frames" : kFrameClocks ? "programs" : "video", want ? "the fastest state asked for" : "the clocks are the firmware's again", taken ? "" : ", REFUSED"), fflush(stdout);
                 }
             }
             if (const uint64_t now = bus.now_us(); now - asked >= 1000000) { // what the firmware makes of the load
