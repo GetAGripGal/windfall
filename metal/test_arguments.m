@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Argument encoders (argument_encoder.h) against what an Apple GPU said about the same lists, and against the encoders of a
 // Metal device here: length, alignment, where values go, and the bytes that buffers leave. With no name that is the Mac's
-// own GPU, which needs no card. With the card's name it is the plug-in's encoder, on the card's buffers.
+// own GPU, which needs no card. Then kernels follow the addresses in such a buffer. With the card's name it is the plug-in's encoder, on the card's buffers.
 // clang -O2 -fno-objc-arc -framework Metal -framework Foundation -framework CoreGraphics test_arguments.m -o test_arguments
 // test_arguments [part of the device's name]
 #include "argument_encoder.h"
@@ -50,6 +50,104 @@ static void encode(id<MTLArgumentEncoder> e, const struct arg *a, id<MTLBuffer> 
             else if (a[i].type == MTLDataTypeTexture) [e setTexture:nil atIndex:index];
             else *(uint8_t *)[e constantDataAtIndex:index] = (uint8_t)(index + 1);
         }
+}
+
+/* Kernels that reach buffers only through the addresses in an argument buffer, and useResource: */
+static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace metal;\n"
+    "struct node { device node *next; uint value; uint pad; };\n"
+    "struct args { device uint *out; constant uint *in; device atomic_uint *sum; device float4 *v; device node *list; };\n"
+    "kernel void follow(constant args &a [[buffer(0)]], constant uint &add [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+    "    a.out[i] = a.in[i] * 3 + add; atomic_fetch_add_explicit(a.sum + 1, i, memory_order_relaxed);\n"
+    "    device float4 *v = a.v + i; v[0] = v[0].wzyx + float4(i); }\n"
+    "kernel void choose(constant args &a [[buffer(0)]], device uint *own [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+    "    device uint *to = i & 1 ? own : a.out; for (uint k = 0; k < i % 5; ++k) to += 2; to[i] = i + 1000; }\n"
+    "kernel void walk(constant args &a [[buffer(0)]], device uint *own [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+    "    uint sum = 0; for (device node *n = a.list + i % 4; n; n = n->next) sum += n->value; own[i] = sum; }\n";
+enum { kThreads = 1000 };
+struct node { uint64_t next; uint32_t value, pad; };
+
+static BOOL dispatch(id<MTLCommandQueue> q, id<MTLComputePipelineState> p, id<MTLBuffer> args, id<MTLBuffer> own,
+                     const id<MTLResource> *used, NSUInteger count) {
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:p];
+    [e setBuffer:args offset:0 atIndex:0];
+    if (own) [e setBuffer:own offset:0 atIndex:1];
+    else [e setBytes:&(uint32_t){7} length:4 atIndex:1];
+    [e useResource:used[0] usage:MTLResourceUsageRead];
+    [e useResources:used count:count usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    [e dispatchThreads:MTLSizeMake(kThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.error) printf("      %s\n", cb.error.description.UTF8String);
+    return cb.status == MTLCommandBufferStatusCompleted;
+}
+
+static void run_kernels(id<MTLDevice> dev) {
+    printf("Kernels that follow the addresses\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:kSource options:nil error:&err];
+    id<MTLComputePipelineState> p[3] = {nil, nil, nil};
+    NSString *const names[3] = {@"follow", @"choose", @"walk"};
+    for (int i = 0; i < 3 && lib; ++i) p[i] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[i]] error:&err];
+    check(p[0] && p[1] && p[2], "they compile");
+    if (!p[0] || !p[1] || !p[2]) return (void)printf("      %s\n", err.description.UTF8String);
+    id<MTLCommandQueue> q = [dev newCommandQueue];
+    const struct arg list[kMost] = {{0, 60, 5}};
+    WindfallArgumentEncoder *e = new_argument_encoder(dev, list_of(list));
+    id<MTLBuffer> args = [dev newBufferWithLength:e.encodedLength options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b[5]; /* out, in, sum, v, list */
+    const NSUInteger offset[5] = {16, 4, 0, 16, 0};
+    [e setArgumentBuffer:args offset:0];
+    for (int i = 0; i < 5; ++i) {
+        b[i] = [dev newBufferWithLength:(kThreads + 16) * 16 options:MTLResourceStorageModeShared];
+        [e setBuffer:b[i] offset:offset[i] atIndex:(NSUInteger)i];
+    }
+    uint32_t *out = (uint32_t *)b[0].contents + 4, *in = (uint32_t *)b[1].contents + 1, *sum = b[2].contents;
+    float *v = (float *)b[3].contents + 4;
+    for (uint32_t round = 0; round < 3; ++round) { /* the CPU changes what only an address leads to */
+        for (uint32_t i = 0; i < kThreads; ++i) {
+            in[i] = i * i + round;
+            for (uint32_t k = 0; k < 4; ++k) v[i * 4 + k] = (float)(k + round);
+        }
+        sum[1] = round;
+        const BOOL ran = dispatch(q, p[0], args, nil, (const id<MTLResource> *)b, 5);
+        uint32_t wrong = 0;
+        for (uint32_t i = 0; i < kThreads; ++i) {
+            wrong += out[i] != (i * i + round) * 3 + 7;
+            for (uint32_t k = 0; k < 4; ++k) wrong += v[i * 4 + k] != (float)(3 - k + round + i);
+        }
+        if (wrong) printf("      %u wrong\n", wrong);
+        check(ran && !wrong && sum[1] == round + kThreads * (kThreads - 1) / 2, "buffers read, written and counted in by address");
+    }
+    id<MTLBuffer> own = [dev newBufferWithLength:(kThreads + 16) * 4 options:MTLResourceStorageModeShared];
+    uint32_t wrong = 0;
+    memset(out, 0, kThreads * 4);
+    BOOL ran = dispatch(q, p[1], args, own, (const id<MTLResource> *)b, 5);
+    static uint32_t want[2][kThreads + 16];
+    for (uint32_t i = 0; i < kThreads; ++i) want[i & 1][i + i % 5 * 2] = 1; /* several threads can store to one place */
+    for (uint32_t i = 0; i < kThreads + 8; ++i) {
+        const uint32_t got[2] = {out[i], ((uint32_t *)own.contents)[i]};
+        for (uint32_t k = 0; k < 2; ++k) {
+            const uint32_t by = got[k] - 1000;
+            if (i < kThreads || want[k][i]) wrong += want[k][i] ? by >= kThreads || (by & 1) != k || by + by % 5 * 2 != i : got[k] != 0;
+        }
+    }
+    check(ran && !wrong, "an address or the kernel's own buffer, whichever a thread picks");
+
+    /* the plug-in says tier 1, since its argument buffers hold no textures yet */
+    if (dev.argumentBuffersSupport < MTLArgumentBuffersTier2 && strcmp(object_getClassName(dev), "WindfallDevice")) return (void)printf("      no addresses inside buffers on this device\n");
+    struct node *n = b[4].contents;
+    for (uint32_t i = 0; i < 100; ++i) n[i] = (struct node){i + 4 < 100 ? b[4].gpuAddress + (i + 4) * sizeof *n : 0, i, 0};
+    ran = dispatch(q, p[2], args, own, (const id<MTLResource> *)b, 5);
+    wrong = 0;
+    for (uint32_t i = 0; i < kThreads; ++i) {
+        uint32_t s = 0;
+        for (uint32_t k = i % 4; k < 100; k += 4) s += k;
+        wrong += ((uint32_t *)own.contents)[i] != s;
+    }
+    check(ran && !wrong, "linked lists");
 }
 
 int main(int argc, char **argv) {
@@ -118,6 +216,7 @@ int main(int argc, char **argv) {
         [e setArgumentBuffer:[dev newBufferWithLength:64 options:MTLResourceStorageModePrivate] offset:0];
         [e setBuffer:target offset:0 atIndex:10];
         check(![e constantDataAtIndex:0], "a private argument buffer is left alone");
+        run_kernels(dev);
         printf("%d failed\n", failed);
     }
     return failed != 0;

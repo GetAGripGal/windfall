@@ -22,6 +22,7 @@ enum { MTLPixelFormatR32Uint = 53, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormat
        MTLPixelFormatRGBA16Float = 115, MTLPixelFormatRGBA32Float = 125 };
 enum { MTLSamplerMinMagFilterNearest = 0, MTLSamplerMinMagFilterLinear = 1 };
 enum { MTLSamplerAddressModeClampToEdge = 0, MTLSamplerAddressModeRepeat = 2 };
+enum { MTLResourceUsageRead = 1, MTLResourceUsageWrite = 2 };
 typedef uint64_t MTLTimestamp;
 typedef NSUInteger MTLResourceOptions, MTLResourceUsage, MTLBarrierScope, MTLPipelineOption, MTLCPUCacheMode;
 typedef NSUInteger MTLStorageMode, MTLHazardTrackingMode, MTLPurgeableState, MTLDispatchType, MTLDeviceLocation;

@@ -124,6 +124,8 @@ struct mf_air_info {
    bool writes_layer, reads_layer;
    /* vertex: writes [[point_size]]; fragment: reads [[point_coord]] (2t) */
    bool writes_point_size, reads_point_coord;
+   /* with mf_air_keep_int64: follows buffer addresses it finds in memory (argument buffers), stores through some */
+   bool loads_addresses, stores_addresses;
 };
 
 /* By default air2nir lowers SIMD-group reductions, scans and relative
