@@ -150,10 +150,10 @@ void run_video(const Files &files) {
         CHECK(!c.fast(now, busy));
         const auto pass = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = c.fast(now, busy); return fast; };
         CHECK(!pass(20, 25) && pass(1, 60) && pass(20, 25) && pass(7, 0) && !pass(1, 0) && !pass(20, 25));
-        windfall::nvidia::VideoClocks copies(20, 5); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
-        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 250000, busy += 2500 * part, fast = copies.fast(now, busy); return fast; };
+        windfall::nvidia::VideoClocks copies(20, 5, 50000); // the Mac's frames: 1080p in the slowest state, then in the fastest; a small window
+        const auto copy = [&](uint32_t steps, uint32_t part) { bool fast = false; while (steps--) now += 50000, busy += 500 * part, fast = copies.fast(now, busy); return fast; };
         copies.fast(now, busy = 0);
-        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && !copy(9, 3));
+        CHECK(!copy(20, 11) && copy(1, 55) && copy(20, 15) && copy(39, 3) && !copy(1, 3));
     }
     using namespace windfall;
     current = "video";

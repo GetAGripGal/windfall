@@ -725,7 +725,9 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         const uint64_t since = bus.now_us();
         uint64_t asked = since, looked = since;
         int state = c.performance_state();
-        VideoClocks clocks, copyClocks(20, 5); // copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state
+        // Copies alone don't wake the card up: a 1080p frame takes 10 ms in its slowest state. Three pictures tell, so that a
+        // movement's beginning is as even as the rest
+        VideoClocks clocks, copyClocks(20, 5, 50000);
         bool boosted = false;
         while (!interrupted) {
             c.watch(screen ? 0 : 100000);
