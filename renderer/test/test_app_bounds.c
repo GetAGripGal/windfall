@@ -266,6 +266,12 @@ static void codes_no_row(void) {
 static void right_row(void) {
     move(MA_COPY_BT, IN, CODES, SIDE, SIDE), move(MA_COPY_TB, CODES, OUT, SIDE, 1)->row = 0, wants();
 }
+/* a view of a texture that is gone, whose number another one has now */
+static void number_again(void) {
+    over(OVER, ASTC, SIDE, SIDE, IN, 64, 0)->usage = READ;
+    view(OVER, ASTC, 2, 0, 0), frees(OVER), over(OVER, RGBA8, SIDE, SIDE, OUT, 64, 0);
+    move(MA_COPY_BT, IN, VIEW, SIDE, 4)->row = 1ull << 40;
+}
 
 static const struct fault { const char *name, *what; void (*say)(void); int may, right; } faults[] = {
 #define F(name, what) {#name, what, name, 0, 0}
@@ -336,6 +342,7 @@ static const struct fault { const char *name, *what; void (*say)(void); int may,
     MAY(codes_no_image, "a copy of none of their images, near a buffer's end"),
     F(codes_no_row, "a copy of them with rows of 0 bytes, near a buffer's end"),
     RIGHT(right_row, "a copy of one row of them with a stride of 0"),
+    MAY(number_again, "a view of a texture whose number is another's now"),
 };
 
 static void begin(void) { len = 0, add(MA_BEGIN, sizeof(struct ma_cmd)); }

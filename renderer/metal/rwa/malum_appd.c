@@ -114,6 +114,7 @@ struct obj {
     struct rwa_texture_shape shape;
     uint32_t blocks;         /* the app's format, which the shape's stands in for (malum_app_blocks.h), or 0 */
     uint32_t root;           /* the texture a view is of, else itself */
+    int viewed;              /* it has, or had, views */
     uint32_t slice, level;   /* a view's first slice and level */
     uint8_t *texels;         /* linear: where the app sees them */
     uint32_t stride;
@@ -339,6 +340,7 @@ static void arrive(struct obj *o) {
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
 #endif
+#define GONE (1u << 31) /* put() gives no object this number */
 static void forget(struct obj *o) {
     if (!o) return;
     arrive(o);
@@ -346,6 +348,9 @@ static void forget(struct obj *o) {
     if (o->kind == K_BUFFER)
         for (struct obj *r = o->linear, *next; r; r = next) /* its bytes may go with it */
             next = r->linear, r->linear = NULL, r->memory = 0, r->texels = r->texels2 = NULL, r->dirty = 0;
+    if (o->kind == K_TEXTURE && o->viewed) /* its views are of nothing then, not of the next texture with its number */
+        for (uint32_t i = 1; i < n_objs; i++)
+            if (objs[i] && objs[i] != o && objs[i]->kind == K_TEXTURE && objs[i]->root == o->root) objs[i]->root = GONE;
     if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
         for (struct obj **at = &get(o->memory, K_BUFFER)->linear; *at; at = &(*at)->linear)
             if (*at == o) {
@@ -3063,6 +3068,7 @@ static int make_view(const struct ma_view *m) {
     if (!of) return bad("a view of no texture"); /* the view is then lost() too */
     snprintf(named, sizeof named, "view of format %u as %u type %u", of->shape.pixel_format, m->format, m->type);
     o->root = of->root;
+    if (get(o->root, K_TEXTURE)) get(o->root, K_TEXTURE)->viewed = 1;
     o->slice = of->slice + m->slice;
     o->level = of->level + m->level;
     o->shape = of->shape;
