@@ -262,6 +262,17 @@ video)
         for _ in $(seq 50); do [ ! -S "$VIDEO_SOCKET" ] || break; sleep 0.1; done
         [ -S "$VIDEO_SOCKET" ] || { cat "$VIDEO_LOG" >&2; die "The video service did not start"; }
     fi
+    # A sandboxed app, or its helper, reaches only a socket in its own container
+    case "$2" in
+    *.app/Contents/MacOS/*)
+        app=${2%/Contents/MacOS/*}
+        for plist in "$app/Contents/Info.plist" "$app"/Contents/XPCServices/*.xpc/Contents/Info.plist; do
+            id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null) || continue
+            [ -d "$HOME/Library/Containers/$id/Data/tmp" ] || continue
+            WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" "$HERE/windfall-amdgpu" video-door "$HOME/Library/Containers/$id/Data/tmp/windfall.sock" || true
+        done
+        ;;
+    esac
     # An app's own helpers (XPC services: HandBrake encodes in one) get what is named __XPC_
     export WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" __XPC_WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET"
     export __XPC_DYLD_INSERT_LIBRARIES="$HERE/WindfallVideo.dylib"

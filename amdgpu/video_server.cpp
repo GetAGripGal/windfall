@@ -12,6 +12,8 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -22,6 +24,39 @@ using Clock = std::chrono::steady_clock;
 int g_wake[2] = {-1, -1}; // signals and streams that end wake serve_video
 void wake(char why) { (void)!write(g_wake[1], &why, 1); }
 
+int listen_at(const char *path) {
+    sockaddr_un a;
+    const int fd = video::address_of(path, a) ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
+    unlink(path);
+    if (fd >= 0 && !bind(fd, reinterpret_cast<const sockaddr *>(&a), sizeof a) && !chmod(path, 0666) && !listen(fd, 16)) return fd;
+    perror(path);
+    if (fd >= 0) close(fd);
+    return -1;
+}
+struct Door { std::string path; int fd; };
+std::mutex g_doorMutex;
+std::vector<Door> g_doors; // the first is the service's own
+bool open_door(const std::string &path) {
+    const std::lock_guard lock(g_doorMutex);
+    for (const Door &d : g_doors)
+        if (d.path == path) {
+            const int fd = video::connect_to(path.c_str()); // still there?
+            if (fd >= 0) return close(fd), true;
+        }
+    const int fd = g_doors.size() < 32 ? listen_at(path.c_str()) : -1;
+    if (fd >= 0) g_doors.push_back({path, fd});
+    return fd >= 0;
+}
+bool same_user(int fd) {
+#ifdef __APPLE__
+    uid_t user;
+    gid_t group;
+    return !getpeereid(fd, &user, &group) && user == geteuid();
+#else
+    return fd >= 0; // the simulator
+#endif
+}
+
 class Server {
 public:
     explicit Server(const VideoHost &h) : host_(h) {}
@@ -30,6 +65,14 @@ public:
         video::Request q;
         Stream s;
         const bool asked = receive_all(fd, &q, sizeof q) && q.version == video::kVersion;
+        char door[video::kDoorBytes];
+        if (asked && q.what == video::DOOR && same_user(fd) && video::receive_all(fd, door, sizeof door)) {
+            door[sizeof door - 1] = 0;
+            video::Reply r;
+            r.ok = std::string_view(door).ends_with(video::kDoor) && open_door(door); // it replaces a file of that name, and no other
+            video::send_all(fd, &r, sizeof r);
+            wake('d');
+        }
         if (asked && q.what == video::OPEN_DECODER && vcn::usable(q.coded)) decode(fd, s, q.coded);
         if (asked && q.what == video::OPEN && vcn::usable(q.format)) {
             video::Reply r = open(s, q.format);
@@ -325,12 +368,7 @@ private:
 } // namespace
 
 int serve_video(const VideoHost &host, const char *path) {
-    sockaddr_un a;
-    const int listener = video::address_of(path, a) ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
-    unlink(path);
-    if (listener < 0 || pipe(g_wake) || bind(listener, reinterpret_cast<const sockaddr *>(&a), sizeof a) || chmod(path, 0666) ||
-        listen(listener, 16))
-        return perror(path), 1;
+    if (pipe(g_wake) || !open_door(path)) return 1;
     fcntl(g_wake[1], F_SETFL, O_NONBLOCK);
     signal(SIGPIPE, SIG_IGN);
     const auto quit = [](int) { wake('q'); };
@@ -345,14 +383,19 @@ int serve_video(const VideoHost &host, const char *path) {
     std::list<Peer> peers;
     int result = -1;
     while (result < 0) {
-        pollfd p[2] = {{listener, POLLIN, 0}, {g_wake[0], POLLIN, 0}};
-        const int n = poll(p, 2, 500);
-        if (n > 0 && p[1].revents) {
+        std::vector<pollfd> p{{g_wake[0], POLLIN, 0}};
+        {
+            const std::lock_guard lock(g_doorMutex);
+            for (const Door &d : g_doors) p.push_back({d.fd, POLLIN, 0});
+        }
+        const int n = poll(p.data(), nfds_t(p.size()), 500);
+        if (n > 0 && p[0].revents) {
             char why = 0;
             if (read(g_wake[0], &why, 1) == 1 && why == 'q') result = 0;
         }
-        if (n > 0 && p[0].revents) {
-            const int fd = accept(listener, nullptr, nullptr);
+        for (size_t i = 1; n > 0 && i < p.size(); ++i) {
+            if (!p[i].revents) continue;
+            const int fd = accept(p[i].fd, nullptr, nullptr);
             if (fd >= 0) {
 #ifdef SO_NOSIGPIPE
                 const int on = 1;
@@ -365,7 +408,11 @@ int serve_video(const VideoHost &host, const char *path) {
         peers.remove_if([](Peer &peer) { return peer.done && (peer.thread.join(), true); });
         if (server.rest() && result < 0) result = 1;
     }
-    unlink(path), close(listener);
+    {
+        const std::lock_guard lock(g_doorMutex);
+        for (const Door &d : g_doors) unlink(d.path.c_str()), close(d.fd);
+        g_doors.clear();
+    }
     for (Peer &peer : peers) {
         if (!peer.done) shutdown(peer.fd, SHUT_RDWR);
         peer.thread.join();

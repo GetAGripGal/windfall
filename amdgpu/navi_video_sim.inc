@@ -205,7 +205,21 @@ bool check_video_server(Card &c, const windfall::amdgpu::Bus &bus, const std::st
     host.everything = true;
     server = std::thread([&] { result = serve_video(host, path.c_str()); });
     const auto serves = [&] { return wait([&] { const int fd = video::connect_to(path.c_str()); return fd >= 0 && !close(fd); }); };
-    if ((ok[0] = ok[1] = serves())) {
+    const std::string door = dir + video::kDoor;
+    mkdir((dir + "/tmp").c_str(), 0700);
+    const auto more = [&] { // as `video-door` does, and then a sandboxed program with the directory as its HOME
+        video::Request q;
+        q.what = video::DOOR;
+        char name[video::kDoorBytes] = {};
+        strncpy(name, door.c_str(), sizeof name - 1);
+        video::Reply r;
+        const int fd = video::connect_to(path.c_str());
+        const bool there = video::send_all(fd, &q, sizeof q) && video::send_all(fd, name, sizeof name) && video::receive_all(fd, &r, sizeof r) && r.ok;
+        close(fd);
+        const int through = there ? video::connect_to(door.c_str()) : -1;
+        return through >= 0 && !close(through);
+    };
+    if ((ok[0] = ok[1] = serves() && more() && more())) {
         std::thread a([&] { ok[0] = program(23, 8, false); }), b([&] { ok[1] = program(29, 8, false); });
         a.join(), b.join();
     }

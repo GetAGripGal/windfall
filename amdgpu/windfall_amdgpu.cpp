@@ -684,6 +684,21 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     return serve_video(host, windfall::video::socket_path());
 }
 
+// `video-door`: lets the service that runs listen at PATH too
+int video_door(const char *path) {
+    using namespace windfall;
+    video::Request q;
+    q.what = video::DOOR;
+    char door[video::kDoorBytes] = {};
+    if (strlen(path) >= sizeof door) die("%s is too long for a socket", path);
+    strcpy(door, path);
+    video::Reply r;
+    const int fd = video::connect_to(video::socket_path());
+    if (fd < 0 || !video::send_all(fd, &q, sizeof q) || !video::send_all(fd, door, sizeof door) || !video::receive_all(fd, &r, sizeof r) || !r.ok)
+        die("the video service does not listen at %s", path);
+    return close(fd), 0;
+}
+
 // `encode`: raw NV12 frames through that service, to FILE.h264 and FILE.hevc.
 int encode_file(const char *path, uint32_t width, uint32_t height, double fps) {
     using namespace windfall;
@@ -2163,6 +2178,7 @@ int show_turns(const char *) { die("needs macOS"); }
 int video_service(const windfall::amdgpu::Bus &, const char *) { die("needs macOS"); }
 int encode_file(const char *, uint32_t, uint32_t, double) { die("needs macOS"); }
 int decode_file(const char *) { die("needs macOS"); }
+int video_door(const char *) { die("needs macOS"); }
 #endif
 
 void load_rom(Device &dev, const char *path) {
@@ -3780,14 +3796,14 @@ int main(int argc, char **argv) {
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
+        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "video-door" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
     if (cmd == "host-test") return host_test(video.path ? atoi(video.path) : 99);
     if (cmd == "turns" && (!video.path || !strcmp(video.path, "on") || !strcmp(video.path, "off")))
         return show_turns(video.path ? video.path : "");
-    if ((cmd == "play" || cmd == "run-kernel" || cmd == "client-run" || cmd == "snapshot" || cmd == "encode" || cmd == "decode") !=
+    if ((cmd == "play" || cmd == "run-kernel" || cmd == "client-run" || cmd == "snapshot" || cmd == "encode" || cmd == "decode" || cmd == "video-door") !=
         (video.path != nullptr))
         usage();
     if (cmd == "fw-check")
@@ -3797,6 +3813,7 @@ int main(int argc, char **argv) {
     if (cmd == "client-run") return client_run_kernel(video.path, check);
     if (cmd == "encode") return encode_file(video.path, video.w, video.h, video.fps);
     if (cmd == "decode") return decode_file(video.path);
+    if (cmd == "video-door") return video_door(video.path);
     if (cmd == "video")
         while (!gpu_running()) sleep(2); // launchd starts both at once
 
