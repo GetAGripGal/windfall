@@ -166,6 +166,7 @@ int main(int argc, char **argv) {
     waiting_count = -1;
     start_spares("/proc/self/exe");
     expect("... with a number: the daemon's own build waits, in its settings", start(surface) == 72);
+    if (waiting[0] >= 0) close(waiting[0]), wait(&st);
     waiting_count = 0;
     unsetenv("MALUM_APP_SPARES");
     unsetenv("TEST_CACHE");
