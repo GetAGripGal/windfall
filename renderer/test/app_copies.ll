@@ -45,6 +45,7 @@
 ;     b[i * 2 + 1] = float4(unpack_snorm2x16_to_float(i * 66051), precise::sinpi(i / 128.0f), precise::tanpi(i / 128.0f)); }
 ;   fragment float4 left(float4 p [[position]]) { float n = simd_sum(1.0f); if (uint(p.x) & 1) discard_fragment();
 ;     return float4(n / 255, simd_sum(1.0f) / 255, 0, 1); }
+;   kernel void powers(device float2 *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i + 128].x = fast::powr(b[i].x, b[i].y); }
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -2247,3 +2248,22 @@ define { <4 x float>, float, i32 } @marked(<4 x float> %p) {
 !64 = !{!"air.stencil", !"air.arg_type_name", !"uint", !"air.arg_name", !"s"}
 !65 = !{!66}
 !66 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+;;; powers
+declare float @air.fast_powr.f32(float, float)
+define void @powers(ptr addrspace(1) %b, i32 %i) {
+  %p = getelementptr inbounds <2 x float>, ptr addrspace(1) %b, i32 %i
+  %v = load <2 x float>, ptr addrspace(1) %p, align 8
+  %x = extractelement <2 x float> %v, i64 0
+  %y = extractelement <2 x float> %v, i64 1
+  %r = tail call fast float @air.fast_powr.f32(float %x, float %y)
+  %j = add i32 %i, 128
+  %q = getelementptr inbounds <2 x float>, ptr addrspace(1) %b, i32 %j
+  store float %r, ptr addrspace(1) %q, align 8
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @powers, !11, !12}
+!11 = !{}
+!12 = !{!13, !14}
+!13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"float2", !"air.arg_name", !"b"}
+!14 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}

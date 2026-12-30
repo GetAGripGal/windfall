@@ -6,6 +6,7 @@
  * operations at a target's edge, and a 1D array filled with 0 bytes per row. And samplers that come and go, for mesa-samplers.patch. It also says how far a linear depth
  * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
  * and how far BC5 texels are from the exact steps between their two ends, and from weights in steps of 1/64, as Apple has them.
+ * A powr is 2^(y * log2(x)) with every NaN in it.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
  */
 #import <Foundation/Foundation.h>
@@ -44,6 +45,9 @@ static NSString *const source = @""
     "    o[i] = float4(t.sample(a, p, level(0)).r, t.sample(b, p, level(0)).r, t.sample(c, p, level(0)).r, 0);\\\n"
     "}\n"
     "CHOSEN(0) CHOSEN(1) CHOSEN(2) CHOSEN(3)\n"
+    "kernel void powers(device float4 *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+    "    b[i].zw = float2(fast::powr(b[i].x, b[i].y), precise::powr(b[i].x, b[i].y));\n"
+    "}\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
     "    const float n = simd_sum(1.0f);\n"
@@ -139,6 +143,13 @@ int main(void) {
             [e setBuffer:texels offset:0 atIndex:0];
             [e dispatchThreads:MTLSizeMake(1024, 64, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         }
+        static const float of[11] = {0, -0.0f, 1, -2, 2, 0.5f, 3, 10, INFINITY, -INFINITY, NAN};
+        id<MTLBuffer> pairs = [dev newBufferWithLength:121 * 16 options:MTLResourceStorageModeShared];
+        float(*power)[4] = (void *)pairs.contents;
+        for (int i = 0; i < 121; i++) power[i][0] = of[i / 11], power[i][1] = of[i % 11];
+        [e setComputePipelineState:[dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"powers"] error:&error]];
+        [e setBuffer:pairs offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(121, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
         [e endEncoding];
         static const float low[3] = {0, 2.505f, 2.52f};
         id<MTLBuffer> pixels = [dev newBufferWithLength:3 * 256 * 48 options:MTLResourceStorageModeShared];
@@ -286,6 +297,14 @@ int main(void) {
                 stale += fabsf(((const float *)levels.contents)[4 * i + k] * 255 - (10 + (i * 3 + k) % 4)) > 0.01f;
         say("samplers that a new pipeline has are the ones that it uses", stale, 3072);
 
+        for (int k = 2; k < 4; k++) {
+            long powers = 0;
+            for (int i = 0; i < 121; i++) {
+                const double got = power[i][k], want = exp2(power[i][1] * log2(power[i][0]));
+                powers += isnan(want) ? !isnan(got) : isinf(want) ? got != want : !(fabs(got - want) <= want * 0x1p-10);
+            }
+            say(k == 2 ? "fast powr" : "precise powr", powers, 121);
+        }
         const float *g = sums.contents;
         long off = 0;
         double most = 0;
