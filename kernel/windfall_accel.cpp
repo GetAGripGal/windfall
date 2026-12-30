@@ -909,6 +909,8 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
             args->scalarOutputCount = 4;
             return kIOReturnSuccess;
         }
+#elif WF_HOST_CAPS & WF_CAP_DISPLAYS
+#error "WF_CAP_DISPLAYS needs WF_CAP_SCANOUT_FLIP: the card writes to the host's own ports"
 #endif
 #if WF_HOST_CAPS & WF_CAP_DISPLAYS
         if (one ? !host::display_view(a->hostCtx, uint32_t(in[1]), v) : !host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;

@@ -634,6 +634,7 @@ std::unique_ptr<HostMonitors> make_host_monitors(Compute &c, CardBus &bus, uint3
     host.target = [&bus, &all](uint32_t display, HostMonitors::Target &t) {
         uint64_t o[5] = {};
         const kern_return_t error = bus.scanout_target(display, o);
+        if (static bool told = false; error == kIOReturnUnsupported && !std::exchange(told, true)) printf("the kernel gives no buffer for the host's port %u\n", display + 1), fflush(stdout);
         if (error == kIOReturnNotReady || error == kIOReturnUnsupported) return HostMonitors::Answer::NoMonitor;
         if (error != KERN_SUCCESS) return HostMonitors::Answer::Wait;
         t = {o[0], uint32_t(o[1]), uint32_t(o[1] >> 32), uint32_t(o[2]), uint32_t(o[3]), uint32_t(o[4])};
