@@ -68,7 +68,8 @@
  *               the client does too). With WF_CAP_DISPLAYS one more input
  *               for TARGET and FLIP is a display's number, and TARGET has
  *               out[4] the IOSurface swapped in last. WF_SCANOUT_VIEW with in[1] a display's
- *               number (WF_CAP_DISPLAYS): out as without inputs, for that one;
+ *               number (WF_CAP_DISPLAYS): out as without inputs, for that one, and
+ *               out[3] with WF_SCANOUT_OFF while macOS has turned it off;
  *               NotReady while macOS doesn't have it
  *  12 DISPLAY   (WF_CAP_DISPLAY) root: the card's display, for the host's.
  *               in[0] WF_DISPLAY_MODES with a wf_display as the structure
@@ -173,6 +174,7 @@ enum { WF_RESET_STOP = 1, WF_RESET_BUS = 2, WF_RESET_RESTORE = 3, WF_RESET_REPLU
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3, WF_SCANOUT_VIEW = 4 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4, WF_DISPLAY_GONE = 5, WF_DISPLAY_COUNT = 6 };
+#define WF_SCANOUT_OFF (1ull << 32)    /* the monitor should get no signal */
 #define WF_DISPLAYS 4u                 /* that a host with WF_CAP_DISPLAYS can have: as many as a card has heads */
 
 #include <stdint.h>
@@ -207,11 +209,11 @@ struct wf_display {
 #define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
-#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
 #define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
 #define WF_CAP_RESET (1u << 20)        /* RESET, and INFO out[9] */
 #define WF_EXIT_REPLUGGED 75           /* a tool's exit status after REPLUG: worth another start once the card is back */
+#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_CAP_DISPLAYS (1u << 22)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */

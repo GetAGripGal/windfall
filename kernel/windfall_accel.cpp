@@ -920,6 +920,9 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         if (one || !host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;
 #endif
         out[0] = v.phys ? host::bus_addr(v.phys) : 0, out[1] = v.width | uint64_t(v.height) << 32, out[2] = v.pitch, out[3] = v.flip;
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+        if (one && host::display_off(a->hostCtx, uint32_t(in[1]))) out[3] |= WF_SCANOUT_OFF;
+#endif
         if (args->scalarOutputCount >= 7) { // and the hardware cursor
             out[4] = v.cursor ? host::bus_addr(v.cursor) : 0;
             out[5] = uint32_t(v.cursor_x) | uint64_t(uint32_t(v.cursor_y)) << 32;

@@ -165,6 +165,10 @@ struct NaviHeads final : displays::Heads {
         off(head);
         settle();
     }
+    void standby(const displays::Output &o) override { // left alone, a monitor may keep waking to look for a picture
+        const Port &p = port_of(o.id);
+        if (p.dp) windfall::dp_write(aux_channel(g, p), 0x600, uint8_t(2));
+    }
     void off(uint32_t head) {
         Head &h = heads.at(head);
         h.port.others = lit(head);

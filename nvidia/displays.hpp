@@ -43,6 +43,7 @@ public:
     void pointer_image(uint64_t vram, uint32_t head) override { d_.pointer_image(vram, head); }
     bool pointer(bool on, int32_t x, int32_t y, uint32_t head) override { return d_.pointer(on, x, y, head); }
     void hide(uint32_t head) override { d_.hide(head); }
+    void standby(const displays::Output &o) override { d_.standby(known_.at(o.id)); }
     bool sound(uint32_t head) const override { return d_.sound(head); }
     bool lost(const displays::Output &o) override { return d_.lost(known_.at(o.id)); }
     DpLink link(uint32_t head) const override { return d_.link(head); }

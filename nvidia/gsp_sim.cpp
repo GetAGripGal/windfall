@@ -2071,6 +2071,23 @@ void run_screens(const char *name, const Files &files, bool events) {
         CHECK(card.pictureAt == card.second.pictureAt);
         draws(1, "both again");
 
+        // macOS turns the displays off, each by itself, and draws on. A monitor that goes silent in standby isn't unplugged
+        mac[1].view.off = true;
+        ticks(4);
+        CHECK(!card.second.picture && card.picture && !card.dp.on && card.dp.dpcd[0x600] == 2 && screens.lit() == 3);
+        draws(0, "the other one is off");
+        mac[0].view.off = true;
+        card.dp.plugged = false, card.tell(0, 0x200), poll();
+        ticks(soon);
+        CHECK(!card.picture && !card.second.picture && screens.lit() == 3 && !mac[0].gone && !mac[1].gone);
+        mac[0].view.off = mac[1].view.off = false;
+        ticks(3000);
+        CHECK(card.picture && screens.lit() == 3 && !mac[1].gone);
+        card.dp.plugged = true, card.tell(0x200, 0), poll();
+        ticks(soon);
+        CHECK(card.second.picture && card.dp.receives() && !mac[1].gone && mac[0].offered == 1 && mac[1].offered == 1);
+        draws(0, "on again"), draws(1, "on again");
+
         const auto hdmi = [&](bool in) { card.hdmiPlugged = in, card.tell(in ? 0x100 : 0, in ? 0 : 0x100), poll(); };
         const auto dp = [&](bool in) { card.dp.plugged = in; if (!in) card.dp.forget(); card.tell(in ? 0x200 : 0, in ? 0 : 0x200), poll(); };
         const uint32_t pictures = card.second.pictures;

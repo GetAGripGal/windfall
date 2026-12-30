@@ -87,6 +87,10 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
     if (!heads->lost(found[0])) return fail("a lost link");
     heads->show(found[0], mode(0, 1920), small, 2);
     if (heads->lost(found[0]) || !feeds(1)) return fail("a link that was lost");
+    heads->hide(2), heads->standby(found[0]);
+    if (c.dp.on || c.dp.dpcd[0x600] != 2 || !feeds(1)) return fail("standby");
+    heads->show(found[0], mode(0, 1920), small, 2);
+    if (!c.dp.receives()) return fail("after standby");
     // Cables, and a monitor that doesn't train
     const auto told = [&] {
         uint32_t ids[4] = {};

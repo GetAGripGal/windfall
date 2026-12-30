@@ -246,6 +246,8 @@ and macOS must be restarted before the card is used again if it did not stop cle
 `--clocks max` asks the firmware for the card's fastest state while `serve` runs, which costs power. The default, `auto`, leaves the
 state to the firmware. Both print the state at the start and at the end. With `auto` the
 RTX 3060 goes to its fastest state (P0) by itself under load. The benchmarks were run with `max`.
+On a stock Mac and on the Pi 5, `serve` with `auto` also asks for that state while a program or the desktop draws one frame after
+another, and lets go 2 s after the last: the firmware can take seconds to notice.
 
 - The kernel puts each app's commands in the card's ring with a fence behind them, as it does for AMD's cards.
 - Kernels are compiled by Mesa's NAK. `aco/build.sh` and `metal/build-zig.sh` include it when `rustc` (1.85 or later, with the

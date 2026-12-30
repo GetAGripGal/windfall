@@ -46,6 +46,7 @@ public:
     virtual void pointer_image(uint64_t vram, uint32_t head) = 0;
     virtual bool pointer(bool on, int32_t x, int32_t y, uint32_t head) = 0; // its top left corner, in the picture's pixels. False: not now
     virtual void hide(uint32_t head) = 0;
+    virtual void standby(const Output &output) = 0; // after hide(). show() wakes the monitor
     virtual bool sound(uint32_t head) const = 0; // the monitor plays sound
     virtual bool lost(const Output &output) = 0; // a DisplayPort monitor is there, but receives no link. show() brings it back
     virtual DpLink link(uint32_t head) const = 0; // DisplayPort's, while a picture is on; otherwise 0 lanes
