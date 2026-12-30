@@ -264,9 +264,9 @@ int main(void) {
         say("two lines of a 1D array, filled with 0 bytes per row", memcmp(given.contents, sampled.contents, 128) != 0, 1);
 
         /* a pipeline for each dispatch, gone before the next one: a driver may find the next one's samplers at the same addresses */
-        id<MTLBuffer> levels = [dev newBufferWithLength:256 * 16 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> levels = [dev newBufferWithLength:1024 * 16 options:MTLResourceStorageModeShared];
         long stale = 0;
-        for (uint32_t i = 0; i < 256; i++) @autoreleasepool {
+        for (uint32_t i = 0; i < 1024; i++) @autoreleasepool {
             NSString *name = [NSString stringWithFormat:@"chosen%u", i * 3 % 4];
             id<MTLComputePipelineState> chosen = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
             if (!chosen) return fprintf(stderr, "%s\n", error.description.UTF8String), 2;
@@ -281,10 +281,10 @@ int main(void) {
             [one commit];
             [one waitUntilCompleted];
         }
-        for (uint32_t i = 0; i < 256; i++)
+        for (uint32_t i = 0; i < 1024; i++)
             for (uint32_t k = 0; k < 3; k++)
                 stale += fabsf(((const float *)levels.contents)[4 * i + k] * 255 - (10 + (i * 3 + k) % 4)) > 0.01f;
-        say("samplers that a new pipeline has are the ones that it uses", stale, 768);
+        say("samplers that a new pipeline has are the ones that it uses", stale, 3072);
 
         const float *g = sums.contents;
         long off = 0;
