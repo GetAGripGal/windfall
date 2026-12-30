@@ -268,7 +268,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
 <sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
-<sup>7</sup> On the Raspberry Pi 5, with the desktop drawn by the card and a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with two monitors, one at 144 Hz.
+<sup>7</sup> On the Raspberry Pi 5, with the desktop drawn by the card and a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port.
 
 ## Benchmark results
 
@@ -335,7 +335,7 @@ In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6
 
 <sup>1</sup> With the memory clock on automatic; the other cards' was held high.
 
-<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 163 on the RTX A2000.
+<sup>2</sup> Straight to the card's own monitor (`draw --direct`), which showed 30 of these frames a second. In a window, where each frame goes from the card back to the Mac: 170 on the RTX 3060, 183 on the RTX A2000 (with its own copy engine, PR 377).
 
 <sup>3</sup> In a window.
 

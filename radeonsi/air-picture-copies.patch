@@ -1,0 +1,74 @@
+# rwa_picture_*: texels come on Zink's second queue where there is one (mesa-picture-copies.patch)
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -9953,6 +9953,7 @@
+    unsigned left_out;               /* draws and dispatches of its work */
+    struct pipe_resource *names[64]; /* the device's names_old until then */
+    unsigned num_names;
++   struct zink_picture_copy *copy;  /* its texels come on a queue beside the drawing; or NULL */
+ };
+ 
+ static void
+@@ -9968,8 +9969,13 @@
+ rwa_picture_create(struct rwa_device *device)
+ {
+    struct rwa_picture *p = calloc(1, sizeof *p);
+-   if (p)
++   if (p) {
+       p->device = device;
++#ifdef WINDFALL_ZINK
++      if (is_zink(device->screen))
++         p->copy = zink_picture_copy_create(device->screen);
++#endif
++   }
+    return p;
+ }
+ 
+@@ -9980,6 +9986,10 @@
+       return;
+    rwa_picture_end(p);
+    picture_drop(p);
++#ifdef WINDFALL_ZINK
++   if (p->copy)
++      zink_picture_copy_destroy(p->copy);
++#endif
+    free(p);
+ }
+ 
+@@ -10010,6 +10020,10 @@
+             picture_drop(p);
+             return -1;
+          }
++#ifdef WINDFALL_ZINK
++         if (p->copy)
++            zink_picture_copy_into(p->copy, p->res);
++#endif
+       }
+       pipe->resource_copy_region(pipe, p->res, 0, 0, 0, 0, from, 0, &box);
+    }
+@@ -10033,6 +10047,12 @@
+       say(why, why_size, "the GPU did not finish the work within two seconds");
+       return -1;
+    }
++#ifdef WINDFALL_ZINK
++   if (p->copy && !zink_picture_copy_wait(p->copy, RWA_FENCE_TIMEOUT_NS)) {
++      say(why, why_size, "the GPU did not copy the picture within two seconds");
++      return -1;
++   }
++#endif
+    if (p->holds) {
+       const size_t line = util_format_get_stride(p->res->format, p->res->width0);
+       for (unsigned y = 0; y < p->res->height0; y++)
+@@ -10047,6 +10067,12 @@
+    struct rwa_device *device = p->device;
+    if (!p->fence)
+       return;
++#ifdef WINDFALL_ZINK
++   if (p->copy) {
++      device->screen->fence_finish(device->screen, NULL, p->fence, RWA_FENCE_TIMEOUT_NS); /* until then nobody knows of it */
++      zink_picture_copy_end(p->copy);
++   }
++#endif
+    device->screen->fence_reference(device->screen, &p->fence, NULL);
+    device->waits = MAX2(device->waits, p->asked);
+    while (p->num_names)

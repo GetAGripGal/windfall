@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Host test of how Nvidia shaders read global memory, after aco/build.sh with NAK: values of 8 and 16 bits next to each
 # other come in whole words at any alignment, vectors element by element, plain loads may use the processor's cache, volatile ones may not, and
-# a barrier empties that cache. Large constant tables are read from behind the code. And small integers become floats without the unit for that. No GPU needed.
+# a barrier empties that cache. Large constant tables are read from behind the code. A kernel can have more loads under way than there are scoreboards for. And small integers become floats without the unit for that. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -97,7 +97,25 @@ FAILED=0
     echo '  store i32 %w, ptr addrspace(1) %q, align 4'
     echo '  ret void'
     echo '}'
-    echo '!air.kernel = !{!1, !2, !3, !5, !9, !10, !11}'
+    # more loads under way than a warp's six scoreboards take, 32 each
+    echo 'define void @many(ptr addrspace(1) %a, ptr addrspace(1) %o, i32 %i) {'
+    echo '  %n = zext i32 %i to i64'
+    for j in {0..219}; do
+        echo "  %p$j = getelementptr inbounds i32, ptr addrspace(1) %a, i64 $((j * 37 + 5))"
+        echo "  %q$j = getelementptr inbounds i32, ptr addrspace(1) %p$j, i64 %n"
+        echo "  %v$j = load i32, ptr addrspace(1) %q$j, align 4"
+    done
+    echo '  %s0 = add i32 %v0, 0'
+    for j in {1..219}; do
+        echo "  %m$j = mul i32 %s$((j - 1)), %v$((220 - j))"
+        echo "  %s$j = xor i32 %m$j, $j"
+    done
+    echo '  %q = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n'
+    echo '  store i32 %s219, ptr addrspace(1) %q, align 4'
+    echo '  ret void'
+    echo '}'
+    echo '!air.kernel = !{!1, !2, !3, !5, !9, !10, !11, !12}'
+    echo '!12 = !{ptr @many, !0, !4}'
     echo '!11 = !{ptr @table, !0, !4}'
     echo '!10 = !{ptr @vectors_windfall, !0, !4}'
     echo '!9 = !{ptr @vectors, !0, !4}'
@@ -137,6 +155,8 @@ expect vectors 'ld\.global.*weak\.b32 ' 4
 expect vectors 'ld\.global.*weak\.b64 ' 2 # that hold the halves
 expect vectors_windfall '(ld|st)\.global.*\.b128 ' 2
 expect vectors_windfall '(ld|st)\.global.*\.b64 ' 2
+expect many 'ld\.global.*weak\.b32 .*wr:' 220
+expect many 'ld\.global.*weak\.b32 .*wt=000001 wr:0' 2 # the first one waits for its address, the 193rd for room
 expect table 'ld\.global.*weak\.b32 ' 1 # the index
 expect table 'ld\.global.*constant\.b32 ' 1 # the word with the byte
 python3 - "$OUT/k.paco" <<'EOF' || FAILED=1

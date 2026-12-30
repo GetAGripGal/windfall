@@ -2,8 +2,8 @@
 /* Argument encoders made from a list of MTLArgumentDescriptor (newArgumentEncoderWithArguments:), as Blender's Cycles uses
  * them. Included by device.m, and by test_arguments.m, which compares them with those of the Mac's own GPU.
  *
- * An encoder writes where the CPU sees the argument buffer. A buffer in it is its gpuAddress and the offset, eight bytes,
- * and values lie as in a structure: the arguments in the order of their indices, each at the next place aligned for it. */
+ * An encoder writes where the CPU sees the argument buffer. A buffer in it is its gpuAddress and the offset, a texture its
+ * gpuResourceID, eight bytes each, and values lie as in a structure: the arguments in the order of their indices, each at the next place aligned for it. */
 #pragma once
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -142,20 +142,23 @@ static int wf_argument_layout(struct wf_argument *a, size_t n, uint64_t *length,
 - (void)setBuffers:(const id __unsafe_unretained *)buffers offsets:(const NSUInteger *)offsets withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; ++i) [self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location + i];
 }
-/* Kernels can't take textures and samplers from memory yet, so there is nothing to write that would mean one: always none. */
-- (void)setNone:(id)resource type:(uint32_t)type atIndex:(NSUInteger)index {
-    static BOOL said;
-    uint8_t *to = [self at:index type:type];
-    if (to) memset(to, 0, 8);
-    if (!resource || said) return;
-    said = YES;
-    fprintf(stderr, "WindfallMetal: textures and samplers in argument buffers aren't supported yet\n");
+- (void)setTexture:(id)texture atIndex:(NSUInteger)index {
+    const MTLResourceID handle = texture ? [(id<MTLTexture>)texture gpuResourceID] : (MTLResourceID){0};
+    uint8_t *to = [self at:index type:WfDataTexture];
+    if (to) memcpy(to, &handle, sizeof handle);
 }
-- (void)setTexture:(id)texture atIndex:(NSUInteger)index { [self setNone:texture type:WfDataTexture atIndex:index]; }
 - (void)setTextures:(const id __unsafe_unretained *)textures withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; ++i) [self setTexture:textures[i] atIndex:range.location + i];
 }
-- (void)setSamplerState:(id)sampler atIndex:(NSUInteger)index { [self setNone:sampler type:WfDataSampler atIndex:index]; }
+/* Kernels can't take samplers from memory yet, so there is nothing to write that would mean one: always none. */
+- (void)setSamplerState:(id)sampler atIndex:(NSUInteger)index {
+    static BOOL said;
+    uint8_t *to = [self at:index type:WfDataSampler];
+    if (to) memset(to, 0, 8);
+    if (!sampler || said) return;
+    said = YES;
+    fprintf(stderr, "WindfallMetal: samplers in argument buffers aren't supported yet\n");
+}
 - (void)setSamplerStates:(const id __unsafe_unretained *)samplers withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; ++i) [self setSamplerState:samplers[i] atIndex:range.location + i];
 }

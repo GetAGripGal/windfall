@@ -177,9 +177,12 @@ void Screen::tick() {
         else wokeAt_ = std::max(ticks_, 1u), set(now_);
     }
     if (off_) return;
-    if (s.slot && s.slot <= std::max(memory_->count, black()) && s.slot != shown_) {
-        hold(held_ | 1u << (s.slot - 1));
-        if (dark_ || d_.flip(picture(s.slot), head_)) shown_ = s.slot, frames_ += !dark_;
+    if (host_.next && before_ && (dark_ || d_.settled(head_))) before_ = 0;
+    const uint32_t reads = 1u << shown_ | 1u << before_; // bit 0: none
+    const uint32_t next = host_.next ? host_.next(reads, shown_, s.slot) : s.slot;
+    if (next && next <= std::max(memory_->count, black()) && next != shown_) {
+        hold(held_ | 1u << (next - 1));
+        if (dark_ || d_.flip(picture(next), head_)) before_ = shown_, shown_ = next, frames_ += !dark_;
     }
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y, head_)) last_ = s;
     changed_ |= d_.changed(head_);

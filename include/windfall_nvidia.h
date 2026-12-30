@@ -19,6 +19,8 @@
  * 0, [13] VRAM MiB. With several channels these are the first one's; the next one's ring, fence and USERD are a stride further,
  * and its doorbell takes one more. WF_NV_LOST bytes behind its fence windfall-nvidia writes 1 when the firmware has taken a
  * channel but the first off the card: nobody waits for it any more, and its client's next PUSH fails.
+ * Optional in[14] WF_NV_COPIES(): channels on another copy engine, which copy while the card draws. They come after the others at
+ * the same stride, and their doorbells count up from the one given. Kernels from before December 30, 2026 don't look at it.
  * The kernel's own commands start WF_NV_PUSH bytes behind the ring's start. With [1] 0 the card stops taking work. */
 #define WF_NV_CARD 86u /* the shader model: what its programs are compiled for */
 #define WF_NV_CARD_BLACKWELL 120u
@@ -28,6 +30,8 @@
 #define WF_NV_RING_ENTRIES 512u
 #define WF_NV_MAX_CHANNELS 32u /* every app that draws has one. 8 until December 2026 */
 #define WF_NV_CHANNELS(count, stride) ((uint64_t)(stride) << 32 | (count))
+#define WF_NV_MAX_COPIES 8u
+#define WF_NV_COPIES(count, doorbell) ((uint64_t)(doorbell) << 32 | (count))
 #define WF_NV_GP_GET 0x88u /* in USERD */
 #define WF_NV_GP_PUT 0x8cu
 #define WF_NV_DOORBELL 0xbb0090u
@@ -57,6 +61,13 @@ static inline uint32_t wf_nv_fence(uint32_t *p, uint64_t address, uint32_t value
     p[4] = 0;
     p[5] = 1u | 1u << 20; /* release, after the engine is idle */
     return WF_NV_FENCE_DWORDS;
+}
+/* What comes after it on this channel starts once the number at address, another channel's fence, has reached value */
+#define WF_NV_AWAIT_DWORDS 6u
+static inline uint32_t wf_nv_await(uint32_t *p, uint64_t address, uint32_t value) {
+    (void)wf_nv_fence(p, address, value);
+    p[5] = 3u | 1u << 12; /* acquire: at least value, counting around; others may run meanwhile */
+    return WF_NV_AWAIT_DWORDS;
 }
 /* Shaders after this see what those before it wrote, through textures too. everything: also what the CPU changed, code and
  * launches included */

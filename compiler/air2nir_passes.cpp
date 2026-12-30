@@ -8,7 +8,7 @@
  * uses, plus the analyses those passes query. Equivalent pipeline string:
  *
  *   globalopt,always-inline,cgscc(inline),
- *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg)
+ *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
  *
  * dse: a store that nothing reads, e.g. of a texture into a struct whose other
  * fields are written in a loop (so SROA keeps it in private memory), would
@@ -493,6 +493,7 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
    fpm.addPass(DSEPass());
    fpm.addPass(LowerSwitchPass());
    fpm.addPass(SimplifyCFGPass());
+   fpm.addPass(LowerSwitchPass());   /* SimplifyCFG turns compare chains back into switches */
    if ((module_uses_simdgroup_matrix(*m) || module_indexes_large_array(*m)) && mf_air_matrix_unroll_enabled() && !getenv("MFCS_NO_MATRIX_UNROLL")) {
       fpm.addPass(LoopSimplifyPass());   /* preheaders/dedicated exits for trip counts */
       fpm.addPass(MarkMatrixLoopsForUnroll());
@@ -501,7 +502,7 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
       fpm.addPass(EarlyCSEPass(/*UseMemorySSA=*/false));
       fpm.addPass(InstCombinePass());
       fpm.addPass(SimplifyCFGPass());
-      fpm.addPass(LowerSwitchPass());   /* SimplifyCFG turns compare chains back into switches */
+      fpm.addPass(LowerSwitchPass());
       fpm.addPass(FoldMatrixLaneShuffles());
    }
 
