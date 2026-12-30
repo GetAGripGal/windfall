@@ -48,7 +48,9 @@ fi
 # From air-draws.patch, which needs those for the cards: a field that is only a hint, and that this front end leaves alone
 grep -q fragment_same mesa/src/compiler/air/air_metal.h ||
     perl -0pi -e 's/^\tunsigned primitive;/\tint fragment_same;\n$&/m or die "air_metal.h: no primitive\n"' mesa/src/compiler/air/air_metal.h
-printf "[binaries]\nllvm-config = '%s'\nc = 'clang'\ncpp = 'clang++'\n" "$LLVM_CONFIG" > native.ini
+cache=""
+if command -v ccache >/dev/null; then cache="'ccache', "; fi
+printf "[binaries]\nllvm-config = '%s'\nc = [$cache'clang']\ncpp = [$cache'clang++']\n" "$LLVM_CONFIG" > native.ini
 [ -f build/build.ninja ] || meson setup build mesa --native-file native.ini -Dbuildtype=release \
     -Dgallium-drivers=llvmpipe,softpipe -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dzstd=disabled \
@@ -126,5 +128,7 @@ bytes="$(build/src/compiler/air/air2nir matrices.air 2>&1 | sed -n 's/^scratch: 
 if [ "${bytes:-0}" -gt 0 ] && [ "$bytes" -le 1536 ]; then echo "a thread's matrices take $bytes bytes: PASS"
 else echo "a thread's matrices take ${bytes:-unknown} bytes: FAIL"; rc=1; fi
 for seed in "$@"; do ./test_app_copies ./gpud . "$seed" 150 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
-for seed in "$@"; do ./test_app_rays ./gpud . "$seed" 4 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
+# side by side: each takes about 15 seconds, mostly on one thread
+printf '%s\n' "$@" | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} sh -c './test_app_rays ./gpud . {} 4 > rays{}.log 2>&1 || echo FAIL >> rays{}.log'
+for seed in "$@"; do ! grep -q '^FAIL$' "rays$seed.log" && grep '^seed' "rays$seed.log" || { rc=1; cat "rays$seed.log"; }; done
 exit $rc
