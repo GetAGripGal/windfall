@@ -321,7 +321,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | [The card in apps' list of GPUs](hosts/mac#the-card-in-the-list-of-every-app), however they are started, for computing | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
-✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
+✅ works, ➖ not working yet.
 
 In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 and the RTX A2000 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
@@ -415,17 +415,17 @@ You need:
 - System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure
 
 1. Turn SIP off: shut the Mac down and hold the power button until the startup options appear. Open Options, then Utilities > Terminal, run `csrutil disable` and restart.
-2. Get the package. Signed in to GitHub, open the newest [successful build](https://github.com/geerlingguy/windfall/actions/workflows/mac-dext.yml?query=branch%3Amaster+is%3Asuccess) and download `windfall-mac` under Artifacts. Or [build it yourself](#build-the-mac-package).
-3. Unzip the download if your browser didn't, then install the driver from the folder that has `windfall-mac.tar.gz`:
+2. Download the [latest release](https://github.com/geerlingguy/windfall/releases/latest) and install the driver (or [build the package yourself](#build-the-mac-package)):
 
    ```sh
+   curl -LO https://github.com/geerlingguy/windfall/releases/latest/download/windfall-mac.tar.gz
    tar xf windfall-mac.tar.gz
    cd windfall-mac
    ./windfall-mac install
    ```
 
    Allow Windfall in System Settings > General > Login Items & Extensions > Driver Extensions.
-4. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
+3. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
 
    ```sh
    ./windfall-mac status            # does the driver have the card?
@@ -434,16 +434,17 @@ You need:
    ./windfall-mac test
    ```
 
-Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves, so start them through `windfall-mac`:
+Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
 
 | To | Run |
 |:---|:---|
 | Run a Metal compute program on the card, such as llama.cpp with [Windfall's patch](metal/llama.cpp) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99` |
+| Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
 | Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
 | Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
 | The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
 | Stop the card, before you unplug the dock, switch it off or put the Mac to sleep | `./windfall-mac stop` |
-| Update Windfall | `stop`, `install` from the new package, then unplug the dock's USB4 cable for a few seconds |
+| Update Windfall | `stop`, `install` from the new package, then unplug the dock's USB4 cable for a few seconds. If you use `list on`, run it again |
 | Remove the driver | `./windfall-mac stop`, `./windfall-mac uninstall`, then `csrutil enable` the same way as in step 1 |
 
 If the card doesn't start on the second try, or doesn't come back after sleep, switch the dock's power off and on. [hosts/mac/README.md](hosts/mac/README.md) has the details.
