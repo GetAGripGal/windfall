@@ -114,6 +114,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/addresses.sh
       - name: Spilled registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
+      - name: Private arrays in scratch memory
+        run: LLVM_CONFIG=llvm-config-21 aco/test/scratch.sh
       - name: How Nvidia shaders read memory
         run: LLVM_CONFIG=llvm-config-21 aco/test/loads.sh
       - name: Test matrix instructions

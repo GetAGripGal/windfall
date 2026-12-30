@@ -35,10 +35,12 @@ Not yet: compressed and multisample textures, texture buffers, IOSurface
 textures, `generateMipmapsForTexture:`, reading a cube texture without a
 sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
-scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
-than fit in threadgroup memory, or any on GFX8),
 and textures and samplers in argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
+
+Kernels that need scratch memory (more registers than there are, or a large
+private array) work on RDNA4 and Nvidia cards. On GFX8 and RDNA1 to 3 that is
+written but hasn't run on a card yet.
 
 Argument buffers with buffers and values work: a kernel follows a buffer's
 address from memory, reads, writes and does atomics through it, and passes it
