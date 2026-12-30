@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  * Metal for apps: `malum_gpud --apps` waits for apps and starts `malum_gpud --serve SURFACE` for each, as nobody.
+ * On a card, `malum_gpud --spare PIPE` has opened it before the app comes (malum_app_start.h).
  * One process per app, so a shader that crashes the renderer takes only its own app along, and on the CPU also one that
  * hangs. MALUM_APP_CARD names a build for the graphics card, which goes back to this one if it can't use the card
  * (malum_app_start.h). The protocol is in malum_app_proto.h.
@@ -3443,7 +3444,8 @@ static int arena_open(const struct ma_arena *m, struct shm *mem) {
     if (a) *mem = a->m;
     return a ? 0 : -1;
 }
-static int serve(char **argv, uint32_t id, const char *record) {
+/* opened: 1 if a spare has opened the card already */
+static int serve(char **argv, uint32_t id, const char *record, int opened) {
     signal(SIGSEGV, died);
     signal(SIGBUS, died);
     struct shm m;
@@ -3452,7 +3454,7 @@ static int serve(char **argv, uint32_t id, const char *record) {
     data = m.p + MA_DATA;
     uint32_t done = ctl->rep;
     pid_t app = (pid_t)ctl->pid;
-    if (open_device()) {
+    if (!opened && open_device()) {
         printf("app %d: device_open: %s\n", (int)app, why);
         use_software(argv); /* the app hasn't been told of a renderer yet */
         ctl->claimed = MA_NO_RENDERER; /* it needn't wait for one */
@@ -3544,6 +3546,7 @@ static int listen_for_apps(const char *self) {
     }
     notify_set_state(ready, 1);
     notify_post(MA_READY);
+    start_spares(self);
     printf("waiting for apps\n");
     for (;;) {
         int t;
@@ -3562,6 +3565,7 @@ static int listen_for_apps(const char *self) {
             }
             shm_close_it(&m);
         }
+        start_spares(self);
     }
 }
 #endif
@@ -3569,7 +3573,13 @@ static int listen_for_apps(const char *self) {
 int malum_appd(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--serve"))
-        return serve(argv, (uint32_t)strtoul(argv[2], NULL, 0), argc == 4 ? argv[3] : NULL);
+        return serve(argv, (uint32_t)strtoul(argv[2], NULL, 0), argc == 4 ? argv[3] : NULL, 0);
+    if (argc == 3 && !strcmp(argv[1], "--spare")) {
+        const int failed = open_device();
+        const uint32_t id = spare_wait(atoi(argv[2]));
+        if (failed) spare_again(argv[0], id);
+        return serve(argv, id, NULL, 1);
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--replay")) return replay(argv[2], argv[3], argc == 5 ? atol(argv[4]) : 0);
 #ifdef __APPLE__
     if (argc == 2 && !strcmp(argv[1], "--apps")) return listen_for_apps(argv[0]);

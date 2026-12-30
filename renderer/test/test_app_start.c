@@ -29,6 +29,7 @@ static int open_files(void) {
 /* the renderer: exits with 10 + its open files, + 50 if it could write to its recording */
 static int is(const char *name, const char *value) { return getenv(name) && !strcmp(getenv(name), value); }
 static int renderer(int argc, char **argv) {
+    if (is("TEST_SPARE", "1") && argc == 3) return is("TEST_CACHE", "card") ? 80 + (atoi(argv[2]) == 77) : 82; /* after a failed start */
     if (getenv("RWA_RADEONSI")) { /* the card's renderer: 90 if its settings are right */
         if (getenv("TEST_NO_CARD")) use_software(argv);
         return is("TEST_CACHE", "card") && is("TEST_HEAP", "4") && !getenv("RWA_SOFTWARE") ? 90 : 91;
@@ -47,6 +48,11 @@ static int start(const int *surface) {
 }
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "--serve")) return renderer(argc, argv);
+    if (argc > 2 && !strcmp(argv[1], "--spare")) {
+        const uint32_t id = spare_wait(atoi(argv[2]));
+        if (getenv("TEST_SPARE")) spare_again(argv[0], id);
+        return id == 77 && open_files() == 0 && is("TEST_CACHE", "card") ? 70 : 71;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (int fd = 3; fd < 1024; fd++) close(fd); /* CI leaves files open for every step */
     char dir[] = "/tmp/app-start-XXXXXX", set[200], file[200], text[8] = "", name[64];
@@ -86,6 +92,21 @@ int main(int argc, char **argv) {
     expect("the card's renderer has its own settings", start(surface) == 90);
     setenv("TEST_NO_CARD", "1", 1);
     expect("no usable card: the CPU's renderer, with its settings back", start(surface) == 95);
+    unsetenv("TEST_NO_CARD");
+    int st;
+    start_spares("/proc/self/exe");
+    expect("a waiting renderer takes the app", waiting[0] >= 0 && start(surface) == 70 && waiting[0] < 0);
+    start_spares("/proc/self/exe");
+    kill(spare_child, SIGKILL);
+    wait(&st);
+    expect("a waiting renderer that died: a new one", start(surface) == 90);
+    setenv("TEST_SPARE", "1", 1);
+    start_spares("/proc/self/exe");
+    expect("a waiting renderer without the card starts again for the app", start(surface) == 81);
+    unsetenv("TEST_SPARE");
+    start_spares("/proc/self/exe");
+    close(waiting[0]);
+    expect("the daemon is gone: the waiting renderer ends", wait(&st) > 0 && WIFEXITED(st) && !WEXITSTATUS(st));
     printf("%s\n", fails ? "FAILED" : "all pass");
     return fails != 0;
 }
