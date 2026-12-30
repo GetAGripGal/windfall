@@ -261,6 +261,7 @@ nvidia() { # COMMAND [OPTIONS]
             [ $tries -lt 30 ] || die "it is still running (see $LOG)"
             sleep 1
         done
+        pkill -f "malum_gpud-nvidia --spare" || true # they opened the card before it stopped
         tail -2 "$LOG" ;;
     identify) exec "$ROOT/windfall-nvidia" identify ;;
     compute | video-test) # the card's own tests, with the job stopped
@@ -365,8 +366,9 @@ serve_apps() { # launchd's job: a renderer for each app, as nobody
     if nvidia_card; then # serve-nvidia starts it
         until "$ROOT/windfall-nvidia" ready; do sleep 2; done
         cd "$ROOT"
-        # Zink and NVK take VRAM as they need it
-        exec /usr/bin/env RWA_ZINK=any MESA_SHADER_CACHE_DIR="$ROOT/appcache" "$ROOT/malum_gpud-nvidia" --apps
+        # Zink and NVK take VRAM as they need it, so two renderers can open the card before an app asks. (On AMD cards each
+        # one would keep its share of the VRAM from the apps.)
+        exec /usr/bin/env RWA_ZINK=any MALUM_APP_SPARES=2 MESA_SHADER_CACHE_DIR="$ROOT/appcache" "$ROOT/malum_gpud-nvidia" --apps
     fi
     [ -z "$(nvidia_state)" ] || { echo "apps: the kernel can't use the Nvidia card: $(nvidia_state)"; return; } # launchd leaves it at that
     ( start_card ) || { sleep 5; exit 1; }

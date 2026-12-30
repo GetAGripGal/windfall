@@ -34,7 +34,7 @@
 | Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
-<sup>1</sup> In progress: it runs compute kernels under Linux ([#115](https://github.com/geerlingguy/windfall/pull/115)).
+1. <sub>In progress: it runs compute kernels under Linux ([#115](https://github.com/geerlingguy/windfall/pull/115)).</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 
