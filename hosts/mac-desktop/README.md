@@ -33,6 +33,8 @@ sudo --preserve-env=SSH_CONNECTION ./desktop.sh off
 
 If the window server ends for any reason, the next one draws on the Mac's own GPU. Run `off` then, too.
 
+Don't put the Mac to sleep meanwhile: `windfall-mac` stops the card for that, and the window server loses it.
+
 ## What to expect
 
 On the RTX 3060's HDMI port at 1280x720 and 60 Hz:
