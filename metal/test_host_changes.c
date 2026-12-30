@@ -2,6 +2,8 @@
 // host_changes.h has to notice every write to a watched piece. Runs on any Mac, without a card:
 //   clang -O2 -Wall -Wextra -Werror metal/test_host_changes.c -o build/test_host_changes && build/test_host_changes
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +32,80 @@ static int same_all(void) {
     int ok = 1;
     for (int i = 0; i < PIECES; ++i) ok &= same(i);
     return ok;
+}
+
+/* What metal/device.m does with it (piece_changed), with `card` for the card's copy: threads and system calls write while it
+ * looks, and once they stand still, one more look has to bring the last byte over. */
+enum { WRITERS = 4, ROUNDS = 200, RACED = 4 };
+static uint8_t *card;
+static uint64_t sums[PIECES];
+static unsigned quiet[PIECES], hashed, looked;
+static atomic_int writing, stop, finished;
+static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
+static int zeros;
+
+static uint64_t sum_of(const uint8_t *p) {
+    uint64_t h = 1, v;
+    for (uint64_t i = 0; i < kPiece; i += 8) memcpy(&v, p + i, 8), h = (h ^ v) * 0xff51afd7ed558ccdull, h ^= h >> 32;
+    return h;
+}
+static void look(int i) {
+    ++looked;
+    if (w[i].copy && same(i)) return;
+    host_watch_end(&w[i], kPiece);
+    if (quiet[i] >= 2) watch(i);
+    ++hashed;
+    const uint64_t h = sum_of(buf + i * kPiece);
+    if (h == sums[i]) {
+        ++quiet[i];
+        return;
+    }
+    host_watch_end(&w[i], kPiece);
+    quiet[i] = 0, sums[i] = h;
+    memcpy(card + i * kPiece, buf + i * kPiece, kPiece);
+}
+static void *writer(void *arg) {
+    uint32_t r = 77 + (uint32_t)(uintptr_t)arg;
+    while (!stop) {
+        pthread_mutex_lock(&turn);
+        const int on = writing > 0;
+        if (on) --writing;
+        pthread_mutex_unlock(&turn);
+        if (!on) {
+            usleep(20);
+            continue;
+        }
+        r = r * 1664525 + 1013904223;
+        uint8_t *at = buf + (r >> 8) % ((RACED * kPiece) - 8192);
+        if (r >> 28 < 4) (void)!read(zeros, at, 8192);
+        else if (r >> 28 == 4) mach_vm_copy(mach_task_self(), (mach_vm_address_t)(buf + (PIECES - 1) * kPiece), vm_page_size,
+                                            (mach_vm_address_t)at & ~(uint64_t)vm_page_mask);
+        else __atomic_fetch_add(at, 1, __ATOMIC_RELAXED);
+        atomic_fetch_add(&finished, 1);
+    }
+    return NULL;
+}
+static void race(void) {
+    pthread_t t[WRITERS];
+    unsigned stale = 0, asked = 0;
+    card = calloc(RACED, kPiece), zeros = open("/dev/zero", O_RDONLY);
+    if (!card || zeros < 0) exit(1);
+    for (int i = 0; i < RACED; ++i) sums[i] = sum_of(card), quiet[i] = 0;
+    for (uintptr_t i = 0; i < WRITERS; ++i) pthread_create(&t[i], NULL, writer, (void *)i);
+    for (int round = 0; round < ROUNDS; ++round) {
+        const int n = round % 5 ? 0 : 1 + round % 7 * 3; /* most rounds stand still, so that pieces get watched */
+        asked += (unsigned)n, writing = n;
+        for (int i = 0; i < RACED; ++i) look(i);
+        while ((unsigned)finished != asked) usleep(20);
+        for (int i = 0; i < RACED; ++i) look(i);
+        stale += memcmp(card, buf, RACED * kPiece) != 0;
+    }
+    stop = 1;
+    for (int i = 0; i < WRITERS; ++i) pthread_join(t[i], NULL);
+    printf("     %u writes, %u looks, %u of them had to read the memory\n", asked, looked, hashed);
+    expect(!stale && hashed < looked, "threads, read() and vm_copy while it looks: nothing missed");
+    for (int i = 0; i < RACED; ++i) host_watch_end(&w[i], kPiece);
+    free(card);
 }
 
 int main(void) {
@@ -68,6 +144,7 @@ int main(void) {
     host_watch_end(&s, kPiece);
     for (int i = 0; i < PIECES; ++i) host_watch_end(&w[i], kPiece);
     expect(!same(6), "nothing is watched after the end");
+    race();
     free(buf);
     return failed != 0;
 }
