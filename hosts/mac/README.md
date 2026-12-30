@@ -139,6 +139,39 @@ If all displays stall for a moment every 5 seconds, `./windfall-mac old-displays
 `desktop` could add one at each start. With `--forget` it removes the disconnected ones that `desktop` made, never a real monitor. It first
 copies macOS's list to a file beside it, and needs your password.
 
+## Video encoding and decoding
+
+`./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds an RX 9070 XT's encoder and decoder, for H.264 and HEVC (8 bits,
+and HEVC with 10 bits to decode). Nvidia cards can't do this on a Mac yet, and the PRO W7700 is untested here.
+
+```sh
+./windfall-mac video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 20M -tag:v hvc1 -c:a copy out.mp4
+./windfall-mac video HandBrakeCLI -i in.mp4 -o out.mp4 -e vt_h265 -b 20000 --enable-hw-decoding videotoolbox
+```
+
+On an M4 mini (2026-12-30), in 4K frames per second with [video-bench.sh](../../docs/charts/video-bench.sh) and HandBrakeCLI 1.12.0:
+
+| | RX 9070 XT | The M4's own |
+|---|---:|---:|
+| Encode H.264 | 124.4 | 60.6 |
+| Encode HEVC | 78.1 | 58.1 |
+| Decode H.264 | 94.6 | 154.2 |
+| Decode HEVC | 94.7 | 160.8 |
+| HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | 62.7 |
+| HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | 60.9 |
+
+- The Mac has an encoder and decoder of its own, so a program that works doesn't prove that the card did it. `/tmp/windfall-video.log` has a line for
+  each stream on the card.
+- The first `video` starts a service (`windfall-amdgpu video`) that owns the card's video block until `./windfall-mac stop`.
+- Pictures go through shared memory and the host window, because programs reach only 32 MiB of the card's memory in a dock. The service copies each
+  one to VRAM before it is encoded: HEVC ran at 16.8 fps when the encoder read them from the Mac's memory.
+- HandBrake's app works too, when it is started this way and not from the Dock:
+  `./windfall-mac video /Applications/HandBrake.app/Contents/MacOS/HandBrake`. Open it normally once before, for macOS's question about a downloaded
+  app. It encodes in sandboxed helpers: `video` passes the plug-in on to those, and the service listens in their containers. Tested with 1.12.0's
+  preset "H.265 Apple VideoToolbox 2160p 4K"; hardware decoding (off in HandBrake's settings) and H.264 are untested in the app.
+- Programs in macOS's `/usr/bin` can't be started this way: they are arm64e and can't load the plug-in, which is arm64.
+- [How it works](../../package/README.md#video-encoding-and-decoding), and options for ffmpeg.
+
 ## Good to know
 
 - **While it is installed, any program on the Mac can control the card.** A driver extension can't ask whether a client is
