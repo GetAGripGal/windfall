@@ -323,7 +323,9 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | M4 Mac mini's GPU | 1135 | 6.8 s |
 | M4 Max Mac Studio's CPU, 16 cores | 325 | 23.6 s |
 | RTX A4000, Ampere Altra | 280 | 27.4 s |
+| RTX 3060, Raspberry Pi 5 | 190 | 40.4 s |
 | M4 Mac mini's CPU | 183 | 42.0 s |
+| Raspberry Pi 5's CPU | 33.9 | 226.5 s |
 
 ### Apple silicon Macs
 
