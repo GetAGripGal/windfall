@@ -18,8 +18,10 @@ constexpr uint32_t kGoldenClient = 0xc1d00001, kClient = 0xc1d00002; // our hand
 constexpr uint32_t kDeviceHandle = 0xde1d0000, kSubdeviceHandle = 0x5d1d0000, kSpaceHandle = 0x90f10000;
 constexpr uint32_t kChannelHandle = 0xf1f00000, k3dHandle = 0x97000000, kComputeHandle = 0xc7c00000, k2dHandle = 0x2d000000, kInlineHandle = 0xa1400000, kCopyHandle = 0xc7b50000;
 constexpr uint32_t kGoldenChannel = 1, kFirstChannel = 2, kMostChannels = WF_NV_MAX_CHANNELS;
-constexpr uint32_t kFirstUnit = 40, kUnitHandle = 0xcfb00000; // channels of other engines
-static_assert(kFirstUnit >= kFirstChannel + kMostChannels);
+constexpr uint32_t kFirstCopy = kFirstChannel + kMostChannels; // channels that copy beside them
+constexpr uint32_t kFirstUnit = 48, kUnitHandle = 0xcfb00000; // channels of other engines
+static_assert(kFirstUnit >= kFirstCopy + WF_NV_MAX_COPIES);
+constexpr uint32_t kCopyUnit = 4; // the subchannel that NVK uses, too
 constexpr uint32_t kUserd = 0x1000; // within a channel's VRAM: the instance block, then USERD
 constexpr uint32_t kRingEntries = WF_NV_RING_ENTRIES, kCommandWords = 1024;
 
@@ -161,9 +163,9 @@ uint64_t Compute::range(uint64_t size) {
     for (uint64_t i = 0; i < size; i += kHugePage) space_->table(12, at + i);
     return at;
 }
-void Compute::point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was) {
+void Compute::point(uint64_t address, uint64_t physical, uint64_t size, uint64_t was, bool write) {
     for (uint64_t i = 0; i < std::max(size, was); i += kPage) {
-        if (i < size) space_->map(address + i, physical + i, false, AddressSpace::kHost | AddressSpace::kReadOnly);
+        if (i < size) space_->map(address + i, physical + i, false, AddressSpace::kHost | (write ? 0u : uint32_t(AddressSpace::kReadOnly)));
         else vram_wr64(space_->table(12, address + i) + ((address + i) >> 12 & 511) * 8, 0);
     }
     flush_tlb();
@@ -425,13 +427,17 @@ void Compute::start(uint32_t channels) {
     }
 }
 
-void Compute::open_channel(Channel &c) {
+void Compute::place_channel(Channel &c) {
     // The ring is where the kernel can reach it too, then its commands (WF_NV_PUSH) and its fence.
     c.ring.size = WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT + kPage;
     c.ring.vram = vram_alloc_low(c.ring.size, kPage, true);
     c.ring.address = kVramBase + c.ring.vram;
     for (uint64_t i = 0; i < c.ring.size; i += kPage) space_->map(c.ring.address + i, c.ring.vram + i, false, 0);
     c.instance = vram_alloc_low(0x2000, kPage, true);
+}
+void Compute::open_channel(Channel &c) {
+    place_channel(c);
+    c.doorbell = doorbell(c.id);
     const uint32_t channel = kChannelHandle | c.id;
     make_channel(kClient, c.id, false, c.instance, c.ring.address, kRingEntries);
     const rm::Bind bind{rm::kGraphicsEngine};
@@ -455,6 +461,71 @@ void Compute::open_channel(Channel &c) {
     put(first, WF_NV_COMPUTE, 0x02a0, {high(shared), low(shared)});
     put(first, WF_NV_COMPUTE, 0x07b0, {0, uint32_t(kScratchWindow)});
     submit(c, first);
+}
+
+void Compute::open_copy(Channel &c, uint32_t engine, uint32_t runlist) {
+    place_channel(c);
+    flush_tlb();
+    const uint32_t channel = kChannelHandle | c.id;
+    make_channel(kClient, c.id, false, c.instance, c.ring.address, kRingEntries, engine);
+    c.objects = 1;
+    const rm::Bind bind{engine};
+    control(kClient, channel, rm::kBind, &bind, sizeof bind);
+    const rm::Schedule schedule{1, 0};
+    control(kClient, channel, rm::kSchedule, &schedule, sizeof schedule);
+    const rm::CopyParams copy{1, engine};
+    alloc(kClient, channel, kCopyHandle | c.id, classes().copy, &copy, sizeof copy);
+    c.objects = 2;
+    uint32_t number = c.id; // as the firmware counts them
+    if (const uint32_t status = try_control(kClient, channel, rm::kDoorbell, &number, sizeof number)) fail("no doorbell: 0x%x", status);
+    c.doorbell = doorbell(runlist, number & 0xffff);
+
+    // An engine that isn't connected to anything may take commands and copy nothing. This also tells the channel which class
+    // it talks to, and that a wait for a number that is there already ends.
+    const uint32_t bytes = 256, pattern = 0x5a170000 | c.id;
+    auto *const words = reinterpret_cast<uint32_t *>(launch_.host.cpu);
+    for (uint32_t i = 0; i < bytes / 4; i++) words[i] = pattern ^ i << 8, words[bytes / 4 + i] = 0;
+    bus_.sync(words, 2 * bytes);
+    std::vector<uint32_t> test;
+    append(test, WF_NV_AWAIT_DWORDS, [&](uint32_t *p) { wf_nv_await(p, c.ring.address + c.ring.size - kPage, 0); });
+    put(test, kCopyUnit, 0, {classes().copy});
+    put(test, kCopyUnit, 0x400, {high(launch_.address), low(launch_.address), high(launch_.address + bytes), low(launch_.address + bytes)});
+    put(test, kCopyUnit, 0x418, {bytes, 1});
+    put(test, kCopyUnit, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8}); // as in video.cpp
+    submit(c, test);
+    bus_.sync(words, 2 * bytes);
+    if (memcmp(words, words + bytes / 4, bytes)) fail("it copies nothing");
+}
+
+uint32_t Compute::open_copies(uint32_t most, std::string &why) {
+    why = "the firmware lists no copy engine that runs beside the graphics engine";
+    if (shared_ || !copies_.empty()) fail("channels for copies come once, before share()");
+    if (blackwell()) return why = "Nvidia doesn't document the wait between channels for this generation", 0;
+    const auto e = std::find_if(engines_.begin(), engines_.end(), [&](const EngineEntry &x) {
+        return x.engine >= rm::kFirstCopyEngine && x.engine <= rm::kLastCopyEngine && x.runlist != runlist_;
+    });
+    if (e == engines_.end()) return 0;
+    copiesEngine_ = e->engine;
+    for (uint32_t i = 0; i < std::min(most, WF_NV_MAX_COPIES); i++) {
+        Channel c;
+        c.id = kFirstCopy + i;
+        try {
+            open_copy(c, e->engine, e->runlist);
+            // The kernel finds them by the first one's numbers
+            const Channel &before = i ? copies_.back() : channels_.back();
+            const uint64_t stride = channels_.size() > 1 ? channels_[1].ring.vram - channels_[0].ring.vram : 0;
+            if (c.ring.vram - before.ring.vram != stride || c.instance - before.instance != stride || (i && c.doorbell != before.doorbell + 1))
+                fail("channel %u is not where the kernel looks for it", c.id);
+        } catch (const Error &error) {
+            why = error.what();
+            gsp_.forget_channel_error();
+            if (c.objects > 1) free(kClient, kCopyHandle | c.id);
+            if (c.objects) free(kClient, kChannelHandle | c.id);
+            break;
+        }
+        copies_.push_back(std::move(c));
+    }
+    return uint32_t(copies_.size());
 }
 
 std::vector<Compute::UnitChannel> Compute::open_units(Unit unit, uint32_t most) {
@@ -603,6 +674,7 @@ Compute::Handoff Compute::share(uint64_t window, uint64_t windowSize, uint64_t t
     sharedArea_[12] = WF_NV_CHANNELS(channels_.size(), stride);
     return handoff(0);
 }
+uint64_t Compute::copies() const { return copies_.empty() ? 0 : WF_NV_COPIES(copies_.size(), copies_[0].doorbell); }
 Compute::Handoff Compute::handoff(uint32_t channel) const {
     if (!shared_ || channel >= channels_.size()) fail("no channel %u to hand over", channel);
     const Channel &c = channels_[channel];
@@ -613,7 +685,8 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
 }
 uint32_t Compute::finished() const {
     uint32_t all = 0;
-    for (const Channel &c : channels_) all += bus_.bar1_rd32(c.ring.vram + c.ring.size - kPage); // the kernel's fences count up by one
+    for (const auto *some : {&channels_, &copies_})
+        for (const Channel &c : *some) all += bus_.bar1_rd32(c.ring.vram + c.ring.size - kPage); // the kernel's fences count up by one
     return all;
 }
 void Compute::watch(uint32_t us) {
@@ -624,9 +697,10 @@ void Compute::watch(uint32_t us) {
             lostUnits_.push_back(unit->handle); // only its own work is lost
             continue;
         }
+        const auto copy = std::find_if(copies_.begin(), copies_.end(), [&, e = engine, n = id](const Channel &c) { return e == copiesEngine_ && (c.doorbell & 0xffff) == n; });
         const uint32_t i = id - kFirstChannel;
-        if (!shared_ || !i || i >= channels_.size()) fail("%s", gsp_.channel_error().c_str());
-        const Channel &c = channels_[i];
+        if (!shared_ || (copy == copies_.end() && (!i || i >= channels_.size()))) fail("%s", gsp_.channel_error().c_str());
+        const Channel &c = copy != copies_.end() ? *copy : channels_[i];
         vram_wr32(c.ring.vram + c.ring.size - kPage + WF_NV_LOST, 1);
         printf("channel %u is off the card, and the program that drew with it has to start again\n", id);
         fflush(stdout);
@@ -643,6 +717,9 @@ void Compute::stop() {
         for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | c.id);
     }
     channels_.clear();
+    for (const Channel &c : copies_)
+        for (const uint32_t object : {kCopyHandle, kChannelHandle}) free(kClient, object | c.id);
+    copies_.clear();
     for (const UnitChannel &u : units_) {
         if (u.engine != rm::kGraphicsEngine) free(kClient, kUnitHandle | u.handle), free(kClient, kChannelHandle | u.handle);
         else for (const uint32_t object : {kCopyHandle, kInlineHandle, k2dHandle, kComputeHandle, k3dHandle, kChannelHandle}) free(kClient, object | u.handle);
@@ -669,7 +746,7 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     bus_.barrier();
     vram_wr32(to.instance + kUserd + WF_NV_GP_PUT, to.put);
     vram_rd32(to.instance + kUserd + WF_NV_GP_PUT); // it has arrived
-    bus_.wr32(WF_NV_DOORBELL, doorbell(to.id));
+    bus_.wr32(WF_NV_DOORBELL, to.doorbell);
 
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
     const auto reached = [&] {

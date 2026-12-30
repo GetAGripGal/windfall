@@ -14,6 +14,7 @@
 
 #include "WindfallDriver.h"
 #include "accel.hpp"
+#include "metal_entry.hpp"
 
 using namespace windfall::mac;
 
@@ -26,6 +27,7 @@ struct WindfallDriver_IVars {
     IOBufferMemoryDescriptor *hostMemory;
     IOMemoryDescriptor *hostView; // the part of hostMemory that is the host window
     IODMACommand *hostDma;
+    MetalEntry metal;
     Accel accel;
 };
 
@@ -36,6 +38,55 @@ void set_command(IOPCIDevice *pci, uint16_t set, uint16_t clear) {
     uint16_t v = 0;
     pci->ConfigurationRead16(kIOPCIConfigurationOffsetCommand, &v);
     pci->ConfigurationWrite16(kIOPCIConfigurationOffsetCommand, uint16_t((v & ~clear) | set));
+}
+
+void log_config(IOPCIDevice *pci, const char *when) {
+    uint32_t v[10] = {}; // ID, command and status, ..., address registers
+    for (uint32_t i = 0; i < 10; ++i) pci->ConfigurationRead32(i * 4, &v[i]);
+    LOG("%s: card %08x, command %08x, addresses %08x %08x %08x %08x %08x %08x", when, v[0], v[1], v[4], v[5], v[6], v[7], v[8], v[9]);
+}
+
+// A card that lost its power while the Mac slept: macOS has given up on it, and dropped the configuration it had saved. A reset would
+// save the empty one and restore that.
+bool lost(IOPCIDevice *pci) {
+    uint32_t id = 0, bar[2] = {};
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetVendorID, &id);
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress0, &bar[0]);
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress1, &bar[1]);
+    return id == 0xffffffffu || !id || (!(bar[0] & ~15u) && !(bar[1] & ~15u));
+}
+
+// macOS saves the PCI configuration before a reset and restores it afterwards. TinyGPU's order (MIT): an AMD card's function
+// reset is left out, as only a reset of the bus is known to restart a Navi 22's security processor.
+Result reset_card(void *c, uint64_t how) {
+    IOPCIDevice *const pci = vars(c)->pci;
+    if (how == WF_RESET_REPLUG) {
+        uint32_t id = 0xffffffffu, tries = 0;
+        do { // a dock's own power supply takes some seconds to turn on
+            if (tries) IOSleep(100);
+            pci->ConfigurationRead32(kIOPCIConfigurationOffsetVendorID, &id);
+        } while ((id == 0xffffffffu || !id || id == 0xffff0001u) && ++tries < 150);
+        log_config(pci, "before the reset");
+        const kern_return_t r = pci->Reset(kIOPCIDeviceResetTypeHotReset, kIOPCIDeviceResetOptionTerminate);
+        LOG("%s after %u ms; bus reset, and macOS looks for the card anew (0x%x)", tries < 150 ? "it answered" : "still no answer", tries * 100, r);
+        return r;
+    }
+    if (lost(pci)) {
+        LOG("the card has lost its PCI configuration");
+        return kIOReturnNotAttached;
+    }
+    if (how == WF_RESET_RESTORE) {
+        const kern_return_t r = pci->RestoreDeviceState();
+        set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster); // it was saved with the DMA on
+        return r;
+    }
+    kern_return_t r = vars(c)->accel.nvidia ? pci->Reset(kIOPCIDeviceResetTypeFunctionReset) : kIOReturnUnsupported;
+    const bool function = !r;
+    if (r) r = pci->Reset(kIOPCIDeviceResetTypeHotReset);
+    LOG("%s reset of the card (0x%x)", function ? "function" : "bus", r);
+    if (!r && lost(pci)) return kIOReturnNotAttached; // macOS says that a function reset worked even if nothing answered
+    set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster);
+    return r;
 }
 
 constexpr Io kIo = {
@@ -53,6 +104,11 @@ constexpr Io kIo = {
     },
     [](void *c, uint64_t at, uint32_t v) { vars(c)->pci->MemoryWrite32(vars(c)->vramIndex, at, v); },
     [](void *c) { set_command(vars(c)->pci, kIOPCICommandBusMaster, 0); },
+    [](void *c) {
+        if (!lost(vars(c)->pci)) vars(c)->pci->SaveDeviceState();
+        set_command(vars(c)->pci, 0, kIOPCICommandBusMaster);
+    },
+    reset_card,
     [](void *c) { IOLockLock(vars(c)->lock); },
     [](void *c) { IOLockUnlock(vars(c)->lock); },
     [](void *, uint64_t us) { us < 1000 ? IODelay(us) : IOSleep(us / 1000); },
@@ -84,7 +140,8 @@ bool WindfallDriver::init() {
     ivars = IONewZero(WindfallDriver_IVars, 1);
     if (!ivars) return false;
     ivars->lock = IOLockAlloc();
-    return ivars->lock != nullptr;
+    ivars->metal.lock = IOLockAlloc();
+    return ivars->lock && ivars->metal.lock;
 }
 
 void WindfallDriver::free() {
@@ -92,6 +149,7 @@ void WindfallDriver::free() {
         CloseCard();
         OSSafeReleaseNULL(ivars->pci);
         if (ivars->lock) IOLockFree(ivars->lock);
+        metal_entry_free(ivars->metal);
     }
     IOSafeDeleteNULL(ivars, WindfallDriver_IVars, 1);
     super::free();
@@ -159,13 +217,14 @@ kern_return_t WindfallDriver::OpenCard() {
     a.io = kIo;
     a.io.ctx = ivars;
     MakeHostWindow();
-    a.caps = WF_CAP_IDS | WF_CAP_COHERENT | (a.hostBytes ? WF_CAP_HOST_WINDOW : 0u);
+    a.caps = WF_CAP_IDS | WF_CAP_COHERENT | WF_CAP_RESET | (a.hostBytes ? WF_CAP_HOST_WINDOW : 0u);
     // Nvidia's firmware works from the host window before HANDOFF. The IOMMU keeps the card from everything else.
     if (a.nvidia) set_command(pci, kIOPCICommandBusMaster, 0);
     return kIOReturnSuccess;
 }
 
 void WindfallDriver::CloseCard() {
+    ivars->accel.closed = true;
     ivars->accel.gone = true;
     ivars->accel.ready = false;
     if (ivars->hostDma) ivars->hostDma->CompleteDMA(kIODMACommandCompleteDMANoOptions);
@@ -213,8 +272,28 @@ kern_return_t IMPL(WindfallDriver, Stop) {
     ivars->accel.gone = true;
     if (pci) set_command(pci, 0, kIOPCICommandBusMaster); // before the host window goes back to macOS
     CloseCard();
+    metal_entry(this, ivars->metal, false, nullptr); // it holds on to the driver
     if (pci) pci->Close(this, 0); // released in free(): a client's last WAIT may still look at it
     return Stop(provider, SUPERDISPATCH);
+}
+
+// A sleeping Mac turns the PCIe tunnel off, and an access to the card may then hang the Mac. windfall-keeper has stopped the card
+// by now, if it runs. Otherwise the card's state is lost here, and the next start resets it.
+kern_return_t IMPL(WindfallDriver, SetPowerState) {
+    Accel &a = ivars->accel;
+    if (a.io.ctx && !a.closed) {
+        LOG("power state %u%s", powerFlags, a.ready ? ", the card is running" : "");
+        log_config(ivars->pci, "PCI");
+        if (powerFlags == kIOServicePowerCapabilityOff) {
+            quiet(a);
+        } else if (powerFlags == kIOServicePowerCapabilityOn && !a.ready) { // macOS has restored the PCI configuration
+            a.io.lock(a.io.ctx);
+            a.gone = false;
+            set_command(ivars->pci, kIOPCICommandMemorySpace | (a.nvidia ? kIOPCICommandBusMaster : 0), a.nvidia ? 0 : kIOPCICommandBusMaster);
+            a.io.unlock(a.io.ctx);
+        }
+    }
+    return SetPowerState(powerFlags, SUPERDISPATCH);
 }
 
 kern_return_t IMPL(WindfallDriver, NewUserClient) {
@@ -231,8 +310,11 @@ kern_return_t IMPL(WindfallDriver, NewUserClient) {
 
 kern_return_t WindfallDriver::Call(const void *client, uint64_t selector, IOUserClientMethodArguments *args) {
     OSData *const data = args->structureInput;
-    return call(ivars->accel, client, selector, args->scalarInput, args->scalarInputCount, args->scalarOutput,
-                &args->scalarOutputCount, data ? data->getBytesNoCopy() : nullptr, data ? data->getLength() : 0);
+    Accel &a = ivars->accel;
+    const Result r = call(a, client, selector, args->scalarInput, args->scalarInputCount, args->scalarOutput,
+                          &args->scalarOutputCount, data ? data->getBytesNoCopy() : nullptr, data ? data->getLength() : 0);
+    metal_entry(this, ivars->metal, a.ready && !a.gone, model(a.device, a.revision)); // the card may have started or stopped
+    return r;
 }
 
 void WindfallDriver::Closed(const void *client) { client_closed(ivars->accel, client); }

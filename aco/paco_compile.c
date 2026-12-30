@@ -21,6 +21,7 @@
  * The threadgroup size is fixed when compiling, so a Metal pipeline is
  * compiled once per threadgroup size it is dispatched with.
  */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,262 @@ note_write(struct lower_state *st, nir_def *index)
 {
    const uint32_t slots = index_slots(nir_get_scalar(index, 0), 0);
    st->written |= slots ? slots : ~0u;
+}
+
+/* ---- where a kernel's stores end ----
+ *
+ * The driver reads back what a kernel may have written. For that, an upper bound of each store's offset that is linear in
+ * the number of threadgroups. It takes 32-bit sums and products as if they never wrapped: a wrapped value is only smaller.
+ * Anything else, like an offset from memory, a loop's counter or a negative number, has no bound, and the driver reads
+ * back all of the buffer. */
+struct bounds {
+   const unsigned *local;
+   struct paco_kernel *out;
+   uint32_t unknown; /* slots with a store that has no bound */
+   unsigned steps;
+};
+
+static const struct paco_bound no_bound = {.base = UINT64_MAX};
+
+static bool
+has_bound(struct paco_bound a)
+{
+   return a.base != UINT64_MAX;
+}
+
+static bool
+is_constant(struct paco_bound a)
+{
+   return has_bound(a) && !a.per[0] && !a.per[1] && !a.per[2];
+}
+
+static struct paco_bound
+bound_sum(struct paco_bound a, struct paco_bound b)
+{
+   bool over = !has_bound(a) || !has_bound(b) || __builtin_add_overflow(a.base, b.base, &a.base);
+   for (unsigned i = 0; i < 3; i++)
+      over |= __builtin_add_overflow(a.per[i], b.per[i], &a.per[i]);
+   return over ? no_bound : a;
+}
+
+static struct paco_bound
+bound_times(struct paco_bound a, uint64_t n)
+{
+   bool over = !has_bound(a) || __builtin_mul_overflow(a.base, n, &a.base);
+   for (unsigned i = 0; i < 3; i++)
+      over |= __builtin_mul_overflow(a.per[i], n, &a.per[i]);
+   return over ? no_bound : a;
+}
+
+static struct paco_bound
+bound_over(struct paco_bound a, uint64_t n)
+{
+   if (!has_bound(a) || !n)
+      return no_bound;
+   a.base = DIV_ROUND_UP(a.base, n);
+   for (unsigned i = 0; i < 3; i++)
+      a.per[i] = DIV_ROUND_UP(a.per[i], n);
+   return a;
+}
+
+static struct paco_bound
+bound_either(struct paco_bound a, struct paco_bound b)
+{
+   if (!has_bound(a) || !has_bound(b))
+      return no_bound;
+   a.base = MAX2(a.base, b.base);
+   for (unsigned i = 0; i < 3; i++)
+      a.per[i] = MAX2(a.per[i], b.per[i]);
+   return a;
+}
+
+/* Of two bounds that both hold, the one for the value: a small constant, or else what depends on the grid */
+static struct paco_bound
+bound_both(struct paco_bound a, struct paco_bound b)
+{
+   if (!has_bound(a) || !has_bound(b))
+      return has_bound(a) ? a : b;
+   if (is_constant(a) && is_constant(b))
+      return a.base < b.base ? a : b;
+   const struct paco_bound c = is_constant(a) ? a : b, other = is_constant(a) ? b : a;
+   return is_constant(c) && c.base < 1u << 16 ? c : other;
+}
+
+/* a, if it is also right to read the 32-bit value as a signed number */
+static struct paco_bound
+bound_signed(struct bounds *st, struct paco_bound a, unsigned bits)
+{
+   if (!has_bound(a) || (bits != 32 && !(is_constant(a) && a.base < 1ull << (bits - 1))))
+      return no_bound;
+   if (bits == 32)
+      st->out->ends.nonnegative = bound_either(st->out->ends.nonnegative, a);
+   return a;
+}
+
+static struct paco_bound
+bound_of(struct bounds *st, nir_scalar s, unsigned depth)
+{
+   s = nir_scalar_chase_movs(s);
+   if (nir_scalar_is_const(s))
+      return (struct paco_bound){.base = nir_scalar_as_uint(s)};
+   if (depth == 64 || !st->steps)
+      return no_bound;
+   st->steps--;
+   const unsigned bits = s.def->bit_size;
+   const nir_instr *instr = nir_def_instr(s.def);
+   if (instr->type == nir_instr_type_phi) {
+      struct paco_bound r = {0};
+      nir_foreach_phi_src(src, nir_instr_as_phi((nir_instr *)instr))
+         r = bound_either(r, bound_of(st, nir_get_scalar(src->src.ssa, s.comp), depth + 1));
+      return r;
+   }
+   if (nir_scalar_is_intrinsic(s)) {
+      const unsigned i = s.comp, *local = st->local;
+      struct paco_bound r = {0};
+      switch (nir_scalar_intrinsic_op(s)) {
+      case nir_intrinsic_load_workgroup_id:
+         r.per[i] = 1;
+         return r;
+      case nir_intrinsic_load_num_workgroups:
+         r.base = r.per[i] = 1;
+         return r;
+      case nir_intrinsic_load_global_invocation_id:
+         r.base = local[i] - 1;
+         r.per[i] = local[i];
+         return r;
+      case nir_intrinsic_load_global_size:
+         r.base = r.per[i] = local[i];
+         return r;
+      case nir_intrinsic_load_local_invocation_id:
+         r.base = local[i] - 1;
+         return r;
+      case nir_intrinsic_load_workgroup_size:
+         r.base = local[i];
+         return r;
+      case nir_intrinsic_load_local_invocation_index:
+         r.base = local[0] * local[1] * local[2] - 1;
+         return r;
+      default:
+         return no_bound;
+      }
+   }
+   if (!nir_scalar_is_alu(s))
+      return no_bound;
+   const nir_op op = nir_scalar_alu_op(s);
+   struct paco_bound a, b;
+#define SRC(n) bound_of(st, nir_scalar_chase_alu_src(s, n), depth + 1)
+   switch (op) {
+   case nir_op_u2u8:
+   case nir_op_u2u16:
+   case nir_op_u2u32:
+   case nir_op_u2u64:
+      return SRC(0);
+   case nir_op_i2i8:
+   case nir_op_i2i16:
+   case nir_op_i2i32:
+   case nir_op_i2i64: {
+      const unsigned from = nir_scalar_chase_alu_src(s, 0).def->bit_size;
+      a = SRC(0);
+      return from >= bits ? a : bound_signed(st, a, from);
+   }
+   case nir_op_iadd:
+   case nir_op_ior: /* never more than the sum */
+   case nir_op_ixor:
+      a = SRC(0);
+      return bound_sum(a, SRC(1));
+   case nir_op_imul:
+   case nir_op_amul:
+      a = SRC(0);
+      b = SRC(1);
+      return is_constant(a) ? bound_times(b, a.base) : is_constant(b) ? bound_times(a, b.base) : no_bound;
+   case nir_op_ishl:
+   case nir_op_ushr: {
+      const nir_scalar by = nir_scalar_chase_alu_src(s, 1);
+      if (!nir_scalar_is_const(by))
+         return op == nir_op_ushr ? SRC(0) : no_bound;
+      const uint64_t n = 1ull << (nir_scalar_as_uint(by) & (bits - 1));
+      a = SRC(0);
+      return op == nir_op_ishl ? bound_times(a, n) : bound_over(a, n);
+   }
+   case nir_op_udiv:
+   case nir_op_idiv:
+   case nir_op_umod:
+   case nir_op_imod:
+   case nir_op_irem: {
+      const nir_scalar by = nir_scalar_chase_alu_src(s, 1);
+      const bool whole = op == nir_op_udiv || op == nir_op_umod;
+      if (!nir_scalar_is_const(by) || !nir_scalar_as_uint(by) || (!whole && nir_scalar_as_int(by) < 0))
+         return no_bound;
+      const uint64_t n = nir_scalar_as_uint(by);
+      const struct paco_bound rest = {.base = n - 1};
+      a = SRC(0);
+      if (op == nir_op_umod)
+         return bound_both(a, rest);
+      if (!whole)
+         a = bound_signed(st, a, bits);
+      if (!has_bound(a))
+         return no_bound;
+      return op == nir_op_udiv || op == nir_op_idiv ? bound_over(a, n) : bound_both(a, rest);
+   }
+   case nir_op_extract_u8:
+   case nir_op_extract_u16:
+      return (struct paco_bound){.base = op == nir_op_extract_u8 ? 0xff : 0xffff};
+   case nir_op_iand:
+   case nir_op_umin:
+      a = SRC(0);
+      return bound_both(a, SRC(1));
+   case nir_op_umax:
+      a = SRC(0);
+      return bound_either(a, SRC(1));
+   case nir_op_bcsel:
+      a = SRC(1);
+      return bound_either(a, SRC(2));
+   default:
+      return no_bound;
+   }
+#undef SRC
+}
+
+static bool
+note_write_end(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   struct bounds *st = data;
+   unsigned slot = 0, bytes = in->def.bit_size / 8;
+   switch (in->intrinsic) {
+   case nir_intrinsic_store_ssbo:
+      slot = 1;
+      bytes = in->src[0].ssa->num_components * in->src[0].ssa->bit_size / 8;
+      break;
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+      break;
+   case nir_intrinsic_load_ssbo_address: /* anything may happen through it */
+      bytes = 0;
+      break;
+   default:
+      return false;
+   }
+   const uint32_t slots = index_slots(nir_get_scalar(in->src[slot].ssa, 0), 0);
+   st->steps = 4096;
+   const struct paco_bound at = bytes ? bound_of(st, nir_get_scalar(in->src[slot + 1].ssa, 0), 0) : no_bound;
+   const struct paco_bound end = bound_sum(at, (struct paco_bound){.base = bytes});
+   if (!slots || !has_bound(end)) {
+      st->unknown |= slots ? slots : ~0u;
+      return false;
+   }
+   u_foreach_bit (i, slots)
+      st->out->ends.slot[i] = bound_either(st->out->ends.slot[i], end);
+   return false;
+}
+
+/* Before lower_buffers */
+static void
+find_write_ends(nir_shader *s, const unsigned local[3], struct paco_kernel *out)
+{
+   struct bounds st = {.local = local, .out = out};
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, note_write_end, nir_metadata_all, &st);
+   out->ends.bounded = ~st.unknown;
 }
 
 /* VRAM address of the buffer bound at Metal slot 'index' */
@@ -913,13 +1170,13 @@ place_tg_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * ac_nir_flag_smem_for_loads, which needs real alignment). MFCS_NO_UNALIGNED=1
  * turns it off.
  */
-static bool g_unaligned_global;
+static _Thread_local bool t_unaligned_global;
 
 static bool
 paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components,
                   int64_t hole_size, nir_intrinsic_instr *low, nir_intrinsic_instr *high, void *data)
 {
-   if (g_unaligned_global && low->intrinsic == nir_intrinsic_load_global &&
+   if (t_unaligned_global && low->intrinsic == nir_intrinsic_load_global &&
        high->intrinsic == nir_intrinsic_load_global && bit_size < 32 && hole_size <= 0 &&
        nir_combined_align(align_mul, align_offset) < 4 && bit_size * num_components <= 128)
       return true;
@@ -1063,7 +1320,7 @@ aco_done(void **priv, const aco_callback_params *p)
       h->rsrc1 |= ((cfg->num_sgprs - 1) / 8) << 6;
    /* counted in 512 bytes, allocated in 1024 from GFX10.3 on (ac_shader_encode_lds_size) */
    const uint32_t lds_granules = h->gfx >= PACO_GFX10 ? (h->lds_bytes + 1023) / 1024 * 2 : (h->lds_bytes + 511) / 512;
-   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | PACO_USER_SGPRS << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
+   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | h->user_sgprs << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
               2u << 11 /* TIDIG_COMP_CNT: x, y, z */ | lds_granules << 15;
    k->code = malloc(p->code_dw * 4u);
    if (k->code)
@@ -1071,7 +1328,7 @@ aco_done(void **priv, const aco_callback_params *p)
 }
 
 static bool
-paco_init(char *err, size_t errlen)
+paco_init_locked(char *err, size_t errlen)
 {
    static bool ready;
    if (ready)
@@ -1094,9 +1351,23 @@ paco_init(char *err, size_t errlen)
    mf_air_global_size(true);        /* lower_grid_size */
    mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
    mf_air_constant_tables(true);         /* they go behind the code */
-   mf_air_private_words(is_nvidia() ? 8 : UINT32_MAX); /* paco_nak.c puts the larger ones into scratch memory */
+   /* Larger arrays go to scratch memory: paco_nak.c, pick_arrays. With 128 words as RDNA4's limit, Blender's shade_background
+    * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
+    * run yet keep in registers what they did before. */
+   mf_air_private_words(is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
    ready = true;
    return true;
+}
+
+/* Kernels compile in parallel, on the caller's threads */
+static bool
+paco_init(char *err, size_t errlen)
+{
+   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+   pthread_mutex_lock(&lock);
+   const bool ok = paco_init_locked(err, errlen);
+   pthread_mutex_unlock(&lock);
+   return ok;
 }
 
 /* An Nvidia card stops at a vector that isn't aligned to its whole size. Shaders promise that alignment, but llama.cpp and
@@ -1248,6 +1519,7 @@ compile_nvidia(nir_shader *s, const char *kernel, const unsigned local[3], const
    };
    if ((air->texture_mask || air->texture_handles) && !lower_texture_access(s, &st, kernel, err, errlen))
       return false;
+   find_write_ends(s, local, out);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
    paco_nak_lower_simd(s);
@@ -1280,6 +1552,7 @@ find_waiting_source(nir_src *src, void *source)
 /* Moves every calculation down to its first use in the block. Kernels that work out many values long before they use
  * them (tinygrad's unpacked weights) otherwise hold them all in registers. */
 static _Thread_local bool t_sink;
+static _Thread_local bool t_spills; /* the kernel is known to spill to scratch memory */
 static void
 sink_to_first_use(nir_function_impl *impl)
 {
@@ -1321,6 +1594,16 @@ sink_to_first_use(nir_function_impl *impl)
 }
 
 /* The back end: a compute shader in NIR to machine code. Frees s. */
+/* A private array that is indexed at run time goes to scratch memory. In registers it takes a choice between all its
+ * elements for every access, which is only worth it for smaller ones (mf_air_private_words has dealt with those). */
+static void
+pick_arrays(struct util_dynarray *vars, void *data)
+{
+   (void)data;
+   util_dynarray_foreach(vars, nir_variable *, v)
+      (*v)->data.pass_flags = true;
+}
+
 static bool
 compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const uint32_t *tg_len,
             const struct mf_air_info *airp, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
@@ -1331,6 +1614,13 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    s->info.workgroup_size[1] = local[1];
    s->info.workgroup_size[2] = local[2];
    s->info.workgroup_size_variable = false;
+
+   bool scratch = false;
+   if (!is_nvidia()) {
+      NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
+      out->private_bytes = align(align(s->scratch_size, 4) * 64, g_info.gfx_level >= GFX11 ? 256 : 1024);
+      scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
+   }
 
    struct ac_shader_args args;
    memset(&args, 0, sizeof(args));
@@ -1344,12 +1634,16 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &args.num_work_groups);
    ac_add_arg(&args, AC_ARG_SGPR, 3, AC_ARG_VALUE, &st.grid);
    ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_VALUE, &st.first_group);
+   if (scratch)
+      ac_add_arg(&args, AC_ARG_SGPR, 2, AC_ARG_CONST_ADDR, &args.ring_offsets); /* PACO_SCRATCH_SGPRS */
    for (int i = 0; i < 3; i++) {
       if (g_info.gfx_level >= GFX12)
          args.workgroup_ids[i].used = true; /* in ttmp9 and ttmp7 */
       else
          ac_add_arg(&args, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args.workgroup_ids[i]);
    }
+   if (scratch)
+      ac_add_arg(&args, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args.scratch_offset); /* the wave's part, from the hardware */
    if (g_info.compiler_info.local_invocation_ids_packed) {
       ac_add_arg(&args, AC_ARG_VGPR, 1, AC_ARG_VALUE, &args.local_invocation_ids_packed);
    } else {
@@ -1454,6 +1748,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, ac_nir_lower_resinfo, g_info.gfx_level);
       NIR_PASS(_, s, nir_shader_instructions_pass, lower_descriptor_query, nir_metadata_control_flow, NULL);
    }
+   find_write_ends(s, local, out);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_partial_groups, nir_metadata_control_flow, &st);
@@ -1481,7 +1776,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
     * ds_read_b64/b128), with alignments derived from the offsets */
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    bool vec = false;
-   g_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
+   t_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
    NIR_PASS(vec, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){
                .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global,
@@ -1496,7 +1791,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_opt_shrink_stores, true);
    }
    NIR_PASS(_, s, ac_nir_flag_smem_for_loads, g_info.gfx_level, false);
-   if (g_unaligned_global)
+   if (t_unaligned_global)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, assume_dword_aligned, nir_metadata_all, NULL);
    NIR_PASS(_, s, ac_nir_lower_mem_access_bit_sizes, g_info.gfx_level, false);
    /* as RADV's late pass: pairs of LDS accesses become ds_read2/ds_write2 */
@@ -1559,7 +1854,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .version = PACO_VERSION,
       .gfx = g_gfx,
       .local = {local[0], local[1], local[2]},
-      .user_sgprs = PACO_USER_SGPRS,
+      .user_sgprs = PACO_USER_SGPRS + (scratch ? PACO_SCRATCH_SGPRS : 0),
       .buffer_mask = air.buffer_mask,
       .write_mask = st.written,
       .lds_bytes = s->info.shared_size,
@@ -1675,7 +1970,29 @@ paco_kernel_free(struct paco_kernel *k)
    k->code = NULL;
 }
 
-/* A kernel that spills (scratch: slow, and refused before GFX12) is compiled again in two other ways, and the
+/* paco_compile_once; again if the kernel turns out to need the address of scratch memory (GFX8 and 10) */
+static bool
+compile_way(const void *air_bytes, size_t air_size, const char *kernel, const struct mf_air_linked_function *linked,
+            unsigned linked_count, const unsigned local[3], const uint32_t *tg_len, bool print_nir, bool disasm,
+            struct paco_kernel *out, char *err, size_t errlen)
+{
+   const struct paco_kernel in = *out;
+   if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
+                          errlen))
+      return false;
+   if (is_nvidia() || g_info.gfx_level >= GFX11 || !out->h.scratch_bytes_per_wave ||
+       out->h.user_sgprs != PACO_USER_SGPRS)
+      return true;
+   paco_kernel_free(out);
+   *out = in;
+   t_spills = true;
+   const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm,
+                                     out, err, errlen);
+   t_spills = false;
+   return ok;
+}
+
+/* A kernel that spills (scratch: slow) is compiled again in two other ways, and the
  * one with the least scratch wins: with simdgroup_matrix loops rolled, as unrolled ones keep every tile in registers,
  * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
  * 2,200,000 dwords and take minutes each time. */
@@ -1687,15 +2004,15 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     size_t errlen)
 {
    const uint32_t aligned = out->aligned, constants = out->constants;
-   if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
-                          err, errlen))
+   if (!compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
+                    errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes && out->h.code_dw < MAX_DWORDS_AGAIN; way++) {
       struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
-      const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,
-                                        disasm, &other, err, errlen);
+      const bool ok = compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm,
+                                  &other, err, errlen);
       mf_air_matrix_unroll(true);
       t_sink = false;
       if (!ok)

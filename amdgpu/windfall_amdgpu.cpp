@@ -26,6 +26,9 @@
 #include "gfx10.hpp"
 #include "gfx11.hpp"
 #include "gfx12.hpp"
+#ifdef WINDFALL_MAC
+#include "stock_mac.hpp"
+#endif
 #include "modes.hpp"
 #include "hda.hpp"
 #include "sound_mac.hpp"
@@ -50,6 +53,7 @@
 #include <unistd.h>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -296,7 +300,8 @@ io_connect_t open_accelerator();
 void load_rom(Device &dev, const char *path);
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
-void open_hardware(Device &dev) {
+enum class Open { Look, Start, NoRom };
+void open_hardware(Device &dev, [[maybe_unused]] Open why = Open::Look) {
     const io_connect_t conn = open_accelerator();
     uint64_t ids[7] = {};
     uint32_t n = 7;
@@ -316,10 +321,18 @@ void open_hardware(Device &dev) {
     uint64_t romSize = 0;
     dev.regs = static_cast<volatile uint32_t *>(map(WF_MAP_REGS, "register BAR", dev.regsSize));
     dev.vram = static_cast<volatile uint8_t *>(map(WF_MAP_VRAM, "VRAM aperture", dev.vramSize));
+#ifdef WINDFALL_MAC
+    if (why == Open::Start && dev.regs[0] == 0xffffffffu && dev.regs[0xde3] == 0xffffffffu) { // MM_INDEX and a Navi card's CONFIG_MEMSIZE
+        const uint64_t how = WF_RESET_REPLUG;
+        if (IOConnectCallScalarMethod(conn, WF_SEL_RESET, &how, 1, nullptr, nullptr) != KERN_SUCCESS) die("the card does not answer");
+        printf("The card was silent, so macOS looks for it anew\n");
+        exit(WF_EXIT_REPLUGGED);
+    }
+#endif
     if (ids[4]) {
         const auto *rom = static_cast<const uint8_t *>(map(WF_MAP_ROM, "option ROM copy", romSize));
         dev.rom.assign(rom, rom + std::min<uint64_t>(romSize, ids[4]));
-    } else { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
+    } else if (why != Open::NoRom) { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
         const char *path = getenv("WINDFALL_ROM");
         if (path && *path) {
             load_rom(dev, path);
@@ -526,6 +539,32 @@ bool gpu_running() {
     return ok;
 }
 
+#ifdef WINDFALL_MAC
+// `gfx-stop`: a card that was started before, back to how it is after power-on (stock_mac.hpp)
+int stop_card(const Device &dev) {
+    namespace amd = windfall::amdgpu;
+    if (!(kernel_caps() & WF_CAP_RESET)) die("the installed driver can't reset a card: ./windfall-mac install");
+    const amd::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+    amd::StockMac mac;
+    if (amd::is_navi22(dev.deviceId)) mac.started = amd::gfx10_started, mac.wait_boot = amd::gfx10_wait_boot;
+    if (amd::is_navi32(dev.deviceId)) mac.started = amd::gfx11_started, mac.wait_boot = amd::gfx11_wait_boot, mac.reset = amd::gfx11_reset;
+    if (amd::is_navi48(dev.deviceId)) mac.started = amd::gfx12_started, mac.wait_boot = amd::gfx12_wait_boot, mac.reset = amd::gfx12_reset;
+    const uint32_t mib = mac.started ? amd::gfx10_memsize(bus) : dev.rd(mmCONFIG_MEMSIZE);
+    if (mib == 0xffffffffu) die("the card does not answer");
+    // A Navi card's own boot firmware sets its size before anything else has started, so only the PSP tells
+    if (!mib || (mac.started && !gpu_running() && !mac.started(bus))) return printf("The card is not started\n"), 0;
+    const io_connect_t conn = open_accelerator();
+    mac.ask = [&](uint64_t how) {
+        const kern_return_t r = IOConnectCallScalarMethod(conn, WF_SEL_RESET, &how, 1, nullptr, nullptr);
+        if (r != KERN_SUCCESS) printf("RESET %llu: 0x%x\n", (unsigned long long)how, r);
+        return r == KERN_SUCCESS;
+    };
+    const bool ok = amd::to_power_on(bus, mac);
+    IOServiceClose(conn);
+    return ok ? 0 : 1;
+}
+#endif
+
 // The host window (HOST), or nothing. A GFX10 page table must map it before the kernel lets the card use it.
 void host_window(windfall::amdgpu::Bus &bus) {
     const uint32_t caps = kernel_caps();
@@ -593,22 +632,37 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     uint32_t n = 7;
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !info[0]) die("the GPU is not running");
     if (!host.allocate(4096, false, fill)) die("no VRAM for the video service");
-    host.clear = [&bus, fbMc = info[3], fill](uint64_t offset, uint64_t bytes) { // the command processor's DMA_DATA, 16 MiB at a time
+    std::mutex dma; // one list of commands at a time
+    // The command processor's DMA_DATA, 16 MiB at a time: zeros, or the start of these pieces of RAM
+    const auto fill_vram = [&bus, &dma, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes) {
+        const std::lock_guard lock(dma);
         auto *ib = reinterpret_cast<volatile uint32_t *>(bus.vram + fill);
         uint32_t dwords = 0;
-        for (uint64_t done = 0; done < bytes; dwords += 7) {
-            const uint64_t n = std::min<uint64_t>(bytes - done, 16u << 20), to = fbMc + offset + done;
+        size_t piece = 0;
+        for (uint64_t done = 0, before = 0; done < bytes; dwords += 7) {
+            uint64_t n = std::min<uint64_t>(bytes - done, 16u << 20), source = 0;
+            const uint64_t to = fbMc + offset + done;
+            if (from) {
+                if (piece == from->size()) return false;
+                const windfall::amdgpu::HostMemory &m = (*from)[piece];
+                source = m.bus + (done - before), n = std::min(n, before + m.bytes - done);
+                if (done + n == before + m.bytes) before += m.bytes, ++piece;
+            }
             if (dwords + 7 + 8 > 1024) return false;
-            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, 2u << 29 | 3u << 20, 0, 0, uint32_t(to), uint32_t(to >> 32), uint32_t(n)};
+            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, (from ? 3u : 2u) << 29 | 3u << 20, uint32_t(source), uint32_t(source >> 32),
+                                   uint32_t(to), uint32_t(to >> 32), uint32_t(n)};
             for (int i = 0; i < 7; ++i) ib[dwords + i] = p[i];
             done += n;
         }
+        if (from) ib[dwords - 6] = 1u << 31 | 3u << 29 | 3u << 20; // the last one: CP_SYNC, so that all of it is there
         for (; dwords % 8; ++dwords) ib[dwords] = 3u << 30 | 0x3fffu << 16 | 0x10u << 8; // NOP
         __asm__ volatile("dsb sy" ::: "memory");
         (void)ib[0];
         const uint32_t fence = accel_submit(nullptr, fbMc + fill, dwords);
         return fence && accel_wait(nullptr, fence);
     };
+    host.clear = [&](uint64_t offset, uint64_t bytes) { return fill_vram(nullptr, offset, bytes); };
+    host.copy = [&](const std::vector<windfall::amdgpu::HostMemory> &from, uint64_t bytes, uint64_t to) { return fill_vram(&from, to, bytes); };
     if (kernel_caps() & WF_CAP_HOSTALLOC)
         host.memory = [](uint64_t bytes, windfall::amdgpu::HostMemory &m) {
             uint64_t out[2] = {};
@@ -638,9 +692,27 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
             m = {window.hostBus + at, bytes, reinterpret_cast<volatile uint8_t *>(windowAt + at)};
             return true;
         };
-    printf("Serving the video encoder and decoder at %s\n", windfall::video::kSocket);
+#ifdef WINDFALL_MAC
+    host.everything = true; // the CPU reaches 256 MiB of a card in a dock, and clients get 32 of them
+#endif
+    printf("Serving the video encoder and decoder at %s\n", windfall::video::socket_path());
     fflush(stdout);
-    return serve_video(host, windfall::video::kSocket);
+    return serve_video(host, windfall::video::socket_path());
+}
+
+// `video-door`: lets the service that runs listen at PATH too
+int video_door(const char *path) {
+    using namespace windfall;
+    video::Request q;
+    q.what = video::DOOR;
+    char door[video::kDoorBytes] = {};
+    if (strlen(path) >= sizeof door) die("%s is too long for a socket", path);
+    strcpy(door, path);
+    video::Reply r;
+    const int fd = video::connect_to(video::socket_path());
+    if (fd < 0 || !video::send_all(fd, &q, sizeof q) || !video::send_all(fd, door, sizeof door) || !video::receive_all(fd, &r, sizeof r) || !r.ok)
+        die("the video service does not listen at %s", path);
+    return close(fd), 0;
 }
 
 // `encode`: raw NV12 frames through that service, to FILE.h264 and FILE.hevc.
@@ -2122,6 +2194,7 @@ int show_turns(const char *) { die("needs macOS"); }
 int video_service(const windfall::amdgpu::Bus &, const char *) { die("needs macOS"); }
 int encode_file(const char *, uint32_t, uint32_t, double) { die("needs macOS"); }
 int decode_file(const char *) { die("needs macOS"); }
+int video_door(const char *) { die("needs macOS"); }
 #endif
 
 void load_rom(Device &dev, const char *path) {
@@ -3130,6 +3203,7 @@ void usage() {
             "       sudo windfall-amdgpu gfx-status | gfx-test [--fw DIR] [--chip NAME]\n"
             "                                         (Navi 32 and 48: --power-limit, --sclk-max)\n"
             "       sudo windfall-amdgpu gfx-reset   (Navi 32 and 48: stop everything on the card; then scan its PCI bus again and post it)\n"
+            "       windfall-amdgpu gfx-stop   (a stock Mac: the card as after power-on, for the next gfx-init; needs no VBIOS)\n"
             "       sudo windfall-amdgpu run-kernel FILE.paco [--check fill-buffer] [--fw DIR] [--chip NAME]\n"
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
@@ -3244,9 +3318,13 @@ int post_navi(const Device &dev, atom::Context *ctx, uint32_t scratch7) {
     const windfall::amdgpu::Bus bus = navi_bus(dev);
     // Navi's own boot firmware sizes the memory, so only the VBIOS's scratch register tells whether ASIC_Init ran
     // (amdgpu_atomfirmware_scratch_regs_init, ATOM_ASIC_INIT_COMPLETE).
-    const uint32_t posted = dev.rd(scratch7);
+    uint32_t posted = dev.rd(scratch7);
     printf("CONFIG_MEMSIZE before 0x%x, VBIOS scratch 7 0x%x\n", windfall::amdgpu::gfx10_memsize(bus), posted);
     if (posted == 0xffffffffu) die("the card does not answer");
+#ifdef WINDFALL_MAC
+    // Left over from a start that failed, or from before the Mac slept: a card that is only posted keeps that
+    if (posted & 0x200 && (kernel_caps() & WF_CAP_RESET) && !gpu_running() && !stop_card(dev)) posted = dev.rd(scratch7);
+#endif
     if (posted & 0x200) {
         printf("The card is already posted\n");
         return 0;
@@ -3730,18 +3808,18 @@ int main(int argc, char **argv) {
     if (!command) usage();
     const std::string cmd = command;
     if (cmd != "info" && cmd != "modeset" && cmd != "pattern" && cmd != "off" && cmd != "play" &&
-        cmd != "desktop" && cmd != "gfx-status" && cmd != "gfx-test" && cmd != "gfx-reset" && cmd != "run-kernel" && cmd != "gfx-init" &&
+        cmd != "desktop" && cmd != "gfx-status" && cmd != "gfx-test" && cmd != "gfx-reset" && cmd != "gfx-stop" && cmd != "run-kernel" && cmd != "gfx-init" &&
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
+        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "video-door" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
     if (cmd == "host-test") return host_test(video.path ? atoi(video.path) : 99);
     if (cmd == "turns" && (!video.path || !strcmp(video.path, "on") || !strcmp(video.path, "off")))
         return show_turns(video.path ? video.path : "");
-    if ((cmd == "play" || cmd == "run-kernel" || cmd == "client-run" || cmd == "snapshot" || cmd == "encode" || cmd == "decode") !=
+    if ((cmd == "play" || cmd == "run-kernel" || cmd == "client-run" || cmd == "snapshot" || cmd == "encode" || cmd == "decode" || cmd == "video-door") !=
         (video.path != nullptr))
         usage();
     if (cmd == "fw-check")
@@ -3751,6 +3829,7 @@ int main(int argc, char **argv) {
     if (cmd == "client-run") return client_run_kernel(video.path, check);
     if (cmd == "encode") return encode_file(video.path, video.w, video.h, video.fps);
     if (cmd == "decode") return decode_file(video.path);
+    if (cmd == "video-door") return video_door(video.path);
     if (cmd == "video")
         while (!gpu_running()) sleep(2); // launchd starts both at once
 
@@ -3759,13 +3838,23 @@ int main(int argc, char **argv) {
         if (cmd != "info") die("--rom only supports 'info'");
         load_rom(dev, romPath);
     } else {
+#ifdef WINDFALL_MAC
+        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" || cmd == "video" ? Open::NoRom : Open::Look);
+#else
         open_hardware(dev);
+#endif
     }
     const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId);
     const bool navi32 = windfall::amdgpu::is_navi32(dev.deviceId);
     const bool navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
     dev.soc15 = navi22 || navi32 || navi48;
+#ifdef WINDFALL_MAC
+    if (cmd == "gfx-stop") return stop_card(dev);
+#endif
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+#ifdef WINDFALL_MAC
+    if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
+#endif
     if (cmd == "regs") {
         // Reads only: --reg OFFSET[:COUNT],... in dwords. GRBM_GFX_INDEX (0xc200, as gfx8.cpp has it) picks one
         // shader engine for per-SE registers, then goes back to broadcast.
@@ -3827,6 +3916,12 @@ int main(int argc, char **argv) {
     }
     if (!dev.offline) {
         uint32_t memsize = dev.rd(mmCONFIG_MEMSIZE);
+#ifdef WINDFALL_MAC
+        if (memsize && memsize != 0xffffffffu && cmd == "gfx-init" && (kernel_caps() & WF_CAP_RESET) && !gpu_running()) {
+            stop_card(dev); // started before, and not stopped. If this doesn't work, the start tries it as it is
+            memsize = dev.rd(mmCONFIG_MEMSIZE);
+        }
+#endif
         if (!memsize && dev.unposted && cmd == "gfx-init") { // hosts/mac: nothing else does it there
             const int r = atom::asic_init(ctx);
             printf("ASIC_Init %s (%d): %u tables, %u problems\n", r ? "failed" : "finished", r, atom::tables_run(ctx), atom::errors(ctx));

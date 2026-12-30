@@ -13,8 +13,10 @@
 #include "mac_screen.hpp"
 #include "mirror.hpp"
 #include "screen.hpp"
+#include "screens.hpp"
 #include "sensors.hpp"
 #include "gsp.hpp"
+#include "host_monitors.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
 #include "shaders/collatz_blackwell.hpp"
@@ -25,6 +27,7 @@
 #include "video_test.hpp"
 #include "parallel.hpp"
 #include "../video/client.hpp"
+#include "windfall_ahead.h"
 #include "windfall_desktop.h"
 
 #include <algorithm>
@@ -49,6 +52,7 @@ using io_connect_t = unsigned;
 using mach_vm_address_t = uint64_t;
 using mach_vm_size_t = uint64_t;
 constexpr kern_return_t KERN_SUCCESS = 0;
+constexpr kern_return_t kIOReturnUnsupported = int(0xe00002c7);
 constexpr unsigned kIOMainPortDefault = 0, kIOMapAnywhere = 1;
 struct {
     std::vector<uint32_t> registers;
@@ -339,7 +343,7 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
+             /* with a channel */ REFUSES, NO_GRAPHICS, NO_COPIES, COPIES_REFUSED, COPIES_NOTHING, COPIES_HANG, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
              /* a GB202 */ FSP_BUSY, FSP_SILENT, FSP_REFUSES, FSP_GARBAGE, FMC_ERROR, FMC_LOCKED };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
@@ -400,7 +404,27 @@ struct Falcon {
     const Program *loaded = nullptr;
 };
 
-class Card final : public Bus {
+struct DisplayChannel {
+    uint64_t commands = 0;
+    uint32_t get = 0, handle = 0;
+    std::map<uint32_t, uint32_t> next, used; // settings, by method: written, and taken over by an update
+    bool open = false, waits = false;        // waits: for the other channel's update
+};
+// A head with its window, its pointer and the picture on its monitor. The card itself is the first; for a while on_head() makes it the second
+struct HeadState {
+    DisplayChannel screenWindow;
+    std::map<uint32_t, uint32_t> infoframe; // by the first head's registers
+    uint32_t sorOf = 0, sorNumber = 1; // which display has a SOR; not number 0, so that a mix-up with the head shows
+    bool hdmiOn = false, picture = false;
+    uint32_t pictures = 0, flips = 0, clockHz = 0;
+    uint64_t flipNotifier = 0; // of the flip under way
+    uint32_t pictureWidth = 1280, pictureHeight = 720; // expected; other sizes than 1280x720 aren't the test picture
+    bool pointerBuffer = false, pointerOpen = false;
+    uint32_t pointerNext = 0, pointerAt = 0, pointerRoom = 4;
+    uint64_t pictureAt = 0, pointerPicture = 0;
+};
+
+class Card final : public Bus, public HeadState {
 public:
     Card(Fault f, const Files &files) : fault(f), files_(files) {
         rom = make_rom(fwsec);
@@ -430,7 +454,7 @@ public:
     // --- Bus
     uint32_t rd32(uint32_t r) override {
         tick(1);
-        if (fault == GONE) return 0xffffffff;
+        if (fault == GONE || time < silentUntil) return 0xffffffff;
         if (r == 0) return fault == OTHER_CHIP ? 0x164000a1 : model.boot0;
         if (gb) CHECK(!(r >= 0x300000 && r < 0x400000) && r != 0x118128 && r != 0x118234 && r != 0x625f04 && !(r >= 0x840000 && r < 0x842000));
         else CHECK(r != 0xad00bc && r >> 12 != 0x8f2 && r != 0x8a1d5c && r != 0x8a1d58);
@@ -503,6 +527,25 @@ public:
     }
     uint64_t now_us() override { return time; }
     void delay_us(uint32_t us) override { tick(us); }
+    // Everything that ran is gone, and the card is silent for a while. The fault went with it.
+    bool reset() override {
+        resets++;
+        if (resetFails) return false;
+        silentUntil = time + (gb ? 3000000 : 300000);
+        if (resetDoesNothing) return true;
+        fault = NONE;
+        vramPages.clear(), tables.clear(), contexts.clear(), objects.clear(), channels.clear(), other.clear(), functions.clear(), waiting.clear();
+        gsp = Falcon{0x110000}, sec2 = Falcon{0x840000};
+        flushPage = kOldFlushPage, first = unlocked = started = window = root = 0;
+        fspMemory.assign(1024, 0xcc), memset(fsp, 0, sizeof fsp), flushHigh = fspControl = fspAt = 0;
+        wprLow = wprHigh = libos = arguments = commands = status = 0;
+        elements = calls = promoted = launches = 0, now = nullptr;
+        rmState = kOff, frtsRan = handedOver = sequencing = busy = golden = stale = false, bar1Stale = true;
+        order.clear(), lines.clear();
+        return true;
+    }
+    bool resetFails = false, resetDoesNothing = false;
+    int resets = 0;
     void barrier() override {}
     // Without snooping the CPU works on copies of the card's memory. A line goes one way in sync(), as in a cache.
     void sync(const void *p, size_t size) override {
@@ -993,6 +1036,7 @@ public:
         uint64_t ring = 0, instance = 0;
         uint32_t entries = 0, id = 0, get = 0;
         bool bound = false, on = false, dead = false;
+        bool held = false, waits = false; // a test keeps it from running; it waits for another channel's number
         Engine engine;
         uint32_t unit = 1; // the number of its engine, as channels are asked for
     };
@@ -1003,7 +1047,8 @@ public:
         return channels[object & 0xff];
     }
     static constexpr uint32_t kRunlist = 5;
-    static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit; }
+    static uint32_t runlist_of(uint32_t unit) { return unit == 1 ? kRunlist : unit == kCopies ? 0 : unit; }
+    static constexpr uint32_t kCopies = 9; // the copy engine with a runlist of its own
     static bool video_unit(uint32_t unit) { return gb ? (unit >= 0x13 && unit < 0x17) || (unit >= 0x1b && unit < 0x1e) : unit == 0x13 || unit == 0x1b; }
     static uint32_t video_state(uint32_t unit) { return unit == 0x13 ? 0x2000 : 0x1000; }
     static constexpr uint32_t kChannelClass(bool blackwell) { return blackwell ? 0xca6f : 0xc56f; }
@@ -1041,14 +1086,14 @@ public:
             break;
         case kChannelClass(false): case kChannelClass(true): {
             CHECK(cls == channelClass);
-            if (fault == REFUSES) return 0x1a;
+            if (fault == REFUSES || (fault == COPIES_REFUSED && at<uint32_t>(a, 0x80) == kCopies && (object & 0xff) == 34 + 3)) return 0x1a;
             uint32_t flags = at<uint32_t>(a, 0x14);
             const bool ours = flags || !video_unit(at<uint32_t>(a, 0x80)); // else the firmware picks the number
             if (!ours) flags = 0x200000 | (object & 7) << 8 | (object & 0xff) / 8 << 12;
             const uint32_t id = (flags >> 8 & 7) + (flags >> 12 & 0x1ff) * 8;
             CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1);
             const uint32_t unit = at<uint32_t>(a, 0x80);
-            CHECK(unit == 1 || (golden && id >= 34 && video_unit(unit)));
+            CHECK(unit == 1 || (golden && id >= 34 && (video_unit(unit) || (unit == kCopies && id < 34 + WF_NV_MAX_COPIES && !gb))));
             CHECK((flags & ~0x1ff700u) == (golden ? 0x200000u : 0x200020u)); // privileged only for the golden context
             CHECK(at<uint32_t>(a, 0xf4) == (golden ? 0x14u : 0x15u));
             const uint64_t instance = at<uint64_t>(a, 0x90), method = at<uint64_t>(a, 0xd8);
@@ -1062,7 +1107,7 @@ public:
             CHECK(host(method, 0x6000) == Bytes(0x6000));
             CHECK((object & 0xff) == id && at<uint32_t>(a, 0x10) == 512);
             for (const auto &[other, c] : channels) CHECK(golden ? other != id && (other == 1 || c.instance != instance) : false);
-            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, {}, unit};
+            channels[id] = {at<uint64_t>(a, 8), instance, at<uint32_t>(a, 0x10), id, 0, false, false, false, false, false, {}, unit};
             break;
         }
         case 0xc797: case 0xce97:
@@ -1077,7 +1122,7 @@ public:
             for (const auto &[page, id] : contexts) set_vram(page << 12 | 64, 0xa5a5a5a5u); // to see whether anything else is there
             break;
         case 0x902d: case 0xa140: case 0xcd40: CHECK(cls == 0x902d || cls == (gb ? 0xcd40 : 0xa140)); CHECK(golden && above == channelClass && a.empty() && channel_of(parent).on); break;
-        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == 10 && channel_of(parent).on); break;
+        case 0xc7b5: case 0xcab5: CHECK(cls == (gb ? 0xcab5 : 0xc7b5)); CHECK(golden && above == channelClass && a.size() == 8 && at<uint32_t>(a, 0) == 1); CHECK(at<uint32_t>(a, 4) == (channel_of(parent).unit == kCopies ? kCopies : 10) && channel_of(parent).on); break;
         case 0xcfb0: case 0xcfb7: case 0xc7b0: case 0xc7b7: CHECK(cls >> 8 == (gb ? 0xcf : 0xc7) && above == channelClass && a.size() == 12 && at<uint32_t>(a, 0) == 12 && !at<uint32_t>(a, 4) && channel_of(parent).unit == ((cls & 0xff) == 0xb0 ? 0x13 : 0x1b) + at<uint32_t>(a, 8)); break;
         case 0xc7c0: case 0xcec0: CHECK(cls == computeClass); CHECK(golden && above == channelClass && a.empty() && promoted == 8 && channel_of(parent).on); break;
         case 0x7e:
@@ -1127,7 +1172,7 @@ public:
             CHECK(size == 12 + 32 * 0x64);
             set(b, 24 + 4, uint32_t(10));
             for (uint32_t i = 0; i < 10; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
-                const uint32_t engine[] = {9, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
+                const uint32_t engine[] = {fault == NO_COPIES ? 0x3fu : 9u, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
                 set(b, 24 + 12 + i * 0x64, 0x5000 + engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
                 set(b, 24 + 12 + i * 0x64 + 12, i == 1 || i == 3 ? kRunlist : i ? runlist_of(engine[i] - 10) : 0);
@@ -1299,6 +1344,7 @@ public:
     void bar1_wr32(uint64_t at, uint32_t v) override { set_vram(bar1(at), fault == BAR1_WRONG ? v ^ 1 : v); }
 
     struct PageFault { uint64_t address; };
+    struct Waits {}; // for a number that isn't there yet
     void gpu(uint64_t address, void *to, size_t size, bool write = false) {
         auto *p = static_cast<uint8_t *>(to);
         while (size) {
@@ -1326,10 +1372,28 @@ public:
     void doorbell(uint32_t v) {
         Channel &channel = channel_of(v & 0xffff);
         CHECK(v >> 16 == ((gb ? 0x4000 : 0) | runlist_of(channel.unit)) && objects.size() >= 5);
-        running = channel.unit;
         CHECK(channel.id == (v & 0xffff) && channel.on);
+        run(channel);
+    }
+    // Lets a channel go on, then those that waited for it
+    void run(Channel &first) {
+        if (!run_one(first)) return;
+        for (bool more = true; more;) {
+            more = false;
+            for (auto &[_, c] : channels)
+                if (c.waits && run_one(c)) more = true;
+        }
+    }
+    void hold(uint32_t id, bool on) {
+        channel_of(id).held = on;
+        if (!on) run(channel_of(id));
+    }
+    bool run_one(Channel &channel) { // true: it did something
+        const uint32_t before = channel.get;
+        running = channel.unit;
         now = &channel.engine;
-        if (fault == CHANNEL_HANGS || channel.dead) return;
+        channel.waits = false;
+        if (fault == CHANNEL_HANGS || channel.dead || channel.held || (fault == COPIES_HANG && running == kCopies)) return false;
         CHECK(!stale);
         try {
             const uint32_t put = vram<uint32_t>(channel.instance + 0x108c);
@@ -1343,17 +1407,20 @@ public:
                 channel.get = (channel.get + 1) % channel.entries;
                 set_vram(channel.instance + 0x1088, channel.get);
             }
+        } catch (const Waits &) {
+            channel.waits = true;
         } catch (const PageFault &f) {
             channel.dead = true;
             Bytes b(0x28);
             words(b, 0, {1, channel.id, 0, 0, 31, 1, 0, uint32_t(f.address), uint32_t(f.address >> 32), 2});
             answer(0x1004, b);
         }
+        return channel.get != before;
     }
     void run_commands(const Bytes &c) {
         for (size_t i = 0; i + 4 <= c.size();) {
             const uint32_t header = at<uint32_t>(c, i), count = header >> 16 & 0x1fff, unit = header >> 13 & 7;
-            CHECK(header >> 29 == 1 && (running == 1 ? unit < 2 || unit == 4 : unit == 4) && i + 4 + count * 4 <= c.size());
+            CHECK(header >> 29 == 1 && (running == 1 ? unit < 2 || unit == 4 : unit == 4 || (running == kCopies && !unit)) && i + 4 + count * 4 <= c.size());
             i += 4;
             for (uint32_t n = 0; n < count; n++, i += 4) method(unit, (header & 0xfff) * 4 + n * 4, at<uint32_t>(c, i));
         }
@@ -1364,8 +1431,12 @@ public:
             CHECK(m >= 0x5c && m <= 0x6c);
             now->methods[m] = v;
             if (m != 0x6c) return;
-            CHECK(v == 0x100001 && now->methods[0x68] == 0); // 32 bits, once everything before it is done
             uint32_t value = now->methods[0x64];
+            if (v == 0x1003 && !gb) { // waits until that much is there
+                if (int32_t(gpu<uint32_t>(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c]) - value) < 0) throw Waits{};
+                return;
+            }
+            CHECK(v == 0x100001 && now->methods[0x68] == 0); // 32 bits, once everything before it is done
             gpu(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c], &value, 4, true);
             return;
         }
@@ -1592,7 +1663,7 @@ public:
     uint64_t flushPage = kOldFlushPage, first = 0, unlocked = 0;
     uint32_t flushHigh = 0, fsp[4] = {}, fspControl = 0, fspAt = 0;
     Bytes fspMemory = Bytes(1024, 0xcc);
-    uint64_t next_ = 0x90000000000, time = 0, started = 0;
+    uint64_t next_ = 0x90000000000, time = 0, started = 0, silentUntil = 0;
     uint64_t wprLow = 0, wprHigh = 0, wprEnd = 0, vgaAt = 0, libos = 0, arguments = 0, commands = 0, status = 0;
     uint32_t vga = 0, fuses = 1, elements = 0, calls = 0;
     int rmState = kOff;
@@ -1734,6 +1805,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     host.wanted = [&] { return pick; };
     host.hold = [&] { held++; };
     host.shown = [&](uint32_t r) { CHECK(held); held--, rate = r; };
+    wf_ahead ahead{};
+    host.next = [&](uint32_t reads, uint32_t shown, uint32_t swapped) { return wf_ahead_next(&ahead, reads, shown, swapped); };
     host.state = [&](uint64_t g) { glyph = g; return state; };
     try {
         gsp.start();
@@ -1775,6 +1848,42 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
             card.pointerRoom = 4;
             ticks(1);
             CHECK(card.pointerAt == (300u << 16 | 77)); // later, not lost
+            // Frames that WindowServer swaps in before they are drawn: each is shown once it is finished
+            uint32_t at = state.slot;
+            const auto shown = [&] { return card.pictureAt == base + (at - 1) * step; };
+            for (uint32_t i = 0; i < 200; i++) {
+                const uint32_t next = 1 + at % 3, old = at;
+                ticks(1);
+                CHECK(wf_ahead_busy(&ahead, at) && !wf_ahead_busy(&ahead, next)); // free to be drawn into
+                wf_ahead_begin(&ahead, next);
+                state.slot = next;
+                ticks(3);
+                CHECK(shown() && !wf_ahead_busy(&ahead, next));
+                card.framesPass = i % 2;
+                wf_ahead_done(&ahead, next);
+                ticks(1);
+                at = next;
+                CHECK(i % 2 == 0 || shown());
+                ticks(2);
+                CHECK(wf_ahead_busy(&ahead, next) && wf_ahead_busy(&ahead, old) == !(i % 2)); // until the next frame begins
+                if (i % 2 == 0) {
+                    card.framesPass = true, card.next_frame();
+                    ticks(1);
+                    CHECK(shown() && !wf_ahead_busy(&ahead, old));
+                }
+            }
+            { // the next is swapped in before the monitor turned to a late one, and goes into the buffer that is shown
+                const uint32_t second = 1 + at % 3, first = at;
+                wf_ahead_begin(&ahead, second), state.slot = second, ticks(2);
+                CHECK(shown());
+                wf_ahead_begin(&ahead, first), wf_ahead_done(&ahead, second), wf_ahead_whole(&ahead, second), state.slot = first;
+                ticks(1), at = second;
+                CHECK(shown());
+                ticks(1);
+                CHECK(!wf_ahead_busy(&ahead, first));
+                wf_ahead_done(&ahead, first), ticks(1), at = first;
+                CHECK(shown());
+            }
             card.pictureWidth = 800, card.pictureHeight = 600;
             pick = {2, 0, 800, 600};
             ticks(16);
@@ -1853,6 +1962,371 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
     card.full = true;
     CHECK(gsp.stop());
     printf("%-36s %s\n", name, "as it should be");
+}
+
+// Two of the host's displays on two monitors, which come and go
+void run_screens(const char *name, const Files &files, bool events) {
+    current = name;
+    Card card(NONE, files);
+    card.noEvents = !events;
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    card.dp.plugged = true, card.uefiSor = 0x901, card.dp.edid = Card::monitor_edid();
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    constexpr uint64_t kBus = 0x1234560000;
+    Bytes ram(16 * M);
+    struct Shown { // one of macOS's displays
+        bool there = false;
+        uint32_t offered = 0, gone = 0, turn = 0;
+        Mirror::View view;
+    } mac[2];
+    for (uint32_t i = 0; i < 2; i++) mac[i].view = {.picture = kBus + i * 4 * M, .width = 1280, .height = 720, .pitch = 5120, .flips = 1, .swaps = true, .surface = 100 + i * 10};
+    mac[0].there = true;
+    wf_desktop frames{};
+    frames.buffers = 2 * Screens::kBuffers;
+    uint64_t filled[WF_DESKTOP_BUFFERS] = {}, painted = 0;
+    bool renders = false;
+    std::vector<uint64_t> pushed;
+    uint32_t pushes = 0;
+    const auto run = [&] {
+        for (const uint64_t entry : std::exchange(pushed, {})) {
+            const uint64_t from = entry & ((1ull << 40) - 1);
+            std::vector<uint32_t> c(entry >> 42);
+            card.gpu(from, c.data(), c.size() * 4);
+            for (size_t i = kCopyBeginDwords; i < c.size(); i += kCopyDwords) {
+                Bytes row(c[i + 7]);
+                for (uint32_t y = 0; y < c[i + 8]; y++) {
+                    card.gpu((uint64_t(c[i + 1]) << 32 | c[i + 2]) + uint64_t(y) * c[i + 5], row.data(), row.size());
+                    card.gpu((uint64_t(c[i + 3]) << 32 | c[i + 4]) + uint64_t(y) * c[i + 6], row.data(), row.size(), true);
+                }
+            }
+        }
+    };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        std::vector<std::unique_ptr<Mirror>> mirrors;
+        Screens screens(compute, display, 2, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
+        display.start();
+        for (uint32_t i = 0; i < 2; i++) {
+            Mirror::Host host;
+            host.look = [&, i](Mirror::View &v) { return v = mac[i].view, mac[i].there; };
+            host.drawn = [&](uint32_t surface) {
+                Mirror::Drawn d{renders};
+                if (renders) d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+                return d;
+            };
+            host.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
+            host.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
+            host.modes = [&, i](const wf_display &d) { CHECK(windfall::edid_block_ok(d.edid)); mac[i].offered++, mac[i].there = true; };
+            host.holds = [&, i](uint32_t slots) { frames.shown[i] = slots; };
+            host.gone = [&, i] { mac[i].gone++, mac[i].there = false; };
+            mirrors.push_back(std::make_unique<Mirror>(compute, card, host));
+        }
+        const uint64_t base = uint64_t(screens.vram_mib()) << 20;
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screens.tick(), run(); };
+        const auto poll = [&] { gsp.poll(1000); };
+        const HeadState *const head[2] = {&card, &card.second};
+        const auto shown = [&](uint32_t i) { return uint32_t((head[i]->pictureAt - base) / (32 * M)); };
+        // Each display draws frames, in turn and at its own pace, and only its own monitor changes
+        const auto draws = [&](uint32_t i, const char *when) {
+            for (uint32_t n = 0; n < 9; n++) {
+                Shown &m = mac[i];
+                const uint64_t other = head[!i]->pictureAt;
+                const uint32_t surface = 100 + i * 10 + ++m.turn % 3, buffer = wf_desktop_pick(&frames, surface, filled);
+                if ((head[0]->picture && buffer == shown(0)) || (head[1]->picture && buffer == shown(1))) bad("%s: display %u draws into a picture that is shown", when, i);
+                filled[buffer] = ++painted;
+                wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, 1280, 720);
+                m.view.surface = surface, m.view.flips++;
+                ticks(4);
+                if (!head[i]->picture || shown(i) != buffer || head[!i]->pictureAt != other) bad("%s: display %u's frame %u isn't shown", when, i, n);
+            }
+        };
+        const auto copies = [&](uint32_t i, uint8_t seed) {
+            memset(&ram[i * 4 * M], seed, 1280 * 720 * 4);
+            mac[i].view.flips++;
+            ticks(8);
+            return head[i]->picture && card.vram<uint32_t>(head[i]->pictureAt + 5120 * 719 + 5116) == seed * 0x01010101u;
+        };
+        const int soon = events ? 4 * 1024 + 8 : 24 * 1024;
+        ticks(3 * 1024);
+        CHECK(screens.lit() == 3 && card.picture && card.second.picture && card.sorOf == 0x100 && card.second.sorOf == 0x200);
+        CHECK(mac[0].offered == 1 && mac[1].offered == 1 && !mac[0].gone && !mac[1].gone && card.soundTold == 0x300 && card.dp.receives());
+        CHECK(copies(0, 0x11) && copies(1, 0x22) && copies(0, 0x33) && card.vram<uint32_t>(card.second.pictureAt) == 0x22222222);
+        CHECK(card.pictureAt != card.second.pictureAt && card.pointerPicture != card.second.pointerPicture);
+        mac[1].view.pointer = kBus + 0xf00000, mac[1].view.x = 5, mac[1].view.y = 6, mac[1].view.pointerWidth = mac[1].view.pointerHeight = 32, mac[1].view.pointerPitch = 128;
+        ticks(4);
+        CHECK(card.second.pointerAt == (6u << 16 | 5) && (card.pointerAt & 0xffff) >= 4096); // it is on one of them
+        renders = true;
+        mac[1].view.picture = 0; // a display that only the card draws has none
+        for (int i = 0; i < 3; i++) draws(0, "both"), draws(1, "both");
+        mac[1].view.surface = mac[0].view.surface; // mirrored: one framebuffer on both
+        ticks(4);
+        CHECK(card.pictureAt == card.second.pictureAt);
+        draws(1, "both again");
+
+        const auto hdmi = [&](bool in) { card.hdmiPlugged = in, card.tell(in ? 0x100 : 0, in ? 0 : 0x100), poll(); };
+        const auto dp = [&](bool in) { card.dp.plugged = in; if (!in) card.dp.forget(); card.tell(in ? 0x200 : 0, in ? 0 : 0x200), poll(); };
+        const uint32_t pictures = card.second.pictures;
+        hdmi(false);
+        ticks(1030);
+        CHECK(card.picture && !mac[0].gone); // it may only move to another port
+        draws(1, "one just unplugged");
+        ticks(soon);
+        CHECK(screens.lit() == 2 && !card.picture && mac[0].gone == 1 && !mac[1].gone && card.soundTold == 0x200 && card.second.pictures == pictures);
+        draws(1, "HDMI unplugged");
+        const uint32_t asked = card.asked;
+        ticks(12 * 1024);
+        const uint32_t later = card.asked;
+        ticks(30000);
+        CHECK(!events || (later <= asked + 20 && card.asked == later)); // it costs frames
+        hdmi(true);
+        ticks(soon);
+        CHECK(screens.lit() == 3 && card.picture && mac[0].offered == 2 && mac[1].offered == 1 && card.second.pictures == pictures && card.soundTold == 0x300);
+        draws(0, "HDMI is back"), draws(1, "HDMI is back");
+
+        dp(false);
+        ticks(soon);
+        CHECK(screens.lit() == 1 && !card.second.picture && mac[1].gone == 1 && !mac[1].there);
+        draws(0, "DisplayPort unplugged");
+        hdmi(false); // the last one: macOS keeps its display
+        ticks(soon);
+        CHECK(screens.lit() == 1 && mac[0].gone == 1 && mac[0].there);
+        card.dp.plugged = true, card.tell(0x200, 0), poll();
+        ticks(soon);
+        CHECK(screens.lit() == 1 && card.picture && card.sorOf == 0x200 && mac[0].offered == 3 && card.dp.receives());
+        draws(0, "from HDMI to DisplayPort");
+        card.otherMonitor = true; // a smaller one, for the second display
+        card.second.pictureWidth = 640, card.second.pictureHeight = 480;
+        mac[1].view.width = 640, mac[1].view.height = 480, mac[1].view.pitch = 2560;
+        hdmi(true);
+        ticks(soon);
+        CHECK(screens.lit() == 3 && !card.second.picture && mac[1].offered == 2); // its last frame is still a large one
+        const uint32_t small = wf_desktop_pick(&frames, 900, filled);
+        wf_desktop_begin(&frames, small, 1), wf_desktop_done(&frames, small, 900, 640, 480);
+        mac[1].view.surface = 900;
+        ticks(40);
+        CHECK(screens.lit() == 3 && card.second.picture && card.second.sorOf == 0x100 && mac[1].offered == 2 && screens.screen(1).width() == 640);
+        renders = false;
+        ticks(4);
+        CHECK(copies(0, 0x44) && card.second.pictureAt != card.pictureAt);
+        if (const uint32_t frames_now = screens.frames(); frames_now < 100) bad("only %u frames", frames_now);
+        display.stop();
+        compute.stop();
+        CHECK(card.objects.empty() && !card.picture && !card.second.picture && !card.pointerOpen && !card.second.pointerOpen);
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    } catch (const Card::PageFault &f) {
+        bad("the copy engine finds nothing at 0x%llx", (unsigned long long)f.address);
+    }
+    card.pieces.erase(kBus);
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", name, "as it should be");
+}
+
+// A display that only the card draws: the monitor's highest rate at first, then what macOS picks
+void run_rates(const Files &files) {
+    current = "the monitor's rates";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.testPicture = false;
+    card.hdmiPlugged = false, card.fastMonitor = true;
+    card.dp.plugged = true, card.uefiSor = 0x901, card.dp.edid = Card::monitor_edid(false, true);
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    Mirror::View view;
+    wf_display offered{};
+    wf_desktop frames{};
+    frames.buffers = Screens::kBuffers;
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        Display display(compute);
+        std::unique_ptr<Mirror> mirror;
+        Screens screens(compute, display, 1, [&](uint32_t, const Screen &s) { return mirror->screen_host(s); });
+        display.start();
+        Mirror::Host host;
+        host.look = [&](Mirror::View &v) { return v = view, v.width != 0; };
+        host.drawn = [&](uint32_t surface) {
+            Mirror::Drawn d{true};
+            d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+            return d;
+        };
+        host.push = [](uint64_t) -> uint64_t { bad("a copy, of a picture that there isn't"); return 0; };
+        host.done = [](uint64_t) { return true; };
+        host.modes = [&](const wf_display &d) { offered = d, view.width = d.modes[0].hdisplay, view.height = d.modes[0].vdisplay, view.rate = uint32_t(d.modes[0].clock * 1000000ull / (d.modes[0].htotal * d.modes[0].vtotal)); };
+        host.holds = [&](uint32_t slots) { frames.shown[0] = slots; };
+        host.gone = [&] { view = {}; };
+        host.own = true;
+        mirror = std::make_unique<Mirror>(compute, card, host);
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screens.tick(); };
+        const auto draw = [&](uint32_t buffer, uint32_t surface) { wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, 1280, 720), view.surface = surface; };
+        ticks(2048);
+        CHECK(screens.lit() == 1 && offered.count == 2 && view.rate == 120000 && !memcmp(offered.edid, card.dp.edid.data(), 128));
+        CHECK(card.picture && card.clockHz == 148500000 && card.pictures == 1); // not at 60 Hz first
+        draw(0, 7);
+        ticks(8);
+        CHECK(card.pictureAt == uint64_t(screens.vram_mib()) << 20);
+        view.rate = 60001; // macOS computes it in its own way
+        ticks(32);
+        CHECK(card.clockHz == 74250000);
+        draw(1, 8);
+        ticks(8);
+        CHECK(card.pictureAt == (uint64_t(screens.vram_mib()) + 32) << 20);
+        view.rate = 120000;
+        ticks(32);
+        CHECK(card.clockHz == 148500000 && screens.lit() == 1);
+
+        // It mirrors another display: that one's frame and pointer, on the monitor's own mode
+        const Mirror::View own = view;
+        Mirror::View other = view;
+        const auto shows = [&](uint32_t buffer) { return card.pictureAt == (uint64_t(screens.vram_mib()) + 32 * buffer) << 20; };
+        const auto follow = [&](uint32_t w, uint32_t h, uint32_t buffer, uint32_t surface) {
+            wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, w, h);
+            card.pictureWidth = w, card.pictureHeight = h;
+            other.width = w, other.height = h, other.rate = 60000, other.surface = surface;
+            view = own.mirroring(other);
+        };
+        const uint32_t sets = card.pictures;
+        follow(1280, 720, 0, 20);
+        ticks(32);
+        CHECK(shows(0) && card.clockHz == 148500000 && card.pictures == sets);
+        follow(640, 480, 2, 21); // smaller: enlarged
+        ticks(40);
+        CHECK(shows(2) && screens.screen(0).width() == 640 && card.clockHz == 148500000);
+        follow(1920, 1200, 0, 22); // larger than all modes: the last frame that fits stays
+        ticks(64);
+        CHECK(shows(2) && screens.lit() == 1 && screens.screen(0).width() == 640);
+        card.pictureWidth = 1280, card.pictureHeight = 720;
+        view = own; // on its own again
+        draw(1, 23);
+        ticks(40);
+        CHECK(shows(1) && screens.screen(0).width() == 1280);
+        display.stop();
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
+}
+
+// Monitors on the host's own two ports, for frames that the card draws
+void run_host_monitors(const Files &files) {
+    current = "monitors on the host's ports";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    constexpr uint64_t kBus = 0x1234560000, kStep = 32 * M;
+    constexpr uint32_t kPitch = 5376;
+    Bytes ram(16 * M);
+    struct Port {
+        bool plugged = true, refuses = false;
+        uint32_t surface = 0, front = 0, height = 720, flips = 0;
+    } port[2];
+    wf_desktop frames{};
+    frames.buffers = WF_DESKTOP_BUFFERS;
+    uint64_t filled[WF_DESKTOP_BUFFERS] = {}, painted = 0, pictures = 0;
+    std::vector<uint64_t> pushed;
+    uint32_t pushes = 0;
+    const auto run = [&] {
+        for (const uint64_t entry : std::exchange(pushed, {})) {
+            std::vector<uint32_t> c(entry >> 42);
+            card.gpu(entry & ((1ull << 40) - 1), c.data(), c.size() * 4);
+            CHECK(c.size() == kCopyBeginDwords + kCopyDwords);
+            const uint32_t *const p = &c[kCopyBeginDwords];
+            const uint64_t from = uint64_t(p[1]) << 32 | p[2], to = uint64_t(p[3]) << 32 | p[4];
+            CHECK(!(card.walk(to) & 0x40) && p[7] == 5120 && p[8] == 720); // the card may write there
+            Bytes row(p[7]);
+            for (uint32_t y = 0; y < p[8]; y++) card.gpu(from + uint64_t(y) * p[5], row.data(), row.size()), card.gpu(to + uint64_t(y) * p[6], row.data(), row.size(), true);
+        }
+    };
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        pictures = compute.show_area(WF_DESKTOP_BUFFERS * kStep, 4096, true).pictures;
+        const auto place = [&](uint32_t i, uint32_t index) { return (i * 2 + index) * 4 * M; };
+        HostMonitors::Host host;
+        host.target = [&](uint32_t i, HostMonitors::Target &t) {
+            if (!port[i].plugged) return HostMonitors::Answer::NoMonitor;
+            const uint32_t back = port[i].front ^ 1;
+            t = {kBus + place(i, back), 1280, port[i].height, kPitch, back, port[i].surface};
+            return HostMonitors::Answer::Yes;
+        };
+        host.flip = [&](uint32_t i, uint32_t index) {
+            CHECK(index == (port[i].front ^ 1u));
+            if (std::exchange(port[i].refuses, false)) return false;
+            return port[i].front = index, port[i].flips++, true;
+        };
+        host.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
+        host.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
+        host.drawn = [&](uint32_t surface) {
+            Mirror::Drawn d{true};
+            d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
+            return d;
+        };
+        host.holds = [&](uint32_t i, uint32_t slots) { frames.shown[WF_DISPLAYS + i] = slots; };
+        HostMonitors monitors(compute, card, 2, host);
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        const auto draw = [&](uint32_t i, uint32_t surface, uint32_t seed) {
+            const uint32_t buffer = wf_desktop_pick(&frames, surface, filled);
+            CHECK(!((frames.shown[WF_DISPLAYS] | frames.shown[WF_DISPLAYS + 1]) >> buffer & 1));
+            filled[buffer] = ++painted;
+            wf_desktop_begin(&frames, buffer, 1);
+            for (const uint32_t y : {0u, 719u}) card.set_vram<uint32_t>(pictures + buffer * kStep + y * 5120 + 5116, seed + y);
+            wf_desktop_done(&frames, buffer, surface, 1280, 720);
+            port[i].surface = surface;
+        };
+        const auto shows = [&](uint32_t i, uint32_t seed) {
+            for (const uint32_t y : {0u, 719u}) {
+                uint32_t v;
+                memcpy(&v, &ram[place(i, port[i].front) + y * kPitch + 5116], 4);
+                if (v != seed + y) return false;
+            }
+            return true;
+        };
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) monitors.tick(pictures, kStep), run(); };
+        for (uint32_t n = 0; n < 40; n++) { // both at once, and only once for each frame
+            draw(0, 10 + n % 3, n << 16), draw(1, 20 + n % 3, n << 16 | 1 << 12);
+            ticks(16);
+            if (!shows(0, n << 16) || !shows(1, n << 16 | 1 << 12) || port[0].flips != n + 1 || port[1].flips != n + 1) bad("frame %u isn't on the host's monitors", n);
+        }
+        port[0].refuses = true; // the host changes its mode while the card copies
+        draw(0, 10, 77 << 16);
+        ticks(24);
+        CHECK(shows(0, 77 << 16) && port[0].flips == 41);
+        port[1].height = 600; // until macOS draws for the new size, the old frame doesn't fit
+        draw(1, 20, 78 << 16);
+        ticks(24);
+        CHECK(port[1].flips == 40);
+        port[1].height = 720, port[1].plugged = false;
+        ticks(8);
+        CHECK(!frames.shown[WF_DISPLAYS + 1]);
+        port[1].plugged = true;
+        ticks(1100);
+        CHECK(shows(1, 78 << 16) && port[1].flips == 41);
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
 }
 
 // The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
@@ -2158,11 +2632,49 @@ void run_case(Fault fault, const Case &c, const Files &files) {
     printf("%-36s %s%s\n", c.name, error.empty() ? "started" : error.c_str(), clean ? "" : " (not clean)");
 }
 
+// What `windfall-nvidia` does on a Mac after a server that didn't stop, or whose card lost its state in the Mac's sleep
+void run_recovery(const char *name, Fault fault, bool works, const Files &files, bool resetFails = false, bool resetDoesNothing = false) {
+    current = name;
+    Card card(fault, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    card.resetFails = resetFails, card.resetDoesNothing = resetDoesNothing;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    try {
+        if (fault != LOADED) {
+            Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+            gsp.start();
+            CHECK(!gsp.stop());
+        }
+        CHECK(reset_card(card) == works && card.resets == 1);
+        if (works) {
+            Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+            gsp.start();
+            CHECK(gsp.static_info().vram == model.vram);
+            CHECK(gsp.stop() && !card.wprHigh);
+        }
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    printf("%-36s %s\n", name, works ? "starts again after a reset" : "still needs its power switched");
+}
+void run_recoveries(const Files &files) {
+    run_recovery("a server that was killed", LOADED, true, files);
+    run_recovery("a reset after a silent stop", SILENT_STOP, true, files);
+    run_recovery("a reset after protected VRAM", KEEPS_WPR, true, files);
+    run_recovery("a reset that fails", LOADED, false, files, true);
+    run_recovery("a reset that does nothing", LOADED, false, files, false, true);
+}
+
 struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc"},
     {NO_GRAPHICS, "no graphics engine", "no graphics engine among 10"},
+    {NO_COPIES, "no copy engine for us", nullptr},
+    {COPIES_REFUSED, "a refused channel for copies", nullptr},
+    {COPIES_NOTHING, "a copy engine that isn't connected", nullptr},
+    {COPIES_HANG, "a copy engine that hangs", nullptr},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
@@ -2177,7 +2689,8 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
              [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
-             [](void *) {}, [](void *) {}, [](void *) {}, [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
     a->nvidia = true, a->vramBytes = bus.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
     handoff[2] = bus.bar1_rd32(handoff[9] + WF_NV_GP_PUT); // the tests before this one used the channel
     const uint64_t at = handoff[6];
@@ -2197,6 +2710,72 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
         CHECK(run(client, WF_SEL_SUBMIT, in, 2) == kSuccess && out == i && run(client, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
         CHECK(run(client + 1, WF_SEL_PUSH, &zero, 1, &entry, sizeof entry) == kSuccess && out == i && run(client + 1, WF_SEL_WAIT, wait, 2) == kSuccess && out == i);
     }
+}
+
+// A texture that is drawn into again and again, and copied to the Mac each time (windfall #317). Drawing and copies run on two
+// engines, in every order that the waits between them allow: each picture has to be the one that was drawn before its copy.
+void test_copies_in_order(Card &card, Compute &compute, const Compute::Handoff &handoff) {
+    using namespace windfall::mac;
+    std::array<uint64_t, 15> in15{};
+    std::copy(handoff.begin(), handoff.end(), in15.begin());
+    in15[14] = compute.copies();
+    auto a = std::make_unique<Accel>();
+    a->io = {&card,
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->rd32(uint32_t(at)); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
+             [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
+             [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
+    a->nvidia = true, a->vramBytes = card.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
+    in15[2] = card.bar1_rd32(handoff[9] + WF_NV_GP_PUT);
+    int client = 0;
+    uint64_t out = 0;
+    const auto run = [&](uint64_t selector, std::initializer_list<uint64_t> values, const uint64_t *entry = nullptr) {
+        uint32_t room = selector == WF_SEL_HANDOFF ? 0 : 1;
+        return call(*a, &client, selector, values.begin(), uint32_t(values.size()), &out, &room, entry, entry ? 8 : 0);
+    };
+    uint32_t none = 0;
+    CHECK(call(*a, &client, WF_SEL_HANDOFF, in15.data(), 15, nullptr, &none) == kSuccess);
+    const bool copies = a->caps & WF_CAP_COPY_CHANNELS;
+    CHECK(copies == (uint32_t(compute.copies()) != 0));
+    if (!copies) return;
+    constexpr uint32_t kBytes = 0x3000, kSlots = 8, kRounds = 400;
+    const uint64_t base = handoff[5] + handoff[6], texture = base + 0x10000, back = base + 0x20000; // `back`: kSlots pictures
+    const auto commands = [&](uint32_t slot, const std::vector<uint32_t> &c) {
+        for (size_t i = 0; i < c.size(); i++) card.bar1_wr32(handoff[6] + slot * 256 + i * 4, c[i]);
+        return wf_nv_entry(base + slot * 256, uint32_t(c.size()));
+    };
+    const auto put = [](std::vector<uint32_t> &c, uint32_t method, std::initializer_list<uint32_t> values) {
+        c.push_back(wf_nv_method(4, method, uint32_t(values.size())));
+        c.insert(c.end(), values);
+    };
+    uint32_t drawn = 0, copied = 0, waited = 0;
+    for (uint32_t i = 0; i < kRounds; i++) {
+        const uint32_t slow = i % 4; // 1: drawing, 2: copies, 3: both, and copies go on first
+        if (slow & 1) card.hold(3, true);
+        if (slow & 2) card.hold(34, true);
+        for (uint32_t k = 0; k < 2; k++) { // the second drawing goes over what the first copy reads
+            std::vector<uint32_t> draw, copy;
+            const uint32_t slot = (i * 2 + k) % kSlots, value = i * 2 + k + 1;
+            put(draw, 0, {0xc7b5}), put(draw, 0x700, {value}), put(draw, 0x708, {4 | 3 << 16}); // a constant everywhere
+            put(draw, 0x408, {uint32_t(texture >> 32), uint32_t(texture)}), put(draw, 0x418, {kBytes / 4, 1});
+            put(draw, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 10});
+            const uint64_t to = back + slot * 0x4000ull;
+            put(copy, 0x400, {uint32_t(texture >> 32), uint32_t(texture), uint32_t(to >> 32), uint32_t(to)});
+            put(copy, 0x418, {kBytes, 1}), put(copy, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8});
+            const uint64_t one = commands(slot * 2, draw), two = commands(slot * 2 + 1, copy);
+            CHECK(run(WF_SEL_PUSH, {0, copied}, &one) == kSuccess && out == ++drawn);
+            CHECK(run(WF_SEL_PUSH, {WF_PUSH_COPY, drawn}, &two) == kSuccess && out == ++copied);
+        }
+        waited += run(WF_SEL_WAIT, {copied, 100, WF_PUSH_COPY}) == kTimeout;
+        if (slow & 2) card.hold(34, false);
+        if (slow & 1) card.hold(3, false);
+        CHECK(run(WF_SEL_WAIT, {copied, 1000, WF_PUSH_COPY}) == kSuccess && run(WF_SEL_WAIT, {drawn, 1000}) == kSuccess);
+        for (uint32_t k = 0; k < 2; k++)
+            for (const uint32_t at : {0u, kBytes - 4}) CHECK(card.bar1_rd32(back - handoff[5] + (i * 2 + k) % kSlots * 0x4000 + at) == i * 2 + k + 1);
+    }
+    CHECK(waited == kRounds / 4 * 3);
 }
 
 void check_sensors(Card &card, Compute &compute) {
@@ -2256,6 +2835,10 @@ void run_compute(const ComputeCase &c, const Files &files) {
         gsp.start();
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
+        std::string why;
+        const uint32_t copies = compute.open_copies(WF_NV_MAX_COPIES, why);
+        CHECK(copies == (gb || c.fault == NO_COPIES || c.fault == COPIES_NOTHING || c.fault == COPIES_HANG ? 0 : c.fault == COPIES_REFUSED ? 3 : WF_NV_MAX_COPIES));
+        CHECK(copies == WF_NV_MAX_COPIES || !why.empty());
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         check_sensors(card, compute);
         for (int i = 0; i < 600; i++) compute.fence(); // the ring wraps
@@ -2275,11 +2858,13 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const uint32_t finished = compute.finished();
             test_mac_driver(card, handoff);
             CHECK(compute.finished() - finished == 1200); // two clients, 600 each
+            test_copies_in_order(card, compute, handoff);
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {
                 Bytes b(0x28);
                 set(b, 0, 1u);
+                set(b, 0, channel >= 34 ? Card::kCopies : 1u);
                 set(b, 4, channel);
                 set(b, 16, 31u);
                 card.answer(0x1004, b);
@@ -2291,6 +2876,9 @@ void run_compute(const ComputeCase &c, const Files &files) {
                 return false;
             };
             CHECK(!fails(3) && card.vram<uint32_t>(compute.handoff(1)[3] + WF_NV_LOST) == 1 && !card.vram<uint32_t>(compute.handoff(2)[3] + WF_NV_LOST));
+            if (copies) { // one for copies: its client's alone, too
+                CHECK(!fails(34) && card.vram<uint32_t>(compute.handoff(31)[3] + (compute.handoff(1)[3] - compute.handoff(0)[3]) + WF_NV_LOST) == 1);
+            }
             CHECK(fails(2) && !card.vram<uint32_t>(compute.handoff(0)[3] + WF_NV_LOST));
             compute.stop();
             CHECK(card.vram<uint64_t>(card.bar1Root) == before && card.bar1Stale == false);
@@ -2475,7 +3063,7 @@ int main(int argc, char **argv) {
         gb = true, model = kBlackwell;
         return files;
     };
-    const std::string only = argc > 1 ? argv[1] : ""; // --ga106, --pi5 or --gb202: a part of the checks, with made-up files
+    const std::string only = argc > 1 ? argv[1] : ""; // --ga106, --pi5, --gb202 or --screens: a part of the checks, with made-up files
     if (argc > 1 && only.substr(0, 2) != "--") {
         const std::string dir = argv[1];
         Files files = real_files(dir, false);
@@ -2494,7 +3082,17 @@ int main(int argc, char **argv) {
         files.unload = booter_program(files.fw.booterUnload);
         fmc_parts(files);
         const bool ga106 = only.empty() || only == "--ga106";
+        if (only == "--screens") { // quickly, while working on them
+            for (const bool b : {false, true}) {
+                if (b) blackwell(files);
+                for (const bool events : {true, false}) run_screens(events ? "two displays" : "two displays, no events", files, events);
+                run_rates(files);
+                run_host_monitors(files);
+            }
+            return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
+        }
         for (int f = 0; f < kFaults && ga106; f++) run_case(Fault(f), kCases[f], files);
+        if (ga106) run_recoveries(files);
         if (ga106) check_broken_files(files);
         check_qmd();
         if (ga106)
@@ -2515,6 +3113,10 @@ int main(int argc, char **argv) {
             run_screen("desktop on DisplayPort", NONE, files, Screen::DisplayPort);
             run_mac_screen(files);
             run_mirror(files); // copies for the Pi 5
+            run_screens("two displays", files, true);
+            run_screens("two displays, no events", files, false);
+            run_rates(files);
+            run_host_monitors(files);
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
         if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't
@@ -2538,6 +3140,7 @@ int main(int argc, char **argv) {
         if (only == "--ga106") return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         blackwell(files);
         for (const auto &c : kBlackwellCases) run_case(c.fault, {c.name, c.error, c.clean}, files);
+        run_recoveries(files);
         for (const ComputeCase &c : kComputeCases) run_compute(c, files);
         run_video(files);
         displays();

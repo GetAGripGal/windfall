@@ -16,7 +16,8 @@ namespace windfall::nvidia {
 
 class KextBus final : public Bus {
 public:
-    KextBus() {
+    // `starts`: a card that is silent since the Mac slept is looked for anew by macOS, see `replugged`
+    explicit KextBus(bool starts = false) {
         const io_service_t service = wf_find_accelerator();
         if (!service) fail("the kernel has no " WF_SERVICE_CLASS ": was it made for this card?");
         const kern_return_t error = IOServiceOpen(service, mach_task_self(), 0, &connection_);
@@ -27,6 +28,7 @@ public:
         if (IOConnectCallScalarMethod(connection_, WF_SEL_IDS, nullptr, 0, ids, &n) != KERN_SUCCESS) fail("the kernel doesn't tell which card it has");
         if (ids[5] < kRegisters) fail("the kernel has 0x%llx bytes of registers, not an Nvidia card's 16 MiB", (unsigned long long)ids[5]);
         regs_ = reinterpret_cast<volatile uint32_t *>(map(WF_MAP_REGS, kRegisters, "registers (as root?)"));
+        if (starts && rd32(0) == 0xffffffff && (replugged = replug())) return; // before anything needs an answer
         // The card shows its PCI configuration among its registers.
         configAt_ = identify(*this).config();
         info.id = config(0);
@@ -174,11 +176,35 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    // The host's displays that can each have a monitor (WF_CAP_DISPLAYS): those only for the card, if it draws the desktop and
+    // there are any, or else those with a picture in RAM
+    struct Displays { uint32_t first, count; };
+    Displays displays(bool drawn) {
+        uint64_t out[2] = {};
+        display(WF_DISPLAY_COUNT, 0, nullptr, out);
+        const uint64_t first = drawn && out[0] > out[1] ? out[1] : 0;
+        return {uint32_t(first), uint32_t(std::clamp<uint64_t>((first ? out[0] : out[1]) - first, 1, WF_DISPLAYS))};
+    }
     uint64_t caps() const { return caps_; } // after allow_dma()
     // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0
-    uint32_t scanout(uint64_t out[8]) {
+    // With WF_CAP_DISPLAYS, of any one of its displays
+    uint32_t scanout(uint64_t out[8], int display = -1) {
+        const uint64_t in[2] = {WF_SCANOUT_VIEW, uint64_t(display)};
         uint32_t n = 8;
-        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, nullptr, 0, out, &n) == KERN_SUCCESS ? n : 0;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, display < 0 ? 0 : 2, out, &n) == KERN_SUCCESS ? n : 0;
+    }
+    // The hidden buffer of one of the host's displays with a picture in RAM, to copy a frame into, and then to show it
+    kern_return_t scanout_target(uint32_t display, uint64_t out[5]) {
+        const uint64_t in[2] = {WF_SCANOUT_TARGET, display};
+        uint32_t n = 5;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 2, out, &n);
+        return error != KERN_SUCCESS || n == 5 ? error : kIOReturnUnsupported;
+    }
+    bool scanout_flip(uint32_t display, uint32_t index) {
+        const uint64_t in[3] = {WF_SCANOUT_FLIP, index, display};
+        uint64_t out[5];
+        uint32_t n = 5;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 3, out, &n) == KERN_SUCCESS;
     }
     // Commands on a channel that this program gets with its first; and whether the one with that number has run
     uint64_t push(uint64_t entry) {
@@ -201,17 +227,38 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_MIRROR, off, 4, nullptr, nullptr);
         if (error != KERN_SUCCESS) fail("the kernel's pointer doesn't come to the card (0x%x)", unsigned(error));
     }
+    bool reset() override { // hosts/mac's driver; the kernels of the other hosts don't
+        uint64_t info[9] = {};
+        uint32_t n = 9;
+        if (IOConnectCallScalarMethod(connection_, WF_SEL_INFO, nullptr, 0, info, &n) == KERN_SUCCESS && !(info[8] & WF_CAP_RESET)) return false;
+        const uint64_t how = WF_RESET_BUS; // INFO fails if the card went silent, and that is what a reset may help against
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr);
+        if (error != KERN_SUCCESS) log("the card can't be reset (0x" + hex(unsigned(error)) + ")");
+        return error == KERN_SUCCESS;
+    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);
     }
     PciInfo info{};
+    bool replugged = false; // this connection leads nowhere, and the card comes back as a new one
 
 private:
     static constexpr uint64_t kRegisters = 16 << 20, kNoGaps = 2 << 20;
+    static std::string hex(unsigned v) {
+        char text[12];
+        snprintf(text, sizeof text, "%x", v);
+        return text;
+    }
     static uint32_t check(uint32_t reg) {
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;
+    }
+    bool replug() {
+        const uint64_t how = WF_RESET_REPLUG;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr);
+        if (error != KERN_SUCCESS) log("macOS can't look for the silent card anew (0x" + hex(unsigned(error)) + ")");
+        return error == KERN_SUCCESS;
     }
     uint32_t config(uint32_t at) { return rd32(configAt_ + at); }
     mach_vm_address_t map(uint32_t type, uint64_t want, const char *what) {

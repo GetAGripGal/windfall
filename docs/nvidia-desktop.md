@@ -70,6 +70,7 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    Written: `radeonsi/nvkmd_windfall.c`. The kinds of pages are six more fixed mappings (`wf_nv_kind()`), and commands go through `PUSH` instead of `SUBMIT`. NVK starts on it and sends its commands, checked by a stand-in for the kernel in Linux (`renderer/test/test_nvidia.sh WORKDIR windfall`), and it draws on the RTX 3060 in Linux.
 2. **A channel for each client.** At first all clients share one. That works for Metal compute, whose every submission sets all it needs. NVK sets up a channel's 3D state and its macros once and relies on them, so another client's commands in between would break it. `serve` should therefore make several channels, and the kernel should give each client its own, with its own ring. The firmware then switches between them. A fault then also stops only one client: `serve` marks its channel (`WF_NV_LOST`), so nobody waits for it any more, and the client's next `PUSH` fails. 
    Written: `serve` makes 32 channels (seven before the end of December 2026). The first is still everyone's, for `SUBMIT`, and `PUSH` gives a client one of the others (`kernel/windfall_channels.hpp`, `ci/kernel/turns_test.sh`). Three channels run on the real firmware, two of them at once. **Open:** more programs that draw at once than there are channels: the rest get an error and draw on the CPU.
+   Up to eight clients get a second channel, on a copy engine that works beside the drawing (`Compute::open_copies()`, on a card only on an RTX A2000 so far). `PUSH` takes the number of the client's other channel to wait for, the kernel module checks it and writes the wait into the ring itself. NVK shows it as a transfer queue, and Zink sends pictures for host memory there (`radeonsi/mesa-picture-copies.patch`): the copy waits for the drawing, and later drawing into the same texture waits for the copy. `renderer/test/test_app_pictures.sh` checks that on a Mac without a card. Not on Blackwell: Nvidia's published headers don't have the bits for the wait.
 3. **Zink without a Vulkan loader.** It opens `libvulkan` and asks it for functions. NVK is linked into the renderer instead, so Zink gets NVK's own entry point.
 4. **The renderer.** `air.patch` and the patches after it have a path for radeonsi and one for llvmpipe. Zink has a third. What it had to change:
    - Zink has one unit for a texture and its sampler, where Metal chooses the two apart: each pair in use gets a unit.
@@ -87,7 +88,17 @@ Zink on NVK is the plan, for the limits and because Mesa's developers use it on 
    Written: `WINDFALL_NVIDIA=1 renderer/build.sh zig` builds `malum_gpud` with both linked in, and it runs.
 6. **Showing it.** The first version copies each frame to the VGA screen's memory, as the desktop does with AMD cards that have no monitor. Until that is written for NVK, WindowServer gets each frame through the CPU. HDMI and DisplayPort on the card come after that, through the firmware's display calls.
 
-## Order of work
+## WindowServer goes on while the card draws
+
+On the Ampere Altra, with the RTX A4000. Other cards need `WINDFALL_AHEAD=1` in `serve`'s environment; without it nothing changes for them.
+
+1. **Unchanged pictures cross once.** Core Animation makes a new Metal texture over the same memory for each frame and drops it afterwards. For a scrolling window that was about 30 pictures, 11 to 14 MB a frame. WindowServer's plug-in now hashes such memory once per command buffer, and the renderer keeps up to 512 of these textures (192 MiB), named by their content (`renderer/metal/malum_kept.h`).
+2. **The answer to a present comes before the card has drawn it** (`renderer/metal/rwa/malum_ahead.h`). WindowServer is at most one frame ahead. A frame may come in several presents: Core Animation ends its command buffer in the middle of one when a window's round corners need what is below them. Frames that read an app's own card memory still wait, as the app may draw into it after the answer.
+3. **The monitor shows only finished frames.** The renderer and `serve` share a small file (`include/windfall_ahead.h`): which buffers are unfinished, and which one the monitor reads. The renderer writes first and then looks, and `serve` does the same, so one of the two always sees the other.
+4. **Errors arrive one frame later.** The counts of a frame that was answered early go into the next answer. A frame that fails late is never shown, and the next one waits for its own result.
+
+To compare on a running desktop: `touch /private/var/run/windfall-nvidia.wait` makes WindowServer wait for each frame again, within a second, and deleting it ends that. The pictures of point 1 stay on either way.
+
 
 Each step has its own check, and the riskiest parts that need no macOS come first.
 

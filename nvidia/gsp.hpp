@@ -38,6 +38,7 @@ struct Bus {
     virtual void sync(const void *, size_t) {}
     virtual Memory alloc(size_t size) = 0; // zeroed, page aligned, stays until the bus goes away
     virtual void log(const std::string &line) = 0;
+    virtual bool reset() { return false; } // the whole card, over PCI. False: this host can't, or it failed
     // The CPU's window into VRAM, once Compute::share() has set it up
     virtual uint64_t bar1_size() { return 0; }
     virtual uint32_t bar1_rd32(uint64_t) { return ~0u; }
@@ -64,6 +65,8 @@ struct Identity {
 };
 Identity identify(Bus &bus);
 void wait_booted(Bus &bus);
+// After a run that didn't end cleanly: true if a reset took its firmware off the card, which can start again then. Never throws
+bool reset_card(Bus &bus);
 std::vector<uint8_t> read_rom(Bus &bus); // the VBIOS in the card's flash, without the flash's own header
 
 struct Firmware {
@@ -122,6 +125,7 @@ public:
     std::vector<uint8_t> request(uint32_t function, const std::vector<uint8_t> &payload); // and its answer
     const std::string &channel_error() const { return channelError_; } // empty: no channel has failed
     struct LostChannel { uint32_t engine, id; }; // each kind of engine numbers its own
+    void forget_channel_error() { channelError_.clear(), lostChannels_.clear(); } // the one that failed is given up
     std::vector<LostChannel> take_lost_channels() { return std::exchange(lostChannels_, {}); } // those since the last call
     struct Event { uint32_t client, object; std::vector<uint8_t> data; };
     std::vector<Event> take_events() { return std::exchange(events_, {}); } // likewise

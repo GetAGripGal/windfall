@@ -85,9 +85,10 @@ mkdir -p "$OBJ"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_compile.c" -o "$OBJ/paco_compile.o"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_nak.c" -o "$OBJ/paco_nak.o"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_texture.c" -o "$OBJ/paco_texture.o"
+"$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_cache.c" -o "$OBJ/paco_cache.o"
 "$CC" "${CFLAGS[@]}" -c "$WINDFALL/aco/paco_nv_texture.c" -o "$OBJ/paco_nv_texture.o"
 rm -f "$OUT/libpaco.a"
-"$W/bin/mac-ar" rcs "$OUT/libpaco.a" "$OBJ"/{paco_compile,paco_nak,paco_texture,paco_nv_texture,air2nir,air2nir_passes,amdgpu_devices}.o
+"$W/bin/mac-ar" rcs "$OUT/libpaco.a" "$OBJ"/{paco_compile,paco_nak,paco_texture,paco_cache,paco_nv_texture,air2nir,air2nir_passes,amdgpu_devices}.o
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$OUT/mesa.libs"
 echo "built $OUT/libpaco.a"
 

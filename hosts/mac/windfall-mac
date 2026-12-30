@@ -1,32 +1,47 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Windfall on a stock Apple silicon Mac, with the card in a Thunderbolt or USB4 dock. Beside it: Windfall.app,
-# windfall-amdgpu, windfall-nvidia, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
+# windfall-amdgpu, windfall-nvidia, windfall-keeper, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
 #   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery)
-#   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580
-#   ./windfall-mac start           an Nvidia card: a program that stays in the background. --clocks max: its fastest state;
+#   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580.
+#                                  A program stays in the background: it stops the card before the Mac sleeps or restarts, and keeps
+#                                  the Mac from sleeping by itself. --sleep yes: only while programs use the card
+#   ./windfall-mac start           an Nvidia card. --clocks max: its fastest state;
 #                                  --monitor any|hdmi|dp [--mode 1280x720@60]: also the monitor on it, for `desktop`
-#   ./windfall-mac stop            stops an Nvidia card: before the dock is switched off, too
+#   ./windfall-mac stop            stops the card: before the dock is switched off, too
 #   ./windfall-mac desktop         after start --monitor any: a second display of the Mac's on the Nvidia card's monitor, until Ctrl-C
 #                                  --only yes: the only one, the Mac's own displays are off meanwhile
 #   ./windfall-mac test            Windfall's Metal tests on it
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
+#   ./windfall-mac video PROGRAM   a program, such as ffmpeg or HandBrake, whose VideoToolbox encodes and decodes on an RX 9070 XT or PRO W7700
+#   ./windfall-mac list on|off     the card in the list of Metal devices of apps while it runs, for computing, however they are started. Not in macOS's own
 #   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
 #   ./windfall-mac uninstall       then turn SIP back on (csrutil enable, in Recovery)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP=/Applications/Windfall.app
+PLUGIN=/Library/GPUBundles/WindfallMetal.bundle
 FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124
 NVIDIA_LOG=/tmp/windfall-nvidia.log
+KEEPER_LOG=/tmp/windfall-keeper.log
+VIDEO_LOG=/tmp/windfall-video.log
+VIDEO_SOCKET=/tmp/org.windfall.video.sock
+GUARD=org.windfall.mac.keeper
 die() { echo "$*" >&2; exit 1; }
 sip_off() { csrutil status | grep -q 'status: disabled'; }
 
 # shellcheck source=card.sh
 source "$HERE/card.sh"
-nvidia_tool() { pgrep -f "^$HERE/windfall-nvidia serve"; }
+nvidia_tool() { # not with pgrep: a Mac that shuts down ends the service behind it first
+    local pid
+    pid=$(cat /tmp/windfall-nvidia.lock 2>/dev/null) || return 1
+    [ -n "$pid" ] || return 1
+    case "$(ps -o command= -p "$pid" 2>/dev/null)" in *"$HERE/windfall-nvidia serve "*) echo "$pid" ;; *) return 1 ;; esac
+}
+keeper() { pgrep -f "^$HERE/windfall-keeper "; }
 
 fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
     local sum name to="$HERE/$2"
@@ -38,6 +53,126 @@ fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
         [ "$(shasum -a 256 <"$to/$name.new" | cut -d' ' -f1)" = "$sum" ] || die "$name is not the expected firmware"
         mv "$to/$name.new" "$to/$name"
     done <"$HERE/$3"
+}
+
+# After an update macOS keeps the old driver running for as long as it has the card, and lists the new one as active all the same
+old_driver() { systemextensionsctl list 2>/dev/null | grep 'org\.windfall\.mac\.driver.*terminating for upgrade' >/dev/null; }
+REPLUG="macOS still runs the driver from before the update, until it lets go of the card.
+Stop the card if it runs ('$0 stop'), then unplug the dock's USB4 cable for a few seconds, switch its power off and on, or restart the Mac."
+
+get_firmware() {
+    if ! nvidia_card; then fetch_firmware amdgpu firmware firmware.sha256; return; fi
+    fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
+    ! ioreg -rn WindfallAccelerator | grep '"model" = "NVIDIA.*Blackwell' >/dev/null ||
+        fetch_firmware nvidia/gb202/gsp firmware-nvidia/gb202 firmware-nvidia-gb202.sha256
+}
+
+card_start() { # what `start` got
+    local rc=0
+    start_once "$@" || rc=$?
+    [ "$rc" = 75 ] || return "$rc" # WF_EXIT_REPLUGGED: the Mac slept, and the card lost its power. A new service comes for it
+    sleep 3
+    for _ in $(seq 30); do
+        if ioreg -rn WindfallAccelerator | grep . >/dev/null; then sleep 1; start_once "$@"; return; fi
+        sleep 1
+    done
+    echo "The card didn't come back"
+    return 1
+}
+
+start_once() {
+    local rom='' tool
+    if ! nvidia_card; then
+        if [ $# -ge 1 ] && [ "${1#-}" = "$1" ]; then rom=$1; shift; fi
+        [ -w "$HERE/gpu.card" ] || rm -f "$HERE/gpu.card" # from before Dec 2026, when `start` ran as root
+        WINDFALL_ROM="$rom" "$HERE/windfall-amdgpu" gfx-init --fw "$HERE/firmware" --card "$HERE/gpu.card" "$@"
+        return
+    fi
+    nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "$@" >"$NVIDIA_LOG" 2>&1 </dev/null &
+    tool=$!
+    for _ in $(seq 120); do
+        if grep -q "^the card is the kernel's" "$NVIDIA_LOG"; then cat "$NVIDIA_LOG"; return; fi
+        kill -0 "$tool" 2>/dev/null || break
+        sleep 0.5
+    done
+    cat "$NVIDIA_LOG"
+    if kill -0 "$tool" 2>/dev/null; then return 1; fi
+    wait "$tool" && return 1
+}
+
+video_service() { pgrep -f '(^|/)windfall-amdgpu --fw .* video$'; }
+
+sandboxed_helper() { # its Info.plist
+    case "$1" in *.xpc/Contents/Info.plist) ;; *) return 1 ;; esac
+    codesign -d --entitlements - --xml "${1%/Contents/Info.plist}" 2>/dev/null | grep com.apple.security.app-sandbox >/dev/null
+}
+
+# macOS makes a sandboxed helper's container when it first runs. Without this, an app's first encode would miss the card.
+# Started like this, not by launchd, the helper does nothing else.
+make_container() { # Info.plist, bundle ID
+    local tmp="$HOME/Library/Containers/$2/Data/tmp" name
+    [ ! -d "$tmp" ] || return 0
+    name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1" 2>/dev/null) || return 0
+    ( # it aborts without launchd, and the shell would print that
+        "${1%/Info.plist}/MacOS/$name" >/dev/null </dev/null &
+        for _ in $(seq 30); do [ ! -d "$tmp" ] || break; sleep 0.1; done
+        kill $! || true
+        wait $! || true
+    ) 2>/dev/null
+    [ -d "$tmp" ] || echo "$2 has no container yet: its first encode won't reach the card, the next start's will" >&2
+}
+
+card_stop() {
+    local tool
+    # It switches the card's video block off, so it has to end before the card does
+    if tool=$(video_service); then
+        kill -TERM $tool 2>/dev/null || true
+        for _ in $(seq 20); do video_service >/dev/null || break; sleep 0.2; done
+    fi
+    # These have the card's registers or buffers, which are gone after this
+    pkill -TERM -f "(^|/)windfall-(nvidia|amdgpu) desktop" && sleep 1 || true
+    pkill -TERM -f "^$HERE/malum_gpud(-nvidia)? --apps" || true
+    if ! nvidia_card; then "$HERE/windfall-amdgpu" gfx-stop; return; fi
+    if tool=$(nvidia_tool); then
+        kill -TERM $tool 2>/dev/null || true
+        for _ in $(seq 100); do nvidia_tool >/dev/null || break; sleep 0.25; done
+        tail -n 5 "$NVIDIA_LOG"
+    fi # none: it may have ended by itself, as the Mac's shutdown tells every program
+    grep -q '^stopped, the card is as it was' "$NVIDIA_LOG" 2>/dev/null
+}
+
+# A Mac that restarts or shuts down gives its programs only a few seconds, but waits for launchd's own jobs: this one passes the end on to
+# the keeper and lasts as long as that does. It is gone after a restart.
+guard() { # the keeper's PID
+    local dir plist domain r=1
+    domain=user/$(id -u)
+    dir=$(mktemp -d)
+    plist=$dir/$GUARD.plist
+    cat >"$plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$GUARD</string>
+<key>LimitLoadToSessionType</key><string>Background</string>
+<key>RunAtLoad</key><true/>
+<key>ExitTimeOut</key><integer>30</integer>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>
+trap 'kill -TERM $1; while kill -0 $1; do sleep 0.2; done; exit 0' TERM
+: &gt;'$dir/ready'
+while kill -0 $1; do sleep 5 &amp; wait; done
+</string></array>
+</dict></plist>
+END
+    launchctl bootout "$domain/$GUARD" 2>/dev/null || true
+    for _ in $(seq 20); do launchctl print "$domain/$GUARD" >/dev/null 2>&1 || break; sleep 0.2; done
+    if launchctl bootstrap "$domain" "$plist"; then # until its shell has set the trap, the end of the Mac would just end it
+        for _ in $(seq 50); do
+            if [ -e "$dir/ready" ]; then r=0; break; fi
+            sleep 0.1
+        done
+    fi
+    rm -rf "$dir"
+    return $r
 }
 
 case "${1:-}" in
@@ -54,42 +189,57 @@ Shut down, hold the power button until the startup options appear, open Options 
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
     "$APP/Contents/MacOS/Windfall" install
+    [ ! -d "$PLUGIN" ] || diff -rq "$HERE/WindfallMetal.bundle" "$PLUGIN" >/dev/null || echo "Now run '$0 list on' again: other programs still have the last version"
+    for _ in 1 2 3; do old_driver || break; sleep 1; done
+    ! old_driver || echo "$REPLUG"
     ;;
 start)
-    if nvidia_card; then # no VBIOS and no root; the tool looks after the card's firmware as long as the card runs
+    args=()
+    shift
+    while [ $# -gt 0 ]; do # --sleep is for the keeper, the rest for the card
+        if [ "$1" != --sleep ]; then args+=("$1"); shift; continue; fi
+        case "${2:-}" in yes|no) export WINDFALL_SLEEP=$2 ;; *) die "--sleep yes or --sleep no" ;; esac
+        shift 2
+    done
+    set -- start ${args[@]+"${args[@]}"}
+    ! old_driver || die "$REPLUG"
+    ! keeper >/dev/null || die "The card is running already: '$0 stop' first"
+    if nvidia_card; then # no VBIOS; windfall-nvidia looks after the card's firmware as long as the card runs
         ! pgrep -qf 'windfall-nvidia serve' || die "The card is running already (from another folder? ps -ax | grep 'nvidia serve')"
-        fetch_firmware nvidia/ga102/gsp firmware-nvidia firmware-nvidia.sha256
-        ! ioreg -rn WindfallAccelerator | grep -q '"model" = "NVIDIA.*Blackwell' ||
-            fetch_firmware nvidia/gb202/gsp firmware-nvidia/gb202 firmware-nvidia-gb202.sha256
-        nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "${@:2}" >"$NVIDIA_LOG" 2>&1 </dev/null &
-        tool=$!
-        for _ in $(seq 60); do
-            if grep -q "^the card is the kernel's" "$NVIDIA_LOG"; then
-                cat "$NVIDIA_LOG"
-                exit
-            fi
-            kill -0 "$tool" 2>/dev/null || break
-            sleep 1
-        done
-        cat "$NVIDIA_LOG"
-        die "The card did not start. Unless the log says 'stopped, the card is as it was', switch the dock's power off and on before the next try."
+    else
+        ! "$HERE/windfall-amdgpu" gfx-ready || die "The card is running already: '$0 stop' first"
+        if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
+            [ -f "$2" ] || die "$2 is not there: it should be the card's VBIOS, saved on Linux from /sys/bus/pci/devices/ADDRESS/rom"
+            args[0]=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+        fi
     fi
-    rom=
-    if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
-        rom=$2
-        [ -f "$rom" ] || die "$rom is not there: it should be the card's VBIOS, saved on Linux from /sys/bus/pci/devices/ADDRESS/rom"
-        shift
-    fi
-    fetch_firmware amdgpu firmware firmware.sha256
-    sudo WINDFALL_ROM="$rom" "$HERE/windfall-amdgpu" gfx-init --fw "$HERE/firmware" --card "$HERE/gpu.card" "${@:2}"
+    get_firmware
+    nohup "$HERE/windfall-keeper" "$HERE/windfall-mac" ${args[@]+"${args[@]}"} >"$KEEPER_LOG" 2>&1 </dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null && ! grep -q 'keeper: the card is running' "$KEEPER_LOG"; do sleep 0.5; done
+    cat "$KEEPER_LOG"
+    grep -q 'keeper: the card is running' "$KEEPER_LOG" ||
+        die "The card did not start. Try once more: that resets it first. If it still doesn't, switch the dock's power off and on."
+    guard "$pid" || echo "Run '$0 stop' yourself before the Mac restarts or shuts down" >&2
     ;;
 stop)
-    tool=$(nvidia_tool) || die "windfall-nvidia doesn't run. Only an Nvidia card can be stopped"
-    kill -TERM $tool
-    for _ in $(seq 30); do nvidia_tool >/dev/null || break; sleep 1; done
-    tail -n 5 "$NVIDIA_LOG"
-    grep -q '^stopped, the card is as it was' "$NVIDIA_LOG" || die "It did not stop cleanly: switch the dock's power off and on before the next start"
+    if ! pid=$(keeper); then
+        ! nvidia_card || nvidia_tool >/dev/null || die "The card isn't running"
+        card_stop
+        exit
+    fi
+    kill -TERM $pid
+    for _ in $(seq 80); do keeper >/dev/null || break; sleep 0.5; done
+    tail -n 12 "$KEEPER_LOG"
+    tail -n 1 "$KEEPER_LOG" | grep -q 'the card is stopped$' ||
+        die "It did not stop cleanly. The next start resets the card; if that fails, switch the dock's power off and on"
     ;;
+card-start) # windfall-keeper runs these two: at the start and after a sleep, and at the end and before a sleep
+    shift
+    card_start "$@"
+    ;;
+card-stop) card_stop ;;
+guard) guard "$2" ;;
 desktop)
     nvidia_card || die "For an AMD card: WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset, then desktop (README.md)"
     exec "$HERE/windfall-nvidia" desktop "${@:2}"
@@ -122,6 +272,53 @@ draw)
     fi
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
+video)
+    [ $# -ge 2 ] || die "usage: $0 video PROGRAM [ARGUMENTS], for example: $0 video ffmpeg -i in.mp4 -c:v hevc_videotoolbox out.mp4"
+    ! nvidia_card || die "Video on an Nvidia card is not set up on a Mac yet"
+    if ! video_service >/dev/null; then # one for all programs, until the card is stopped
+        "$HERE/windfall-amdgpu" gfx-ready || die "The card isn't running: $0 start VBIOS"
+        rm -f "$VIDEO_SOCKET"
+        WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" nohup "$HERE/windfall-amdgpu" --fw "$HERE/firmware" video >"$VIDEO_LOG" 2>&1 </dev/null &
+        for _ in $(seq 50); do [ ! -S "$VIDEO_SOCKET" ] || break; sleep 0.1; done
+        [ -S "$VIDEO_SOCKET" ] || { cat "$VIDEO_LOG" >&2; die "The video service did not start"; }
+    fi
+    # A sandboxed app, or its helper, reaches only a socket in its own container
+    case "$2" in
+    *.app/Contents/MacOS/*)
+        app=${2%/Contents/MacOS/*}
+        for plist in "$app/Contents/Info.plist" "$app"/Contents/XPCServices/*.xpc/Contents/Info.plist; do
+            id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null) || continue
+            sandboxed_helper "$plist" && make_container "$plist" "$id"
+            [ -d "$HOME/Library/Containers/$id/Data/tmp" ] || continue
+            WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" "$HERE/windfall-amdgpu" video-door "$HOME/Library/Containers/$id/Data/tmp/windfall.sock" || true
+        done
+        ;;
+    esac
+    # An app's own helpers (XPC services: HandBrake encodes in one) get what is named __XPC_
+    export WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" __XPC_WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET"
+    export __XPC_DYLD_INSERT_LIBRARIES="$HERE/WindfallVideo.dylib"
+    [ -z "${WINDFALL_VIDEO_LOG:-}" ] || export __XPC_WINDFALL_VIDEO_LOG="$WINDFALL_VIDEO_LOG"
+    DYLD_INSERT_LIBRARIES="$HERE/WindfallVideo.dylib" exec "${@:2}"
+    ;;
+list)
+    case "${2:-}" in
+    on)
+        [ -d "$APP" ] || die "Run '$0 install' first"
+        sip_off || die "Metal takes the plug-in only with System Integrity Protection off"
+        sudo mkdir -p "$(dirname "$PLUGIN")"
+        sudo rm -rf "$PLUGIN" # programs that have it open keep the old one
+        sudo cp -R "$HERE/WindfallMetal.bundle" "$PLUGIN"
+        sudo chown -R root:wheel "$PLUGIN"
+        sudo xattr -dr com.apple.quarantine "$PLUGIN" 2>/dev/null || true
+        echo "Apps list the card while it runs. Take it out again with '$0 list off'"
+        ;;
+    off)
+        sudo rm -rf "$PLUGIN"
+        echo "Apps that you open from now on don't list the card"
+        ;;
+    *) die "usage: $0 list on|off" ;;
+    esac
+    ;;
 old-displays) # too many of them, and all displays stall every 5 seconds (old_displays.m)
     tool="$HERE/windfall-old-displays"
     [ "${2:-}" = --forget ] || { [ $# -eq 1 ] || die "usage: $0 old-displays [--forget]"; exec "$tool"; }
@@ -144,17 +341,22 @@ old-displays) # too many of them, and all displays stall every 5 seconds (old_di
 status)
     csrutil status
     systemextensionsctl list | grep -i windfall || echo "The extension is not installed"
+    [ ! -d "$PLUGIN" ] || echo "Apps list the card while it runs (list off ends that)"
     if ! ioreg -rn WindfallAccelerator | grep -q .; then echo "No card has the driver (is the dock on and connected?)"
     elif nvidia_card; then
         if nvidia_tool >/dev/null; then echo "The card is running (log: $NVIDIA_LOG)"; else echo "The driver has the card; it is not started yet"; fi
     elif "$HERE/windfall-amdgpu" gfx-ready; then echo "The card is running"
     else echo "The driver has the card; it is not started yet"; fi
+    ! old_driver || echo "$REPLUG"
+    if keeper >/dev/null; then echo "It is stopped before the Mac sleeps or restarts (log: $KEEPER_LOG)"
+    elif tail -n 1 "$KEEPER_LOG" 2>/dev/null | grep -q 'did not come back'; then tail -n 1 "$KEEPER_LOG"; fi
     ;;
 uninstall)
     [ -d "$APP" ] || die "$APP is not there"
+    [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN"
     "$APP/Contents/MacOS/Windfall" uninstall
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,22s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
