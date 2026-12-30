@@ -35,7 +35,7 @@ struct Target {
     bool capture_main = false; // diagnostic: show the main display's frames instead of the virtual display's
 };
 
-// Runs until Ctrl-C. Returns only on failure.
+// Runs until Ctrl-C. Returns only on failure. fps: at most so many pictures a second, 0: all that macOS draws
 int run(const Target &target, double fps, bool left);
 
 } // namespace windfall_desktop
