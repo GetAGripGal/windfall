@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, FETCHED, DEPTH_FOUR, EXACT, LEFT, LEVELED, BOUNDS, BOUND_LOW, BOUND_OVER, MARKED, MARKED_COLOR = MARKED + 2, MARKED_DEPTH = MARKED + 4, MARKED_STENCIL = MARKED + 6, MARK = MARKED + 8, PIXELS = MARK + 16, PIXELS_TEX, POWERS = 1200, CHOOSE, CHOSEN_TEXELS, CHOSEN_SAMPLER, SCOPED = CHOSEN_SAMPLER + 8, SCOPED_TEXEL };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, FETCHED, DEPTH_FOUR, EXACT, LEFT, LEVELED, BOUNDS, BOUND_LOW, BOUND_OVER, MARKED, MARKED_COLOR = MARKED + 2, MARKED_DEPTH = MARKED + 4, MARKED_STENCIL = MARKED + 6, MARK = MARKED + 8, PIXELS = MARK + 16, PIXELS_TEX, POWERS = 1200, CHOOSE, CHOSEN_TEXELS, CHOSEN_SAMPLER, SCOPED = CHOSEN_SAMPLER + 8, SCOPED_TEXEL, LAST_ROW = SCOPED_TEXEL + 5 };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -2010,6 +2010,31 @@ static int scope_textures(struct side *s, const uint8_t *air, uint32_t n) {
     if (b[0] != 107 || b[1] != 103) return printf("the last and the first texture at program scope: %g and %g, not 107 and 103\n", b[0], b[1]), 1;
     return 0;
 }
+/* the last row of a copy may end with the buffer, but not behind it, also where Metal lets one row have 0 bytes per row */
+static int last_row(struct side *s) {
+    uint32_t *b = (void *)(s->mem + at[SMALL] + size[SMALL] - 32);
+    len = 0;
+    struct ma_texture *t = add(MA_TEXTURE, sizeof *t); /* R32Uint */
+    *t = (struct ma_texture){t->h, LAST_ROW, 53, 2, 8, 2, 1, 1, 1, 1, 1, 0, 0, 0};
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 8; i++) { /* the first 4 fit, the others are 4 bytes too long */
+        const uint32_t back = i & 1, rows = 1 + (i >> 1 & 1), over = i < 4 ? 0 : 4;
+        for (uint32_t k = 0; !back && k < 8; k++) b[k] = 100 * i + k;
+        if (back && !over) memset(b, 0, 32);
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_copy *c = add(back ? MA_COPY_TB : MA_COPY_BT, sizeof *c);
+        c->src = back ? LAST_ROW : BUF0 + SMALL, c->dst = back ? BUF0 + SMALL : LAST_ROW, c->row = rows > 1 ? 256 : 0;
+        *(back ? &c->dst_offset : &c->src_offset) = size[SMALL] - 256 * (rows - 1) - 32 + over;
+        c->size[0] = 8, c->size[1] = rows, c->size[2] = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (over) printf("a refusal follows, as it should: ");
+        if (!post(s) != !over) return printf("a copy of %u rows %s the buffer's last 32 bytes, %u too many: %s\n", rows, back ? "to" : "from", over, over ? "not refused" : "refused"), 1;
+        for (uint32_t k = 0; back && !over && k < 8; k++)
+            if (b[k] != 100 * (i - 1) + k) return printf("the last of %u rows: texel %u is %u, not %u\n", rows, k, b[k], 100 * (i - 1) + k), 1;
+    }
+    return 0;
+}
 /* a kernel reads one texture through its swizzle and writes another through that one's, which is the swizzle undone: a channel
  * takes the first component that names it, or its own if none does */
 static int copies(struct side *s, const uint8_t *air, uint32_t n) {
@@ -2899,6 +2924,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(powers, air[63], n[63])
     CHECK(sampler_array, air[64], n[64])
     CHECK(scope_textures, air[65], n[65])
+    CHECK(last_row)
     CHECK(stencils, air[8], n[8])
     CHECK(stages, air[9], n[9])
     CHECK(flats, air, n)
