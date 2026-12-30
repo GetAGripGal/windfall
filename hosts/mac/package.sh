@@ -24,7 +24,8 @@ cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HE
 grep -q /libnak.a "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/mesa.libs" ||
     echo "Metal in this package leaves Nvidia cards alone: that needs rustc, bindgen and cbindgen (aco/build.sh)" >&2
 if [ "${1:-}" = --3d ]; then
-    MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
+    # Apple's own programs, Chess for one, are arm64e and crash with the slice that is only relabelled
+    MALUM_ARM64E=apple MALUM_OUT_DIR="$PROJECT/build/addon-desktop" python3 "$PROJECT/renderer/metal/build_altra_metal.py" --addon
     "$PROJECT/renderer/build.sh" mac
     cp "$PROJECT/build/renderer/malum_gpud" "$OUT/"
     if command -v rustc bindgen cbindgen >/dev/null; then
