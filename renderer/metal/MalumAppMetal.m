@@ -908,6 +908,7 @@ static id app_texture(MalumAppDevice *dev, id desc, MalumAppBuffer *linear, size
     struct ma_block b;
     int known = app_block(_pf, &b);
     NSUInteger line = (r.size.width + b.w - 1) / b.w * b.bytes, depth = r.size.depth ? r.size.depth : 1;
+    if (dst) line *= _samples; /* Apple gives all of a texel's samples, side by side */
     NSUInteger rows = (r.size.height + b.h - 1) / b.h; /* of blocks, as the caller's row and image are */
     if (!line || !rows || (!src && !dst)) return;
     if (!known || (rows > 1 && row < line)) { /* copying would pass the end of the caller's memory */

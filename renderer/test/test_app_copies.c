@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, DEPTH_FOUR };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -195,6 +195,23 @@ static int depths(struct side *s) {
     float z;
     memcpy(&z, s->data, sizeof z);
     if (z != 0.75f) return printf("a depth cleared to 0.75 is read as %g\n", z), 1;
+    /* four samples per texel, each with its own depth: Apple gives them side by side, and Chess finds its board that way */
+    float *deep = (void *)(s->mem + at[SMALL]);
+    for (uint32_t i = 0; i < 64; i++) deep[i] = (float)i / 128;
+    len = 0;
+    struct ma_texture *four = add(MA_TEXTURE, sizeof *four);
+    *four = (struct ma_texture){four->h, DEPTH_FOUR, 252, 4, 4, 4, 1, 1, 1, 4, 5, 0, 0, 0};
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_copy *c = add(MA_COPY_BT, sizeof *c);
+    c->src = BUF0 + SMALL, c->dst = DEPTH_FOUR, c->row = 64, c->image = 256, c->size[0] = c->size[1] = 4, c->size[2] = 1;
+    add(MA_END, sizeof(struct ma_cmd));
+    m = add(MA_TEX_READ, sizeof *m);
+    m->tex = DEPTH_FOUR, m->stride = 32, m->origin[0] = 1, m->origin[1] = 2, m->size[0] = m->size[1] = 2, m->size[2] = 1;
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 16; i++) {
+        memcpy(&z, s->data + 4 * i, sizeof z);
+        if (z != deep[36 + i % 8 + i / 8 * 16]) return printf("sample %u of the depths is %g, not %g\n", i, z, deep[36 + i % 8 + i / 8 * 16]), 1;
+    }
     static const uint32_t formats[2] = {113, 74}; /* RGBA16Uint and RGBA8Sint take the numbers, as far as they fit */
     static const uint8_t cleared[2][8] = {{7, 0, 0, 0, 0xff, 0xff, 2, 0}, {7, 0xfd, 127, 2}};
     for (uint32_t i = 0; i < 2; i++) {

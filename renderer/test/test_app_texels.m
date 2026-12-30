@@ -44,7 +44,7 @@ __attribute__((objc_root_class)) @interface Buffer { @public Class isa; uint8_t 
 __attribute__((objc_root_class)) @interface Texture {
 @public
     Class isa;
-    NSUInteger _pf, _offset, _stride, _plane;
+    NSUInteger _pf, _offset, _stride, _plane, _samples;
     uint32_t _id, _kept;
     void *_surface;
     Buffer *_buffer;
@@ -65,7 +65,7 @@ static void check(const char *name, NSUInteger pf, NSUInteger w, NSUInteger h, s
     for (size_t i = 0; i < n; i++) src[i] = (uint8_t)(i * 7 + i / 256);
     Texture *t = class_createInstance(objc_getClass("Texture"), 0);
     MTLRegion r = {{0, 0, 0}, {w, h, 1}};
-    t->_pf = pf;
+    t->_pf = pf, t->_samples = 1;
     got_len = rows_seen = 0;
     [t texels:src to:NULL row:row image:0 region:r level:0 slice:0];
     size_t line = want / rows;
@@ -83,7 +83,21 @@ static void check(const char *name, NSUInteger pf, NSUInteger w, NSUInteger h, s
     failed |= !ok;
     munmap(m, room + page);
 }
+/* one texel of a depth texture of two samples, as Chess reads what was clicked: 8 bytes, whatever its rows are */
+static void samples(void) {
+    uint8_t to[24];
+    memset(to, 0xaa, sizeof to);
+    for (int i = 0; i < 24; i++) got[i] = (uint8_t)i;
+    Texture *t = class_createInstance(objc_getClass("Texture"), 0);
+    MTLRegion r = {{900, 1219, 0}, {1, 1, 1}};
+    t->_pf = 252, t->_samples = 2;
+    [t texels:NULL to:to row:14512 image:0 region:r level:0 slice:0];
+    int ok = !logged && !memcmp(to, got, 8) && to[8] == 0xaa;
+    printf("%s two samples of one texel\n", ok ? "ok  " : "FAIL");
+    failed |= !ok;
+}
 int main(void) {
+    samples();
     check("Maps' BC1 512x512", 130, 512, 512, 1024, 128, 131072);
     check("BC1 2x2, a small mip level", 130, 2, 2, 8, 1, 8);
     check("BC1 10x6, not whole blocks", 130, 10, 6, 24, 2, 48);
