@@ -3884,9 +3884,9 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
         }
     }
     const char *cache = kernel_cache();
-    struct paco_cache_key key;
-    if (cache) paco_cache_key(&key, gBuildId, sizeof gBuildId, gPacoGfx, [p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, &k);
-    BOOL ok = cache && paco_cache_load(cache, &key, &k);
+    struct paco_cache_claim claim; /* two pipelines of one kernel (Blender's window and its render) compile it once */
+    if (cache) paco_cache_key(&claim.key, gBuildId, sizeof gBuildId, gPacoGfx, [p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, &k);
+    BOOL ok = cache && paco_cache_load_or_claim(cache, &claim, &k);
     if (ok) {
         wf_log("%s comes from the cache", p->_name);
     } else {
@@ -3895,7 +3895,8 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
         ok = paco_compile_linked([p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, ir, ir, &k, err, errlen);
         const BOOL keep = ok && cache && (CFAbsoluteTimeGetCurrent() - t1) * 1e3 >= kCacheLeastMs;
         compile_end();
-        if (keep && !paco_cache_store(cache, &key, &k, kCacheBytes)) wf_log("%s: not written to the cache", p->_name);
+        if (keep && !paco_cache_store(cache, &claim.key, &k, kCacheBytes)) wf_log("%s: not written to the cache", p->_name);
+        if (cache) paco_cache_release(&claim);
     }
     if (ok) {
         if (dump && strstr(p->_name, dump)) {

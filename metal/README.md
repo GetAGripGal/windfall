@@ -112,8 +112,9 @@ threadgroup counts.
   `maximumConcurrentCompilationTaskCount`; `WINDFALL_COMPILE_JOBS=n` sets it.
 - **Compiled kernels stay on disk** for the program's next start (`aco/paco_cache.h`), if they took 50 ms or more: in
   `WindfallMetal` in the user's cache directory (`getconf DARWIN_USER_CACHE_DIR`), at most 1 GiB, and those used longest ago go
-  first. A new build of the plug-in compiles everything again. `WINDFALL_KERNEL_CACHE=0` turns this off, and a path there
-  names another directory. It is safe to delete.
+  first. Pipelines of one kernel that are made at the same time wait for the first one's code. A new build of the plug-in
+  compiles everything again. `WINDFALL_KERNEL_CACHE=0` turns this off, and a path there names another directory. It is safe
+  to delete.
 - **Textures are linear on AMD cards** (tiled on Nvidia's, see `nvidia/README.md`). `aco/paco_texture.c` lays a texture out as rows of
   texels, so the copy kernel can fill and read it, and makes the descriptor the
   GPU's image instructions use. The pixel format is in the descriptor, so a
