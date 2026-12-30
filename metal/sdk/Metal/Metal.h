@@ -153,6 +153,13 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg;
 @end
+@protocol MTLArgumentEncoder <NSObject>
+@property (readonly) NSUInteger encodedLength;
+@property (readonly) NSUInteger alignment;
+- (void)setArgumentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset;
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void *)constantDataAtIndex:(NSUInteger)index;
+@end
 @protocol MTLSharedEvent <NSObject>
 @property (readwrite) uint64_t signaledValue;
 @end
@@ -185,6 +192,7 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
                               deallocator:(void (^)(void *, NSUInteger))deallocator;
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray *)arguments;
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor;
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)descriptor;
@@ -236,6 +244,13 @@ NSArray *MTLCopyAllDevices(void);
 @property float lodMaxClamp;
 @property MTLCompareFunction compareFunction;
 @property (copy) NSString *label;
+@end
+@interface MTLArgumentDescriptor : NSObject
+@property NSUInteger dataType; // an MTLDataType
+@property NSUInteger index;
+@property NSUInteger arrayLength;
+@property NSUInteger access;
+@property NSUInteger constantBlockAlignment;
 @end
 @interface MTLLinkedFunctions : NSObject
 @property(nonatomic, copy) NSArray *functions;
