@@ -3468,7 +3468,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
         return 1;
     }
     ctl->server = (uint32_t)getpid();
-    ctl->claimed = 2;
+    if (__atomic_exchange_n(&ctl->claimed, 2, __ATOMIC_ACQ_REL) == MA_NO_RENDERER) return 0; /* the app gave up */
     wake_word(&ctl->claimed);
     printf("app %d: ready on %s\n", (int)app, rwa_device_name(dev));
     if (record) rec_start(atoi(record));
@@ -3543,19 +3543,35 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
 }
 
 #ifdef __APPLE__
+static void renderers_ended(void) {
+    struct started s;
+    struct shm m;
+    int status;
+    while (started_ended(&s, &status)) {
+        if (shm_open_id(s.surface, 1, &m)) continue; /* the app is gone, too */
+        if (claim_back((void *)m.p, s.app))
+            printf("app %d: its renderer ended before it was ready (%s %d), it can have another\n", s.app,
+                   WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        shm_close_it(&m);
+    }
+}
 static int listen_for_apps(const char *self) {
     int fd, token, ready;
-    signal(SIGCHLD, SIG_IGN);
     if (notify_register_file_descriptor(MA_HELLO, &fd, 0, &token) || notify_register_check(MA_READY, &ready)) {
         printf("notify registration failed\n");
         return 1;
     }
+    if (watch_renderers()) return printf("can't watch the renderers: %s\n", strerror(errno)), 1;
     notify_set_state(ready, 1);
     notify_post(MA_READY);
     start_spares(self);
     printf("waiting for apps\n");
     for (;;) {
         int t;
+        const int hello = wait_for_apps(fd);
+        if (hello < 0) return 1;
+        renderers_ended();
+        if (!hello) continue;
         if (read(fd, &t, sizeof t) != sizeof t && errno != EINTR) return 1;
         uint64_t last = 0;
         notify_get_state(token, &last);
@@ -3564,10 +3580,13 @@ static int listen_for_apps(const char *self) {
             struct shm m;
             if (shm_open_id(id, 1, &m)) continue;
             struct ma_ctl *c = (void *)m.p;
-            if (c->magic == MA_MAGIC && c->version == MA_VERSION && !c->claimed) {
-                c->claimed = 1;
+            uint32_t claimed = 0;
+            if (c->magic == MA_MAGIC && c->version == MA_VERSION &&
+                __atomic_compare_exchange_n(&c->claimed, &claimed, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 printf("app %u: surface %u\n", c->pid, id);
-                start_renderer(self, id, (int)c->pid);
+                const pid_t child = start_renderer(self, id, (int)c->pid);
+                if (child > 0) started_add(child, id, (int)c->pid);
+                else claim_back(c, (int)c->pid);
             }
             shm_close_it(&m);
         }
