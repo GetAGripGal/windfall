@@ -83,6 +83,25 @@ static void check(const char *name, struct job *jobs, const char *on, const char
     printf("%s %s: %s, %d ms\n", ok ? "ok  " : "FAIL", name, seen, took);
     failed |= !ok;
 }
+static void say(const char *name, int ok) {
+    printf("%s %s\n", ok ? "ok  " : "FAIL", name);
+    failed |= !ok;
+}
+/* memory of the app's own (newBufferWithBytesNoCopy:) beside a surface of 100 bytes at 1000 */
+static void memory(const char *name, uintptr_t at, size_t len, int shares) {
+    uint32_t queue[2] = {0};
+    struct ma_order o[3];
+    const struct ma_order_use surface = {5, 1, 1000, 100}, own = {0, 1, at, len};
+    ma_order_add(&o[0], &queue[0], &surface, 1), ma_order_add(&o[1], &queue[1], &own, 1), ma_order_add(&o[2], &queue[0], &own, 1);
+    say(name, ma_order_shared(&o[1]) == shares && ma_order_blocked(&o[1]) == 2 * shares && ma_order_behind(&o[2]) == shares);
+    ma_order_done(&o[0]);
+    say("  and no order among the app's own", !ma_order_shared(&o[1]) && !ma_order_blocked(&o[2]));
+    ma_order_done(&o[1]), ma_order_done(&o[2]);
+    const struct ma_order_use both[] = {{6, 0}, own};
+    ma_order_add(&o[0], &queue[0], both, 2), ma_order_add(&o[1], &queue[1], &surface, 1), ma_order_add(&o[2], &queue[0], both, 2);
+    say("  the same beside another surface", ma_order_blocked(&o[1]) == 2 * shares && ma_order_blocked(&o[2]) == 2 * shares);
+    ma_order_done(&o[0]), ma_order_done(&o[1]), ma_order_done(&o[2]);
+}
 int main(void) {
     enum { S = 5, T = 6 };
 #define JOBS(...) (struct job[]){__VA_ARGS__}
@@ -96,6 +115,10 @@ int main(void) {
     check("an event that a later one signals", JOBS({'A', S, 1, 0, 1, 0}, {'B', S, 1, 0, 0, 1}), "01", "BA", 500, 0);
     check("the same, with work behind the event", JOBS({'A', 0, 0, 0, 1, 0}, {'C', S, 1, 0}, {'B', S, 0, 0, 0, 1}), "001", "BAC", 500, 0);
     check("a writer that hangs is given up", JOBS({'A', S, 1, 1500}, {'B', S, 0, 0}), "01", "BA", 2500, 1);
+    memory("a surface's memory", 1000, 100, 1);
+    memory("a part of it", 1099, 1, 1);
+    memory("memory in front of it", 900, 100, 0);
+    memory("memory behind it", 1100, 100, 0);
     locks = 0;
     check("no surface: nobody waits", JOBS({'A', 0, 0, 60}, {'B', 0, 0, 0}), "01", "BA", 500, 0);
     if (locks) failed = 1, puts("FAIL no surface: took the lock");

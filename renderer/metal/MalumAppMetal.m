@@ -2595,7 +2595,7 @@ static void app_hook_present(void) {
     /* An app may present its drawable itself once this is scheduled. Metal's window server then waits for the GPU;
      * ours reads the surface at once, so the pixels have to be there first */
     int late = 0;
-    for (unsigned i = 0; i < _order.n && !late; i++) late = _uses[i].wrote; /* its surfaces, listed at commit */
+    for (unsigned i = 0; i < _order.n && !late; i++) late = _uses[i].surface && _uses[i].wrote; /* its surfaces, listed at commit */
     int first = _nacts && !_acts[0].kind && !_acts[0].at; /* Metal schedules it once what it starts with waiting for has come */
     if (!late && !first) [self scheduleAfter:0];
     if (!ma_order_wait(&_order)) app_log("app: gave up waiting for another queue's work on a surface");
@@ -2719,19 +2719,22 @@ static void app_hook_present(void) {
         if (!__atomic_add_fetch(busy, (uint32_t)by, __ATOMIC_ACQ_REL)) os_sync_wake_by_address_all(busy, 4, 0);
     }
 }
-/* the IOSurfaces it uses, into _uses */
+/* the IOSurfaces it uses, and memory of the app's own, which may be a surface's, into _uses: the surfaces first */
 - (unsigned)surfaces {
-    unsigned n = 0, room = 0;
+    unsigned n = 0, first = 0, room = 0;
     for (unsigned i = 0; i < _nrefs; i++) {
         MalumAppObject *o = _refs[i];
+        MalumAppBuffer *b = nil;
         void *s = NULL;
-        if ([o respondsToSelector:@selector(iosurfacePlane)]) {
-            MalumAppTexture *t = (MalumAppTexture *)o;
-            s = t->_surface ? t->_surface : t->_buffer ? t->_buffer->_surface : NULL;
-        } else if ([o respondsToSelector:@selector(gpuAddress)]) s = ((MalumAppBuffer *)o)->_surface;
-        if (!s) continue;
+        if ([o respondsToSelector:@selector(iosurfacePlane)]) s = ((MalumAppTexture *)o)->_surface, b = ((MalumAppTexture *)o)->_buffer;
+        else if ([o respondsToSelector:@selector(gpuAddress)]) b = (MalumAppBuffer *)o;
+        if (!s && b) s = b->_surface;
+        if (!s && !(b && b->_user)) continue;
         if (n == room) _uses = realloc(_uses, (room = room * 2 + 4) * sizeof *_uses);
-        _uses[n++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i] & 1};
+        if (s) {
+            _uses[n++] = _uses[first];
+            _uses[first++] = (struct ma_order_use){IOSurfaceGetID(s), _wrote[i] & 1, (uintptr_t)IOSurfaceGetBaseAddress(s), IOSurfaceGetAllocSize(s)};
+        } else _uses[n++] = (struct ma_order_use){0, _wrote[i] & 1, (uintptr_t)b->_user, b->_len};
     }
     return n;
 }
