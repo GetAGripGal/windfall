@@ -3,11 +3,11 @@
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
 Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580, an RX 460 and an RTX 3060 since 2026-12-28,
-and an RTX PRO 6000 Blackwell Max-Q since 2026-12-29: `start` and `test` pass on all seven, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
+an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
-**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060 or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
+**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
 ## Install
@@ -43,6 +43,12 @@ card's firmware wants somebody to answer it.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
 - 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` and vkQuake ran full screen on a 30 Hz monitor. The first two runs of a program stutter while its shaders are compiled.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
+
+An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
+Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
+from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
+a window, Godot's demo at 92 at 1280x720. A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
+second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
 
 An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files (2026-12-29, 2a0942b):
 
@@ -83,7 +89,7 @@ The second display has the monitor's own rate, 60 Hz at least. While another mon
 a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
 at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
-Its DisplayPort outputs are untested on a Mac. An RTX PRO 6000's DisplayPort works with `--monitor dp`.
+Its DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000 and an RTX A2000 work with `--monitor dp`.
 
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
