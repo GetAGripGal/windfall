@@ -21,6 +21,7 @@
  * The threadgroup size is fixed when compiling, so a Metal pipeline is
  * compiled once per threadgroup size it is dispatched with.
  */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1169,13 +1170,13 @@ place_tg_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * ac_nir_flag_smem_for_loads, which needs real alignment). MFCS_NO_UNALIGNED=1
  * turns it off.
  */
-static bool g_unaligned_global;
+static _Thread_local bool t_unaligned_global;
 
 static bool
 paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components,
                   int64_t hole_size, nir_intrinsic_instr *low, nir_intrinsic_instr *high, void *data)
 {
-   if (g_unaligned_global && low->intrinsic == nir_intrinsic_load_global &&
+   if (t_unaligned_global && low->intrinsic == nir_intrinsic_load_global &&
        high->intrinsic == nir_intrinsic_load_global && bit_size < 32 && hole_size <= 0 &&
        nir_combined_align(align_mul, align_offset) < 4 && bit_size * num_components <= 128)
       return true;
@@ -1328,7 +1329,7 @@ aco_done(void **priv, const aco_callback_params *p)
 }
 
 static bool
-paco_init(char *err, size_t errlen)
+paco_init_locked(char *err, size_t errlen)
 {
    static bool ready;
    if (ready)
@@ -1354,6 +1355,17 @@ paco_init(char *err, size_t errlen)
    mf_air_private_words(is_nvidia() ? 8 : UINT32_MAX); /* paco_nak.c puts the larger ones into scratch memory */
    ready = true;
    return true;
+}
+
+/* Kernels compile in parallel, on the caller's threads */
+static bool
+paco_init(char *err, size_t errlen)
+{
+   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+   pthread_mutex_lock(&lock);
+   const bool ok = paco_init_locked(err, errlen);
+   pthread_mutex_unlock(&lock);
+   return ok;
 }
 
 /* An Nvidia card stops at a vector that isn't aligned to its whole size. Shaders promise that alignment, but llama.cpp and
@@ -1740,7 +1752,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
     * ds_read_b64/b128), with alignments derived from the offsets */
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    bool vec = false;
-   g_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
+   t_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
    NIR_PASS(vec, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){
                .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global,
@@ -1755,7 +1767,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_opt_shrink_stores, true);
    }
    NIR_PASS(_, s, ac_nir_flag_smem_for_loads, g_info.gfx_level, false);
-   if (g_unaligned_global)
+   if (t_unaligned_global)
       NIR_PASS(_, s, nir_shader_intrinsics_pass, assume_dword_aligned, nir_metadata_all, NULL);
    NIR_PASS(_, s, ac_nir_lower_mem_access_bit_sizes, g_info.gfx_level, false);
    /* as RADV's late pass: pairs of LDS accesses become ds_read2/ds_write2 */

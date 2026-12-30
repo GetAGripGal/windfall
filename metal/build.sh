@@ -13,6 +13,8 @@
 # authentication), so arm64e processes can load it. Ad hoc signed: platform
 # processes need its CDHashes in the kernel's trust cache, which kernel/build.py
 # adds when this bundle exists (rebuild the kernel after rebuilding it).
+# WINDFALL_METAL_ARM64E=no leaves that slice out, for a stock Mac: macOS runs its own programs with signed pointers
+# there, which the relabelled code lacks, so they crashed as soon as Metal loaded it. Without it Metal goes on without this GPU in them.
 # Without Apple's SDK (Malum, from Linux): metal/build-zig.sh.
 # Metal loads it from /Library/GPUBundles/WindfallMetal.bundle.
 set -euo pipefail
@@ -131,10 +133,14 @@ LLVM_LIBS=($("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine 
     -U '_OBJC_CLASS_$__MTLDevice' -U '_OBJC_METACLASS_$__MTLDevice' \
     -exported_symbol '_OBJC_CLASS_$_WindfallDevice' -exported_symbol '_OBJC_METACLASS_$_WindfallDevice' \
     -o "$OUT/WindfallMetal.arm64"
-xcrun clang++ -std=c++20 -Wall -Wextra -Werror "$HERE/packaging/slice.cpp" -o "$OUT/prepare-slice"
-"$OUT/prepare-slice" "$OUT/WindfallMetal.arm64" "$OUT/WindfallMetal.arm64e"
+SLICES=("$OUT/WindfallMetal.arm64")
+if [ "${WINDFALL_METAL_ARM64E:-}" != no ]; then
+    xcrun clang++ -std=c++20 -Wall -Wextra -Werror "$HERE/packaging/slice.cpp" -o "$OUT/prepare-slice"
+    "$OUT/prepare-slice" "$OUT/WindfallMetal.arm64" "$OUT/WindfallMetal.arm64e"
+    SLICES+=("$OUT/WindfallMetal.arm64e")
+fi
 rm -f "$BUNDLE/Contents/MacOS/WindfallMetal"
-xcrun lipo -create "$OUT/WindfallMetal.arm64" "$OUT/WindfallMetal.arm64e" -output "$BUNDLE/Contents/MacOS/WindfallMetal"
+xcrun lipo -create "${SLICES[@]}" -output "$BUNDLE/Contents/MacOS/WindfallMetal"
 codesign --force --sign - --timestamp=none "$BUNDLE"
 codesign --verify --strict --all-architectures "$BUNDLE"
 

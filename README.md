@@ -305,7 +305,7 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Apple silicon Macs
 
-macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it. Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT, an RTX 3060, an RTX A2000 and an RTX PRO 6000 Blackwell Max-Q.
+macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives a Mac Metal compute on it ([how to install it](#apple-silicon-mac-thunderbolt-or-usb4-dock)). Tested on an M4 Mac mini with an RX 460, an RX 580, an RX 6700 XT, a PRO W7700, an RX 9070 XT, an RTX 3060, an RTX A2000 and an RTX PRO 6000 Blackwell Max-Q.
 
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A2000 | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -318,10 +318,10 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
-| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| [The card in apps' list of GPUs](hosts/mac#the-card-in-the-list-of-every-app), however they are started, for computing | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
-✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
+✅ works, ➖ not working yet.
 
 In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 and the RTX A2000 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
@@ -404,6 +404,62 @@ harness/astra-polaris boot MALUM_GPU_SCANOUT=16   # or: at every boot, with the 
 ```
 
 Add `MALUM_GPU_SCANOUT_ONLY=1` to `boot` for HDMI only. `harness/astra-polaris boot-off` goes back to drawing with the CPU.
+
+### Apple silicon Mac (Thunderbolt or USB4 dock)
+
+You need:
+
+- An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini with macOS 27.2.1)
+- A card from [the Mac table](#apple-silicon-macs), in a dock that passes PCIe through, such as the ADT-UT3G, with a power supply that is enough for the card
+- For an RX 6700 XT, PRO W7700 or RX 9070 XT, a copy of the card's VBIOS, [saved on a Linux computer](hosts/mac/README.md#install). The other cards need none
+- System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure
+
+1. Turn SIP off: shut the Mac down and hold the power button until the startup options appear. Open Options, then Utilities > Terminal, run `csrutil disable` and restart.
+2. Download the [latest release](https://github.com/geerlingguy/windfall/releases/latest) and install the driver (or [build the package yourself](#build-the-mac-package)):
+
+   ```sh
+   curl -LO https://github.com/geerlingguy/windfall/releases/latest/download/windfall-mac.tar.gz
+   tar xf windfall-mac.tar.gz
+   cd windfall-mac
+   ./windfall-mac install
+   ```
+
+   Allow Windfall in System Settings > General > Login Items & Extensions > Driver Extensions.
+3. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
+
+   ```sh
+   ./windfall-mac status            # does the driver have the card?
+   ./windfall-mac start             # Nvidia, RX 460 or RX 580
+   ./windfall-mac start vbios.bin   # RX 6700 XT, PRO W7700 or RX 9070 XT
+   ./windfall-mac test
+   ```
+
+Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
+
+| To | Run |
+|:---|:---|
+| Run a Metal compute program on the card, such as llama.cpp with [Windfall's patch](metal/llama.cpp) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99` |
+| Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
+| Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
+| Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
+| The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
+| Stop the card, before you unplug the dock, switch it off or put the Mac to sleep | `./windfall-mac stop` |
+| Update Windfall | `stop`, `install` from the new package, then unplug the dock's USB4 cable for a few seconds. If you use `list on`, run it again |
+| Remove the driver | `./windfall-mac stop`, `./windfall-mac uninstall`, then `csrutil enable` the same way as in step 1 |
+
+If the card doesn't start on the second try, or doesn't come back after sleep, switch the dock's power off and on. [hosts/mac/README.md](hosts/mac/README.md) has the details.
+
+#### Build the Mac package
+
+On an Apple silicon Mac with Xcode (the Command Line Tools aren't enough):
+
+```sh
+brew install llvm lld meson ninja rust bindgen cbindgen    # the last three only for Nvidia cards
+python3 -m pip install --user --break-system-packages mako pyyaml packaging
+hosts/mac/package.sh        # build/windfall-mac.tar.gz
+```
+
+This leaves out `draw`. `hosts/mac/package.sh --3d` includes it and needs [more tools](hosts/mac/package.sh).
 
 ### Card recording
 

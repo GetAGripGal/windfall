@@ -38,6 +38,9 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <mach-o/loader.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <signal.h>
 #include <unistd.h>
 #include <mach/mach.h>
@@ -60,6 +63,7 @@
 #include "paco.h"
 #include "paco_nvidia.h"
 #include "air2nir.h"
+#include "paco_cache.h"
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
@@ -222,6 +226,7 @@ static struct {
     uint64_t commitGen;       /* counts commits, for once-per-commit upload and readback */
     int ready;
 } gPol = {.heapLock = OS_UNFAIR_LOCK_INIT, .gpuLock = OS_UNFAIR_LOCK_INIT};
+static uint32_t gPacoGfx; /* what paco_set_gfx got */
 
 static void wf_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void wf_log(const char *fmt, ...) {
@@ -2107,7 +2112,7 @@ static int wf_open(io_service_t service) {
     gPol.gfx12 = (gPol.caps & WF_CAP_GFX12) != 0;
     gPol.nvidia = (gPol.caps & WF_CAP_NVIDIA) != 0;
     gPol.blackwell = gPol.nvidia && gPol.caps & WF_CAP_NVIDIA_BLACKWELL;
-    paco_set_gfx(gPol.blackwell ? PACO_SM120 : gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10_1 ? PACO_GFX10_1 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
+    paco_set_gfx(gPacoGfx = gPol.blackwell ? PACO_SM120 : gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10_1 ? PACO_GFX10_1 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
     gPol.apertureBytes = size;
     gPol.vramBytes = info[1];
     gPol.fbMc = info[3];
@@ -3625,7 +3630,7 @@ typedef struct {
     uint16_t inlinePlace[PACO_MAX_INLINE_SAMPLERS];
 } WfVariant;
 
-static pthread_mutex_t gCompileLock = PTHREAD_MUTEX_INITIALIZER; /* paco_compile isn't thread-safe */
+static pthread_mutex_t gInstallLock = PTHREAD_MUTEX_INITIALIZER; /* install_variant */
 
 @interface WindfallComputePipeline : NSObject {
 @public
@@ -3641,8 +3646,88 @@ static pthread_mutex_t gCompileLock = PTHREAD_MUTEX_INITIALIZER; /* paco_compile
     uint32_t _lds;
     uint32_t _tgMask; /* [[threadgroup(n)]] buffer arguments */
     BOOL _commands; /* the descriptor asked for supportIndirectCommandBuffers */
+    os_unfair_lock _lock; /* _variants and _tgMask; held while one compiles, which other pipelines' don't wait for */
 }
 @end
+
+/* How many kernels compile at the same time, each on its caller's thread: one for each CPU core, but no more than have 6 GB of
+ * memory each, which Blender's largest ones take. WINDFALL_COMPILE_JOBS=n sets it. */
+static unsigned compile_jobs(void) {
+    static unsigned jobs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *set = getenv("WINDFALL_COMPILE_JOBS");
+        const int cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
+        uint64_t memory = 0;
+        size_t n = sizeof memory;
+        if (sysctlbyname("hw.memsize", &memory, &n, NULL, 0)) memory = 0;
+        int j = (int)(memory / 6000000000ull);
+        if (j > cores) j = cores;
+        if (set) j = atoi(set);
+        if (getenv("WINDFALL_DUMP")) j = 1; /* what it prints stays together */
+        jobs = j < 1 ? 1 : (unsigned)j;
+    });
+    return jobs;
+}
+static pthread_mutex_t gJobsLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gJobsFree = PTHREAD_COND_INITIALIZER;
+static unsigned gJobs;
+static void compile_begin(void) {
+    pthread_mutex_lock(&gJobsLock);
+    while (gJobs >= compile_jobs()) pthread_cond_wait(&gJobsFree, &gJobsLock);
+    ++gJobs;
+    pthread_mutex_unlock(&gJobsLock);
+}
+static void compile_end(void) {
+    pthread_mutex_lock(&gJobsLock);
+    --gJobs;
+    pthread_cond_signal(&gJobsFree);
+    pthread_mutex_unlock(&gJobsLock);
+}
+
+/* Compiled kernels stay on disk for the program's next start (paco_cache.h), in the user's cache directory, which a sandboxed
+ * app has too. WINDFALL_KERNEL_CACHE=0 turns that off, or names another directory. NULL: no cache. */
+enum { kCacheLeastMs = 50 }; /* what compiles faster isn't kept */
+static const uint64_t kCacheBytes = 1ull << 30;
+static uint8_t gBuildId[16]; /* the plug-in's LC_UUID, which the linker makes from its contents */
+static const char *kernel_cache(void) {
+    static char dir[900];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *set = getenv("WINDFALL_KERNEL_CACHE");
+        if ((set && !strcmp(set, "0")) || getenv("WINDFALL_DUMP")) return;
+        Dl_info self;
+        BOOL built = NO;
+        if (dladdr((const void *)&kernel_cache, &self) && self.dli_fbase) {
+            const struct mach_header_64 *h = self.dli_fbase;
+            const struct load_command *c = (const struct load_command *)(h + 1);
+            for (uint32_t i = 0; h->magic == MH_MAGIC_64 && i < h->ncmds; ++i, c = (const void *)((const char *)c + c->cmdsize))
+                if (c->cmd == LC_UUID) {
+                    memcpy(gBuildId, ((const struct uuid_command *)c)->uuid, sizeof gBuildId);
+                    built = YES;
+                }
+        }
+        if (!built) return;
+        char path[sizeof dir] = "";
+        if (set && *set) {
+            snprintf(path, sizeof path, "%s", set);
+        } else {
+            char user[800];
+            const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, user, sizeof user);
+            if (!n || n > sizeof user) return;
+            snprintf(path, sizeof path, "%s/WindfallMetal", user);
+        }
+        struct stat st;
+        mkdir(path, 0700);
+        /* a kernel can write to all of the card's memory: only from where no one else can put one */
+        if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || st.st_mode & (S_IWGRP | S_IWOTH)) {
+            wf_log("no cache for compiled kernels: %s isn't a directory that only this user can write to", path);
+            return;
+        }
+        memcpy(dir, path, sizeof dir);
+    });
+    return *dir ? dir : NULL;
+}
 
 /* Kernels share blocks of VRAM: the kernel extension has 4096 blocks of at least 64 KiB for every process together, and
  * a program can have thousands of kernels (tinygrad's BEAM). A block goes back when its last kernel does. */
@@ -3709,7 +3794,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
     return ok;
 }
 
-/* Copies a compiled kernel into VRAM as the pipeline's next variant (under gCompileLock). NULL with a
+/* Copies a compiled kernel into VRAM as the pipeline's next variant (under its _lock and gInstallLock). NULL with a
  * reason in err if it can't run. */
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
@@ -3758,7 +3843,7 @@ static void dump_file(const char *path, const void *bytes, size_t n) {
  * wide: one has more than 4 GiB from where it is bound. */
 static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint32_t local[3],
                                               const uint32_t *tgLenIn, uint32_t odd, uint32_t odd64, BOOL wide, char *err, size_t errlen) {
-    pthread_mutex_lock(&gCompileLock);
+    os_unfair_lock_lock(&p->_lock);
     /* only the kernel's own threadgroup buffers matter, rounded as laid out */
     uint32_t tgLen[PACO_MAX_TG_BUFFERS] = {0};
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
@@ -3776,12 +3861,12 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
     }
     if (found || p->_variantCount == kMaxVariants) {
         if (!found) snprintf(err, errlen, "%s: more than %d threadgroup sizes", p->_name, kMaxVariants);
-        pthread_mutex_unlock(&gCompileLock);
+        os_unfair_lock_unlock(&p->_lock);
         return found;
     }
     if (!p->_air) {
         snprintf(err, errlen, "%s is compiled for %ux1x1 threads only", p->_name, p->_variants[0].h.local[0]);
-        pthread_mutex_unlock(&gCompileLock);
+        os_unfair_lock_unlock(&p->_lock);
         return NULL;
     }
     const CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
@@ -3802,8 +3887,21 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
             dump_file(path, p->_linked[i].bitcode, p->_linked[i].size);
         }
     }
-    if (paco_compile_linked([p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, ir, ir,
-                            &k, err, errlen)) {
+    const char *cache = kernel_cache();
+    struct paco_cache_key key;
+    if (cache) paco_cache_key(&key, gBuildId, sizeof gBuildId, gPacoGfx, [p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, &k);
+    BOOL ok = cache && paco_cache_load(cache, &key, &k);
+    if (ok) {
+        wf_log("%s comes from the cache", p->_name);
+    } else {
+        compile_begin();
+        const CFTimeInterval t1 = CFAbsoluteTimeGetCurrent();
+        ok = paco_compile_linked([p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, ir, ir, &k, err, errlen);
+        const BOOL keep = ok && cache && (CFAbsoluteTimeGetCurrent() - t1) * 1e3 >= kCacheLeastMs;
+        compile_end();
+        if (keep && !paco_cache_store(cache, &key, &k, kCacheBytes)) wf_log("%s: not written to the cache", p->_name);
+    }
+    if (ok) {
         if (dump && strstr(p->_name, dump)) {
             fprintf(stderr, "[WindfallMetal] DUMP %s %ux%ux%u rsrc1 0x%08x rsrc2 0x%08x, %u dwords\n", p->_name, l[0], l[1],
                     l[2], k.h.rsrc1, k.h.rsrc2, k.h.code_dw);
@@ -3813,10 +3911,12 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
                 fprintf(stderr, "\n");
             }
         }
+        pthread_mutex_lock(&gInstallLock);
         found = install_variant(p, &k, tgLen, t0, err, errlen);
+        pthread_mutex_unlock(&gInstallLock);
     }
     paco_kernel_free(&k);
-    pthread_mutex_unlock(&gCompileLock);
+    os_unfair_lock_unlock(&p->_lock);
     return found;
 }
 
@@ -5500,6 +5600,10 @@ static int wf_for_this_process(void) {
     return (NSUInteger)(gPol.highBytes > direct ? gPol.highBytes : direct);
 }
 - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 1024); }
+/* Blender starts about as many threads for its kernels */
+- (NSUInteger)maximumConcurrentCompilationTaskCount { return compile_jobs(); }
+- (BOOL)shouldMaximizeConcurrentCompilation { return YES; }
+- (void)setShouldMaximizeConcurrentCompilation:(BOOL)on { (void)on; }
 - (NSUInteger)maxThreadgroupMemoryLength { return kMaxLds; }
 - (BOOL)supportsFamily:(MTLGPUFamily)family { return family == MTLGPUFamilyCommon1; }
 - (BOOL)supportsFeatureSet:(NSUInteger)fs { (void)fs; return NO; }
