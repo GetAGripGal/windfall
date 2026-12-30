@@ -2062,6 +2062,12 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
         return;
     }
     e->last_use = frame_no;
+#ifdef DESK_AHEAD
+    if (promised && ahead_more()) { /* the frame's next part has come: one wait and one copy, with that */
+        *shown_ahead = 1;
+        return;
+    }
+#endif
     unsigned x = m->x, y = m->y, w = m->dw, h = m->dh;
     if (!w || !h) {
         if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) {
@@ -2158,7 +2164,7 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
 #endif
 #ifdef DESK_AHEAD
     /* a frame that WindowServer didn't wait for must need nothing more of it */
-    if (shown && ahead.file && !why[0]) wf_ahead_done(ahead.file, shown);
+    if (shown && !why[0]) ahead_done(shown);
     *shown_ahead = shown && ahead.file && !to_cpu && !why[0];
 #endif
 #ifdef WINDFALL_NVK

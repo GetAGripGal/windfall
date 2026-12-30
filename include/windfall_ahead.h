@@ -14,7 +14,7 @@ struct wf_ahead {
     uint32_t magic, version;
     int32_t server;                             /* its process ID while it has a monitor, or 0 */
     uint32_t monitor;                           /* serve: a bit for each buffer that the monitor reads, or is about to */
-    uint32_t newest;                            /* renderer: the buffer that was finished last, or 0 */
+    uint32_t newest;                            /* renderer: the newest whole frame's buffer, or 0 */
     uint32_t unfinished[WF_AHEAD_BUFFERS + 1u]; /* renderer: 1 from before the frame's first write until after its last one */
 };
 
@@ -23,11 +23,9 @@ static inline void wf_ahead_begin(struct wf_ahead *a, uint32_t buffer) { __atomi
 /* renderer, after that: whether the monitor still reads it, so that nothing may be written yet */
 static inline int wf_ahead_busy(const struct wf_ahead *a, uint32_t buffer) { return __atomic_load_n(&a->monitor, __ATOMIC_SEQ_CST) >> buffer & 1u; }
 /* renderer: the card has written all of it */
-static inline void wf_ahead_done(struct wf_ahead *a, uint32_t buffer)
-{
-    __atomic_store_n(&a->unfinished[buffer], 0u, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&a->newest, buffer, __ATOMIC_SEQ_CST);
-}
+static inline void wf_ahead_done(struct wf_ahead *a, uint32_t buffer) { __atomic_store_n(&a->unfinished[buffer], 0u, __ATOMIC_SEQ_CST); }
+/* renderer: and the next frame begins, so nothing more is drawn into this one: the monitor may turn to it in any case */
+static inline void wf_ahead_whole(struct wf_ahead *a, uint32_t buffer) { __atomic_store_n(&a->newest, buffer, __ATOMIC_SEQ_CST); }
 
 /* serve: the monitor reads the buffers in `now` and no others */
 static inline void wf_ahead_reads(struct wf_ahead *a, uint32_t now) { __atomic_store_n(&a->monitor, now, __ATOMIC_SEQ_CST); }

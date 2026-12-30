@@ -41,7 +41,7 @@ static struct mg_reply wait_answer(uint32_t seq) {
     return r;
 }
 
-static struct wf_ahead file = {.magic = WF_AHEAD_MAGIC, .version = WF_AHEAD_VERSION, .server = 1};
+static struct wf_ahead unused, file = {.magic = WF_AHEAD_MAGIC, .version = WF_AHEAD_VERSION, .server = 1};
 
 /* --- step by step ------------------------------------------------------------------------------------------------- */
 static struct mg_present frame(uint32_t slot) { return (struct mg_present){.id = 1, .w = 100, .h = 50, .slot = slot, .surface = 6 + slot}; }
@@ -59,7 +59,7 @@ static int draw(uint32_t slot, int usual, uint32_t *buffer) {
     CHECK(!promised || promised == (uint32_t)b + 1);
     *buffer = (uint32_t)b + 1;
     wf_ahead_begin(&file, *buffer);
-    if (usual) wf_ahead_done(&file, *buffer);
+    if (usual) wf_ahead_done(ahead.file ? &unused : &file, *buffer), ahead_done(*buffer);
     return ahead_settle(&p, &good, usual);
 }
 static void steps(void) {
@@ -97,74 +97,109 @@ static void steps(void) {
     ahead_comes(&p, ++seq), CHECK(!answered(seq) && !draw(2, 1, &b) && !answered(seq));
     CHECK(ahead_leave()), ahead_use(&file);
     CHECK(draw(1, 1, &b)), ahead_comes(&q, ++seq), CHECK(answered(seq));
+    CHECK(!draw(2, 1, &b));
+    /* a frame in two parts: both are answered, and it is shown with the second */
+    p = frame(1), q = frame(2);
+    ahead_comes(&p, ++seq), CHECK(answered(seq) && !ahead_more());
+    const uint32_t both = answer.slot;
+    ahead_comes(&p, ++seq), CHECK(answered(seq) && answer.slot == both && ahead_more());
+    ahead_comes(&q, ++seq), CHECK(!answered(seq)); /* the next frame waits for both */
+    CHECK(!draw(1, 1, &b) && b == both && file.unfinished[both] && !answered(seq) && !ahead_more());
+    CHECK(!draw(1, 1, &b) && b == both && !file.unfinished[both] && answered(seq) && answer.slot != both && answer.draws == 10);
+    CHECK(!draw(2, 1, &b));
+    ahead_comes(&p, ++seq), CHECK(answered(seq)), ahead_comes(&p, ++seq), CHECK(answered(seq) && answer.slot != b);
+    CHECK(!draw(1, 0, &b) && file.unfinished[b]), CHECK(!draw(1, 1, &b) && file.unfinished[b]); /* the first part failed */
+    ahead_comes(&q, ++seq), CHECK(!answered(seq) && draw(2, 1, &b) && b == answer.slot); /* the buffer is free again */
+    ahead_comes(&p, ++seq), CHECK(answered(seq) && !draw(1, 1, &b));
+    ahead_comes(&p, ++seq), CHECK(!answered(seq) && draw(1, 1, &b)); /* the second part comes after the first is done */
+    for (int i = 0; i < AHEAD_PARTS; i++) ahead_comes(&q, ++seq), CHECK(answered(seq));
+    ahead_comes(&q, ++seq), CHECK(!answered(seq)); /* enough */
+    for (int i = 0; i < AHEAD_PARTS; i++) CHECK(!draw(2, 1, &b));
+    CHECK(answers.full == 0 && draw(2, 1, &b));
+    ahead_comes(&p, ++seq), CHECK(answered(seq));
     ahead_forget(); /* the client has gone */
     CHECK(!ahead_promised());
     ahead_comes(&p, ++seq), CHECK(!answered(seq) && draw(1, 1, &b));
 }
 
 /* --- threads ------------------------------------------------------------------------------------------------------ */
-enum { FRAMES = 6000, WF_FAIL = 97, WF_BORROW = 13 };
-static struct { struct mg_present p; uint32_t seq; int borrow; } ring[8]; /* requests: reader to renderer */
+enum { FRAMES = 6000, WF_FAIL = 97, WF_BORROW = 13, PARTS = 5 }; /* every PARTSth frame comes in two parts */
+#define HALF (1u << 31)
+static struct { struct mg_present p; uint32_t seq, n; int borrow, last; } ring[8]; /* requests: reader to renderer */
 static unsigned head, tail;
 static struct box reqs = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
 static uint32_t content[4], swapped, stop; /* a buffer's frame number, 0 while it is being written; the swapped-in buffer */
-static unsigned shows, sentRefused, gotRefused, firstDone, early;
+static unsigned shows, sentRefused, gotRefused, firstDone, early, merged;
 
 static void *window_server(void *a) {
     (void)a;
     unsigned r = 1;
+    uint32_t seq = 0;
     for (uint32_t n = 1; n <= FRAMES; n++) {
-        us(rand_r(&r) % 60);
         const struct mg_present p = frame(1 + n % 2);
         const int borrow = n % WF_BORROW == 0;
-        /* as the reader thread: it sees the request before the renderer can */
-        if (borrow) ahead_sees(MG_FRAME);
-        ahead_comes(&p, n);
-        pthread_mutex_lock(&reqs.mu);
-        ring[head % 8].p = p, ring[head % 8].seq = n, ring[head % 8].borrow = borrow, head++;
-        CHECK(head - tail <= 2);
-        pthread_cond_broadcast(&reqs.cv);
-        pthread_mutex_unlock(&reqs.mu);
-        const struct mg_reply r2 = wait_answer(n);
-        gotRefused += r2.refused;
-        const uint32_t done = __atomic_load_n(&firstDone, __ATOMIC_SEQ_CST);
-        CHECK(done + 1 >= n); /* one ahead at most */
-        early += done < n;
-        CHECK(!borrow || done >= n);
-        if (r2.slot) __atomic_store_n(&swapped, r2.slot, __ATOMIC_SEQ_CST);
+        for (int last = n % PARTS != 0; last < 2; last++) {
+            us(rand_r(&r) % 60);
+            /* as the reader thread: it sees the request before the renderer can */
+            if (borrow && last) ahead_sees(MG_FRAME);
+            ahead_comes(&p, ++seq);
+            pthread_mutex_lock(&reqs.mu);
+            ring[head % 8].p = p, ring[head % 8].seq = seq, ring[head % 8].n = n, ring[head % 8].borrow = borrow, ring[head % 8].last = last, head++;
+            CHECK(head - tail <= 3);
+            pthread_cond_broadcast(&reqs.cv);
+            pthread_mutex_unlock(&reqs.mu);
+            const struct mg_reply r2 = wait_answer(seq);
+            gotRefused += r2.refused;
+            const uint32_t done = __atomic_load_n(&firstDone, __ATOMIC_SEQ_CST);
+            CHECK(done + 1 >= n); /* one ahead at most */
+            early += done < n;
+            CHECK(!borrow || !last || done >= n);
+            if (r2.slot && last) __atomic_store_n(&swapped, r2.slot, __ATOMIC_SEQ_CST);
+        }
     }
     return NULL;
 }
 static void *renderer(void *a) {
     (void)a;
     unsigned r = 2;
-    for (uint32_t n = 1; n <= FRAMES; n++) {
+    for (uint32_t n = 0; n < FRAMES;) {
         pthread_mutex_lock(&reqs.mu);
         while (head == tail) pthread_cond_wait(&reqs.cv, &reqs.mu);
         const struct mg_present p = ring[tail % 8].p;
         const uint32_t seq = ring[tail % 8].seq;
+        const int last = ring[tail % 8].last;
+        n = ring[tail % 8].n;
         tail++;
         pthread_mutex_unlock(&reqs.mu);
         if ((n % 500 < 9 || ahead.leave) && ahead_leave()) ahead_use(&file); /* as if it were another monitor's */
         us(rand_r(&r) % 90); /* draws */
         const uint32_t promised = ahead_promised();
-        const int b = ahead_take((int)p.slot - 1), ok = n % WF_FAIL != 0;
+        const int ok = n % WF_FAIL != 0;
+        struct mg_reply rep = {.draws = 1, .refused = n % 7 == 0};
+        sentRefused += rep.refused;
+        if (ok && promised && ahead_more()) {
+            CHECK(!last);
+            merged++;
+            CHECK(!ahead_settle(&p, &rep, 1));
+            n -= n == FRAMES;
+            continue;
+        }
+        const int b = ahead_take((int)p.slot - 1);
         CHECK(!promised || promised == (uint32_t)b + 1);
         wf_ahead_begin(&file, (uint32_t)b + 1);
         for (int i = 0; wf_ahead_busy(&file, (uint32_t)b + 1); i++) CHECK(i < 20000), us(5);
         __atomic_store_n(&content[b + 1], 0u, __ATOMIC_SEQ_CST);
         us(rand_r(&r) % 30); /* the copy */
-        struct mg_reply rep = {.draws = 1, .refused = n % 7 == 0};
-        sentRefused += rep.refused;
         if (ok) {
-            __atomic_store_n(&content[b + 1], n, __ATOMIC_SEQ_CST);
-            wf_ahead_done(&file, (uint32_t)b + 1);
+            __atomic_store_n(&content[b + 1], last ? n : n | HALF, __ATOMIC_SEQ_CST);
+            ahead_done((uint32_t)b + 1);
             rep.slot = (uint32_t)b + 1;
         } else {
             rep.status = 6;
         }
-        __atomic_store_n(&firstDone, n, __ATOMIC_SEQ_CST);
+        if (last) __atomic_store_n(&firstDone, n, __ATOMIC_SEQ_CST);
         if (ahead_settle(&p, &rep, ok)) ahead_answer(seq, &rep);
+        n -= n == FRAMES && !last;
     }
     return NULL;
 }
@@ -178,12 +213,12 @@ static void *monitor(void *a) {
         const uint32_t to = wf_ahead_next(&file, reads, shown, next); /* as Screen::tick() */
         if (to) before = shown, shown = to, shows++;
         if (shown) { /* whole, and stays so while it is on the monitor */
-            const uint32_t was = __atomic_load_n(&content[shown], __ATOMIC_SEQ_CST);
-            CHECK(was);
-            CHECK(was + 1 >= newest); /* a swap back is possible after a failed frame, no more */
+            const uint32_t is = __atomic_load_n(&content[shown], __ATOMIC_SEQ_CST), was = is & ~HALF;
+            CHECK(was && (is == was || (was - 1) % WF_FAIL == 0)); /* half of a frame only in the place of one that failed */
+            CHECK(was + 1 >= newest || (was + 2 == newest && (newest - 1) % WF_FAIL == 0)); /* back over a failed frame, no more */
             if (was > newest) newest = was;
             us(rand_r(&r) % 20);
-            CHECK(__atomic_load_n(&content[shown], __ATOMIC_SEQ_CST) == was);
+            CHECK(__atomic_load_n(&content[shown], __ATOMIC_SEQ_CST) == is);
         }
         if (before) CHECK(__atomic_load_n(&content[before], __ATOMIC_SEQ_CST));
     }
@@ -208,8 +243,8 @@ int main(void) {
     __atomic_store_n(&stop, 1u, __ATOMIC_SEQ_CST);
     pthread_join(t[0], NULL);
     gotRefused += ahead.before.refused;
-    CHECK(gotRefused == sentRefused && early > FRAMES / 4 && shows > FRAMES / 4 && ahead.failed);
-    printf("%d frames, %u answered early, %u shown, %llu failed late\n", FRAMES, early, shows, ahead.failed);
+    CHECK(gotRefused == sentRefused && early > FRAMES / 4 && shows > FRAMES / 4 && ahead.failed && merged);
+    printf("%d frames, %u presents answered early, %u frames drawn at once from two, %u shown, %llu failed late\n", FRAMES, early, merged, shows, ahead.failed);
     printf("%s: %d faults\n", fails ? "FAIL" : "PASS", fails);
     return fails != 0;
 }

@@ -1806,7 +1806,7 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
                 const uint32_t second = 1 + at % 3, first = at;
                 wf_ahead_begin(&ahead, second), state.slot = second, ticks(2);
                 CHECK(shown());
-                wf_ahead_begin(&ahead, first), wf_ahead_done(&ahead, second), state.slot = first;
+                wf_ahead_begin(&ahead, first), wf_ahead_done(&ahead, second), wf_ahead_whole(&ahead, second), state.slot = first;
                 ticks(1), at = second;
                 CHECK(shown());
                 ticks(1);
