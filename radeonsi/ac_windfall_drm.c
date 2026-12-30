@@ -163,7 +163,8 @@ static bool describe_navi(uint64_t gtt_size, uint64_t *low_vram)
       uint32_t gc, external_rev, family, channel_bits; /* memory bits for each L2 bank */
       unsigned navi;
       const char *name;
-   } cards[] = {{0x0a0302, 0x32, AMDGPU_FAMILY_NV, 16, 22, "AMD Radeon RX 6700 XT"},
+   } cards[] = {{0x0a0101, 0x14, AMDGPU_FAMILY_NV, 16, 14, "AMD Radeon Pro W5500"},
+                {0x0a0302, 0x32, AMDGPU_FAMILY_NV, 16, 22, "AMD Radeon RX 6700 XT"},
                 {0x0b0003, 0x20, AMDGPU_FAMILY_GC_11_0_0, 16, 32, "AMD Radeon PRO W7700"},
                 {0x0c0001, 0x50, AMDGPU_FAMILY_GC_12_0_0, 8, 48, "AMD Radeon RX 9070 XT"}}, *c = NULL;
    for (unsigned i = 0; i < ARRAY_SIZE(cards); i++)
@@ -192,7 +193,8 @@ static bool describe_navi(uint64_t gtt_size, uint64_t *low_vram)
       /* RDNA3 on: Mesa sizes the vertex attribute ring by them, and knows the older chips' itself */
       .tcp_cache_size = V("tcp_l1_kib"), .num_sqc_per_wgp = V("num_sqc_per_wgp"), .sqc_inst_cache_size = V("sqc_inst_kib"),
       .sqc_data_cache_size = V("sqc_data_kib"), .gl1c_cache_size = V("gl1c_kib") * V("gl1c_per_sa"),
-      .gl2c_cache_size = V("gl2c_kib"), .mall_size = (uint64_t)V("l3_mib") << 20,
+      .gl2c_cache_size = V("gl2c_kib"), .pa_sc_tile_steering_override = V("tile_steering"), /* GFX10.1 */
+      .mall_size = (uint64_t)V("l3_mib") << 20,
    };
    for (unsigned i = 0; i < se; i++)
       for (unsigned j = 0; j < sa; j++) {

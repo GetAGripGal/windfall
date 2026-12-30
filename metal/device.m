@@ -212,6 +212,7 @@ static struct {
     uint64_t highBytes;       /* GPU-only VRAM above the aperture, 0 with an older kernel */
     uint64_t priv;            /* this process's block: IB, code, arena */
     int gfx10;                /* WF_CAP_GFX10: Navi, not Polaris */
+    int gfx10_1;              /* WF_CAP_GFX10_1: Navi 14 */
     int gfx11;                /* WF_CAP_GFX11: Navi 32 */
     int gfx12;                /* WF_CAP_GFX12: Navi 48 */
     int nvidia;               /* WF_CAP_NVIDIA: a GA10x or GB20x card, whose commands and launches differ (paco_nvidia.h) */
@@ -2116,11 +2117,12 @@ static int wf_open(io_service_t service) {
     gPol.abi = n >= 9 ? (uint32_t)info[7] : 0;
     gPol.caps = n >= 9 ? (uint32_t)info[8] : 0;
     gPol.gfx10 = (gPol.caps & WF_CAP_GFX10) != 0;
+    gPol.gfx10_1 = (gPol.caps & WF_CAP_GFX10_1) != 0;
     gPol.gfx11 = (gPol.caps & WF_CAP_GFX11) != 0;
     gPol.gfx12 = (gPol.caps & WF_CAP_GFX12) != 0;
     gPol.nvidia = (gPol.caps & WF_CAP_NVIDIA) != 0;
     gPol.blackwell = gPol.nvidia && gPol.caps & WF_CAP_NVIDIA_BLACKWELL;
-    paco_set_gfx(gPacoGfx = gPol.blackwell ? PACO_SM120 : gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
+    paco_set_gfx(gPacoGfx = gPol.blackwell ? PACO_SM120 : gPol.nvidia ? PACO_SM86 : gPol.gfx12 ? PACO_GFX12 : gPol.gfx11 ? PACO_GFX11 : gPol.gfx10_1 ? PACO_GFX10_1 : gPol.gfx10 ? PACO_GFX10 : PACO_GFX8);
     gPol.apertureBytes = size;
     gPol.vramBytes = info[1];
     gPol.fbMc = info[3];
@@ -2167,6 +2169,8 @@ static int wf_open(io_service_t service) {
                          !load_kernel(&gPol.copy, kNavi4CopyPaco, sizeof kNavi4CopyPaco / 4, &code)
         : gPol.gfx11 ? !load_kernel(&gPol.fill, kNavi3FillPaco, sizeof kNavi3FillPaco / 4, &code) ||
                          !load_kernel(&gPol.copy, kNavi3CopyPaco, sizeof kNavi3CopyPaco / 4, &code)
+        : gPol.gfx10_1 ? !load_kernel(&gPol.fill, kNavi1FillPaco, sizeof kNavi1FillPaco / 4, &code) ||
+                           !load_kernel(&gPol.copy, kNavi1CopyPaco, sizeof kNavi1CopyPaco / 4, &code)
         : gPol.gfx10 ? !load_kernel(&gPol.fill, kNaviFillPaco, sizeof kNaviFillPaco / 4, &code) ||
                          !load_kernel(&gPol.copy, kNaviCopyPaco, sizeof kNaviCopyPaco / 4, &code)
                    : !load_kernel(&gPol.fill, kPolarisFillPaco, sizeof kPolarisFillPaco / 4, &code) ||

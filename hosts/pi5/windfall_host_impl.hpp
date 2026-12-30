@@ -52,7 +52,7 @@ inline void scanout_release(const void *ctx, uintptr_t client) {
     if (has_display(env(ctx))) env(ctx)->scanout_release(client);
 }
 inline bool has_monitor(const addon_host *h) { return h->bytes >= offsetof(addon_host, display_view) && h->monitor; }
-inline bool has_displays(const addon_host *h) { return h->bytes >= sizeof(addon_host) && h->display_view && h->display_monitor && h->display_target && h->display_flip && h->displays; }
+inline bool has_displays(const addon_host *h) { return h->bytes >= offsetof(addon_host, display_off) && h->display_view && h->display_monitor && h->display_target && h->display_flip && h->displays; }
 // What this host lacks of WF_HOST_CAPS
 inline uint32_t caps_off(const addon_host *h) {
     return (has_display(h) ? 0 : WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP) | (has_monitor(h) ? 0 : WF_CAP_DISPLAY) | (has_displays(h) ? 0 : WF_CAP_DISPLAYS);
@@ -63,6 +63,7 @@ inline uint32_t displays_in_ram(const void *ctx) { return env(ctx)->displays_in_
 inline IOReturn display_target(const void *ctx, uint32_t display, uintptr_t client, ScanoutView &v) { return env(ctx)->display_target(display, client, &v); }
 inline bool display_flip(const void *ctx, uint32_t display, uintptr_t client, uint32_t index) { return env(ctx)->display_flip(display, client, index); }
 inline bool display_view(const void *ctx, uint32_t display, ScanoutView &v) { return env(ctx)->display_view(display, &v); }
+inline bool display_off(const void *ctx, uint32_t display) { return env(ctx)->bytes >= sizeof(addon_host) && env(ctx)->display_off && env(ctx)->display_off(display); }
 static_assert(sizeof(addon_mode) == sizeof(wf_mode) && offsetof(addon_mode, negative) == offsetof(wf_mode, negative));
 inline void display_monitor(const void *ctx, uint32_t display, const wf_display *d) {
     if (d) env(ctx)->display_monitor(display, d->edid, reinterpret_cast<const addon_mode *>(d->modes), d->count);

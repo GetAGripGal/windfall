@@ -13,7 +13,7 @@ namespace windfall::nvidia {
 
 struct ScreenHost { // the kernel; each throws Error if it doesn't answer
     struct Pick { uint32_t serial, index, width, height; }; // serial: changes with each; the size: of the frames
-    struct State { uint32_t slot; int32_t x, y; bool pointer; }; // slot: + 1, 0 for none yet
+    struct State { uint32_t slot; int32_t x, y; bool pointer, off = false; }; // slot: + 1, 0 for none yet; off: no signal to the monitor
     std::function<void(const wf_display &)> modes; // a monitor is there
     std::function<Pick()> wanted;
     std::function<void()> hold;            // a mode change begins
@@ -93,8 +93,9 @@ private:
     uint32_t width_ = 0, height_ = 0; // of the frames
     uint32_t before_ = 0; // the buffer that the monitor may still read while it turns to `shown_`
     uint32_t shown_ = 0, told_ = 0, served_ = 0, ticks_ = 0, frames_ = 0, changed_ = 0;
-    uint32_t held_ = 0, goneAt_ = 0; // held: as host_.holds has it
+    uint32_t held_ = 0, goneAt_ = 0, wokeAt_ = 0; // held: as host_.holds has it
     bool offered_ = false, dark_ = false; // dark: DisplayPort's link doesn't train, tried again when the monitor answers; or no mode fits
+    bool off_ = false; // macOS turned the display off
     bool told_none_ = false;
     bool withdrawn_ = false;
     bool gone_ = false; // the monitor was pulled out: the next one may be another

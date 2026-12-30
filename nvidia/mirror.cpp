@@ -137,6 +137,7 @@ ScreenHost::State Mirror::state(uint64_t glyph) {
     ScreenHost::State s{slot_, 0, 0, false};
     View v;
     if (!look(v)) return s;
+    s.off = v.off;
     if (sequence_ && host_.done(sequence_)) {
         sequence_ = 0;
         if (next_ && !drawn_.runs) slot_ = next_;
