@@ -9,8 +9,8 @@ namespace {
 constexpr uint32_t kLooks = 8; // a monitor may need some seconds after its cable says that it's there
 } // namespace
 
-Screens::Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port)
-    : d_(display), host_(std::move(host)), port_(port), memory_(std::make_shared<ScreenMemory>(compute, Screen::kBufferMiB, true, count * kBuffers, count)),
+Screens::Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port, uint32_t more)
+    : d_(display), host_(std::move(host)), port_(port), memory_(std::make_shared<ScreenMemory>(compute, Screen::kBufferMiB, true, count * kBuffers + more, count)),
       make_([this](uint32_t i) { return std::make_unique<Screen>(d_, memory_, i); }), looks_(kLooks) {
     for (uint32_t i = 0; i < count; i++) all_.push_back({make_(i)});
 }

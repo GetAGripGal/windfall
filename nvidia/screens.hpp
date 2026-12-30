@@ -17,7 +17,7 @@ public:
     // until its framebuffer gets another
     static constexpr uint32_t kBuffers = 4;
     using Host = std::function<ScreenHost(uint32_t display, const Screen &screen)>; // a new one for each monitor
-    Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port = Screen::Any); // after Compute::start(), before share()
+    Screens(Compute &compute, Display &display, uint32_t count, Host host, Screen::Port port = Screen::Any, uint32_t more = 0); // more: buffers for others; after Compute::start(), before share()
     void tick(); // about once a millisecond, after share()
     uint32_t lit() const; // the displays that have a monitor, as bits
     const Screen &screen(uint32_t display) const { return *all_[display].screen; }

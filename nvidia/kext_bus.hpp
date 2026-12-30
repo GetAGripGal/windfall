@@ -191,6 +191,19 @@ public:
         uint32_t n = 8;
         return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, display < 0 ? 0 : 2, out, &n) == KERN_SUCCESS ? n : 0;
     }
+    // The hidden buffer of one of the host's displays with a picture in RAM, to copy a frame into, and then to show it
+    kern_return_t scanout_target(uint32_t display, uint64_t out[5]) {
+        const uint64_t in[2] = {WF_SCANOUT_TARGET, display};
+        uint32_t n = 5;
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 2, out, &n);
+        return error != KERN_SUCCESS || n == 5 ? error : kIOReturnUnsupported;
+    }
+    bool scanout_flip(uint32_t display, uint32_t index) {
+        const uint64_t in[3] = {WF_SCANOUT_FLIP, index, display};
+        uint64_t out[5];
+        uint32_t n = 5;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 3, out, &n) == KERN_SUCCESS;
+    }
     // Commands on a channel that this program gets with its first; and whether the one with that number has run
     uint64_t push(uint64_t entry) {
         const uint64_t zero = 0;

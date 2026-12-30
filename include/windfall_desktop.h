@@ -8,16 +8,16 @@
 
 #define WF_DESKTOP_PATH "/private/tmp/windfall-nvidia.desktop"
 #define WF_DESKTOP_MAGIC 0x44464e57u /* "WNFD" */
-#define WF_DESKTOP_VERSION 2u
-#define WF_DESKTOP_BUFFERS 16u /* at most: four for each display */
-#define WF_DESKTOP_DISPLAYS 4u
+#define WF_DESKTOP_VERSION 3u
+#define WF_DESKTOP_BUFFERS 24u /* at most: four for each display */
+#define WF_DESKTOP_DISPLAYS 6u /* four on the card, then two on the host's own ports */
 
 struct wf_desktop {
     uint32_t magic, version;
     uint32_t vram_mib, step_mib; /* where the buffers are; rows as malum_gpud's scanout_copy() has them */
     int32_t renderer;            /* its process ID, before it first writes to a buffer; 0: none */
     uint32_t buffers;            /* how many there are, at least 3 */
-    uint32_t shown[WF_DESKTOP_DISPLAYS]; /* by serve: the buffers that each monitor shows or is about to, as bits */
+    uint32_t shown[WF_DESKTOP_DISPLAYS]; /* by serve: the buffers that each monitor shows or is about to, or is copied from, as bits */
     struct {
         uint32_t surface;        /* the IOSurface whose frame is there, finished; 0: none. Written last */
         uint32_t width, height;

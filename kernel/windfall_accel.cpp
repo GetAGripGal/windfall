@@ -882,17 +882,30 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
 #if WF_HOST_CAPS & WF_CAP_SCANOUT_FLIP
         if (args->scalarInputCount && !one) { // a mirror that writes back: the host's hidden buffer
             const auto client = reinterpret_cast<uintptr_t>(self);
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+            const uint32_t at = in[0] == WF_SCANOUT_TARGET ? 1 : 2; // the display's number, if there is one
+            const uint64_t which = args->scalarInputCount > at && a->caps & WF_CAP_DISPLAYS ? in[at] : 0;
+            if (which && which >= host::displays_in_ram(a->hostCtx)) return kIOReturnBadArgument;
+            const auto flip = [&](uint32_t index) { return which ? host::display_flip(a->hostCtx, uint32_t(which), client, index) : host::scanout_flip(a->hostCtx, client, index); };
+            const auto target = [&] { return which ? host::display_target(a->hostCtx, uint32_t(which), client, v) : host::scanout_target(a->hostCtx, client, v); };
+#else
+            const auto flip = [&](uint32_t index) { return host::scanout_flip(a->hostCtx, client, index); };
+            const auto target = [&] { return host::scanout_target(a->hostCtx, client, v); };
+#endif
             if (in[0] == WF_SCANOUT_RELEASE) {
                 host::scanout_release(a->hostCtx, client);
             } else if (in[0] == WF_SCANOUT_FLIP && args->scalarInputCount > 1 && in[1] < 2) {
-                if (!host::scanout_flip(a->hostCtx, client, uint32_t(in[1]))) return kIOReturnError;
+                if (!flip(uint32_t(in[1]))) return kIOReturnError;
             } else if (in[0] == WF_SCANOUT_TARGET) {
-                if (const IOReturn r = host::scanout_target(a->hostCtx, client, v)) return r;
+                if (const IOReturn r = target()) return r;
             } else {
                 return kIOReturnBadArgument;
             }
             out[0] = v.phys ? host::bus_addr(v.phys) : 0, out[1] = v.width | uint64_t(v.height) << 32;
             out[2] = v.pitch, out[3] = v.flip;
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+            if (a->caps & WF_CAP_DISPLAYS && args->scalarOutputCount >= 5) return out[4] = v.swap, args->scalarOutputCount = 5, kIOReturnSuccess;
+#endif
             args->scalarOutputCount = 4;
             return kIOReturnSuccess;
         }

@@ -1788,7 +1788,7 @@ static void dump_textures(void) {
  * gets. Each new frame of one of WindowServer's two framebuffers goes into the buffer neither holds now: never the
  * one on screen, nor the one waiting for the next vertical blank. The plug-in tags the framebuffer with it, and the
  * kext shows it when it swaps that framebuffer in. With several displays, there are more of both: windfall_desktop.h. */
-static struct rwa_texture *scanout[16];
+static struct rwa_texture *scanout[24];
 static int scanout_of[2] = {-1, -1}, scanout_last_fb = -1;
 static unsigned scanout_mib, scanout_step = 8, scanout_w[16], scanout_h[16]; /* the sizes follow the display's mode */
 #if TARGET_ALTRA && defined(WINDFALL_NVK)
@@ -1835,6 +1835,12 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, uint32_t surface, unsig
         if (desktop_file) scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
 #endif
     }
+#ifdef WINDFALL_NVK
+    else if (!desktop_file && (tried = tried % 32 + 1) == 32) { /* with a monitor on the host's own port the desktop is there first */
+        desktop_open();
+        if (desktop_file) scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
+    }
+#endif
     (void)surface;
     if (!scanout_mib || !fb || fb > 2) return 0; /* only WindowServer's display framebuffers */
     const unsigned pitch = (e->w + 63) / 64 * 64 * 4; /* as windfall-amdgpu's modeset sets it */

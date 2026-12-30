@@ -63,7 +63,9 @@
  *               monitor; Busy: the last flip is not taken yet; other errors:
  *               no second buffer), WF_SCANOUT_FLIP with in[1] the index
  *               shows it, WF_SCANOUT_RELEASE gives the buffers back (closing
- *               the client does too). WF_SCANOUT_VIEW with in[1] a display's
+ *               the client does too). With WF_CAP_DISPLAYS one more input
+ *               for TARGET and FLIP is a display's number, and TARGET has
+ *               out[4] the IOSurface swapped in last. WF_SCANOUT_VIEW with in[1] a display's
  *               number (WF_CAP_DISPLAYS): out as without inputs, for that one;
  *               NotReady while macOS doesn't have it
  *  12 DISPLAY   (WF_CAP_DISPLAY) root: the card's display, for the host's.

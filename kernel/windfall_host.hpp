@@ -54,6 +54,8 @@
  *   With WF_CAP_DISPLAYS (needs SCANOUT and DISPLAY):
  *     uint32_t displays(ctx)              how many there can be
  *     bool display_view(ctx, uint32_t display, ScanoutView &)
+ *     IOReturn display_target(ctx, uint32_t display, uintptr_t client, ScanoutView &)
+ *     bool display_flip(ctx, uint32_t display, uintptr_t client, uint32_t index)   as scanout_target() and scanout_flip()
  *     uint32_t displays_in_ram(ctx)       of them, the first ones, with a picture in RAM
  *     void display_monitor(ctx, uint32_t display, const wf_display *)
  *                                         the monitor for that display, or
