@@ -1226,6 +1226,11 @@ bool gfx10_wait_boot(const Bus &bus) { // amdgpu_discovery_read_binary_from_mem
     return wait_reg(Gpu(bus), REG(MP0, MP0_SMN_C2PMSG_33), 0x80000000, 0x80000000, 2000);
 }
 
+bool gfx10_started(const Bus &bus) {
+    Gpu g(bus);
+    return open_gpu(g, false) && g.psp_runs();
+}
+
 // One "name value..." line per fact, for radeonsi's ac_windfall_drm.c, which has no registers and no amdgpu to ask.
 // Sources: gfx_v10_0.c (get_cu_info, setup_rb, get_tcc_info), amdgpu_discovery.c, nbio_v2_3.c, and the VBIOS.
 bool gfx10_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path) {

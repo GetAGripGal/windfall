@@ -18,6 +18,17 @@ extern "C" {
 /* The GPU family to compile for: PACO_GFX8 (the default), PACO_GFX10, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120. Once per process, before anything else here. */
 void paco_set_gfx(uint32_t gfx);
 
+/* The most that a byte offset can be: base + the sum of per[i] * (threadgroups along i - 1) */
+struct paco_bound {
+   uint64_t base, per[3];
+};
+/* Where a kernel's stores into its buffers end, in bytes from where they are bound */
+struct paco_write_ends {
+   uint32_t bounded;                          /* the slots whose end is known */
+   struct paco_bound slot[PACO_TABLE_SLOTS];
+   struct paco_bound nonnegative;             /* they hold only while this stays below 2^31 */
+};
+
 struct paco_kernel {
    struct paco_header h;
    uint32_t *code; /* h.code_dw dwords, malloc'd */
@@ -27,10 +38,12 @@ struct paco_kernel {
    /* out: the kernel follows buffer addresses that it finds in memory (argument buffers), and stores through addresses.
     * Buffers it reaches only that way aren't in h.buffer_mask or h.write_mask. */
    bool loads_addresses, stores_addresses;
+   bool texture_handles; /* out: and uses textures it finds there, by the handles that the driver gives out */
    /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
     * which the code relies on it. */
    uint32_t aligned;
    uint32_t constants; /* the same for a multiple of 64 bytes, at which the card's constant cache can read a buffer */
+   struct paco_write_ends ends; /* out: for the slots of h.write_mask */
    bool wide; /* in: a buffer has more than 4 GiB from where it is bound, so offsets need 64 bits */
    /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
     * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
@@ -66,6 +79,19 @@ struct paco_plane_copy {
    } dst, src;
 };
 bool paco_compile_plane_copy(const unsigned local[3], bool print_nir, bool disasm, struct paco_kernel *out, char *err, size_t errlen);
+
+static inline uint64_t paco_bound_at(const struct paco_bound *b, const uint32_t groups[3]) {
+   uint64_t sum = b->base, more;
+   for (int i = 0; i < 3; i++)
+      if (!groups[i] || __builtin_mul_overflow(b->per[i], (uint64_t)groups[i] - 1, &more) || __builtin_add_overflow(sum, more, &sum))
+         return UINT64_MAX;
+   return sum;
+}
+/* For a dispatch of that many threadgroups. UINT64_MAX: not known, so perhaps all of the buffer. */
+static inline uint64_t paco_write_end(const struct paco_write_ends *e, uint32_t slot, const uint32_t groups[3]) {
+   if (!(e->bounded >> slot & 1) || paco_bound_at(&e->nonnegative, groups) >= 1ull << 31) return UINT64_MAX;
+   return paco_bound_at(&e->slot[slot], groups);
+}
 
 void paco_kernel_free(struct paco_kernel *k);
 

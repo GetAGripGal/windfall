@@ -354,8 +354,9 @@ four of 32 MiB for each display, and the renderer never draws into one that a mo
   Pectin's two buffers for that port (`host_monitors.cpp`), and Pectin shows it.
 
 On December 29, 2026, an RTX 3060 in a Pi 5 drove a JetKVM on HDMI at 1920x1080, 60 Hz, and an MSI G241 on DisplayPort at 1920x1080, 144 Hz, with a desktop
-on each. Changing the MSI to 60 Hz and back left the other picture alone. Three and four monitors, unplugging one of several, and monitors on the Pi's own
-ports have only run in the simulator so far (`gsp_sim --screens`).
+on each. Changing the MSI to 60 Hz and back left the other picture alone. A day later an EDID emulator on another DisplayPort and a monitor on the Pi's own
+HDMI port joined them, four displays in all, which System Settings arranged. The JetKVM lost its power and came back meanwhile, and the MSI kept its picture. The emulator, moved to another DisplayPort, came back in the same place.
+A fourth monitor on the card and one on the Pi's second HDMI port have only run in the simulator so far (`gsp_sim --screens`).
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, several at once on the Altra.
 

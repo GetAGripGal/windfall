@@ -11,6 +11,8 @@
  *               [3] VRAM MC base, [4] client area offset, [5] its bytes,
  *               [6] last fence. With 9 outputs: [7] WF_ABI_VERSION,
  *               [8] WF_CAP_* bits. A kernel before ABI 1 returns 7.
+ *               With 10, and WF_CAP_RESET: [9] how many submissions there
+ *               were from all clients, ever
  *   1 SUBMIT    in[0] IB MC address, [1] dwords -> out[0] fence sequence.
  *               Optional in[2] WF_SUBMIT_URGENT (root, WF_CAP_TURNS): the
  *               desktop's, ahead of what other clients have waiting; or
@@ -110,7 +112,12 @@
  *               out[0] sequence, which counts this client's PUSHes, and from
  *               the first on that is what its WAIT takes and gives. A client
  *               that has PUSHed can't SUBMIT. Busy: no room yet.
- *               kIOReturnNoResources: other clients have all the channels
+ *               kIOReturnNoResources: other clients have all the channels.
+ *               With WF_CAP_COPY_CHANNELS in[0] may be WF_PUSH_COPY: to the
+ *               client's channel on another copy engine, which runs beside
+ *               the first and counts for itself. Optional in[1]: a sequence
+ *               of the client's other channel that has to be done before
+ *               these commands start. WAIT takes WF_PUSH_COPY as in[2]
  *  16 SCREEN    (WF_CAP_NVIDIA, on a host with CURSOR_FLIP) root: what
  *               windfall-nvidia is to show on the card's monitor. in[0] the
  *               aperture offset of WF_GLYPH_SIDE x WF_GLYPH_SIDE BGRA8
@@ -119,6 +126,15 @@
  *               (0 to 2) of the framebuffer that WindowServer swapped in
  *               last, + 1, or 0 for none yet, [1] the pointer's top left
  *               corner x | y << 32, both signed, [2] whether it shows
+ *
+ *  17 RESET     (WF_CAP_RESET, a stock Mac) in[0] WF_RESET_STOP: other clients
+ *               get errors from here on, and the card's DMA is off.
+ *               WF_RESET_BUS: that, and then a reset of the card over PCI.
+ *               WF_RESET_RESTORE, after a STOP and a reset that the card did
+ *               by itself: its PCI configuration as it was at the STOP.
+ *               WF_RESET_REPLUG, for a card that is silent since the Mac
+ *               slept (BUS refuses that): a reset over PCI, and macOS looks
+ *               for the card anew. The service goes, and a new one comes
  *
  * clientMemoryForType: WF_MAP_* below. A new HANDOFF forgets all VRAM and
  * host-window allocations.
@@ -149,9 +165,11 @@ enum {
     WF_SEL_TURNS = 14,
     WF_SEL_PUSH = 15,
     WF_SEL_SCREEN = 16,
-    WF_SEL_COUNT = 17,
+    WF_SEL_RESET = 17,
+    WF_SEL_COUNT = 18,
 };
 enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
+enum { WF_RESET_STOP = 1, WF_RESET_BUS = 2, WF_RESET_RESTORE = 3, WF_RESET_REPLUG = 4 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3, WF_SCANOUT_VIEW = 4 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4, WF_DISPLAY_GONE = 5, WF_DISPLAY_COUNT = 6 };
@@ -190,9 +208,13 @@ struct wf_display {
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
-#define WF_CAP_DISPLAYS (1u << 19)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
+#define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
+#define WF_CAP_RESET (1u << 20)        /* RESET, and INFO out[9] */
+#define WF_EXIT_REPLUGGED 75           /* a tool's exit status after REPLUG: worth another start once the card is back */
+#define WF_CAP_DISPLAYS (1u << 22)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
+#define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
 
 /* ALLOC in[1] */

@@ -53,6 +53,7 @@ public:
     // finished() and stop(). The answer is for the first channel. With host: the window is that memory, wherever it is on the bus.
     Handoff share(uint64_t window, uint64_t windowSize, uint64_t taken, const Memory *host = nullptr);
     uint32_t finished() const; // after share(): how much of the clients' work the card has done, all channels together. Only differences say something
+    uint64_t copies() const;     // after share(): in[14] for the kernel (WF_NV_COPIES), or 0
     Handoff handoff(uint32_t channel) const; // after share(): the same for another channel, which has its own ring and fence
     // VRAM for the display, 2 MiB aligned, which every client's shaders reach too: before share(). `more`: other bytes, zero at first,
     // which the CPU reaches. far: it doesn't need to reach the pictures, so they don't take any of what it reaches
@@ -69,6 +70,9 @@ public:
     Generation generation() const { return gsp_.generation(); }
     uint32_t copy_class() const { return classes().copy; }
     void start(uint32_t channels = 1); // 1 to 32, each with an engine state of its own; throws Error; Gsp::stop() cleans up on the card, also then
+    // Right after start(): up to `most` channels on a copy engine that works while the graphics engine draws. Each has copied something
+    // when this returns. 0: this card has none for us, `why` says why, and everything else goes on
+    uint32_t open_copies(uint32_t most, std::string &why);
     void stop();  // before Gsp::stop(), if all went well
     int performance_state();     // 0 (fastest) to 15, or -1 if the firmware doesn't say
     bool boost(bool on);         // asks for the fastest state until boost(false); false: refused
@@ -138,8 +142,11 @@ private:
         uint64_t instance = 0; // in VRAM, and its USERD behind it
         Buffer ring;           // also the kernel's commands and its fence
         uint32_t put = 0;
+        uint32_t doorbell = 0, objects = 0; // objects: of one for copies, that the firmware has
     };
     void open_channel(Channel &channel);
+    void place_channel(Channel &channel);
+    void open_copy(Channel &channel, uint32_t engine, uint32_t runlist);
     void submit(Channel &channel, const std::vector<uint32_t> &commands);
 
     Bus &bus_;
@@ -152,7 +159,8 @@ private:
     uint32_t runlist_ = 0, copyEngine_ = 0, methodBufferSize_ = 0; // copyEngine_: the one that a graphics channel's copies go to, or 0
     std::vector<Memory> methodBuffers_;
     std::unique_ptr<AddressSpace> space_;
-    std::vector<Channel> channels_;
+    std::vector<Channel> channels_, copies_;
+    uint32_t copiesEngine_ = 0;
     std::vector<UnitChannel> units_;
     std::vector<uint32_t> lostUnits_;
     struct EngineEntry { uint32_t engine, runlist, description; };

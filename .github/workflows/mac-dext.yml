@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -S error hosts/mac/windfall-mac hosts/mac/*.sh
-      - name: The driver's logic against a made-up card
+      - name: The driver's logic against a made-up card, and the keeper's against a made-up Mac
         run: hosts/mac/test.sh
   old-displays:
     runs-on: macos-26
@@ -31,6 +31,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Windfall.app with the driver extension
         run: hosts/mac/build.sh
+      - name: Does the keeper stop the card when the Mac shuts down?
+        run: hosts/mac/test_keeper.sh
       - name: What it is signed for
         run: codesign -d --entitlements - build/mac/Windfall.app/Contents/Library/SystemExtensions/*.dext
       - name: Does macOS take it, up to the click that allows it?
@@ -83,3 +85,14 @@ jobs:
         with:
           name: windfall-mac
           path: build/windfall-mac.tar.gz
+  list: # apart from the package: if a program with the plug-in took the desktop down, the job would end with it
+    needs: package
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windfall-mac
+      - name: Is the card in every program's list of GPUs, from its start to its stop?
+        run: tar xzf windfall-mac.tar.gz && hosts/mac/stand_in/try.sh windfall-mac

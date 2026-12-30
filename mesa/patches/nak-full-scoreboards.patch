@@ -1,0 +1,75 @@
+NAK: wait for a scoreboard when all are full. Up to 32 instructions share each of a warp's six (nak-scoreboards.patch), so a
+kernel with more than 192 loads under way found none and didn't compile, like Blender's ray intersection. Now the load waits
+for the scoreboard that is needed first. Mesa's license (MIT).
+--- a/src/nouveau/compiler/nak/calc_instr_deps.rs
++++ b/src/nouveau/compiler/nak/calc_instr_deps.rs
+@@ -287,15 +287,16 @@
+     /// Finds a scoreboard for a new dep that wait waits on.  The best one is
+     /// waited on at the same place.  Otherwise the dep gets one of its own,
+     /// and when there is none left it shares one: whoever waits first then
+-    /// waits for all of them, so not for memory if it needn't.
++    /// waits for all of them, so not for memory if it needn't.  When all are
++    /// full, the instruction has to wait for one first: true then.
+     pub fn alloc(
+         &mut self,
+         dep: usize,
+         wait: (usize, usize),
+         memory: bool,
+         not: Option<u8>,
+-    ) -> Option<u8> {
+-        let bar = (0..6_u8)
++    ) -> (u8, bool) {
++        let free = (0..6_u8)
+             .filter(|&i| {
+                 Some(i) != not
+                     && self.bars[usize::from(i)].deps.len() < Self::MAX_SHARED
+@@ -320,7 +321,15 @@
+                         distance(b.first_wait, wait),
+                     )
+                 }
+-            })?;
++            });
++        let bar = free.unwrap_or_else(|| {
++            let bar = (0..6_u8)
++                .filter(|&i| Some(i) != not)
++                .min_by_key(|&i| self.bars[usize::from(i)].first_wait)
++                .unwrap();
++            self.free_bar(bar);
++            bar
++        });
+         let b = &mut self.bars[usize::from(bar)];
+         if b.deps.is_empty() {
+             b.first_wait = wait;
+@@ -330,7 +339,7 @@
+             b.memory |= memory;
+         }
+         b.deps.push(dep);
+-        Some(bar)
++        (bar, free.is_none())
+     }
+ 
+     /// Every instruction that signalled the scoreboard is done
+@@ -762,12 +771,19 @@
+             let memory = estimate_variable_latency(sm, &instr.op) > 16;
+             let mut rd_bar = None;
+             if let Some(wait) = deps.dep_wait_after(rd_dep, bi, ip) {
+-                rd_bar = bars.alloc(rd_dep, wait, false, None);
+-                instr.deps.set_rd_bar(rd_bar.unwrap());
++                let (bar, full) = bars.alloc(rd_dep, wait, false, None);
++                if full {
++                    instr.deps.add_wt_bar(bar);
++                }
++                instr.deps.set_rd_bar(bar);
++                rd_bar = Some(bar);
+             }
+             if let Some(wait) = deps.dep_wait_after(wr_dep, bi, ip) {
+-                let wr_bar = bars.alloc(wr_dep, wait, memory, rd_bar);
+-                instr.deps.set_wr_bar(wr_bar.unwrap());
++                let (bar, full) = bars.alloc(wr_dep, wait, memory, rd_bar);
++                if full {
++                    instr.deps.add_wt_bar(bar);
++                }
++                instr.deps.set_wr_bar(bar);
+             }
+         }
+     }

@@ -40,6 +40,9 @@ summary either '0x2, follows addresses, writes through addresses'
 summary copies '0x2, follows addresses, writes through addresses'
 summary integer '0x0, follows addresses, writes through addresses'
 summary plain '0x2'
+summary maybe '0x2, follows addresses, writes through addresses'
+summary cases '0x2, follows addresses'
+summary extras '0x2'
 
 nir() { # kernel, what its NIR for GFX10 must have, how many lines
     local code got
@@ -55,6 +58,8 @@ nir atomics '@global_atomic_amd .*base=0, atomic_op=iadd' 1
 nir atomics '@global_atomic_swap_amd .*base=4, atomic_op=cmpxchg' 1 # adds a float
 nir atomics '@global_atomic_swap_amd .*base=8, atomic_op=cmpxchg' 1
 nir list '64 .*pack_64_2x32_split' 4                              # whole addresses go round the loop
+nir maybe '^ *if ' 1                                              # around the store through a pointer that may be null
+nir maybe '@(store_ssbo|store_global)' 2
 nir copies '32x4 .*@load_global_amd .*access=none' 1
 
 if [[ " ${FAMILIES[*]} " == *" sm86 "* ]]; then
