@@ -43,7 +43,7 @@ struct Accel {
     uint32_t ringMask, seq, rptrReg, wptrReg, hdpFlushReg, hdpInvalidateReg;
     uint64_t userdOffset;           // Nvidia: the first channel's, and its doorbell and all channels
     uint64_t hostTaken;             // the start of the host window is windfall-nvidia's
-    uint32_t doorbell;
+    uint32_t doorbell, copyDoorbell; // copyDoorbell: the first of the channels for copies
     Channels channels;
     uint32_t blockCount;
     wf_block blocks[WF_MAX_BLOCKS];
@@ -81,17 +81,31 @@ inline bool channel_lost(Accel &a, const Channel &c) {
     if (v == 0xffffffffu) (void)lost(a);
     return v;
 }
-inline uint32_t channel_fence(Accel &a, const Channel &c) {
-    if (channel_lost(a, c)) return c.seq; // nothing will come of what is left there
-    return a.io.vramRead(a.io.ctx, a.fenceOffset + channel_at(a, c));
+inline uint32_t channel_word(Accel &a, const Channel &c) { return a.io.vramRead(a.io.ctx, a.fenceOffset + channel_at(a, c)); }
+inline uint32_t channel_fence(Accel &a, Channel &c) {
+    if (c.stuck || channel_lost(a, c)) return c.seq; // nothing will come of what is left there
+    const uint32_t now = channel_word(a, c), next = (now + 1) % WF_NV_RING_ENTRIES;
+    // All before `next` is done, and it can't start any more
+    if (now != c.seq && c.waits[next] && int32_t(c.number[next] - channel_word(a, *c.other)) > 0 && channel_lost(a, *c.other) && !a.gone)
+        return c.stuck = true, c.seq;
+    return now;
+}
+// A client's memory that the card may still use goes to a channel of its own that isn't done yet. False: there is none.
+inline bool leave_to(Accel &a, const void *owner, Channel *c) {
+    if (!c || c->client || c->base == c->seq) return false;
+    wf_blocks_give(a.blocks, a.blockCount, owner, c);
+    return true;
 }
 // Gives back the memory of clients that are gone once the card has finished their work. True while some is still waiting.
 inline bool look_at_channels(Accel &a) {
     bool leftovers = false;
-    for (uint32_t i = 1; a.ready && i < a.channels.count; ++i) {
+    for (uint32_t i = 1; a.ready && i < a.channels.count + a.channels.copies; ++i) {
         Channel &c = a.channels.channel[i];
         if (c.client || c.base == c.seq) continue;
-        if (channel_fence(a, c) == c.seq) c.base = c.seq, wf_blocks_free(a.blocks, &a.blockCount, &c, 0, 1);
+        if (channel_fence(a, c) == c.seq) {
+            c.base = c.seq;
+            if (!leave_to(a, &c, const_cast<Channel *>(c.other))) wf_blocks_free(a.blocks, &a.blockCount, &c, 0, 1);
+        }
         else leftovers = true;
     }
     return leftovers;
@@ -126,7 +140,9 @@ inline Result handoff_nvidia(Accel &a, const uint64_t *in, uint32_t inputs) {
         return kBadArgument;
     if (count > 1 && (stride < kRing || stride > (1u << 20) || stride & 3 || in[3] < in[0] || in[3] - in[0] > stride - WF_NV_LOST - 4))
         return kBadArgument;
-    const uint64_t more = uint64_t(count - 1) * stride;
+    const uint32_t copies = inputs > 14 && count > 1 ? uint32_t(in[14]) : 0;
+    if (copies > WF_NV_MAX_COPIES) return kBadArgument;
+    const uint64_t more = uint64_t(count + copies - 1) * stride;
     if ((in[0] | in[3] | in[9]) & 3 || !inside(in[0], more + kRing) || !inside(in[3], more + WF_NV_LOST + 4) ||
         !inside(in[9], more + WF_NV_GP_PUT + 4) || !inside(in[6], in[7]))
         return kBadArgument;
@@ -142,14 +158,16 @@ inline Result handoff_nvidia(Accel &a, const uint64_t *in, uint32_t inputs) {
     a.blockCount = 0;
     a.io.vramWrite(a.io.ctx, a.fenceOffset, a.seq);
     a.channels = {};
-    a.channels.count = count, a.channels.stride = stride;
-    for (uint32_t i = 1; i < count; ++i) { // where they stand
+    a.channels.count = count, a.channels.stride = stride, a.channels.copies = copies;
+    a.copyDoorbell = copies ? uint32_t(in[14] >> 32) : 0;
+    for (uint32_t i = 1; i < count + copies; ++i) { // where they stand
         Channel &c = a.channels.channel[i];
         c.put = a.io.vramRead(a.io.ctx, a.userdOffset + channel_at(a, c) + WF_NV_GP_PUT) % WF_NV_RING_ENTRIES;
         c.seq = c.base = channel_fence(a, c);
         c.after[c.seq % WF_NV_RING_ENTRIES] = uint16_t(c.put);
     }
-    a.caps = (a.caps & ~(WF_CAP_CHANNELS | WF_CAP_NVIDIA_BLACKWELL)) | WF_CAP_NVIDIA | (count > 1 ? WF_CAP_CHANNELS : 0u) |
+    a.caps = (a.caps & ~(WF_CAP_CHANNELS | WF_CAP_COPY_CHANNELS | WF_CAP_NVIDIA_BLACKWELL)) | WF_CAP_NVIDIA | (count > 1 ? WF_CAP_CHANNELS : 0u) |
+             (copies ? WF_CAP_COPY_CHANNELS : 0u) |
              (in[8] == WF_NV_CARD_BLACKWELL ? WF_CAP_NVIDIA_BLACKWELL : 0u);
     a.ready = true; // the card's DMA has been on since the driver opened it: its firmware needs it earlier
     return kSuccess;
@@ -202,11 +220,12 @@ inline void put_entry(Accel &a, uint64_t ring, uint32_t index, uint64_t v) {
     a.io.vramWrite(a.io.ctx, ring + index * 8, uint32_t(v));
     a.io.vramWrite(a.io.ctx, ring + index * 8 + 4, uint32_t(v >> 32));
 }
-// Our own commands for that entry: a fence that stores value at the BAR offset `at`
-inline void put_fence(Accel &a, uint64_t ring, uint32_t index, uint64_t at, uint32_t value) {
+// Our own commands for that entry: a fence that stores value at the BAR offset `at`, or waits until it is there
+inline void put_fence(Accel &a, uint64_t ring, uint32_t index, uint64_t at, uint32_t value, bool await = false) {
     const uint64_t slot = ring + WF_NV_PUSH + index * WF_NV_PUSH_SLOT;
     uint32_t fence[WF_NV_FENCE_DWORDS];
-    (void)wf_nv_fence(fence, a.fbMc + at, value);
+    (void)(await ? wf_nv_await : wf_nv_fence)(fence, a.fbMc + at, value);
+    static_assert(WF_NV_AWAIT_DWORDS == WF_NV_FENCE_DWORDS);
     for (uint32_t i = 0; i < WF_NV_FENCE_DWORDS; ++i) a.io.vramWrite(a.io.ctx, slot + i * 4, fence[i]);
     put_entry(a, ring, index, wf_nv_entry(a.fbMc + slot, WF_NV_FENCE_DWORDS));
     (void)a.io.vramRead(a.io.ctx, slot); // a read pushes the writes ahead of it into VRAM, also the client's
@@ -226,29 +245,40 @@ inline Result submit_nvidia(Accel &a, const void *client, uint64_t commands, uin
     *seq = a.seq;
     return kSuccess;
 }
-// A client's entries and a fence behind them, on a channel of its own that it gets here the first time
-inline Result push(Accel &a, const void *client, const uint64_t *entries, uint64_t bytes, uint64_t *seq) {
+// A client's entries and a fence behind them, on a channel of its own that it gets here the first time. after: a sequence of its
+// other channel to wait for, or 0. Only what is there already, so the two never wait for each other in a circle.
+inline Result push(Accel &a, const void *client, const uint64_t *entries, uint64_t bytes, bool copies, uint32_t after, uint64_t *seq) {
     Channels &all = a.channels;
     const uint64_t count = bytes / 8;
     if (!entries || !count || bytes % 8 || count > WF_PUSH_MAX || !(a.caps & WF_CAP_CHANNELS)) return kBadArgument;
     for (uint32_t i = 0; i < count; ++i)
         if (!(entries[i] >> 42 & 0x1fffff) || entries[i] & (3ull << 40 | 3)) return kBadArgument; // not plain commands
-    Channel *c = channel_of(all, client);
+    if (copies && !all.copies) return kBadArgument;
+    const Channel *other = after ? channel_of(all, client, !copies) : nullptr;
+    if (after && (!other || int32_t(other->base + after - other->seq) > 0)) return kBadArgument;
+    if (other && (other->stuck || channel_lost(a, *other))) return a.gone ? kNotAttached : kNotReady;
+    Channel *c = channel_of(all, client, copies);
     if (!c) {
+        const uint32_t first = copies ? all.count : 1, end = copies ? all.count + all.copies : all.count;
         const bool busy = look_at_channels(a); // one may be free once what is left there has run
-        for (uint32_t i = 1; !c && i < all.count; ++i)
-            if (!all.channel[i].client && all.channel[i].base == all.channel[i].seq && !channel_lost(a, all.channel[i])) c = &all.channel[i];
+        for (uint32_t i = first; !c && i < end; ++i)
+            if (!all.channel[i].client && all.channel[i].base == all.channel[i].seq && !all.channel[i].stuck && !channel_lost(a, all.channel[i])) c = &all.channel[i];
         if (!c) return a.gone ? kNotAttached : busy ? kBusy : kNoResources;
     }
-    if (channel_lost(a, *c)) return a.gone ? kNotAttached : kNotReady;
-    if (!channel_room(*c, channel_fence(a, *c), uint32_t(count) + 1)) return kBusy;
+    if (c->stuck || channel_lost(a, *c)) return a.gone ? kNotAttached : kNotReady;
+    if (!channel_room(*c, channel_fence(a, *c), uint32_t(count) + 1 + !!other)) return c->stuck ? kNotReady : kBusy;
+    if (!c->client) c->other = nullptr;
     c->client = client;
+    const uint32_t mark = (c->seq + 1) % WF_NV_RING_ENTRIES;
+    c->waits[mark] = other;
+    if (other) c->other = other, c->number[mark] = other->base + after;
     const uint64_t at = channel_at(a, *c);
     const auto next = [c] { const uint32_t i = c->put; c->put = (i + 1) % WF_NV_RING_ENTRIES; return i; };
+    if (other) put_fence(a, a.ringOffset + at, next(), a.fenceOffset + channel_at(a, *other), other->base + after, true);
     for (uint32_t i = 0; i < count; ++i) put_entry(a, a.ringOffset + at, next(), entries[i]);
     put_fence(a, a.ringOffset + at, next(), a.fenceOffset + at, ++c->seq);
     c->after[c->seq % WF_NV_RING_ENTRIES] = uint16_t(c->put);
-    ring_goes_to(a, a.userdOffset + at, c->put, a.doorbell + uint32_t(c - all.channel));
+    ring_goes_to(a, a.userdOffset + at, c->put, copies ? a.copyDoorbell + uint32_t(c - all.channel) - all.count : a.doorbell + uint32_t(c - all.channel));
     *seq = c->seq - c->base;
     return kSuccess;
 }
@@ -298,15 +328,16 @@ inline Result submit(Accel &a, uint64_t ib, uint64_t dwords, uint64_t *seq) {
 }
 
 // This client's last submission that is done
-inline uint32_t client_fence(Accel &a, const void *client) {
-    const Channel *c = a.nvidia ? channel_of(a.channels, client) : nullptr;
+inline uint32_t client_fence(Accel &a, const void *client, bool copies = false) {
+    Channel *c = a.nvidia ? channel_of(a.channels, client, copies) : nullptr;
+    if (copies && !c) return 0;
     return c ? channel_fence(a, *c) - c->base : fence_value(a); // PUSH counts for itself
 }
 
 // Without the lock, so that others submit meanwhile: it only reads, and a client's channel stays its own while it waits.
-inline Result wait(Accel &a, const void *client, uint32_t seq, uint64_t timeoutUs, uint64_t *last) {
+inline Result wait(Accel &a, const void *client, uint32_t seq, uint64_t timeoutUs, bool copies, uint64_t *last) {
     for (uint64_t waited = 0;;) {
-        const uint32_t now = client_fence(a, client);
+        const uint32_t now = client_fence(a, client, copies);
         *last = now;
         if (a.gone || (now == 0xffffffffu && lost(a))) return kNotAttached;
         if (int32_t(now - seq) >= 0) return kSuccess;
@@ -354,7 +385,7 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
         return kSuccess;
     }
     if (selector != WF_SEL_INFO && selector != WF_SEL_HANDOFF && !a.ready) return kNotReady;
-    if (selector == WF_SEL_WAIT) return wait(a, client, uint32_t(in[0]), in[1], out);
+    if (selector == WF_SEL_WAIT) return wait(a, client, uint32_t(in[0]), in[1], inputs > 2 && in[2] == WF_PUSH_COPY, out);
     a.io.lock(a.io.ctx);
     Result r = kSuccess;
     if (selector == WF_SEL_INFO) {
@@ -365,7 +396,8 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
     } else if (selector == WF_SEL_SUBMIT) {
         r = a.nvidia ? submit_nvidia(a, client, in[0], in[1], out) : submit(a, in[0], in[1], out);
     } else if (selector == WF_SEL_PUSH) {
-        r = in[0] ? kBadArgument : push(a, client, static_cast<const uint64_t *>(data), dataBytes, out);
+        r = in[0] > WF_PUSH_COPY || (inputs > 1 && in[1] >> 32) ? kBadArgument
+            : push(a, client, static_cast<const uint64_t *>(data), dataBytes, in[0], inputs > 1 ? uint32_t(in[1]) : 0, out);
     } else if (selector == WF_SEL_ALLOC) {
         (void)look_at_channels(a); // may free some
         r = alloc(a, client, in[0], inputs > 1 ? in[1] : 0, out);
@@ -380,11 +412,13 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
 
 inline void client_closed(Accel &a, const void *client) {
     a.io.lock(a.io.ctx);
-    if (Channel *c = channel_of(a.channels, client)) { // the card may still write there: the memory is the channel's until that ends
-        c->client = nullptr;
-        if (a.ready && !a.gone && c->base != c->seq) wf_blocks_give(a.blocks, a.blockCount, client, c);
-        (void)look_at_channels(a);
-    }
+    // The card may still write there: the memory is the channel's until that ends, then that of the other one
+    Channel *c = channel_of(a.channels, client), *copies = channel_of(a.channels, client, true);
+    if (c) c->client = nullptr;
+    if (copies) copies->client = nullptr;
+    if (c && copies) c->other = copies, copies->other = c;
+    if (a.ready && !a.gone) (void)(leave_to(a, client, c) || leave_to(a, client, copies));
+    (void)look_at_channels(a);
     wf_blocks_free(a.blocks, &a.blockCount, client, 0, 1);
     a.io.unlock(a.io.ctx);
 }

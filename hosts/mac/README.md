@@ -154,6 +154,11 @@ of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
 pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
+On Nvidia cards before Blackwell, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
+one (windfall #317). It needs a driver extension of the same version or newer; with an older one, and when `windfall-mac start` finds no such engine
+that works, the copy takes its turn with the drawing, as before. `WINDFALL_COPY_CHANNEL=0` before the program chooses that way,
+to compare. **Not run on a card yet**, only in the simulator and against a stand-in for the driver extension.
+
 ## Files
 
 - [accel.hpp](accel.hpp): the ring, the fences and the allocator, as in `kernel/windfall_accel.cpp`, without DriverKit. For an Nvidia card, its channels.
