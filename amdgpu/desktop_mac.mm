@@ -66,6 +66,7 @@ bool g_gpu = false; // frames go by the target's copy_rects (GPU DMA)
 uint64_t g_frames = 0, g_pixels = 0, g_start_ms = 0;
 std::atomic<bool> g_heard{false}; // macOS sent something for the display, if only that nothing changed
 std::atomic<bool> g_direct{false}; // a program's own frames are on the monitor
+std::atomic<int> g_settling{0}; // changes of the capture's rate under way: macOS loses what changed between two pictures then
 bool g_yields = false; // one of them waits for it: no flip to the virtual display's (g_queue only)
 std::atomic<bool> g_alone{false};  // no other display draws frames of this one's size
 uint64_t g_shown = 0;  // how many so far
@@ -364,7 +365,7 @@ void draw_newest() {
     if (!pixels) return;
     const CGRect all = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(pixels), size_t(g_target->width)), MIN(CVPixelBufferGetHeight(pixels), size_t(g_target->height)));
     NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
-    const bool whole = !dirty.count || dirty.count > Newest::kRects;
+    const bool whole = g_settling || !dirty.count || dirty.count > Newest::kRects;
     uint32_t rects[Newest::kRects][4];
     unsigned count = 0;
     if (!whole) {
@@ -612,8 +613,11 @@ int run(const Target &target, double fps, bool left) {
                   dispatch_async(g_looks, ^{ g_at[0] = -1; }); // told anew the next time
               }
               config.minimumFrameInterval = on ? CMTimeMake(1, 1) : capture_interval(fps, target.hz); // few to come back to, meanwhile
+              ++g_settling;
               [(SCStream *)g_keep[2] updateConfiguration:config completionHandler:^(NSError *e) {
                 if (e) fprintf(stderr, "updateConfiguration: %s\n", e.localizedDescription.UTF8String);
+                if (g_newest.wake()) dispatch_async(queue, ^{ draw_newest(); }); // the next picture is whole, too
+                --g_settling;
               }];
               printf(on ? "  A program's own frames are on the monitor\n" : "  The desktop is back on the monitor\n");
               fflush(stdout);

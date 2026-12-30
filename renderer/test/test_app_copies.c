@@ -1749,15 +1749,11 @@ static int copies(struct side *s, const uint8_t *air, uint32_t n) {
     return 0;
 }
 /* a kernel's copies to and from sRGB textures: into one, out of one, into one that isn't made for writes (Chess's blur does that,
- * and Metal lets it), and into a view of a plain texture. Nvidia's cards have no sRGB images */
-static int curves(struct side *s, const uint8_t *air, uint32_t n) {
+ * and Metal lets it), and into a view of a plain texture. Nvidia's cards have no sRGB images. The kernel is copies' */
+static int curves(struct side *s) {
     static const uint8_t texel[4] = {10, 90, 200, 40};
     static const struct { uint32_t in, out, usage; } t[] = {{70, 81, 3}, {81, 70, 3}, {70, 71, 5}, {70, 80, 3 + 16}};
     len = 0;
-    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
-    k->id = COPY;
-    code(&k->code, "copy", n, NULL, 0);
-    memcpy(k + 1, air, n);
     for (uint32_t i = 0; i < sizeof t / sizeof *t; i++) {
         uint32_t to = 1101 + 3 * i;
         for (uint32_t w = 0; w < 2; w++) {
@@ -2567,7 +2563,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(kept, 1)
     CHECK(high, air[39], n[39])
     CHECK(copies, air[40], n[40])
-    CHECK(curves, air[40], n[40])
+    CHECK(curves)
     CHECK(calls, air + 41, n + 41)
     CHECK(picks, air, n)
     CHECK(deep, air[50], n[50])

@@ -67,17 +67,16 @@
     }
     return any;
  }
-@@ -3086,6 +3106,9 @@
+@@ -3086,6 +3106,8 @@
      */
     uint64_t v;
     device->plain_srgb_writes = strstr(device->screen->get_name(device->screen), "radeonsi");
-+   device->srgb_as_linear = !strncmp(device->screen->get_name(device->screen), "zink", 4) &&
-+                            !device->screen->is_format_supported(device->screen, PIPE_FORMAT_B8G8R8A8_SRGB, PIPE_TEXTURE_2D, 0, 0,
++   device->srgb_as_linear = !device->screen->is_format_supported(device->screen, PIPE_FORMAT_B8G8R8A8_SRGB, PIPE_TEXTURE_2D, 0, 0,
 +                                                                 PIPE_BIND_SHADER_IMAGE);
     device->max_threads_per_group = compute_cap(device->screen, max_threads_per_block);
     v = compute_cap(device->screen, subgroup_sizes);
     device->thread_execution_width = v ? v & -v : 1; /* a mask of the sizes: the smallest */
-@@ -4793,6 +4816,11 @@
+@@ -4793,6 +4815,11 @@
      * is (softpipe/sp_screen.c: "if (sample_count > 1) return false", and
      * caps->fake_sw_msaa, which asks the frontend to pretend with one sample).
      */
@@ -89,7 +88,7 @@
     /* (a usage that the format has not: Metal makes the texture all the same) */
     const unsigned extra[] = { PIPE_BIND_SHADER_IMAGE, PIPE_BIND_RENDER_TARGET };
     for (unsigned i = 0; i < ARRAY_SIZE(extra) && !import; i++) {
-@@ -4831,6 +4859,8 @@
+@@ -4831,6 +4858,8 @@
     texture->pretended_samples = pretend ? samples : 0;
     texture->shader_read = read;
     texture->shader_write = write;
@@ -98,7 +97,7 @@
     if (target == PIPE_BUFFER)
        width *= util_format_get_blocksize(fmt->pipe);
  
-@@ -7573,8 +7603,7 @@
+@@ -7573,8 +7602,7 @@
           /* Only Metal's validation asks for ShaderWrite, and VectorKit's msaa_imr_resolve_kernel does without: it is
            * enough that the card can store to the format */
           if (stored && !t->shader_write &&
@@ -108,7 +107,7 @@
              say(why, why_size, "%s writes texture %u and that texture was made without "
                                 "MTLTextureUsageShaderWrite", name, r->index);
              return -1;
-@@ -7948,7 +7977,7 @@
+@@ -7948,7 +7976,7 @@
     if (t->res && t->res->bind & PIPE_BIND_SHADER_IMAGE) {
        const unsigned access = PIPE_IMAGE_ACCESS_READ | PIPE_IMAGE_ACCESS_WRITE;
        struct pipe_image_view as = {
@@ -117,7 +116,7 @@
           .u.tex.first_layer = t->view_slice,
           .u.tex.last_layer = (t->shape.type == RWA_TYPE_3D ? u_minify(t->res->depth0, t->view_level)
                                : t->view_slices ? t->view_slice + t->view_slices : t->layers) - 1,
-@@ -8360,7 +8389,7 @@
+@@ -8360,7 +8388,7 @@
           }
           images[r->slot] = (struct pipe_image_view){
              .resource = t->res,
