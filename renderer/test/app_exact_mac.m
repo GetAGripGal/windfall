@@ -3,13 +3,15 @@
  * The rules behind air-exact.patch, asked of Metal itself: a Mac's own device, or Windfall's in an app. Unpacked bytes and 16-bit
  * fields are the nearest floats, sinpi and tanpi are close and have their zeros and poles, a sampler's lowest level is kept in
  * steps of 1/64, and a sum over the SIMD group before a discard counts the pixels that are left. It also says how far a linear depth
- * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card.
+ * comparison is from weights in steps of 1/256 of a texel and a result in steps of 1/4080, which the renderer leaves to the card,
+ * and how far BC5 texels are from the exact steps between their two ends.
  *   clang -O2 -fobjc-arc app_exact_mac.m -framework Foundation -framework Metal -o app_exact_mac && ./app_exact_mac
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static NSString *const source = @""
     "#include <metal_stdlib>\n"
@@ -26,6 +28,12 @@ static NSString *const source = @""
     "kernel void compared(device float *o [[buffer(0)]], depth2d<float> t [[texture(0)]], uint i [[thread_position_in_grid]]) {\n"
     "    constexpr sampler s(filter::linear, compare_func::less, address::clamp_to_edge);\n"
     "    o[i] = t.sample_compare(s, float2((i % 256) + 0.5f, (i / 256) + 0.5f) / 256, 0.5f, level(0));\n"
+    "}\n"
+    "kernel void blocks(device float4 *o [[buffer(0)]], texture2d<float> u [[texture(0)]], texture2d<float> s [[texture(1)]],\n"
+    "                   uint2 p [[thread_position_in_grid]]) {\n"
+    "    constexpr sampler n(coord::pixel);\n"
+    "    o[p.y * 1024 + p.x] = float4(u.read(p).rg, s.read(p).rg);\n"
+    "    o[p.y * 1024 + p.x + 65536] = float4(u.sample(n, float2(p) + 0.5f, level(0)).rg, s.sample(n, float2(p) + 0.5f, level(0)).rg);\n"
     "}\n"
     "vertex float4 corner(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }\n"
     "fragment float4 left(float4 p [[position]]) {\n"
@@ -86,6 +94,33 @@ int main(void) {
             [e setBuffer:[name isEqual:@"numbers"] ? out : sums offset:0 atIndex:0];
             [e setTexture:depth atIndex:0];
             [e dispatchThreads:MTLSizeMake(65536, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
+        /* 4,096 blocks of 4 x 4 texels, which have all eight steps between two ends */
+        id<MTLTexture> bc[2] = {0};
+        id<MTLBuffer> texels = [dev newBufferWithLength:2 * 65536 * 16 options:MTLResourceStorageModeShared];
+        static uint8_t block[4096][16];
+        for (uint32_t i = 0, seed = 1; i < 4096; i++)
+            for (int c = 0; c < 2; c++) {
+                uint8_t *q = block[i] + 8 * c;
+                for (int k = 0; k < 2; k++) seed = seed * 1103515245 + 12345, q[k] = (uint8_t)(seed >> 16);
+                uint64_t codes = 0;
+                for (int t = 0; t < 16; t++) codes |= (uint64_t)(t & 7) << 3 * t;
+                memcpy(q + 2, &codes, 6);
+            }
+        if (dev.supportsBCTextureCompression) {
+            for (int k = 0; k < 2; k++) {
+                MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:k ? MTLPixelFormatBC5_RGSnorm : MTLPixelFormatBC5_RGUnorm
+                                                                                             width:1024 height:64 mipmapped:NO];
+                t.usage = MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+                bc[k] = [dev newTextureWithDescriptor:t];
+                [bc[k] replaceRegion:MTLRegionMake2D(0, 0, 1024, 64) mipmapLevel:0 withBytes:block bytesPerRow:4096];
+                [e setTexture:bc[k] atIndex:(NSUInteger)k];
+            }
+            id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"blocks"] error:&error];
+            if (!p) return fprintf(stderr, "%s\n", error.description.UTF8String), 2;
+            [e setComputePipelineState:p];
+            [e setBuffer:texels offset:0 atIndex:0];
+            [e dispatchThreads:MTLSizeMake(1024, 64, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         }
         [e endEncoding];
         static const float low[3] = {0, 2.505f, 2.52f};
@@ -170,6 +205,27 @@ int main(void) {
             off += g[i] != (float)want, most = fmax(most, fabs(g[i] - want));
         }
         printf("linear depth comparisons by the rule of 1/256 and 1/4080: %ld of 65536 differ, by up to %g\n", off, most);
+
+        const float(*z)[4] = (void *)texels.contents;
+        for (int how = 0; bc[0] && how < 2; how++)
+            for (int k = 0; k < 2; k++) {
+                double far = 0, got = 0, exact = 0;
+                int from = 0, to = 0, code = 0;
+                for (int i = 0; i < 65536; i++) {
+                    const int x = i % 1024, y = i / 1024, n = (y & 3) * 4 + (x & 3), v = n & 7;
+                    for (int c = 0; c < 2; c++) {
+                        const uint8_t *q = block[y / 4 * 256 + x / 4] + 8 * c;
+                        const int a = k ? (int8_t)q[0] : q[0], b1 = k ? (int8_t)q[1] : q[1];
+                        const double m = k ? 127 : 255, l = fmax(a / m, -1), h = fmax(b1 / m, -1);
+                        const double want = v < 2 ? v ? h : l : a > b1 ? ((8 - v) * l + (v - 1) * h) / 7
+                                          : v == 6 ? (k ? -1 : 0) : v == 7 ? 1 : ((6 - v) * l + (v - 1) * h) / 5;
+                        const float g1 = z[i + how * 65536][2 * k + c];
+                        if (fabs(g1 - want) > far) far = fabs(g1 - want), got = g1, exact = want, from = a, to = b1, code = v;
+                    }
+                }
+                printf("BC5 %s, %s: at most %.6f off (ends %d and %d, step %d: %.6f, exactly %.6f)\n", k ? "signed" : "unsigned",
+                       how ? "sampled" : "read", far, from, to, code, got, exact);
+            }
         return failed;
     }
 }
