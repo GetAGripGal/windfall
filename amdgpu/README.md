@@ -34,7 +34,7 @@
 | Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
-1. <sub>At its slow boot clocks only, with one monitor at 1080p60. Sound and the desktop drawn by the card are untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
+1. <sub>At its slow boot clocks only, with one monitor at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 
