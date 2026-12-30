@@ -70,14 +70,14 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">DVI</td>
       <td>Untested</td>
       <td>Untested</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
     </tr>
     <tr align="center">
       <td align="left">Changing resolution in macOS</td>
@@ -201,8 +201,8 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     </tr>
     <tr align="center">
       <td align="left">Metal mesh shaders in apps</td>
-      <td>N/A</td>
-      <td>N/A</td>
+      <td></td>
+      <td></td>
       <td>Untested</td>
       <td>✅</td>
       <td>Untested</td>
@@ -260,7 +260,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
   </tbody>
 </table>
 
-✅ works, ➖ not working yet, N/A not on this card.
+✅ works, ➖ not working yet. An empty cell means the card doesn't have it.
 
 <sup>1</sup> The PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
 <sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
