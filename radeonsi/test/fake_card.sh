@@ -122,7 +122,7 @@ run() {
     AC_WINDFALL_CARD="$tmp/$card" MESA_SHADER_CACHE_DISABLE=true env "$@" /dev/null > "$tmp/out" 2>&1 || true
     grep -vE 'no recorded reply|pixels wrong|^  ' "$tmp/out"
     grep -q '^FAKE CARD: PASS' "$tmp/out"
-    ! grep -E "no 32-bit address|no room for a 32-bit|failed to (allocate|upload)|room: FAIL|a frame by its address: FAIL|apps' memory: FAIL|given back: FAIL" "$tmp/out"
+    ! grep -E "no 32-bit address|no room for a 32-bit|failed to (allocate|upload)|room: FAIL|not enough memory to upload|a frame by its address: FAIL|apps' memory: FAIL|given back: FAIL" "$tmp/out"
 }
 card=card
 run "$1"
@@ -163,4 +163,8 @@ for card in card card11; do
     # ... and when other apps left less than that of the window
     run FAKE_CARD_HOST=pi5 FAKE_CARD_TAKEN=688,0 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=256 AC_WINDFALL_HIGH_MB=2048 AC_WINDFALL_GTT_MB=16 "$1"
     grep -q 'this process has 96 MiB' "$tmp/out" || { echo "no smaller heap in a window that is nearly full"; exit 1; }
+done
+# As in a Mac's dock (hosts/mac/card.sh), where the CPU reaches little of the card: new texture handles filled that
+for card in card card12; do
+    run FAKE_CARD_HOST=pi5 AC_WINDFALL_LOW32=0 AC_WINDFALL_HEAP_MB=16 AC_WINDFALL_HIGH_MB=65536 AC_WINDFALL_HIGH_STEP_MB=256 AC_WINDFALL_GTT_MB=32 "$1"
 done
