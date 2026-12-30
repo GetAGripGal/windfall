@@ -232,7 +232,9 @@ static int app_connect(void) {
         uint32_t seen = c->claimed;
         if (seen < 2) os_sync_wait_on_address_with_timeout(&c->claimed, seen, 4, 1, 32, 250000000);
     }
-    if (c->claimed != 2) return app_log("app: no renderer (claimed %u)", c->claimed), -1;
+    const uint32_t claimed = __atomic_load_n(&c->claimed, __ATOMIC_ACQUIRE);
+    if (claimed != 2 && __atomic_exchange_n(&c->claimed, MA_NO_RENDERER, __ATOMIC_ACQ_REL) != 2) /* so none starts for us later */
+        return app_log("app: no renderer (claimed %u)", claimed), -1;
     gApp.ctl = c;
     gApp.data = (uint8_t *)c + MA_DATA;
     app_log("app: renderer %u, surface %u", c->server, sid);
