@@ -3,7 +3,7 @@
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
 Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580, an RX 460 and an RTX 3060 since 2026-12-28,
-an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. Sleep is untested there. Pectin and Malum have Windfall's driver in their own kernel;
+an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. [Sleep and restarts](#sleep-restarts-and-the-docks-power) are handled, but untested on a card. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
@@ -23,7 +23,7 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
 3. Switch the dock's power on, then connect it. `./windfall-mac status` says whether the driver has the card.
 4. Run `./windfall-mac start VBIOS`. The Mac doesn't run the card's VBIOS, so this needs a copy. On Linux:
    `cd /sys/bus/pci/devices/ADDRESS; echo 1 >rom; cat rom >/root/vbios.bin; echo 0 >rom` (as root). An RX 580 or 460 needs no copy: leave VBIOS out, and
-   `start` reads it from the card.
+   `start` reads it from the card. It needs no password.
 5. Run `./windfall-mac test`.
 
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
@@ -37,8 +37,8 @@ card's firmware wants somebody to answer it.
 
 - For benchmarks, `./windfall-mac start --clocks max` keeps the card in its fastest state. llama.cpp also wants
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
-- Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
-  stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
+- Run `./windfall-mac stop` before you switch the dock off or install another version. A card that wasn't stopped keeps a part of its
+  memory locked; the next `start` [resets it](#sleep-restarts-and-the-docks-power).
 - Without it, `serve` asks for the fastest state while a program draws frame after frame, or while large parts of a second display change,
   until two seconds after that. A program that hardly loads the card gets it for five seconds.
 - `./windfall-nvidia monitor` shows the card's power, temperature and clocks each second while it runs.
@@ -49,8 +49,8 @@ card's firmware wants somebody to answer it.
 
 An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
-from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
-a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 33 tokens/s with `GGML_METAL_BF16=1` and
+from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 183 in
+a window (162 without the copy engine of its own, below; earlier that day macOS once gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 33 tokens/s with `GGML_METAL_BF16=1` and
 `-ot per_layer_token_embd=CPU`, as it is larger than the card's memory. Larger models run on the card and the M4's GPU together
 ([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)). A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
@@ -71,6 +71,33 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - Without `--clocks max` it idles at 16 to 19 W and 36 to 47 °C, with it at 88 W and 64 °C. Large changes on the
   second display raise its clocks by themselves, for as long as they last: a full-screen copy then takes 2.5 ms instead of up to 11.7.
 - Video is untested on a Mac.
+
+## Sleep, restarts and the dock's power
+
+**Sleep isn't reliable.** On an M4 mini with an RTX A2000 (2026-12-30) the card came back from sleeps of a few seconds, but not from one of
+half a minute or from one of a few minutes: the dock's connection to the card stayed down until its USB4 cable was unplugged or its power switched. A restart with the card running
+worked. No AMD card has run this yet.
+
+A sleeping Mac turns the connection to the dock off, and the card's firmware doesn't survive that. So `start` leaves `windfall-keeper`
+in the background:
+
+- Before the Mac sleeps it stops the card, and on wake it starts the card again with the same options. It waits up to a minute for the dock.
+- Before the Mac restarts or shuts down it stops the card too. After a restart, run `start` yourself.
+- The Mac doesn't go to sleep by itself while the card is started. The Apple menu's Sleep still works, so run `stop` before you use it, and if
+  the card doesn't come back, unplug the dock's USB4 cable for a few seconds, plug it in and run `start`. Switching the dock's power helps too. `start --sleep yes` allows sleep once no program has used the card for a minute.
+- Programs that use the card get errors once it stops. Start them again after the wake, `desktop` and `draw` too.
+- The log is `/tmp/windfall-keeper.log`.
+
+A card that wasn't stopped, because a program was killed or a start failed half-way, no longer needs its power switched: the next `start` resets
+it first. How depends on the card:
+
+| Card | Reset |
+|---|---|
+| Nvidia | a function reset over PCI, or else a reset of the bus |
+| RX 9070 XT, PRO W7700 | the card's own reset (mode 1), then the driver restores its PCI configuration |
+| RX 6700 XT, RX 580, RX 460 | a reset of the bus |
+
+If `start` fails twice, switch the dock's power off and on.
 
 ## A display on the card
 
@@ -115,9 +142,9 @@ copies macOS's list to a file beside it, and needs your password.
 
 - **While it is installed, any program on the Mac can control the card.** A driver extension can't ask whether a client is
   root. The card reaches only the memory the driver gave it: the Mac's IOMMU stops everything else.
-- If `start` fails half-way, switch the dock's power off and on before the next try: the card's security processor starts
-  once per reset.
-- Unplugging the dock ends the programs that use the card. Keep the Mac awake (`caffeinate`): sleep is not handled.
+- Unplugging the dock ends the programs that use the card. Run `./windfall-mac stop` first.
+- After an update of the extension, macOS keeps the old driver running for as long as it has the card, although it lists the new one as active.
+  Unplug the dock's USB4 cable for a few seconds, switch its power off and on, or restart the Mac. `install`, `start` and `status` say so.
 - Only one driver can have the card. Uninstall tinygrad's TinyGPU extension first; with SIP off,
   `sudo systemextensionsctl uninstall 9YG3G8543N org.tinygrad.tinygpu.driver2` does it.
 - `status` says "No card has the driver" although the dock is connected: check the card's own power cables first.
@@ -159,12 +186,19 @@ of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
 pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
+On Nvidia cards before Blackwell, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
+one (windfall #317). It needs a driver extension of the same version or newer; with an older one, and when `windfall-mac start` finds no such engine
+that works, the copy takes its turn with the drawing, as before. `WINDFALL_COPY_CHANNEL=0` before the program chooses that way,
+to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. Other cards are untested.
+
 ## Files
 
 - [accel.hpp](accel.hpp): the ring, the fences and the allocator, as in `kernel/windfall_accel.cpp`, without DriverKit. For an Nvidia card, its channels.
   [test.sh](test.sh) runs it against a made-up card on any computer.
 - [dext/](dext/): the driver around it: BARs, host window, bus mastering (off until `gfx-init` hands over the ring; an Nvidia card
   has it from the start, because its firmware works from the host window).
+- [keeper.cpp](keeper.cpp): the background program, with what it does and when in [keeper.hpp](keeper.hpp). [test_keeper.sh](test_keeper.sh) runs it
+  with `windfall-mac` on a Mac without a card.
 - [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
 
