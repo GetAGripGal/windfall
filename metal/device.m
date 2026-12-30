@@ -3839,6 +3839,7 @@ static void dump_file(const char *path, const void *bytes, size_t n) {
  * wide: one has more than 4 GiB from where it is bound. */
 static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint32_t local[3],
                                               const uint32_t *tgLenIn, uint32_t odd, uint32_t odd64, BOOL wide, char *err, size_t errlen) {
+    if (!gPol.nvidia) odd = odd64 = 0; /* AMD's code is the same for any offset */
     os_unfair_lock_lock(&p->_lock);
     /* only the kernel's own threadgroup buffers matter, rounded as laid out */
     uint32_t tgLen[PACO_MAX_TG_BUFFERS] = {0};
@@ -3895,6 +3896,7 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
         ok = paco_compile_linked([p->_air bytes], [p->_air length], p->_name, p->_linked, p->_linkedCount, l, tgLen, ir, ir, &k, err, errlen);
         const BOOL keep = ok && cache && (CFAbsoluteTimeGetCurrent() - t1) * 1e3 >= kCacheLeastMs;
         compile_end();
+        if (ok) wf_log("%s: the compiler took %.1f ms", p->_name, (CFAbsoluteTimeGetCurrent() - t1) * 1e3);
         if (keep && !paco_cache_store(cache, &claim.key, &k, kCacheBytes)) wf_log("%s: not written to the cache", p->_name);
         if (cache) paco_cache_release(&claim);
     }
@@ -3986,7 +3988,8 @@ static void copy_linked_functions(WindfallComputePipeline *p, id linked) {
 
 /* A pipeline for an AIR kernel function, compiled for 64x1x1 to check it
  * (and to size maxTotalThreadsPerThreadgroup); other sizes compile when
- * dispatched. linked: the descriptor's linkedFunctions, or nil. descMax: its maxTotalThreadsPerThreadgroup, or 0. */
+ * dispatched. A program that gives a maximum of its own most likely dispatches threadgroups of that size (Blender: 128), so
+ * then it is compiled for that one: Blender's largest kernels take a minute for each size. linked: the descriptor's linkedFunctions, or nil. descMax: its maxTotalThreadsPerThreadgroup, or 0. */
 static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked, NSString *label,
                                                           NSUInteger descMax, NSError **error) {
     char err[400] = "";
@@ -4004,8 +4007,8 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     p->_air = [[NSData alloc] initWithBytes:[bc bytes] length:[bc length]];
     p->_name = strdup([nm UTF8String]);
     copy_linked_functions(p, linked);
-    static const uint32_t kProbe[3] = {64, 1, 1};
-    const WfVariant *v = pipeline_variant(p, kProbe, NULL, 0, 0, NO, err, sizeof err);
+    const uint32_t probe[3] = {descMax > 64 && descMax <= 256 ? (uint32_t)descMax : 64, 1, 1};
+    const WfVariant *v = pipeline_variant(p, probe, NULL, 0, 0, NO, err, sizeof err);
     if (!v) {
         fprintf(stderr, "WindfallMetal: %s\n", err);
         for (uint32_t i = 0; i < p->_linkedCount; ++i)
