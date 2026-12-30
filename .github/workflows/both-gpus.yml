@@ -1,0 +1,36 @@
+name: Both GPUs (temporary)
+on:
+  push:
+    branches: [claude/both-gpus]
+permissions:
+  contents: read
+jobs:
+  llama:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q --depth 1 -b b13537 https://github.com/ggml-org/llama.cpp ~/llama.cpp
+          cd ~/llama.cpp
+          git apply $GITHUB_WORKSPACE/metal/llama.cpp/ggml-metal-device.patch
+          cp $GITHUB_WORKSPACE/metal/llama.cpp/{mul_mm_gcn,mul_mm_wmma,nvidia}.metal ggml/src/ggml-metal/kernels/
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_RPC=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF >/dev/null
+          cmake --build build -j4 --target llama-bench llama-completion ggml-rpc-server 2>&1 | grep -E 'warning|error|Built' | tail -40
+          cp -R build/bin ~/plain
+          # the runner has one GPU: pretend that its two devices can't share buffers
+          sed -i '' 's/if (ggml_metal_device_get_obj(ctx_src->dev) != ggml_metal_device_get_obj(ctx_dst->dev))/if (ctx_src->dev != ctx_dst->dev)/' ggml/src/ggml-metal/ggml-metal-context.m
+          sed -i '' 's/buf_src->dev->mtl_device != buf_dst->dev->mtl_device/buf_src->dev != buf_dst->dev/' ggml/src/ggml-metal/ggml-metal-device.m
+          git diff --stat
+          cmake --build build -j4 --target llama-bench llama-completion 2>&1 | grep -E 'error|Built' | tail
+      - name: Run
+        run: |
+          curl -fsSL -o ~/m.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
+          run() { "$@" -m ~/m.gguf -p "Once upon a time there was a dog" -n 60 --temp 0 -ngl 99 -no-cnv </dev/null 2>/tmp/err; grep -E "GPU name|pipeline par|buffer size|ABORT|error" /tmp/err >&2 || true; }
+          run ~/plain/llama-completion > /tmp/one || { tail -30 /tmp/err; exit 1; }
+          export GGML_METAL_DEVICE_NAME="Apple,Apple"
+          run ~/plain/llama-completion -ts 1,1 > /tmp/two || { tail -30 /tmp/err; exit 1; }
+          run ~/llama.cpp/build/bin/llama-completion -ts 1,1 > /tmp/host || { tail -30 /tmp/err; exit 1; }
+          cat /tmp/one; cmp /tmp/one /tmp/two; cmp /tmp/one /tmp/host
+          ~/llama.cpp/build/bin/llama-bench -m ~/m.gguf -p 512 -n 64 -r 2 -ts 1/1,1/0 || true
+          GGML_METAL_DEVICE_NAME="Apple,Nope" ~/plain/llama-completion -m ~/m.gguf -p x -n 1 2>&1 | grep "no Metal device"

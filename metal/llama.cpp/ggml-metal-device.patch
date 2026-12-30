@@ -13,16 +13,28 @@ index 587ff56..9f58b37 100644
      kernels/quantize.metal
      kernels/softmax.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b350677..0442bf0 100644
+index b350677..00b0f82 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
-@@ -567,7 +567,12 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -424,6 +424,11 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+             return false;
+         }
+ 
++        // one GPU can't use another one's buffers: the caller copies through host memory
++        if (ggml_metal_device_get_obj(ctx_src->dev) != ggml_metal_device_get_obj(ctx_dst->dev)) {
++            return false;
++        }
++
+         id<MTLCommandQueue> dst_queue = ggml_metal_device_get_queue(ctx_dst->dev);
+         id<MTLCommandBuffer> sync_cmd_buf = [dst_queue commandBuffer];
+ 
+@@ -567,7 +572,12 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
          // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
          // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
          if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
 -            const int n_nodes_chunk = 256;
 +            // GGML_METAL_CHUNK: smaller chunks reach a fast card sooner, but each costs a submission
-+            const char * chunk = getenv("GGML_METAL_CHUNK");
++            const char * chunk = ggml_metal_device_get_props(ctx->dev)->is_card ? getenv("GGML_METAL_CHUNK") : NULL;
 +            // GGML_METAL_CHUNK_GROW: each chunk has this many percent of the nodes of the one before, up to 256
 +            const char * grow = getenv("GGML_METAL_CHUNK_GROW");
 +            const int n_grow = grow && atoi(grow) > 100 ? atoi(grow) : 100;
@@ -30,7 +42,7 @@ index b350677..0442bf0 100644
  
              for (int i0 = 0; i0 < gf->n_nodes; ) {
                  // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
-@@ -603,6 +608,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -603,6 +613,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                  ctx->cmd_buf_last = cmd_buf;
  
                  i0 = i1;
@@ -39,7 +51,7 @@ index b350677..0442bf0 100644
  
              return GGML_STATUS_SUCCESS;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..7c0af55 100644
+index e5d2a85..6c18873 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -6,6 +6,7 @@
@@ -89,13 +101,14 @@ index e5d2a85..7c0af55 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag(ggml_metal_library_t lib, const ggml_tensor * op) {
      char base[256];
      char name[256];
-@@ -987,6 +1011,53 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -987,6 +1011,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
 +    // GGML_METAL_MUL_MM_WMMA=1: kernels/mul_mm_wmma.metal, for the matrix instruction of AMD's RDNA3 cards
 +    static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
-+    if (use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
++    const bool is_card = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->is_card;
++    if (is_card && use_wmma && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32) {
 +        snprintf(name, 256, "kernel_mul_mm_wmma_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
 +        if (!res.pipeline) {
@@ -110,7 +123,7 @@ index e5d2a85..7c0af55 100644
 +
 +    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal, for the matrix instruction of Nvidia's cards
 +    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
-+    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32 &&
++    if (is_card && use_nvidia && tsrc1 == GGML_TYPE_F32 && ggml_is_quantized(tsrc0) && tsrc0 != GGML_TYPE_NVFP4 && ggml_prec_get_src(op, 1) != GGML_PREC_F32 &&
 +        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0) {
 +        snprintf(name, 256, "kernel_mul_mm_windfall_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
@@ -126,7 +139,7 @@ index e5d2a85..7c0af55 100644
 +
 +    // GGML_METAL_MUL_MM_GCN=1: kernels/mul_mm_gcn.metal, written for AMD GCN's 64-lane waves; 2: with 256 rows at a time
 +    static const int use_gcn = getenv("GGML_METAL_MUL_MM_GCN") != NULL ? atoi(getenv("GGML_METAL_MUL_MM_GCN")) : 0;
-+    if (use_gcn && tsrc1 == GGML_TYPE_F32 && op->src[0]->ne[0] % 256 == 0 &&
++    if (is_card && use_gcn && tsrc1 == GGML_TYPE_F32 && op->src[0]->ne[0] % 256 == 0 &&
 +        (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0)) {
 +        snprintf(name, 256, "kernel_mul_mm_gcn_%s_f32", ggml_type_name(tsrc0));
 +        ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
@@ -143,7 +156,7 @@ index e5d2a85..7c0af55 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1067,7 +1138,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -1067,7 +1139,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      return res;
  }
  
@@ -152,13 +165,13 @@ index e5d2a85..7c0af55 100644
      GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
      GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
  
-@@ -1293,6 +1364,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1293,6 +1365,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      const int16_t r2 = (int16_t) (ne12 / ne02);
      const int16_t r3 = (int16_t) (ne13 / ne03);
  
 +    // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has these three
 +    static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
-+    if (use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0) &&
++    if (ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->is_card && use_nvidia && tsrc1 == GGML_TYPE_F32 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_Q8_0) &&
 +        ((uintptr_t) op->src[0]->data | (uintptr_t) op->src[1]->data | op->src[1]->nb[1] | op->src[1]->nb[2] | op->src[1]->nb[3]) % 16 == 0 && op->src[0]->nb[1] % 8 == 0) {
 +        nsg = 2;
 +        nr0 = tsrc0 == GGML_TYPE_Q8_0 ? 8*nsg : 4; // rows in nvidia.metal; ggml_metal_op_mul_mat takes q8_0's per threadgroup
@@ -170,7 +183,7 @@ index e5d2a85..7c0af55 100644
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -1319,6 +1401,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1319,6 +1402,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      return res;
  }
  
@@ -187,7 +200,7 @@ index e5d2a85..7c0af55 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
      char base[256];
      char name[256];
-@@ -2048,6 +2140,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -2048,6 +2141,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
@@ -200,7 +213,7 @@ index e5d2a85..7c0af55 100644
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
-@@ -2126,7 +2224,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2126,7 +2225,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      return res;
  }
  
@@ -209,7 +222,7 @@ index e5d2a85..7c0af55 100644
          ggml_metal_library_t lib,
          const ggml_tensor * op,
          bool    has_mask,
-@@ -2165,6 +2263,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2165,6 +2264,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
              dv,
              qne_suffix);
  
@@ -221,7 +234,7 @@ index e5d2a85..7c0af55 100644
      snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
              base,
              has_mask,
-@@ -2203,6 +2306,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2203,6 +2307,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      return res;
  }
  
@@ -251,7 +264,7 @@ index e5d2a85..7c0af55 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(
          ggml_metal_library_t lib,
          const ggml_tensor * op,
-@@ -2233,7 +2359,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2233,7 +2360,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      GGML_UNUSED(op);
  }
  
@@ -260,7 +273,7 @@ index e5d2a85..7c0af55 100644
      char base[256];
      char name[256];
  
-@@ -2280,6 +2406,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
+@@ -2280,6 +2407,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
      return res;
  }
  
@@ -274,7 +287,7 @@ index e5d2a85..7c0af55 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_metal_library_t lib, ggml_op op) {
      char base[256];
      char name[256];
-@@ -2434,6 +2567,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
+@@ -2434,6 +2568,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
      return res;
  }
  
@@ -295,7 +308,7 @@ index e5d2a85..7c0af55 100644
      assert(op->op == GGML_OP_NORM || op->op == GGML_OP_RMS_NORM);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index f7a6afa..dc148b3 100644
+index f7a6afa..9c7fb8f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -162,6 +162,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one
@@ -306,8 +319,19 @@ index f7a6afa..dc148b3 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm_scale        (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope              (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+@@ -317,6 +318,10 @@ struct ggml_metal_device_props {
+     bool use_residency_sets;
+     bool use_shared_buffers;
+ 
++    // not an Apple GPU: the settings for Windfall's cards (GGML_METAL_NVIDIA, _SIMDGROUP_MM, ...) are for this device only,
++    // because the Mac's own GPU can be in the same process
++    bool is_card;
++
+     enum ggml_metal_device_id device_id;
+     int gpu_family;
+ 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 33cc74e..1687a36 100644
+index 33cc74e..0d2b7c0 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -134,6 +134,9 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
@@ -320,17 +344,24 @@ index 33cc74e..1687a36 100644
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-@@ -467,6 +470,18 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -461,12 +464,25 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+ 
+     // shared MTLCompileOptions preprocessor macros (matches the build-time defines)
+     NSMutableDictionary * prep = [NSMutableDictionary dictionary];
++    const bool is_card = ggml_metal_device_get_props(dev)->is_card;
+     if (ggml_metal_device_get_props(dev)->has_bfloat) {
+         [prep setObject:@"1" forKey:@"GGML_METAL_HAS_BF16"];
+     }
      if (ggml_metal_device_get_props(dev)->has_tensor) {
          [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR"];
      }
-+    if (getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN")) == 2) {
++    if (is_card && getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN")) == 2) {
 +        [prep setObject:@"256" forKey:@"MUL_MM_GCN_BM"]; // ggml_metal_library_get_pipeline_mul_mm knows it too
 +    }
-+    if (getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
++    if (is_card && getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
 +    }
-+    if (getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"))) {
++    if (is_card && getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_NVIDIA"]; // the same for nvidia.metal
 +    }
 +    if ([[(id<MTLDevice>) ggml_metal_device_get_obj(dev) name] containsString:@"NVIDIA"]) {
@@ -339,42 +370,68 @@ index 33cc74e..1687a36 100644
  #if GGML_METAL_EMBED_LIBRARY
      [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
  #endif
-@@ -1150,6 +1165,22 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1150,6 +1166,38 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
          if (dev->mtl_device == nil) {
              dev->mtl_device = MTLCreateSystemDefaultDevice();
  
 +            // GGML_METAL_DEVICE_NAME: use the first Metal device whose name contains this text
-+            // (e.g. a second GPU that is not the system default)
-+            const char * want_name = getenv("GGML_METAL_DEVICE_NAME");
-+            if (want_name != NULL) {
++            // (e.g. a second GPU that is not the system default). several, separated by commas: one device each, in this order
++            const char * want_env = getenv("GGML_METAL_DEVICE_NAME");
++            if (want_env != NULL) {
++                NSArray<NSString *> * names = [[NSString stringWithUTF8String:want_env] componentsSeparatedByString:@","];
++                const int i_name = device % (int) [names count];
++                NSString * want_name = names[i_name];
++
++                bool found = false;
 +                NSArray<id<MTLDevice>> * all = MTLCopyAllDevices();
 +                for (id<MTLDevice> d in all) {
-+                    if (strstr([[d name] UTF8String], want_name) != NULL) {
++                    if ([want_name length] > 0 && [[d name] containsString:want_name]) {
 +                        dev->mtl_device = d;
++                        found = true;
 +                        break;
 +                    }
 +                }
-+                if (strstr([[dev->mtl_device name] UTF8String], want_name) == NULL) {
-+                    GGML_LOG_WARN("%s: no Metal device named '%s'; using the default device\n", __func__, want_name);
++                if (!found && [names count] > 1) {
++                    GGML_ABORT("%s: no Metal device named '%s'\n", __func__, [want_name UTF8String]);
 +                }
++                if (!found) {
++                    GGML_LOG_WARN("%s: no Metal device named '%s'; using the default device\n", __func__, [want_name UTF8String]);
++                }
++                dev->props.device_phys = i_name;
++                dev->props.device_virt = device / (int) [names count];
++            } else {
++                // the Metal backend uses the system default device as the single physical device;
++                // additional (virtual) devices are emulated on top of it via GGML_METAL_DEVICES
++                dev->props.device_phys = 0;
++                dev->props.device_virt = device;
 +            }
 +
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1169,10 +1200,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1160,19 +1208,31 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+ 
+                 dev->props.device = device;
+ 
+-                // the Metal backend uses the system default device as the single physical device;
+-                // additional (virtual) devices are emulated on top of it via GGML_METAL_DEVICES
+-                dev->props.device_phys = 0;
+-                dev->props.device_virt = device;
++                dev->props.is_card = ![dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+ 
+                 dev->props.has_simdgroup_reduction  = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
                  dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
 +
 +                // GGML_METAL_SIMDGROUP_REDUCTION=1: the device has 32-wide simd_* operations
 +                // although it is not in the Apple7 or Metal3 family
-+                if (getenv("GGML_METAL_SIMDGROUP_REDUCTION") != NULL) {
++                if (dev->props.is_card && getenv("GGML_METAL_SIMDGROUP_REDUCTION") != NULL) {
 +                    dev->props.has_simdgroup_reduction = atoi(getenv("GGML_METAL_SIMDGROUP_REDUCTION")) != 0;
 +                }
 +
 +                // GGML_METAL_SIMDGROUP_MM=1: the device has 8x8 simdgroup_matrix operations
-+                if (getenv("GGML_METAL_SIMDGROUP_MM") != NULL) {
++                if (dev->props.is_card && getenv("GGML_METAL_SIMDGROUP_MM") != NULL) {
 +                    dev->props.has_simdgroup_mm = atoi(getenv("GGML_METAL_SIMDGROUP_MM")) != 0;
 +                }
                  dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
@@ -382,12 +439,55 @@ index 33cc74e..1687a36 100644
                  dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
                  dev->props.has_bfloat |= [dev->mtl_device supportsFamily:MTLGPUFamilyApple6];
 +                // GGML_METAL_BF16=1: the device has bfloat although it is not in the Apple6 or Metal3 family
-+                if (getenv("GGML_METAL_BF16") != NULL) {
++                if (dev->props.is_card && getenv("GGML_METAL_BF16") != NULL) {
 +                    dev->props.has_bfloat = atoi(getenv("GGML_METAL_BF16")) != 0;
 +                }
                  if (getenv("GGML_METAL_BF16_DISABLE") != NULL) {
                      dev->props.has_bfloat = false;
                  }
+@@ -1281,7 +1341,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+ 
+                 dev->props.use_residency_sets = true;
+ #if defined(GGML_METAL_HAS_RESIDENCY_SETS)
+-                dev->props.use_residency_sets = getenv("GGML_METAL_NO_RESIDENCY") == nil;
++                dev->props.use_residency_sets = !dev->props.is_card || getenv("GGML_METAL_NO_RESIDENCY") == nil;
+ #endif
+ 
+                 dev->props.use_shared_buffers = dev->props.has_unified_memory;
+@@ -1289,10 +1349,10 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                 // In case of eGPU, shared memory may be preferable.
+                 dev->props.use_shared_buffers |= [dev->mtl_device location] == MTLDeviceLocationExternal;
+ #endif
+-                if (getenv("GGML_METAL_SHARED_BUFFERS_DISABLE") != NULL) {
++                if (dev->props.is_card && getenv("GGML_METAL_SHARED_BUFFERS_DISABLE") != NULL) {
+                     dev->props.use_shared_buffers = false;
+                 }
+-                if (getenv("GGML_METAL_SHARED_BUFFERS_ENABLE") != NULL) {
++                if (dev->props.is_card && getenv("GGML_METAL_SHARED_BUFFERS_ENABLE") != NULL) {
+                     dev->props.use_shared_buffers = true;
+                 }
+ 
+@@ -2762,6 +2822,11 @@ bool ggml_metal_buffer_cpy_tensor(ggml_metal_buffer_t buf_dst, const struct ggml
+         return true;
+     }
+ 
++    // one GPU can't use another one's buffers: the caller copies through host memory
++    if (buf_src->dev->mtl_device != buf_dst->dev->mtl_device) {
++        return false;
++    }
++
+     // for private buffers, we need to use Metal blit commands
+     @autoreleasepool {
+         struct ggml_metal_buffer_id bid_src = ggml_metal_buffer_get_id(buf_src, src);
+@@ -2827,7 +2892,7 @@ bool ggml_metal_buffer_cpy_tensor_n(ggml_metal_buffer_t buf_dst, const struct gg
+             bid_srcs[i] = ggml_metal_buffer_get_id(buf_src, srcs[i]);
+             bid_dsts[i] = ggml_metal_buffer_get_id(buf_dst_i, dsts[i]);
+ 
+-            if (bid_srcs[i].metal == nil || bid_dsts[i].metal == nil) {
++            if (buf_src->dev->mtl_device != buf_dst->dev->mtl_device || bid_srcs[i].metal == nil || bid_dsts[i].metal == nil) {
+                 free(bid_srcs);
+                 free(bid_dsts);
+                 return false;
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 index d66b8b6..c58ea4f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
@@ -506,7 +606,7 @@ index 5d994c2..ca6b799 100644
  } ggml_metal_fusion_id;
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 6d50985..2bd4b14 100644
+index 6d50985..0f816bc 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -4099,7 +4099,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
@@ -518,7 +618,7 @@ index 6d50985..2bd4b14 100644
 +        // GGML_METAL_NVIDIA=1: so has kernels/nvidia.metal
 +        static const bool use_wmma = getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"));
 +        static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
-+        const bool wmma = (use_wmma || use_nvidia) && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
++        const bool wmma = props_dev->is_card && (use_wmma || use_nvidia) && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
 +            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && ne00 >= 64 && ne00 <= 128 && ne00 % 16 == 0;
 +
 +        const int nqptg = wmma ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
@@ -549,7 +649,7 @@ index 6d50985..2bd4b14 100644
  
 +        // GGML_METAL_NVIDIA=1: kernels/nvidia.metal has a kernel for the usual case that needs no second dispatch
 +        static const bool use_nvidia = getenv("GGML_METAL_NVIDIA") != NULL && atoi(getenv("GGML_METAL_NVIDIA"));
-+        if (use_nvidia && kv_type == GGML_TYPE_F16 && !use_sparse && !has_rows && !has_sinks && !has_bias && !has_scap && !has_kvpad &&
++        if (props_dev->is_card && use_nvidia && kv_type == GGML_TYPE_F16 && !use_sparse && !has_rows && !has_sinks && !has_bias && !has_scap && !has_kvpad &&
 +            ne00 == ne20 && (ne00 == 64 || ne00 == 128) &&
 +            (bid_src0.offs | bid_k.offs | bid_v.offs | bid_dst.offs | nb01 | nb02 | nb03 | nb11_attn | nb12_attn | nb13_attn |
 +             nb21_attn | nb22_attn | nb23_attn) % 16 == 0) {
@@ -675,6 +775,68 @@ index 0fe5027..8ef34ab 100644
 +}
 +
  }  // namespace ggml_metal_tuning
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index bcd70c7..fdabd50 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -9,6 +9,8 @@
+ #include "ggml-metal-ops.h"
+ #include "ggml-metal-tuning.h"
+ 
++#include <algorithm>
++#include <cstring>
+ #include <mutex>
+ #include <string>
+ 
+@@ -1100,6 +1102,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
+         const char * env = getenv("GGML_METAL_DEVICES");
+         if (env) {
+             g_devices = atoi(env);
++        } else if (const char * names = getenv("GGML_METAL_DEVICE_NAME")) {
++            g_devices = 1 + (int) std::count(names, names + strlen(names), ',');
+         }
+ 
+         static std::vector<ggml_backend_device_ptr> devs;
+diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
+index a617981..abccaf7 100644
+--- a/ggml/src/ggml-metal/kernels/dequantize.h
++++ b/ggml/src/ggml-metal/kernels/dequantize.h
+@@ -238,7 +238,9 @@ void dequantize_q5_0(device const block_q5_0 * xb, short il, thread type4x4 & re
+     const float md = -16.h * xb->d;
+     const ushort mask = il ? 0x00F0 : 0x000F;
+ 
+-    const uint32_t qh = *((device const uint32_t *)xb->qh);
++    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
++    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
++    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     const int x_mv = il ? 4 : 0;
+ 
+@@ -270,7 +272,8 @@ void dequantize_q5_0_t4(device const block_q5_0 * xb, short il, thread type4 & r
+     const float md = -16.h * xb->d;
+     const ushort mask = (il/4) ? 0x00F0 : 0x000F;
+ 
+-    const uint32_t qh = *((device const uint32_t *)xb->qh);
++    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
++    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     const int x_mv = (il/4) ? 4 : 0;
+ 
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 700e775..984cc56 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -131,7 +131,9 @@ inline float block_q_n_dot_y(device const block_q5_0 * qb_curr, float sumy, thre
+     float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+ 
+     device const uint16_t * qs =  ((device const uint16_t *)qb_curr + 3 + il/2);
+-           const uint32_t   qh = *((device const uint32_t *)qb_curr->qh);
++    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
++    device const uint16_t * qh2 = (device const uint16_t *)qb_curr->qh;
++           const uint32_t   qh = qh2[0] | (uint32_t) qh2[1] << 16;
+ 
+     for (int i = 0; i < 8; i+=2) {
+         acc[0] += yl[i + 0] * ((qs[i / 2] & 0x000F) | ((qh >> (i+0+il        ) << 4 ) & 0x00010));
 diff --git a/ggml/src/ggml-metal/kernels/norm.metal b/ggml/src/ggml-metal/kernels/norm.metal
 index 8f525b8..8ec0010 100644
 --- a/ggml/src/ggml-metal/kernels/norm.metal
@@ -748,41 +910,3 @@ index 8f525b8..8ec0010 100644
  typedef decltype(kernel_rms_norm_fuse_impl<float4, 1>) kernel_rms_norm_fuse_t;
  
  template [[host_name("kernel_rms_norm_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 1>;
-diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
---- a/ggml/src/ggml-metal/kernels/dequantize.h
-+++ b/ggml/src/ggml-metal/kernels/dequantize.h
-@@ -238,7 +238,9 @@
-     const float md = -16.h * xb->d;
-     const ushort mask = il ? 0x00F0 : 0x000F;
- 
--    const uint32_t qh = *((device const uint32_t *)xb->qh);
-+    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
-+    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
-+    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
- 
-     const int x_mv = il ? 4 : 0;
- 
-@@ -270,7 +272,8 @@
-     const float md = -16.h * xb->d;
-     const ushort mask = (il/4) ? 0x00F0 : 0x000F;
- 
--    const uint32_t qh = *((device const uint32_t *)xb->qh);
-+    device const uint16_t * qh2 = (device const uint16_t *)xb->qh;
-+    const uint32_t qh = qh2[0] | (uint32_t) qh2[1] << 16;
- 
-     const int x_mv = (il/4) ? 4 : 0;
- 
-diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
---- a/ggml/src/ggml-metal/kernels/mul_mv.metal
-+++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -131,7 +131,9 @@
-     float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
- 
-     device const uint16_t * qs =  ((device const uint16_t *)qb_curr + 3 + il/2);
--           const uint32_t   qh = *((device const uint32_t *)qb_curr->qh);
-+    // qh is 2 bytes into a block of 22: Nvidia's cards refuse to read 4 bytes at once there
-+    device const uint16_t * qh2 = (device const uint16_t *)qb_curr->qh;
-+           const uint32_t   qh = qh2[0] | (uint32_t) qh2[1] << 16;
- 
-     for (int i = 0; i < 8; i+=2) {
-         acc[0] += yl[i + 0] * ((qs[i / 2] & 0x000F) | ((qh >> (i+0+il        ) << 4 ) & 0x00010));
