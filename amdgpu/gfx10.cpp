@@ -933,7 +933,7 @@ bool limit_pcie(const Gpu &g, const PPTable_t &t) {
 // The regulators' own telemetry (smu_v11_0_get_gfx_vdd, SMUIO 11.0.0): plane 0 is VDD_GFX, plane 1 VDD_SOC.
 void print_voltages(const Gpu &g) {
     const uint32_t a = g.rd(0x16804), b = g.rd(0x16805); // mmSMUSVI0_TEL_PLANE0, _PLANE1
-    const auto mv = [](uint32_t v) { return (6200 - int(v >> 16 & 0x1ff) * 25) / 4; };
+    const auto mv = [](uint32_t v) { return (6200 - int(v >> 16 & 0xff) * 25) / 4; };
     printf("    graphics %d mV, SoC %d mV (0x%x, 0x%x)\n", mv(a), mv(b), a, b);
 }
 // Instead of EnableAllSmuFeatures: the last line printed names the feature after which the SMU stopped answering.
@@ -996,8 +996,9 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
                t.MinVoltageGfx / 4, t.MaxVoltageGfx / 4, t.VddGfxVrMapping, t.VddSocVrMapping, t.DebugOverrides);
         for (size_t i = 0; i < sizeof t; ++i)
             printf("%02x%s", reinterpret_cast<const uint8_t *>(&t)[i], i % 64 == 63 || i + 1 == sizeof t ? "\n" : "");
-        if (power.pll) t.GfxclkSource = 0;
     }
+    if (power.pll) t.GfxclkSource = 0;
+    if (power.maxMHz) t.FreqTableGfx[1] = std::min<uint16_t>(t.FreqTableGfx[1], uint16_t(power.maxMHz)); // from the first change on
 #endif
     printf("Power management: up to %u MHz engine, %u W, %u C hotspot\n", t.FreqTableGfx[1], t.SocketPowerLimitAc[0], hotspot);
     g.fill(kSmuTools, kSmuToolBytes, 0);
