@@ -611,6 +611,11 @@ Compute::Handoff Compute::handoff(uint32_t channel) const {
     h[9] = c.instance + kUserd, h[10] = doorbell(c.id);
     return h;
 }
+uint32_t Compute::finished() const {
+    uint32_t all = 0;
+    for (const Channel &c : channels_) all += bus_.bar1_rd32(c.ring.vram + c.ring.size - kPage); // the kernel's fences count up by one
+    return all;
+}
 void Compute::watch(uint32_t us) {
     gsp_.poll(us);
     for (const auto &[engine, id] : gsp_.take_lost_channels()) {

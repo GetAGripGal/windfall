@@ -105,6 +105,7 @@ target triple = "air64_v29-apple-macosx27.2.0"
 ;   fragment void ordered(float4 p [[position]], constant Sums &s [[buffer(25)]]) { uint i = uint(p.y) * 64 + uint(p.x); s.b[i] = s.b[i] * 3 + 1; }
 ;   matrices: arrays of simdgroup matrices in a thread's memory, of which it has two elements each: stored and loaded at an index,
 ;   cleared and copied, by byte offsets, and one of them walked by a pointer (o[i] is an element of each)
+;   walk: kernel void walk(device uint *b [[buffer(0)]], constant uint4 &c [[buffer(1)]], uint i [[thread_position_in_grid]]) { b[i] = (&c)[i].x; }
 ;;; add
 define void @add(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
   %x = getelementptr inbounds i32, ptr addrspace(1) %b, i32 %i
@@ -2047,3 +2048,19 @@ out:
 !12 = !{!13, !14}
 !13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
 !14 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+;;; walk
+define void @walk(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
+  %l = zext i32 %i to i64
+  %p = getelementptr inbounds <4 x i32>, ptr addrspace(2) %c, i64 %l, i64 0
+  %v = load i32, ptr addrspace(2) %p, align 16
+  %x = getelementptr inbounds i32, ptr addrspace(1) %b, i64 %l
+  store i32 %v, ptr addrspace(1) %x, align 4
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @walk, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
+!4 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"c"}
+!5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}

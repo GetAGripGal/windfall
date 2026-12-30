@@ -37,8 +37,23 @@ sampler or writing one, rendering, threadgroup buffer arguments
 (`setThreadgroupMemoryLength:atIndex:`; static `threadgroup` arrays work),
 scratch memory except on RDNA4 and Nvidia (kernels that spill more registers
 than fit in threadgroup memory, or any on GFX8),
-and argument buffers. A kernel that needs one of these
+and textures and samplers in argument buffers. A kernel that needs one of these
 fails at pipeline creation with an error.
+
+Argument buffers with buffers and values work: a kernel follows a buffer's
+address from memory, reads, writes and does atomics through it, and passes it
+around. Not run on a card yet. The app has to name such buffers with
+`useResource:usage:`, as Metal demands: that is how the plug-in knows which host
+copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
+back after it. `useHeap:` does this for private heaps only, whose memory needs
+no copies.
+
+Argument encoders from a list (`newArgumentEncoderWithArguments:`, which
+Blender's Cycles uses) write buffers and values into an argument buffer.
+Textures and samplers are left out. `test_arguments.m` compares the encoders
+with those of the Mac's own GPU, and runs kernels that follow the addresses.
+`newArgumentEncoderWithBufferIndex:` of a function isn't
+supported.
 
 Indirect command buffers work for compute if the CPU fills them. Kernels can't
 fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
@@ -52,7 +67,9 @@ threadgroup counts.
   CPU: unaligned accesses and the `DC ZVA` that `memset` and `memcpy` use fault
   on it. Apps get a host copy from `-contents` instead. Before a command buffer
   uses a buffer, the copy goes to VRAM with aligned stores if its hash changed
-  since the two last matched. After the GPU writes a range, that range is read
+  since the two last matched. From 32 MiB on it is looked at in pieces of 16 MiB,
+  and pieces that stay the same are watched for writes instead of hashed
+  (`host_changes.h`). After the GPU writes a range, that range is read
   back. Stage 5 (GART, system-memory buffers) removes the copies.
 - **Shared buffers stay on the card until the app looks.** Until something calls
   a shared buffer's `-contents`, the CPU can't see its memory, so what the GPU

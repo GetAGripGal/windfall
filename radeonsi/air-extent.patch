@@ -1,0 +1,116 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -13380,12 +13380,9 @@
+    return render->generated_vertex ? AIR_TESS_NONE : render->vinfo.tess_domain;
+ }
+ 
+-unsigned
+-rwa_render_buffer_bytes(const struct rwa_render *render, int fragment, unsigned index)
++static unsigned
++extent_of(const struct air_shader_info *info, unsigned index)
+ {
+-   const struct air_shader_info *info = fragment ? &render->finfo : &render->vinfo;
+-   if (!fragment && render->vinfo.stage != MESA_SHADER_VERTEX)
+-      return 0;
+    unsigned bytes = 0;
+    for (unsigned i = 0; i < info->num_resources; i++) {
+       const struct air_resource *r = &info->resources[i];
+@@ -13403,6 +13400,35 @@
+    return bytes;
+ }
+ 
++unsigned
++rwa_render_buffer_bytes(const struct rwa_render *render, int fragment, unsigned index)
++{
++   if (!fragment && render->vinfo.stage != MESA_SHADER_VERTEX)
++      return 0;
++   return extent_of(fragment ? &render->finfo : &render->vinfo, index);
++}
++
++/* what an app's shader may do that the desktop's don't: walk on from its argument, or read by address */
++static bool
++walks(const struct air_shader_info *info, unsigned index)
++{
++   return index >= 32 || info->walked >> index & 1 || info->names_buffers || info->reads_pointers;
++}
++
++unsigned
++rwa_render_extent(const struct rwa_render *render, int fragment, unsigned index)
++{
++   if ((!fragment && render->generated_vertex) || walks(fragment ? &render->finfo : &render->vinfo, index))
++      return 0;
++   return rwa_render_buffer_bytes(render, fragment, index);
++}
++
++unsigned
++rwa_compute_extent(const struct rwa_compute *compute, unsigned index)
++{
++   return walks(&compute->info, index) ? 0 : extent_of(&compute->info, index);
++}
++
+ int
+ rwa_render_textures(const struct rwa_render *render, struct rwa_texture_decl *out, unsigned max,
+                     unsigned *count, char *why, size_t why_size)
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -1385,6 +1385,9 @@
+  * declared size (air.buffer_size), or 0 when the shader does not say or reads it as a device buffer. A driver that
+  * copies a client's constants per draw sends that many instead of a guess. */
+ unsigned rwa_render_buffer_bytes(const struct rwa_render *render, int fragment, unsigned index);
++/* the same for an app's shaders: how many bytes a stage reads of the buffer at an index, from its offset on: a constant argument's type; 0: any */
++unsigned rwa_render_extent(const struct rwa_render *render, int fragment, unsigned index);
++unsigned rwa_compute_extent(const struct rwa_compute *compute, unsigned index);
+ /* What rwa_module_textures says of a pipeline's fragment stage, without translating the module a second time. */
+ int rwa_render_textures(const struct rwa_render *render, struct rwa_texture_decl *out, unsigned max,
+ 			unsigned *count, char *why, size_t why_size);
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -6006,6 +6006,9 @@
+    uint64_t stride = air_type_alloc_size(c->m, t);
+    uint64_t first_const;
+    if (!air_const_uint(in->operands[1], &first_const) || first_const != 0) {
++      /* (a constant number of bytes: air_find_written_buffers sees where it ends up) */
++      if (p.class == AIR_PTR_UBO && (stride != 1 || !air_const_uint(in->operands[1], &first_const)))
++         c->info->walked |= p.binding < 32 ? 1u << p.binding : ~0u;
+       nir_def *first = air_get_ssa(c, in->operands[1]);
+       if (!first)
+          return false;
+@@ -6239,6 +6242,8 @@
+          nir_def *bytes = air_u32(&c->b, b->def);
+          if (in->sub == AIR_BINOP_SUB)
+             bytes = nir_ineg(&c->b, bytes);
++         if (a->ptr.class == AIR_PTR_UBO)
++            c->info->walked |= a->ptr.binding < 32 ? 1u << a->ptr.binding : ~0u;
+          air_set(c, &in->base, air_val_ptr(c, air_ptr_add(c, a->ptr, bytes)));
+          return true;
+       }
+@@ -10426,6 +10431,17 @@
+             case nir_intrinsic_ssbo_atomic_swap:
+                index = &intr->src[0];
+                break;
++            case nir_intrinsic_load_ubo:
++               if (!nir_src_is_const(intr->src[0])) {
++                  info->walked = ~0u;
++               } else if (nir_src_is_const(intr->src[1]) && nir_src_as_uint(intr->src[0]) < 32) {
++                  for (unsigned i = 0; i < info->num_resources; i++)
++                     if (info->resources[i].kind == AIR_RESOURCE_CONSTANT_BUFFER &&
++                         info->resources[i].index == nir_src_as_uint(intr->src[0]) &&
++                         nir_src_as_uint(intr->src[1]) >= info->resources[i].size)
++                        info->walked |= 1u << info->resources[i].index;
++               }
++               continue;
+             default: { /* by address: load_global and the like read */
+                const char *name = nir_intrinsic_infos[intr->intrinsic].name;
+                elsewhere |= strstr(name, "global") && strncmp(name, "load_", 5);
+--- a/nir_air.h
++++ b/nir_air.h
+@@ -337,6 +337,9 @@
+    bool reads_handles; /* ... and textures' and samplers' */
+    bool reads_addresses; /* ... and follows one to a buffer's bytes: any buffer's */
+ 
++   /* constant buffer arguments that it may read past their type's size, one bit each: (&argument)[i] */
++   uint32_t walked;
++
+    /* the shader compares two buffer arguments (AIR_BUFFER_ID_INPUT) */
+    bool compares_buffers;
+ 

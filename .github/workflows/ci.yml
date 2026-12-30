@@ -110,6 +110,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/linked.sh
       - name: Compare-exchange
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
+      - name: Buffer addresses from argument buffers
+        run: LLVM_CONFIG=llvm-config-21 aco/test/addresses.sh
       - name: Spilled registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
       - name: How Nvidia shaders read memory
@@ -199,6 +201,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: clang -O2 -Wall -Wextra -Werror metal/test_host_changes.c -o /tmp/host_changes && /tmp/host_changes
+
+  arguments:
+    # Argument encoders, compared with those of the runner's own Metal device. A minute or so, so pull requests get it too
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang -O2 -Wall -Wextra -Wno-missing-field-initializers -Werror -fno-objc-arc -framework Metal -framework Foundation -framework CoreGraphics metal/test_arguments.m -o /tmp/arguments && /tmp/arguments
 
   radeonsi:
     # Mesa's radeonsi for macOS over Windfall's kernel interface, cross-built like the malum job
