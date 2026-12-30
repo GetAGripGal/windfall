@@ -116,7 +116,7 @@ On a Navi card, with a Pectin that has a display for each monitor (`WF_CAP_DISPL
 - On a Polaris card, or with an older kernel, the command exits with status 3 and the login item mirrors as before.
 - The card's monitors stay dark until someone logs in. Sound goes to one monitor.
 - On December 30, 2026, a Radeon Pro W5500 in a Pi 5 drove a JetKVM (through a passive HDMI adapter) and an MSI G241 on DisplayPort, both at 1920x1080, 60 Hz. Display sleep, mirroring, a pulled and replugged DisplayPort cable, and a window moved at about 230 moves/s worked, both with the Pi's GPU drawing and with the card drawing the desktop on both and on the Pi's own monitor.
-- Without power management (`gfx-init --no-pm`, as the W5500 runs now) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
+- Without power management (`gfx-init --no-pm`, or no power option on a W5500) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
 - Navi 22, 32 and 48, more than two monitors, and pulled cables have only run in the simulator so far.
 
 ### Mirroring the Pi's desktop
