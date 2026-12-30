@@ -65,6 +65,8 @@ extern void *IOSurfaceCreate(id properties);
 extern size_t IOSurfaceGetWidth(void *surface);
 extern size_t IOSurfaceGetHeight(void *surface);
 extern size_t IOSurfaceGetBytesPerRow(void *surface);
+extern size_t IOSurfaceGetBytesPerElement(void *surface);
+extern size_t IOSurfaceGetBytesPerElementOfPlane(void *surface, size_t planeIndex);
 extern size_t IOSurfaceGetAllocSize(void *surface);
 extern size_t IOSurfaceGetPlaneCount(void *surface);
 extern void *IOSurfaceGetBaseAddressOfPlane(void *surface, size_t planeIndex);
