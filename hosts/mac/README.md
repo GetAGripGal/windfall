@@ -39,16 +39,21 @@ card's firmware wants somebody to answer it.
   `GGML_METAL_SIMDGROUP_MM=1 GGML_METAL_NVIDIA=1`.
 - Run `./windfall-mac stop` before you switch the dock off, restart the Mac or install another version. A card that wasn't
   stopped keeps a part of its memory locked, and starts again only after the dock's power was off.
+- Without it, `serve` asks for the fastest state while a program draws frame after frame, or while large parts of a second display change,
+  until two seconds after that. A program that hardly loads the card gets it for five seconds.
 - `./windfall-nvidia monitor` shows the card's power, temperature and clocks each second while it runs.
 - The log is `/tmp/windfall-nvidia.log`. `./windfall-nvidia identify` only reads: which chip it is, and whether firmware is loaded.
 - 3D works in single programs, as below. `draw --direct` works too: `windfall-3d-window` and vkQuake ran full screen on a 30 Hz monitor. The first two runs of a program stutter while its shaders are compiled.
+- `draw --direct` needs a picture as large as the monitor's mode. With another size the program is an ordinary full-screen one, and slower.
 - `package.sh` includes Nvidia's shader compiler only if `rustc`, `bindgen` and `cbindgen` are there.
 
 An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
 from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
-a window, Godot's demo at 92 at 1280x720. A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
+a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 23 tokens/s with
+`-ot per_layer_token_embd=CPU`, as it is larger than the card's memory. A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
+Chess, SuperTuxKart, UZDoom and 0 A.D. draw right on it, too ([3D](#3d-unfinished)). UZDoom is slower than on the M4's own GPU.
 
 An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files (2026-12-29, 2a0942b):
 
@@ -77,7 +82,7 @@ WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   
 WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
 
-An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59.8 since `desktop` asks macOS for pictures at twice the
+An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59 to 60 since `desktop` asks macOS for pictures at twice the
 monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor is set when the card starts:
 
 ```sh

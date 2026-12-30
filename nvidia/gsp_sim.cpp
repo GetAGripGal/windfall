@@ -2272,7 +2272,9 @@ void run_compute(const ComputeCase &c, const Files &files) {
             const auto handoff = compute.share(window, card.windowMemory.size(), taken);
             test_metal_kernels(card, compute, handoff, host);
             test_two_channels(card, compute, {compute.handoff(1), compute.handoff(2)}, host);
+            const uint32_t finished = compute.finished();
             test_mac_driver(card, handoff);
+            CHECK(compute.finished() - finished == 1200); // two clients, 600 each
             CHECK(card.walk(window + taken - 4096) == 0 && card.walk(window + taken) >> 12 == (window + taken) >> 12 && card.walk(window + 4 * M) == 0);
             // Another channel's fault is its client's alone, the first one's ends everything
             const auto fails = [&](uint32_t channel) {

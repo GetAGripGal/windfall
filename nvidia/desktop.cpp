@@ -122,6 +122,7 @@ int copy_rects(void *, const uint8_t *base, size_t stride, const uint32_t (*rect
     const uint64_t took = now_us() - start;
     g.gpuMs += double(took) / 1e3, g.submits++;
     __atomic_fetch_add(&s.busy, took, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&s.copies, 1, __ATOMIC_RELEASE);
     g.buffers.copied(slot, rects, count);
     present(nullptr);
     return 1;

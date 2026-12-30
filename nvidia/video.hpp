@@ -83,6 +83,31 @@ private:
     bool fast_ = false;
 };
 
+// The clocks for programs that draw frame after frame. The firmware raises them only after 0.3 to 3.4 s, and lowers them again
+// within 2 s, so Chess turned its board in the slowest states (RTX A2000). Work in three steps of 50 ms one after the other tells.
+class FrameClocks {
+public:
+    static constexpr uint32_t kEvery = 50000, kQuiet = 40, kLight = 100; // us; steps
+    bool due(uint64_t now) const { return now - since_ >= kEvery; }
+    // done: Compute::finished(), without the copies of the Mac's frames. busy: the card's own reading in percent, or -1
+    bool fast(uint64_t now, uint32_t done, int32_t busy) {
+        const bool worked = done != done_;
+        since_ = now, done_ = done;
+        row_ = worked ? row_ + 1 : 0;
+        if (row_ >= 3) quiet_ = 0, frames_ = true;
+        else if (++quiet_ >= kQuiet) frames_ = rests_ = false, light_ = 0;
+        // Next to nothing to do, like a video in a window: not worth the power, until it pauses
+        light_ = frames_ && busy >= 0 && busy < 5 ? light_ + 1 : 0;
+        if (light_ >= kLight) rests_ = true;
+        return frames_ && !rests_;
+    }
+
+private:
+    uint64_t since_ = 0;
+    uint32_t done_ = 0, row_ = 0, quiet_ = 0, light_ = 0;
+    bool frames_ = false, rests_ = false;
+};
+
 // Where sessions get their memory from
 struct VideoMemory {
     struct Piece {
