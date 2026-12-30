@@ -1,6 +1,6 @@
 ACO: spill with much less memory. The pairs of spilled variables that can't share a place are bits, in pages that exist only where
 one is set, and affinities are found by an index. What a block knows of spilled and renamed variables goes when no other block needs
-it. aco_util.h: past 4 GiB in one buffer, align() cut the place off to 32 bits, and maps were written over live ones.
+it. aco_util.h: past 4 GiB in one buffer, align() cut the place off to 32 bits, and maps were written over live ones. The result is the same. Mesa's license (MIT).
 
 --- a/src/amd/compiler/aco_spill.cpp
 +++ b/src/amd/compiler/aco_spill.cpp
