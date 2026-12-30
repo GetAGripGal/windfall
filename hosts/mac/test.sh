@@ -7,6 +7,10 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 ${CXX:-clang++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$here/../../include" -I"$here/../../amdgpu" -I"$here/../../kernel" \
     "$here/test_accel.cpp" -o "$out/test"
+for check in address,undefined thread; do
+    ${CXX:-clang++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=$check -pthread "$here/test_keeper.cpp" -o "$out/keeper"
+    "$out/keeper"
+done
 "$out/test"
 # Each card that the driver has a name for is one that macOS gives it
 for device in $(sed -n '/^const char \*model/,/^}/s/.*case 0x\([0-9a-f]*\):.*/\1/p' "$here/dext/WindfallDriver.cpp"); do

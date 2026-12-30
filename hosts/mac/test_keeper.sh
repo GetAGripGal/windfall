@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# windfall-mac start and stop with the real keeper and launchd job, on a Mac without a card: a made-up windfall-amdgpu stands
+# in. It doesn't put the Mac to sleep. Don't run it on a Mac whose card runs. Usage: hosts/mac/test_keeper.sh
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+job=user/$(id -u)/org.windfall.mac.keeper
+! pgrep -qf 'windfall-keeper ' || { echo "a keeper runs here" >&2; exit 1; }
+dir=$(cd "$(mktemp -d)" && pwd -P)
+trap 'cat /tmp/windfall-keeper.log; pkill -KILL -f "^$dir/windfall-keeper " || true; launchctl bootout "$job" 2>/dev/null || true; rm -rf "$dir"' EXIT
+"$here/build_keeper.sh" "$dir/windfall-keeper"
+cp "$here/windfall-mac" "$here/card.sh" "$dir/"
+: >"$dir/firmware.sha256"
+echo rom >"$dir/vbios"
+cat >"$dir/windfall-amdgpu" <<'END'
+#!/bin/bash
+here=$(dirname "$0")
+case $1 in
+gfx-ready) exit 1 ;;
+gfx-init) echo "init ${WINDFALL_ROM:-} ${*:2}" >>"$here/calls" ;;
+gfx-stop) sleep 5; echo stop >>"$here/calls" ;; # longer than the 3 s which macOS gives its programs at the end
+esac
+END
+chmod +x "$dir/windfall-amdgpu"
+calls() { [ "$(cat "$dir/calls")" = "$1" ] || { echo "FAILED: called"; cat "$dir/calls"; echo "want"; echo "$1"; exit 1; }; rm "$dir/calls"; }
+init="init $dir/vbios --fw $dir/firmware --card $dir/gpu.card --pm-limit 100"
+
+cd "$dir"
+./windfall-mac start vbios --pm-limit 100
+launchctl print "$job" | grep -E 'state|exit timeout'
+! ./windfall-mac start vbios 2>/dev/null || { echo "FAILED: started twice"; exit 1; }
+./windfall-mac stop
+calls "$init
+stop"
+echo "PASS: start and stop"
+
+./windfall-mac start vbios --pm-limit 100 >/dev/null
+SECONDS=0
+launchctl bootout "$job" || true # as launchd ends it when the Mac shuts down
+for _ in $(seq 60); do launchctl print "$job" >/dev/null 2>&1 || break; sleep 0.2; done
+echo "the job lasted $SECONDS s"
+calls "$init
+stop"
+! pgrep -qf "^$dir/windfall-keeper " || { echo "FAILED: the job ended before the keeper"; exit 1; }
+echo "PASS: launchd waited until the card was stopped"
