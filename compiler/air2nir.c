@@ -7485,6 +7485,9 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
             continue;
          LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, ni);
          LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, always);
+         /* nothing outside calls it: globalopt drops the module's other kernels and what only they use before the
+          * inliner gets to them (Blender's Cycles has 65 large kernels in one module) */
+         LLVMSetLinkage(f, LLVMInternalLinkage);
       }
    }
    /* globalopt, inlining, then sroa/early-cse/instcombine/lower-switch/
