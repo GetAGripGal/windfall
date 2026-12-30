@@ -120,6 +120,10 @@ static int ahead_leave(void)
 static void ahead_use(struct wf_ahead *f)
 {
     pthread_mutex_lock(&ahead.mu);
+    if (f) { /* what it says of frames may be old */
+        for (uint32_t i = 0; i <= WF_AHEAD_BUFFERS; i++) __atomic_store_n(&f->unfinished[i], 0u, __ATOMIC_SEQ_CST);
+        wf_ahead_whole(f, 0);
+    }
     ahead.file = f, ahead.leave = 0;
     pthread_mutex_unlock(&ahead.mu);
 }
