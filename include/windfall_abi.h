@@ -24,7 +24,7 @@
  *   3 HANDOFF   root: in[0] ring offset, [1] ring dwords, [2] wptr,
  *               [3] fence offset, [4] last sequence, [5] VRAM MC base,
  *               [6] client area offset, [7] its bytes. For a GFX10 card (Navi
- *               22) also [8] 10, [9] CP_RB0_RPTR, [10] CP_RB0_WPTR (its _HI
+ *               22) also [8] 10 (WF_HANDOFF_GFX10_1 for Navi 14), [9] CP_RB0_RPTR, [10] CP_RB0_WPTR (its _HI
  *               follows), [11] the HDP flush and [12] the HDP invalidate
  *               register, as dword offsets, [13] VRAM MiB, and with compute
  *               queues [14] their offset, [15] WF_QUEUES(). For an Nvidia
@@ -181,12 +181,15 @@ struct wf_display {
 #define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
+#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
 #define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 #define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
+
+#define WF_HANDOFF_GFX10_1 101u /* HANDOFF in[8] */
 
 /* ALLOC in[1] */
 #define WF_ALLOC_HIGH 1u /* VRAM above the CPU aperture, GPU-only */
