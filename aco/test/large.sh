@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Host test of a kernel with 9,000 blocks for Nvidia cards, after aco/build.sh: compiling it takes less than 350 MiB of memory.
+# Host test of a kernel with 9,000 blocks, mostly for Nvidia cards, after aco/build.sh: compiling it takes less than 350 MiB of memory.
 # With sets of live values that grow with blocks times values it took 616 (mesa/patches/nak-live-sets.patch). Then the same with 1,200
-# values more, that all blocks only pass on and that don't fit in registers: they took 1705 (mesa/patches/nak-next-uses.patch). No GPU needed.
+# values more, that all blocks only pass on and that don't fit in registers: they took 1705 (mesa/patches/nak-next-uses.patch).
+# And with 3,000 for AMD cards: they took 4324, with a hash set entry for each pair of them (mesa/patches/aco-spill-pairs.patch). No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/large.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +13,7 @@ grep -q /libnak.a "$ROOT/mesa.libs" || { echo "skipped: this build has no compil
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
-for held in 0 1200; do
+for held in 0 1200 3000; do
 python3 - "$HERE/addresses.ll" "$OUT/large$held.ll" "$held" <<'PY'
 import sys
 
@@ -48,8 +49,8 @@ import subprocess
 import sys
 
 failed = False
-for held, most in (0, 350), (1200, 550):
-    for gfx in "sm86", "sm120":
+for held, most, cards in (0, 350, ("sm86", "sm120")), (1200, 550, ("sm86", "sm120")), (3000, 2800, ("12",)):
+    for gfx in cards:
         run = subprocess.run([sys.argv[1], "--gfx", gfx, "--air", f"{sys.argv[2]}{held}.air", "--kernel", "large", "--local", "64,1,1",
                               "-o", sys.argv[2] + ".paco"], capture_output=True)
         # the largest so far, so the kernels go from small to large
