@@ -12,8 +12,9 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 
 ## Install
 
-`hosts/mac/package.sh` builds `build/windfall-mac.tar.gz` on a Mac with Xcode; the "Mac extension" workflow has it as an
-artifact (a zip around the tar.gz). The extension is signed ad hoc, and macOS loads such a driver only with System
+The [latest release](https://github.com/geerlingguy/windfall/releases/latest) has `windfall-mac.tar.gz`. `hosts/mac/package.sh` builds it
+on a Mac with Xcode, and the "Mac extension" workflow has one for each change as an artifact (a zip around the tar.gz). Pushing a tag such as
+`v0.1.1` has the workflow publish a release with that version. The extension is signed ad hoc, and macOS loads such a driver only with System
 Integrity Protection (SIP) off. Leave SIP off only for the test:
 
 1. Shut the Mac down, hold the power button until the startup options appear, then Options, Utilities, Terminal:

@@ -401,17 +401,17 @@ You need:
 - System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure
 
 1. Turn SIP off: shut the Mac down and hold the power button until the startup options appear. Open Options, then Utilities > Terminal, run `csrutil disable` and restart.
-2. Get the package. Signed in to GitHub, open the newest [successful build](https://github.com/geerlingguy/windfall/actions/workflows/mac-dext.yml?query=branch%3Amaster+is%3Asuccess) and download `windfall-mac` under Artifacts. Or [build it yourself](#build-the-mac-package).
-3. Unzip the download if your browser didn't, then install the driver from the folder that has `windfall-mac.tar.gz`:
+2. Download the [latest release](https://github.com/geerlingguy/windfall/releases/latest) and install the driver (or [build the package yourself](#build-the-mac-package)):
 
    ```sh
+   curl -LO https://github.com/geerlingguy/windfall/releases/latest/download/windfall-mac.tar.gz
    tar xf windfall-mac.tar.gz
    cd windfall-mac
    ./windfall-mac install
    ```
 
    Allow Windfall in System Settings > General > Login Items & Extensions > Driver Extensions.
-4. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
+3. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
 
    ```sh
    ./windfall-mac status            # does the driver have the card?

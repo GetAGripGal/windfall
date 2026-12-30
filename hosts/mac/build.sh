@@ -13,6 +13,7 @@ OBJ="$OUT/obj"
 SDK="$(xcrun --sdk driverkit --show-sdk-path)" || { echo "No DriverKit SDK: install Xcode" >&2; exit 1; }
 # macOS replaces an installed extension only with one of another version, and takes only a kext's (9999.99.99 at most)
 BUILD="$(($(date +%s) / 86400 - 20000)).$(date -u +%-H.%-M)"
+VERSION="${WINDFALL_VERSION:-0.1}" # a release has its own (mac-dext.yml)
 rm -rf "$APP" "$OBJ"
 mkdir -p "$OBJ" "$DEXT" "$APP/Contents/MacOS"
 
@@ -32,11 +33,11 @@ for src in "$OBJ"/*.iig.cpp "$HERE"/dext/*.cpp; do
     OBJECTS+=("$object")
 done
 xcrun --sdk driverkit clang++ "${TARGET[@]}" "${FLAGS[@]}" "${OBJECTS[@]}" -framework DriverKit -framework PCIDriverKit -o "$DEXT/$ID"
-sed "s/@BUILD@/$BUILD/" "$HERE/dext/Info.plist" >"$DEXT/Info.plist"
+sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$HERE/dext/Info.plist" >"$DEXT/Info.plist"
 
 xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=26.0 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter \
     "$HERE/app/main.m" -framework Foundation -framework SystemExtensions -o "$APP/Contents/MacOS/Windfall"
-sed "s/@BUILD@/$BUILD/" "$HERE/app/Info.plist" >"$APP/Contents/Info.plist"
+sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$HERE/app/Info.plist" >"$APP/Contents/Info.plist"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 codesign --force --sign - --timestamp=none --entitlements "$HERE/dext/driver.entitlements" "$DEXT"
 codesign --force --sign - --timestamp=none --entitlements "$HERE/app/app.entitlements" "$APP"
