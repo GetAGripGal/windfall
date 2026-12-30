@@ -269,6 +269,13 @@ static int app_connect(void) {
     app_log("app: renderer %u, surface %u", c->server, sid);
     return gApp.state = 1;
 }
+/* what differs between a card and llvmpipe: starts the renderer if none runs yet */
+static BOOL app_on_card(void) {
+    os_unfair_lock_lock(&gApp.lock);
+    const BOOL card = app_connect() > 0 && gApp.ctl->card;
+    os_unfair_lock_unlock(&gApp.lock);
+    return card;
+}
 /* one request, with the lock held; 0, or -1 when the renderer is gone */
 static int app_request(const uint8_t *b, size_t len) {
     if (app_connect() < 0) return -1;
@@ -3428,8 +3435,8 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
 - (BOOL)supportsPullModelInterpolation { return NO; }
 /* llvmpipe's are always a third */
-- (BOOL)supportsShaderBarycentricCoordinates { return _model != nil; }
-- (BOOL)areBarycentricCoordsSupported { return _model != nil; }
+- (BOOL)supportsShaderBarycentricCoordinates { return app_on_card(); }
+- (BOOL)areBarycentricCoordsSupported { return app_on_card(); }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 /* every Mac has them, so what a game does without them may never have been tried: 0 A.D.'s own unpacking left noise */
