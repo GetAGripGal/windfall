@@ -49,8 +49,8 @@ card's firmware wants somebody to answer it.
 
 An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test` and started again after a `stop` (2026-12-30, 23ba285).
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
-from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
-a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 33 tokens/s with `GGML_METAL_BF16=1` and
+from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 183 in
+a window (162 without the copy engine of its own, below; earlier that day macOS once gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 33 tokens/s with `GGML_METAL_BF16=1` and
 `-ot per_layer_token_embd=CPU`, as it is larger than the card's memory. Larger models run on the card and the M4's GPU together
 ([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)). A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
@@ -176,6 +176,11 @@ of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_
 
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
 pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
+
+On Nvidia cards before Blackwell, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
+one (windfall #317). It needs a driver extension of the same version or newer; with an older one, and when `windfall-mac start` finds no such engine
+that works, the copy takes its turn with the drawing, as before. `WINDFALL_COPY_CHANNEL=0` before the program chooses that way,
+to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. Other cards are untested.
 
 ## Files
 

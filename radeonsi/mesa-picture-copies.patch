@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: MIT
+# Windfall #317: a picture's copy to host memory goes to Vulkan's second queue, a copy engine that works while the card draws
+# the next picture. zink_public.h says how it is used, radeonsi/nvkmd_windfall.c where the queue comes from.
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -1,6 +1,7 @@
+ #include "zink_batch.h"
+ #include "util/timespec.h"
+ #include "zink_context.h"
++#include "zink_public.h"
+ #include "zink_descriptors.h"
+ #include "zink_kopper.h"
+ #include "zink_program.h"
+@@ -641,7 +642,208 @@
+ } zink_submit;
+ 
+ #define ZINK_MAX_SIGNALS 3
++
++/* A picture's copy to host memory on the second queue (zink_public.h). The drawing's batch ends with a barrier that makes the
++ * texture ready to be read; the copy waits for that batch, and a later batch that writes to the texture waits for the copy. */
++struct zink_picture_copy {
++   struct zink_screen *screen;
++   VkCommandPool pool;
++   VkCommandBuffer cmdbuf;
++   VkImageCopy region;
++   VkImage dst;
++   struct zink_resource_object *src; /* held until the copy is done */
++   VkImageLayout src_layout;
++   struct zink_copies *copies;
++   uint64_t value; /* on the copies' timeline; 0: the picture has none there */
++};
++
++struct zink_picture_copy *
++zink_picture_copy_create(struct pipe_screen *pscreen)
++{
++   struct zink_screen *screen = zink_screen(pscreen);
++   if (screen->sparse_queue == screen->gfx_queue || !screen->info.have_vulkan12)
++      return NULL;
++   struct zink_picture_copy *c = CALLOC_STRUCT(zink_picture_copy);
++   if (!c)
++      return NULL;
++   c->screen = screen;
++   VkCommandPoolCreateInfo cpci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
++   cpci.queueFamilyIndex = screen->sparse_queue;
++   VkCommandBufferAllocateInfo cbai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
++   cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++   cbai.commandBufferCount = 1;
++   if (VKSCR(CreateCommandPool)(screen->dev, &cpci, NULL, &c->pool) == VK_SUCCESS) {
++      cbai.commandPool = c->pool;
++      if (VKSCR(AllocateCommandBuffers)(screen->dev, &cbai, &c->cmdbuf) == VK_SUCCESS)
++         return c;
++      VKSCR(DestroyCommandPool)(screen->dev, c->pool, NULL);
++   }
++   FREE(c);
++   return NULL;
++}
++
++void
++zink_picture_copy_into(struct zink_picture_copy *c, struct pipe_resource *res)
++{
++   zink_resource(res)->picture = c;
++}
++
++static struct zink_copies *
++context_copies(struct zink_context *ctx)
++{
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++   if (ctx->copies)
++      return ctx->copies;
++   struct zink_copies *copies = CALLOC_STRUCT(zink_copies);
++   VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
++   tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
++   VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
++   if (!copies || VKSCR(CreateSemaphore)(screen->dev, &sci, NULL, &copies->sem) != VK_SUCCESS) {
++      FREE(copies);
++      return NULL;
++   }
++   simple_mtx_lock(screen->queue_lock);
++   copies->next = screen->copies;
++   screen->copies = copies;
++   simple_mtx_unlock(screen->queue_lock);
++   return ctx->copies = copies;
++}
+ 
++/* false: an ordinary copy, please */
++bool
++zink_picture_copy_prepare(struct zink_context *ctx, struct zink_resource *dst, struct zink_resource *src, const VkImageCopy *region)
++{
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++   struct zink_picture_copy *c = dst->picture;
++   if (ctx->picture || c->src || src->linear || src->obj->dt || src->obj->exportable || src->base.b.nr_samples > 1 ||
++       src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !context_copies(ctx))
++      return false;
++   screen->image_barrier(ctx, src, screen->driver_workarounds.general_layout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                         VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++   zink_batch_reference_resource_rw(ctx, src, false);
++   zink_resource_disable_unordered(src, false);
++   zink_resource_object_reference(screen, &c->src, src->obj);
++   c->src_layout = src->layout;
++   c->dst = dst->obj->image;
++   dst->layout = VK_IMAGE_LAYOUT_GENERAL;
++   dst->valid = true;
++   c->region = *region;
++   c->value = 0;
++   ctx->picture = c;
++   ctx->bs->has_work = true;
++   return true;
++}
++
++/* The last thing in a batch, after its render passes */
++void
++zink_picture_copy_record(struct zink_context *ctx)
++{
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++   struct zink_batch_state *bs = ctx->bs;
++   struct zink_picture_copy *c = ctx->picture;
++   ctx->picture = NULL;
++   bs->has_work = true;
++
++   /* Whatever Zink's own barrier left out: what was drawn has left the card's caches before the other engine looks */
++   VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
++   VKCTX(CmdPipelineBarrier)(bs->cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
++
++   VkCommandBufferBeginInfo cbbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++   bool beside = VKSCR(ResetCommandPool)(screen->dev, c->pool, 0) == VK_SUCCESS &&
++                 VKSCR(BeginCommandBuffer)(c->cmdbuf, &cbbi) == VK_SUCCESS;
++   for (;;) {
++      VkCommandBuffer cmdbuf = beside ? c->cmdbuf : bs->cmdbuf;
++      VkImageMemoryBarrier imb = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
++                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
++                                  c->dst, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
++      VKCTX(CmdPipelineBarrier)(cmdbuf, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &imb);
++      VKCTX(CmdCopyImage)(cmdbuf, c->src->image, c->src_layout, c->dst, VK_IMAGE_LAYOUT_GENERAL, 1, &c->region);
++      mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++      mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++      VKCTX(CmdPipelineBarrier)(cmdbuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
++      if (!beside)
++         return;
++      if (VKSCR(EndCommandBuffer)(cmdbuf) == VK_SUCCESS)
++         break;
++      beside = false;
++   }
++   c->copies = ctx->copies;
++   c->value = ++c->copies->last;
++   c->src->copied_by = c->copies;
++   c->src->copy_value = c->value;
++   bs->picture = c;
++}
++
++/* In the thread that sends the batches, right after this one's, so the numbers come in order */
++static void
++picture_copy_submit(struct zink_screen *screen, struct zink_picture_copy *c, uint64_t batch_id)
++{
++   const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
++   VkTimelineSemaphoreSubmitInfo tsi = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 1, &batch_id, 1, &c->value};
++   VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &tsi, 1, &screen->sem, &stage, 1, &c->cmdbuf, 1, &c->copies->sem};
++   VkResult result = VKSCR(QueueSubmit)(screen->queue_sparse, 1, &si, VK_NULL_HANDLE);
++   if (result != VK_SUCCESS)
++      mesa_loge("ZINK: a picture's copy failed (%s)", vk_Result_to_str(result));
++}
++
++/* What bs writes comes after the copies that read it */
++void
++zink_batch_wait_for_copy(struct zink_batch_state *bs, struct zink_resource_object *obj)
++{
++   simple_mtx_lock(&bs->exportable_lock);
++   const unsigned count = util_dynarray_num_elements(&bs->wait_semaphores, VkSemaphore);
++   for (unsigned i = 0; i < count; i++) {
++      uint64_t *value = util_dynarray_element(&bs->wait_semaphore_values, uint64_t, i);
++      if (*util_dynarray_element(&bs->wait_semaphores, VkSemaphore, i) == obj->copied_by->sem) {
++         *value = MAX2(*value, obj->copy_value);
++         simple_mtx_unlock(&bs->exportable_lock);
++         return;
++      }
++   }
++   const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
++   util_dynarray_append(&bs->wait_semaphores, obj->copied_by->sem);
++   util_dynarray_append(&bs->wait_semaphore_stages, stage);
++   util_dynarray_append(&bs->wait_semaphore_values, obj->copy_value);
++   simple_mtx_unlock(&bs->exportable_lock);
++}
++
++bool
++zink_picture_copy_wait(struct zink_picture_copy *c, uint64_t timeout_ns)
++{
++   if (!c->value || p_atomic_read(&c->copies->done) >= c->value)
++      return true;
++   struct zink_screen *screen = c->screen;
++   VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &c->copies->sem, &c->value};
++   if (VKSCR(WaitSemaphores)(screen->dev, &wi, timeout_ns) != VK_SUCCESS)
++      return false;
++   for (uint64_t done = p_atomic_read(&c->copies->done), was; done < c->value; done = was) {
++      was = p_atomic_cmpxchg(&c->copies->done, done, c->value);
++      if (was == done)
++         break;
++   }
++   return true;
++}
++
++void
++zink_picture_copy_end(struct zink_picture_copy *c)
++{
++   if (!c->src || !zink_picture_copy_wait(c, 2000000000ull))
++      return; /* the card is lost: what it may still read stays */
++   zink_resource_object_reference(c->screen, &c->src, NULL);
++   c->value = 0;
++}
++
++void
++zink_picture_copy_destroy(struct zink_picture_copy *c)
++{
++   zink_picture_copy_end(c);
++   if (c->src)
++      return;
++   struct zink_screen *screen = c->screen;
++   VKSCR(DestroyCommandPool)(screen->dev, c->pool, NULL);
++   FREE(c);
++}
++
+ static void
+ submit_queue(void *data, void *gdata, int thread_index)
+ {
+@@ -824,6 +1026,9 @@
+          bs->is_device_lost = true;
+       }
+    );
++   if (bs->picture && result == VK_SUCCESS)
++      picture_copy_submit(screen, bs->picture, batch_id);
++   bs->picture = NULL;
+    simple_mtx_unlock(screen->queue_lock);
+ 
+    unsigned i = 0;
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -4146,6 +4146,8 @@
+ 
+    util_queue_fence_wait(&ctx->unsync_fence);
+    util_queue_fence_reset(&ctx->flush_fence);
++   if (ctx->picture)
++      zink_picture_copy_record(ctx);
+    zink_end_batch(ctx);
+    ctx->deferred_fence = NULL;
+ 
+@@ -5608,6 +5610,9 @@
+       zink_fb_clears_apply_or_discard(ctx, pdst, (struct u_rect){dstx, dstx + src_box->width, dsty, dsty + src_box->height}, dstz, src_box->depth, false);
+       zink_fb_clears_apply_region(ctx, psrc, zink_rect_from_box(src_box), src_box->z, src_box->depth);
+ 
++      if (dst->picture && zink_picture_copy_prepare(ctx, dst, src, &region))
++         return;
++
+       struct zink_screen *screen = zink_screen(ctx->base.screen);
+       if (screen->driver_workarounds.general_layout) {
+          struct pipe_box box = {
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -178,6 +178,10 @@
+ void
+ zink_batch_rp(struct zink_context *ctx);
+ 
++bool
++zink_picture_copy_prepare(struct zink_context *ctx, struct zink_resource *dst, struct zink_resource *src, const VkImageCopy *region);
++void
++zink_picture_copy_record(struct zink_context *ctx);
+ void
+ zink_batch_no_rp(struct zink_context *ctx);
+ void
+--- a/src/gallium/drivers/zink/zink_public.h
++++ b/src/gallium/drivers/zink/zink_public.h
+@@ -40,4 +40,19 @@
+ 
+ struct pipe_screen *
+ zink_win32_create_screen(uint64_t adapter_luid);
++
++/* A picture's way to the CPU on the device's second queue, a copy engine that works while the next picture is drawn.
++ * zink_picture_copy_create: NULL if there is no such queue. After zink_picture_copy_into, a resource_copy_region of a whole
++ * texture into `res` goes that way, once, with the next flush; if it can't, it is an ordinary copy. Then, once the flush's fence
++ * is done, zink_picture_copy_wait (on any thread) says whether the copy is, and zink_picture_copy_end makes it ready for the
++ * next. The caller keeps `res` until then; the texture may be drawn into again, or given back, at any time. */
++#include <stdbool.h>
++#include <stdint.h>
++struct pipe_resource;
++struct zink_picture_copy;
++struct zink_picture_copy *zink_picture_copy_create(struct pipe_screen *pscreen);
++void zink_picture_copy_into(struct zink_picture_copy *c, struct pipe_resource *res);
++bool zink_picture_copy_wait(struct zink_picture_copy *c, uint64_t timeout_ns);
++void zink_picture_copy_end(struct zink_picture_copy *c);
++void zink_picture_copy_destroy(struct zink_picture_copy *c);
+ #endif
+--- a/src/gallium/drivers/zink/zink_resource.h
++++ b/src/gallium/drivers/zink/zink_resource.h
+@@ -138,15 +138,26 @@
+    return zink_bo_has_unflushed_usage(res->obj->bo);
+ }
+ 
++/* whether the second queue may still read it */
+ static ALWAYS_INLINE bool
++zink_resource_is_copied(const struct zink_resource *res)
++{
++   return res->obj->copy_value && p_atomic_read(&res->obj->copied_by->done) < res->obj->copy_value;
++}
++
++static ALWAYS_INLINE bool
+ zink_resource_usage_check_completion(struct zink_screen *screen, struct zink_resource *res, enum zink_resource_access access)
+ {
++   if (access & ZINK_RESOURCE_ACCESS_READ && zink_resource_is_copied(res))
++      return false;
+    return zink_bo_usage_check_completion(screen, res->obj->bo, access);
+ }
+ 
+ static ALWAYS_INLINE bool
+ zink_resource_usage_check_completion_fast(struct zink_screen *screen, struct zink_resource *res, enum zink_resource_access access)
+ {
++   if (access & ZINK_RESOURCE_ACCESS_READ && zink_resource_is_copied(res))
++      return false;
+    return zink_bo_usage_check_completion_fast(screen, res->obj->bo, access);
+ }
+ 
+@@ -175,6 +186,9 @@
+    res->obj->unsync_access = false;
+ }
+ 
++void
++zink_batch_wait_for_copy(struct zink_batch_state *bs, struct zink_resource_object *obj);
++
+ static ALWAYS_INLINE void
+ zink_batch_resource_usage_set(struct zink_batch_state *bs, struct zink_resource *res, bool write, bool is_buffer)
+ {
+@@ -201,6 +215,8 @@
+          if (!res->valid && res->fb_bind_count)
+             bs->ctx->rp_loadop_changed = true;
+          res->valid = true;
++         if (zink_resource_is_copied(res))
++            zink_batch_wait_for_copy(bs, res->obj);
+       }
+    }
+    zink_resource_usage_set(res, bs, write);
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1702,6 +1702,12 @@
+ #endif
+    disk_cache_destroy(screen->disk_cache);
+ 
++   while (screen->copies) {
++      struct zink_copies *copies = screen->copies;
++      screen->copies = copies->next;
++      VKSCR(DestroySemaphore)(screen->dev, copies->sem, NULL);
++      FREE(copies);
++   }
+    zink_bo_deinit(screen);
+    util_live_shader_cache_deinit(&screen->shaders);
+ 
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -647,6 +647,7 @@
+    struct util_dynarray acquire_flags;
+ 
+    simple_mtx_t exportable_lock;
++   struct zink_picture_copy *picture; /* goes to the second queue right after this batch */
+ 
+    struct util_queue_fence flush_completed;
+ 
+@@ -1323,8 +1324,18 @@
+    bool immutable_handle;
+ 
+    struct pipe_clientptr_heap *clientptr_heap;
++
++   struct zink_copies *copied_by; /* who reads it on the second queue, and up to which number */
++   uint64_t copy_value;
+ };
+ 
++/* A context's copies on the second queue: a timeline. They live as long as the screen */
++struct zink_copies {
++   struct zink_copies *next;
++   VkSemaphore sem;
++   uint64_t last, done; /* done: as far as somebody has waited */
++};
++
+ /* "gfx" includes mesh here */
+ struct zink_resource {
+    struct threaded_resource base;
+@@ -1390,6 +1401,7 @@
+    bool unflushed_transient; //format view transient has newer data than parent
+    bool subdata; //doing subdata call
+    unsigned dt_stride;
++   struct zink_picture_copy *picture; /* copies into it may go to the second queue */
+ 
+    uint8_t modifiers_count;
+    uint64_t *modifiers;
+@@ -1565,6 +1577,7 @@
+    VkDevice dev;
+    VkQueue queue; //gfx+compute
+    VkQueue queue_sparse;
++   struct zink_copies *copies; /* all contexts' */
+    simple_mtx_t *queue_lock;
+    VkDebugUtilsMessengerEXT debugUtilsCallbackHandle;
+ 
+@@ -1850,6 +1863,8 @@
+    bool track_renderpasses;
+    bool no_reorder;
+    struct zink_batch_state *bs;
++   struct zink_picture_copy *picture; /* to be copied behind this batch */
++   struct zink_copies *copies;
+ 
+    unsigned shader_has_inlinable_uniforms_mask;
+    unsigned inlinable_uniforms_valid_mask;
+--- a/src/nouveau/vulkan/nvk_queue.c
++++ b/src/nouveau/vulkan/nvk_queue.c
+@@ -526,8 +526,11 @@
+       queue->engines |= NVKMD_ENGINE_VDEC;
+ 
+    if (queue->engines) {
++      /* BIND tells Windfall's kernel layer this queue from the upload queue, which stays on the channel that draws */
+       result = nvkmd_dev_create_ctx(dev->nvkmd, &dev->vk.base,
+-                                    queue->engines, &queue->exec_ctx);
++                                    queue->engines == NVKMD_ENGINE_COPY && dev->nvkmd->pdev->kmd_info.copies_beside ?
++                                       NVKMD_ENGINE_COPY | NVKMD_ENGINE_BIND : queue->engines,
++                                    &queue->exec_ctx);
+       if (result != VK_SUCCESS)
+          goto fail_init;
+ 
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.h
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.h
+@@ -120,6 +120,8 @@
+ 
+    /* Windfall: PCIe doesn't snoop the CPU's caches, so system memory isn't coherent */
+    bool no_snoop;
++   /* Windfall: a context for COPY | BIND copies on another engine while the others draw */
++   bool copies_beside;
+    bool has_alloc_tiled;
+    bool has_map_fixed;
+    bool has_overmap;

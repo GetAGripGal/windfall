@@ -61,6 +61,7 @@
 
 #include "malum_iokit.h"
 #include "kext_bus.hpp"
+#include "windfall_ahead.h"
 #include "windfall_desktop.h"
 #endif
 #ifdef WINDFALL_MAC
@@ -562,6 +563,24 @@ wf_desktop *open_frames(const Screen &screen) {
     return nullptr;
 }
 
+// For the renderer, which may tell WindowServer that a frame is done before it is. Tested on the RTX A4000, so only that card has it
+// unless WINDFALL_AHEAD=1 asks for it; 0 turns it off
+wf_ahead *open_ahead(uint32_t id) {
+    unlink(WF_AHEAD_PATH);
+    const char *const want = getenv("WINDFALL_AHEAD");
+    if (want ? *want != '1' : id != 0x24b010de) return nullptr;
+    const int fd = open(WF_AHEAD_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    void *p = MAP_FAILED;
+    if (fd >= 0 && !ftruncate(fd, sizeof(wf_ahead))) p = mmap(nullptr, sizeof(wf_ahead), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    const int error = errno;
+    if (fd >= 0) close(fd);
+    if (p == MAP_FAILED) return printf("WindowServer waits for each of its frames: %s: %s\n", WF_AHEAD_PATH, strerror(error)), nullptr;
+    auto *const a = static_cast<wf_ahead *>(p);
+    a->version = WF_AHEAD_VERSION, a->server = getpid();
+    __atomic_store_n(&a->magic, WF_AHEAD_MAGIC, __ATOMIC_SEQ_CST);
+    return a;
+}
+
 std::unique_ptr<Mirror> make_mirror(Compute &c, CardBus &bus, const windfall::Mode &size, const wf_desktop *const &frames) {
     Mirror::Host host;
     host.look = [&bus](Mirror::View &v) {
@@ -593,6 +612,12 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     uint32_t channels = WF_NV_MAX_CHANNELS; // one for all clients that SUBMIT, and one for each that PUSHes: the desktop, every app
     Compute c(bus, gsp, info);
     c.start(channels);
+    if (kStockMac) { // so that a picture comes back over the dock while the card draws the next one
+        std::string why;
+        const uint32_t copies = c.open_copies(WF_NV_MAX_COPIES, why);
+        printf("%u channels for copies beside the drawing%s%s\n", copies, copies == WF_NV_MAX_COPIES ? "" : ": ", copies == WF_NV_MAX_COPIES ? "" : why.c_str());
+        fflush(stdout);
+    }
     for (uint32_t i = 0; i < channels; i++) c.fence(i);
     begin_work(bus, c, fast);
     Readout readout(bus, c, info);
@@ -601,6 +626,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
     std::unique_ptr<Screen> screen;
     std::unique_ptr<Mirror> mirror;
     const wf_desktop *frames = nullptr; // from the renderer, when the card draws the desktop
+    wf_ahead *ahead = nullptr; // for it, when WindowServer's swaps say which buffer to show
     unlink(WF_DESKTOP_PATH);
     // Whatever goes wrong with the monitor, the desktop stays on the other screen
     const auto try_screen = [&](const char *what, auto f) {
@@ -611,6 +637,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             fflush(stdout);
         }
         screen.reset();
+        if (ahead) ahead->server = 0;
     };
     if (port) {
         // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600. One more of them
@@ -638,8 +665,11 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (!engines->works()) engines.reset();
     });
     Compute::Handoff handoff = c.share(bus.window(), bus.window_size(), bus.window_used(), &bus.window_memory());
+    std::array<uint64_t, 15> all{};
+    std::copy(handoff.begin(), handoff.end(), all.begin());
+    all[14] = c.copies();
     try {
-        bus.hand_off(handoff.data(), uint32_t(handoff.size()));
+        bus.hand_off(all.data(), all[14] ? 15 : 14); // older ones ignore the last
     } catch (const Error &) { // a kernel from before December 28, 2026 takes 8
         channels = 8;
         handoff[12] = WF_NV_CHANNELS(channels, handoff[12] >> 32);
@@ -701,6 +731,8 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             bus.screen(glyph, out);
             return ScreenHost::State{uint32_t(out[0]), int32_t(uint32_t(out[1])), int32_t(uint32_t(out[1] >> 32)), out[2] != 0};
         };
+        ahead = open_ahead(bus.info.id);
+        if (ahead) host.next = [ahead](uint32_t reads, uint32_t shown, uint32_t swapped) { return wf_ahead_next(ahead, reads, shown, swapped); };
         if (!screen->begin(host, *port)) return false;
         uint64_t out[3];
         bus.screen(screen->glyph(), out); // a kernel without it says so now
@@ -767,6 +799,7 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         if (screen && mirror) printf("%" PRIu64 " pictures copied\n", mirror->copies());
         display.stop();
         if (frames) unlink(WF_DESKTOP_PATH);
+        if (ahead) ahead->server = 0, unlink(WF_AHEAD_PATH);
     } catch (const Error &e) {
         error = e.what();
     }

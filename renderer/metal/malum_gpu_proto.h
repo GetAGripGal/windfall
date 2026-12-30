@@ -73,6 +73,7 @@ enum {
 #define MG_CAP_SAME (1u << 1) /* draws may carry MG_SAME lengths */
 #define MG_CAP_FRAMES (1u << 3) /* MG_FRAME (malum_frame.h) */
 #define MG_CAP_VIDEO (1u << 4) /* MG_VIDEO */
+#define MG_CAP_KEEP (1u << 5) /* the client keeps textures it may draw with again, and takes them over (malum_kept.h) */
 #define MG_CAP_RING (1u << 2) /* requests after HELLO go through MG_RING; the FIFO then only says the client has gone */
 
 /* MG_RING: a shared byte ring for requests. XNU's FIFO holds 8 KB, so a frame of 1.3 MB took ~160 sleeps and wakes.

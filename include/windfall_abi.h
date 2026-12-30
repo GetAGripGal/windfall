@@ -98,7 +98,12 @@
  *               out[0] sequence, which counts this client's PUSHes, and from
  *               the first on that is what its WAIT takes and gives. A client
  *               that has PUSHed can't SUBMIT. Busy: no room yet.
- *               kIOReturnNoResources: other clients have all the channels
+ *               kIOReturnNoResources: other clients have all the channels.
+ *               With WF_CAP_COPY_CHANNELS in[0] may be WF_PUSH_COPY: to the
+ *               client's channel on another copy engine, which runs beside
+ *               the first and counts for itself. Optional in[1]: a sequence
+ *               of the client's other channel that has to be done before
+ *               these commands start. WAIT takes WF_PUSH_COPY as in[2]
  *  16 SCREEN    (WF_CAP_NVIDIA, on a host with CURSOR_FLIP) root: what
  *               windfall-nvidia is to show on the card's monitor. in[0] the
  *               aperture offset of WF_GLYPH_SIDE x WF_GLYPH_SIDE BGRA8
@@ -177,8 +182,10 @@ struct wf_display {
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
+#define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
+#define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
 
 /* ALLOC in[1] */

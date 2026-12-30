@@ -11,7 +11,8 @@
  * - NVK's growing tables want one address range and add memory to it later. They get all of their memory at once, and
  *   what NVK adds moves there.
  * - Everything a process sends goes to its own channel in order (PUSH). So waiting for its own work on the card takes
- *   nothing, and a semaphore or fence is a list of the kernel's sequence numbers.
+ *   nothing, and a semaphore or fence is a list of the kernel's sequence numbers. With WF_CAP_COPY_CHANNELS there is a second
+ *   channel, which copies while the first draws, for NVK's transfer queue: one waits for the other on the card.
  * - Where PCIe doesn't snoop the CPU's caches (the Pi 5, no WF_CAP_COHERENT), host memory isn't NVKMD_MEM_COHERENT: Mesa
  *   then cleans and drops the cache lines itself. macOS caches that memory whatever a mapping asks for, so what must be
  *   coherent is in VRAM there.
@@ -91,11 +92,13 @@ static struct card {
 
    mtx_t sync_lock; /* the rest */
    struct u_cnd_monotonic changed;
-   uint32_t sent, done; /* sequence numbers of PUSH */
+   uint32_t sent[2], done[2]; /* sequence numbers of PUSH, by channel */
+   bool copies;               /* the second channel is there */
    bool lost;
 } card;
 
 enum place { VRAM, HOST, VRAM_HIGH };
+enum channel { DRAWS, COPIES };
 
 static int call(uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t nout)
 {
@@ -212,7 +215,7 @@ static void *cpu_of(uint64_t offset)
 
 struct point {
    uint64_t value;
-   uint32_t seq;
+   uint32_t seq[2]; /* both have to be reached */
 };
 struct wf_sync {
    struct vk_sync base;
@@ -221,7 +224,8 @@ struct wf_sync {
 };
 
 static struct wf_sync *to_sync(struct vk_sync *s) { return container_of(s, struct wf_sync, base); }
-static bool reached(uint32_t seq) { return (int32_t)(card.done - seq) >= 0; }
+static bool reached(unsigned channel, uint32_t seq) { return (int32_t)(card.done[channel] - seq) >= 0; }
+static bool passed_by(const struct point *p) { return reached(DRAWS, p->seq[DRAWS]) && reached(COPIES, p->seq[COPIES]); }
 static uint64_t target(const struct vk_sync *s, uint64_t value) { return s->flags & VK_SYNC_IS_TIMELINE ? value : 1; }
 
 /* Drops the points that the card has passed. Holds sync_lock, as all of those below that end in _locked. */
@@ -229,7 +233,7 @@ static void sync_update_locked(struct wf_sync *s)
 {
    unsigned passed = 0;
    util_dynarray_foreach(&s->later, struct point, p) {
-      if (!reached(p->seq))
+      if (!passed_by(p))
          break;
       s->value = MAX2(s->value, p->value);
       passed++;
@@ -264,22 +268,22 @@ static VkResult sync_signal(struct vk_device *device, struct vk_sync *sync, uint
 }
 
 /* Asks the kernel how far the card is, after waiting for seq for up to timeout_us. Doesn't hold the lock meanwhile. */
-static VkResult card_wait_locked(uint32_t seq, uint64_t timeout_us)
+static VkResult card_wait_locked(unsigned channel, uint32_t seq, uint64_t timeout_us)
 {
    mtx_unlock(&card.sync_lock);
-   const uint64_t in[2] = {seq, card.waits_in_kernel ? timeout_us : 0}, begin = os_time_get(), end = begin + timeout_us;
+   const uint64_t in[3] = {seq, card.waits_in_kernel ? timeout_us : 0, WF_PUSH_COPY}, begin = os_time_get(), end = begin + timeout_us;
    uint64_t last = 0;
    int r;
    /* On a stock Mac the time passes here: its driver takes one call of a process at a time, and a wait there held up the next
     * commands. So it does on the Pi 5, whose four CPU cores have better things to do than the kernel's polling. The Altra's
     * kext wakes this thread sooner than macOS does after a short sleep. */
-   for (uint64_t now; (r = call(WF_SEL_WAIT, in, 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
+   for (uint64_t now; (r = call(WF_SEL_WAIT, in, channel == COPIES ? 3 : 2, &last, 1)) == (int)IO_TIMEOUT && (now = os_time_get()) < end;)
       os_time_sleep(CLAMP((now - begin) / 32, 50, 1000)); /* late by a small part of the wait at most, not by 1 ms after 5 */
    mtx_lock(&card.sync_lock);
    if (r && r != (int)IO_TIMEOUT)
       card.lost = true;
-   else if (r == 0 && !reached(seq))
-      card.done = seq;
+   else if (r == 0 && !reached(channel, seq))
+      card.done[channel] = seq;
    return card.lost ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
 
@@ -291,9 +295,11 @@ static VkResult sync_get_value(struct vk_device *device, struct vk_sync *sync, u
    sync_update_locked(s);
    /* The kernel tells whether a number is done, so it takes a question for each that may be. */
    while (result == VK_SUCCESS && s->later.size) {
-      const uint32_t seq = util_dynarray_element(&s->later, struct point, 0)->seq;
-      result = card_wait_locked(seq, 0);
-      if (!reached(seq))
+      const struct point p = *util_dynarray_element(&s->later, struct point, 0);
+      for (unsigned c = DRAWS; result == VK_SUCCESS && c <= COPIES; c++)
+         if (!reached(c, p.seq[c]))
+            result = card_wait_locked(c, p.seq[c], 0);
+      if (!passed_by(&p))
          break;
       sync_update_locked(s);
    }
@@ -349,9 +355,10 @@ static VkResult sync_wait(struct vk_device *device, struct vk_sync *sync, uint64
          break;
       const uint64_t now = os_time_get_nano(), left = end_ns > now ? end_ns - now : 0;
       if (next) {
-         const uint32_t seq = next->seq;
-         result = card_wait_locked(seq, MIN2(left / 1000, 1000000));
-         if (result == VK_SUCCESS && !left && !reached(seq))
+         const unsigned c = reached(DRAWS, next->seq[DRAWS]) ? COPIES : DRAWS;
+         const uint32_t seq = next->seq[c];
+         result = card_wait_locked(c, seq, MIN2(left / 1000, 1000000));
+         if (result == VK_SUCCESS && !left && !reached(c, seq))
             result = VK_TIMEOUT;
       } else if (!left) {
          result = VK_TIMEOUT;
@@ -395,6 +402,9 @@ struct nvkmd_windfall_va {
 };
 struct nvkmd_windfall_ctx {
    struct nvkmd_ctx base;
+   enum channel channel;
+   bool waits;     /* what comes next has to wait for `after` of the other channel */
+   uint32_t after;
    uint32_t count;
    uint64_t entries[WF_PUSH_MAX];
 };
@@ -539,7 +549,7 @@ unsigned ac_windfall_vga_alloc(uint64_t bytes)
 int ac_windfall_vga_show(unsigned name, unsigned w, unsigned h, unsigned pitch, unsigned *held)
 {
    mtx_lock(&card.sync_lock);
-   const uint32_t sent = card.sent;
+   const uint32_t sent = card.sent[DRAWS];
    mtx_unlock(&card.sync_lock);
    const uint64_t in[4] = {WF_HOST_OFFSET + ((uint64_t)(name & ~IMPORT_HOST) << 20), w | (uint64_t)h << 32, pitch, sent};
    uint64_t out = 0;
@@ -676,7 +686,6 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
    struct nvkmd_windfall_ctx *ctx = nvkmd_windfall_ctx(base);
    if (!ctx->count)
       return VK_SUCCESS;
-   const uint64_t in = 0;
    int r;
 #ifdef __APPLE__
    if (!card.coherent) { /* what the CPU wrote to VRAM is there before the card starts: a read can't pass it */
@@ -687,13 +696,14 @@ static VkResult ctx_flush(struct nvkmd_ctx *base, struct vk_object_base *log_obj
 #endif
    /* The lock keeps the numbers in order: NVK's upload queue and its main one share the channel. */
    mtx_lock(&card.sync_lock);
+   const uint64_t in[2] = {ctx->channel == COPIES ? WF_PUSH_COPY : 0, ctx->after};
    for (unsigned tries = 0;; tries++) {
       uint64_t seq = 0;
       uint32_t n = 1;
-      r = IOConnectCallMethod(card.conn, WF_SEL_PUSH, &in, 1, ctx->entries, ctx->count * sizeof(ctx->entries[0]), &seq, &n,
+      r = IOConnectCallMethod(card.conn, WF_SEL_PUSH, in, ctx->waits ? 2 : 1, ctx->entries, ctx->count * sizeof(ctx->entries[0]), &seq, &n,
                               NULL, NULL);
       if (!r)
-         card.sent = (uint32_t)seq;
+         card.sent[ctx->channel] = (uint32_t)seq, ctx->waits = false;
       if (r != (int)IO_BUSY || tries == 10000)
          break;
       mtx_unlock(&card.sync_lock);
@@ -729,19 +739,46 @@ static VkResult ctx_exec(struct nvkmd_ctx *base, struct vk_object_base *log_obj,
    return VK_SUCCESS;
 }
 
-static VkResult ctx_wait(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj, uint32_t count, const struct vk_sync_wait *waits)
+static VkResult ctx_wait(struct nvkmd_ctx *base, struct vk_object_base *log_obj, uint32_t count, const struct vk_sync_wait *waits)
 {
    /* What this process sent before is ahead of it in the channel. The runtime has seen to it that it was sent
-    * (VK_SYNC_FEATURE_WAIT_PENDING). */
-   return VK_SUCCESS;
+    * (VK_SYNC_FEATURE_WAIT_PENDING). The other channel's work the card has to wait for. */
+   struct nvkmd_windfall_ctx *ctx = nvkmd_windfall_ctx(base);
+   const unsigned other = ctx->channel == DRAWS ? COPIES : DRAWS;
+   if (!card.copies)
+      return VK_SUCCESS;
+   VkResult result = ctx_flush(base, log_obj);
+   mtx_lock(&card.sync_lock);
+   for (uint32_t i = 0; result == VK_SUCCESS && i < count; i++) {
+      struct wf_sync *s = to_sync(waits[i].sync);
+      const uint64_t value = target(&s->base, waits[i].wait_value);
+      sync_update_locked(s);
+      if (s->value >= value)
+         continue;
+      const struct point *sent = NULL;
+      util_dynarray_foreach(&s->later, struct point, p) {
+         if (p->value >= value) {
+            sent = p;
+            break;
+         }
+      }
+      if (!sent)
+         result = VK_ERROR_DEVICE_LOST;
+      else if (!reached(other, sent->seq[other]) && (!ctx->waits || (int32_t)(sent->seq[other] - ctx->after) > 0))
+         ctx->waits = true, ctx->after = sent->seq[other];
+   }
+   mtx_unlock(&card.sync_lock);
+   return result == VK_SUCCESS ? result : vk_errorf(log_obj, result, "a wait for work that nobody has sent");
 }
 
-static VkResult ctx_signal(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj, uint32_t count,
+static VkResult ctx_signal(struct nvkmd_ctx *base, struct vk_object_base *log_obj, uint32_t count,
                            const struct vk_sync_signal *signals)
 {
-   const VkResult result = ctx_flush(ctx, log_obj);
+   struct nvkmd_windfall_ctx *ctx = nvkmd_windfall_ctx(base);
+   const VkResult result = ctx_flush(base, log_obj);
    if (result != VK_SUCCESS)
       return result;
+   const unsigned other = ctx->channel == DRAWS ? COPIES : DRAWS;
    mtx_lock(&card.sync_lock);
    for (uint32_t i = 0; i < count; i++) {
       struct wf_sync *s = to_sync(signals[i].sync);
@@ -749,7 +786,9 @@ static VkResult ctx_signal(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj
          util_dynarray_clear(&s->later);
          s->value = 0;
       }
-      const struct point p = {target(&s->base, signals[i].signal_value), card.sent};
+      struct point p = {target(&s->base, signals[i].signal_value)};
+      p.seq[ctx->channel] = card.sent[ctx->channel];
+      p.seq[other] = ctx->waits ? ctx->after : card.done[other]; /* it waited, but had no commands */
       util_dynarray_append(&s->later, p);
    }
    u_cnd_monotonic_broadcast(&card.changed);
@@ -761,10 +800,11 @@ static VkResult ctx_sync(struct nvkmd_ctx *ctx, struct vk_object_base *log_obj)
 {
    VkResult result = ctx_flush(ctx, log_obj);
    mtx_lock(&card.sync_lock);
-   const uint32_t seq = card.sent;
-   for (unsigned i = 0; result == VK_SUCCESS && !reached(seq) && i < 10; i++)
-      result = card_wait_locked(seq, 1000000);
-   if (result == VK_SUCCESS && !reached(seq))
+   const unsigned c = nvkmd_windfall_ctx(ctx)->channel;
+   const uint32_t seq = card.sent[c];
+   for (unsigned i = 0; result == VK_SUCCESS && !reached(c, seq) && i < 10; i++)
+      result = card_wait_locked(c, seq, 1000000);
+   if (result == VK_SUCCESS && !reached(c, seq))
       result = VK_ERROR_DEVICE_LOST;
    mtx_unlock(&card.sync_lock);
    return result;
@@ -796,8 +836,44 @@ static VkResult create_ctx(struct nvkmd_dev *dev, struct vk_object_base *log_obj
    if (!ctx)
       return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
    ctx->base = (struct nvkmd_ctx){.ops = &nvkmd_windfall_ctx_ops, .dev = dev};
+   ctx->channel = card.copies && engines == (NVKMD_ENGINE_COPY | NVKMD_ENGINE_BIND) ? COPIES : DRAWS;
    *out = &ctx->base;
    return VK_SUCCESS;
+}
+
+/* Asks for this process's second channel, with a command that does nothing new: whether one is free shows only then.
+ * WINDFALL_COPY_CHANNEL=0 leaves everything on the first one, to compare. */
+static bool open_copies(uint64_t caps, uint16_t copy_class)
+{
+   const char *wanted = getenv("WINDFALL_COPY_CHANNEL");
+   if (!(caps & WF_CAP_COPY_CHANNELS) || (wanted && !strcmp(wanted, "0")))
+      return false;
+   const uint64_t at = card_alloc(HOST, PAGE, PAGE);
+   if (!at)
+      return false;
+   uint32_t *p = cpu_of(at);
+   p[0] = wf_nv_method(4, 0, 1); /* SET_OBJECT, on the subchannel that NVK copies with */
+   p[1] = copy_class;
+   const uint64_t in = WF_PUSH_COPY, entry = wf_nv_entry(address_of(at), 2);
+   uint64_t seq = 0, last;
+   uint32_t n = 1;
+   if (IOConnectCallMethod(card.conn, WF_SEL_PUSH, &in, 1, &entry, sizeof(entry), &seq, &n, NULL, NULL)) {
+      card_free(at, PAGE);
+      return false;
+   }
+   const uint64_t wait[3] = {seq, 0, WF_PUSH_COPY};
+   for (unsigned i = 0; i < 1000; i++) {
+      const int r = call(WF_SEL_WAIT, wait, 3, &last, 1);
+      if (!r) {
+         card.sent[COPIES] = card.done[COPIES] = (uint32_t)seq;
+         card_free(at, PAGE);
+         return true;
+      }
+      if (r != (int)IO_TIMEOUT)
+         break;
+      os_time_sleep(1000);
+   }
+   return false; /* the page stays: the card may still read it */
 }
 
 /* ----------------------------------------------------------------------------------------------------- the device */
@@ -874,6 +950,11 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
    if (i == ARRAY_SIZE(cards))
       return vk_errorf(log_obj, VK_ERROR_INCOMPATIBLE_DRIVER, "Windfall doesn't know the card %04x", device);
 
+   static bool asked;
+   if (!asked)
+      card.copies = open_copies(info[8], cards[i].is->copy);
+   asked = true;
+
    struct nvkmd_pdev *pdev = CALLOC_STRUCT(nvkmd_pdev);
    if (!pdev)
       return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -903,11 +984,13 @@ VkResult nvkmd_windfall_try_create_pdev(struct vk_object_base *log_obj, enum nvk
       .max_smem_per_wg_kB = 100,
       .sm_smem_sizes_kB = {0, 8, 16, 32, 64, 100},
       .sm_smem_size_count = 6,
+      .has_transfer_queue = card.copies,
    };
    snprintf(pdev->dev_info.device_name, sizeof(pdev->dev_info.device_name), "%s", cards[i].name);
    snprintf(pdev->dev_info.chipset_name, sizeof(pdev->dev_info.chipset_name), "%s", cards[i].chip);
    pdev->kmd_info.has_get_vram_used = true;
    pdev->kmd_info.no_snoop = !card.coherent;
+   pdev->kmd_info.copies_beside = card.copies;
    pdev->bind_align_B = PAGE;
    pdev->sync_types = sync_types;
    *out = pdev;
