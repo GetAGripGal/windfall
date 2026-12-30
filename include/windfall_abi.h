@@ -114,7 +114,10 @@
  *               get errors from here on, and the card's DMA is off.
  *               WF_RESET_BUS: that, and then a reset of the card over PCI.
  *               WF_RESET_RESTORE, after a STOP and a reset that the card did
- *               by itself: its PCI configuration as it was at the STOP
+ *               by itself: its PCI configuration as it was at the STOP.
+ *               WF_RESET_REPLUG, for a card that is silent since the Mac
+ *               slept (BUS refuses that): a reset over PCI, and macOS looks
+ *               for the card anew. The service goes, and a new one comes
  *
  * clientMemoryForType: WF_MAP_* below. A new HANDOFF forgets all VRAM and
  * host-window allocations.
@@ -149,7 +152,7 @@ enum {
     WF_SEL_COUNT = 18,
 };
 enum { WF_SUBMIT_URGENT = 1, WF_SUBMIT_COMPUTE = 2 };
-enum { WF_RESET_STOP = 1, WF_RESET_BUS = 2, WF_RESET_RESTORE = 3 };
+enum { WF_RESET_STOP = 1, WF_RESET_BUS = 2, WF_RESET_RESTORE = 3, WF_RESET_REPLUG = 4 };
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4 };
@@ -188,6 +191,7 @@ struct wf_display {
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
 #define WF_CAP_RESET (1u << 20)        /* RESET, and INFO out[9] */
+#define WF_EXIT_REPLUGGED 75           /* a tool's exit status after REPLUG: worth another start once the card is back */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */

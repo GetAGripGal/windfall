@@ -17,7 +17,8 @@ cat >"$dir/windfall-amdgpu" <<'END'
 here=$(dirname "$0")
 case $1 in
 gfx-ready) exit 1 ;;
-gfx-init) echo "init ${WINDFALL_ROM:-} ${*:2}" >>"$here/calls" ;;
+gfx-init) if [ -e "$here/silent" ]; then rm "$here/silent"; echo silent >>"$here/calls"; exit 75; fi
+    echo "init ${WINDFALL_ROM:-} ${*:2}" >>"$here/calls" ;;
 gfx-stop) sleep 5; echo stop >>"$here/calls" ;; # longer than the 3 s which macOS gives its programs at the end
 esac
 END
@@ -40,6 +41,20 @@ chmod +x "$dir/bin/systemextensionsctl"
 ! PATH="$dir/bin:$PATH" ./windfall-mac start vbios >"$dir/said" 2>&1 || { echo "FAILED: started with the old driver"; exit 1; }
 grep "the driver from before the update" "$dir/said"
 echo "PASS: an update that isn't finished"
+
+cat >"$dir/bin/ioreg" <<'END'
+#!/bin/sh
+echo WindfallAccelerator
+END
+rm "$dir/bin/systemextensionsctl"
+chmod +x "$dir/bin/ioreg"
+touch "$dir/silent"
+PATH="$dir/bin:$PATH" ./windfall-mac start vbios --pm-limit 100 >/dev/null
+./windfall-mac stop >/dev/null
+calls "silent
+$init
+stop"
+echo "PASS: a card that macOS had to look for anew"
 
 for _ in 1 2 3; do
     ./windfall-mac start vbios --pm-limit 100 >/dev/null

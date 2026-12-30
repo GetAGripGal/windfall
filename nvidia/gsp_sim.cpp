@@ -2230,7 +2230,7 @@ void test_mac_driver(Bus &bus, Compute::Handoff handoff) {
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->wr32(uint32_t(at), v); },
              [](void *b, uint64_t at) { return static_cast<Bus *>(b)->bar1_rd32(at); },
              [](void *b, uint64_t at, uint32_t v) { static_cast<Bus *>(b)->bar1_wr32(at, v); },
-             [](void *) {}, [](void *) {}, [](void *, bool) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
+             [](void *) {}, [](void *) {}, [](void *, uint64_t) { return Result(kUnsupported); }, [](void *) {}, [](void *) {},
              [](void *b, uint64_t us) { static_cast<Bus *>(b)->delay_us(uint32_t(us)); }};
     a->nvidia = true, a->vramBytes = bus.bar1_size(), a->regsBytes = 16 * M, a->hostBus = 0x90000000, a->hostBytes = 256 * M;
     handoff[2] = bus.bar1_rd32(handoff[9] + WF_NV_GP_PUT); // the tests before this one used the channel

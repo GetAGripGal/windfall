@@ -57,6 +57,19 @@ get_firmware() {
 }
 
 card_start() { # what `start` got
+    local rc=0
+    start_once "$@" || rc=$?
+    [ "$rc" = 75 ] || return "$rc" # WF_EXIT_REPLUGGED: the Mac slept, and the card lost its power. A new service comes for it
+    sleep 3
+    for _ in $(seq 30); do
+        if ioreg -rn WindfallAccelerator | grep . >/dev/null; then sleep 1; start_once "$@"; return; fi
+        sleep 1
+    done
+    echo "The card didn't come back"
+    return 1
+}
+
+start_once() {
     local rom='' tool
     if ! nvidia_card; then
         if [ $# -ge 1 ] && [ "${1#-}" = "$1" ]; then rom=$1; shift; fi
@@ -72,7 +85,8 @@ card_start() { # what `start` got
         sleep 0.5
     done
     cat "$NVIDIA_LOG"
-    return 1
+    if kill -0 "$tool" 2>/dev/null; then return 1; fi
+    wait "$tool" && return 1
 }
 
 card_stop() {

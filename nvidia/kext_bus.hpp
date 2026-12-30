@@ -210,6 +210,11 @@ public:
         if (error != KERN_SUCCESS) log("the card can't be reset (0x" + hex(unsigned(error)) + ")");
         return error == KERN_SUCCESS;
     }
+    // For a card that is silent since the Mac slept: macOS looks for it anew. This connection leads nowhere afterwards
+    bool replug() {
+        const uint64_t how = WF_RESET_REPLUG;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr) == KERN_SUCCESS;
+    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);

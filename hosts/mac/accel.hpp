@@ -26,7 +26,7 @@ struct Io {
     void (*vramWrite)(void *, uint64_t, uint32_t);
     void (*startDma)(void *); // PCI bus mastering, off until the card's page table is there
     void (*stopDma)(void *);
-    Result (*reset)(void *, bool bus); // true: resets the card. false: its PCI configuration as stopDma found it
+    Result (*reset)(void *, uint64_t how); // WF_RESET_BUS, _REPLUG, or _RESTORE: its PCI configuration as stopDma found it
     void (*lock)(void *);
     void (*unlock)(void *);
     void (*sleepUs)(void *, uint64_t);
@@ -333,12 +333,13 @@ inline void quiet(Accel &a) {
 }
 
 inline Result reset(Accel &a, uint64_t how) {
-    if (how != WF_RESET_STOP && how != WF_RESET_BUS && how != WF_RESET_RESTORE) return kBadArgument;
+    if (how < WF_RESET_STOP || how > WF_RESET_REPLUG) return kBadArgument;
     if (how == WF_RESET_RESTORE && a.ready) return kBusy; // without a STOP there is nothing to restore
     if (how != WF_RESET_RESTORE) quiet(a);
     a.io.lock(a.io.ctx);
-    Result r = how == WF_RESET_STOP ? kSuccess : a.io.reset(a.io.ctx, how == WF_RESET_BUS);
-    if (!r && how != WF_RESET_STOP) {
+    Result r = how == WF_RESET_STOP ? kSuccess : a.io.reset(a.io.ctx, how);
+    if (!r && how == WF_RESET_REPLUG) a.gone = true; // this service's days are over
+    else if (!r && how != WF_RESET_STOP) {
         a.gone = false; // it may have been silent until now
         if (a.nvidia) a.io.startDma(a.io.ctx); // its firmware needs that before HANDOFF
     }

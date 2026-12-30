@@ -299,7 +299,8 @@ io_connect_t open_accelerator();
 void load_rom(Device &dev, const char *path);
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
-void open_hardware(Device &dev, bool rom = true) {
+enum class Open { Look, Start, NoRom };
+void open_hardware(Device &dev, [[maybe_unused]] Open why = Open::Look) {
     const io_connect_t conn = open_accelerator();
     uint64_t ids[7] = {};
     uint32_t n = 7;
@@ -319,10 +320,18 @@ void open_hardware(Device &dev, bool rom = true) {
     uint64_t romSize = 0;
     dev.regs = static_cast<volatile uint32_t *>(map(WF_MAP_REGS, "register BAR", dev.regsSize));
     dev.vram = static_cast<volatile uint8_t *>(map(WF_MAP_VRAM, "VRAM aperture", dev.vramSize));
+#ifdef WINDFALL_MAC
+    if (why == Open::Start && dev.regs[0] == 0xffffffffu && dev.regs[0xde3] == 0xffffffffu) { // MM_INDEX and a Navi card's CONFIG_MEMSIZE
+        const uint64_t how = WF_RESET_REPLUG;
+        if (IOConnectCallScalarMethod(conn, WF_SEL_RESET, &how, 1, nullptr, nullptr) != KERN_SUCCESS) die("the card does not answer");
+        printf("The card was silent, so macOS looks for it anew\n");
+        exit(WF_EXIT_REPLUGGED);
+    }
+#endif
     if (ids[4]) {
         const auto *rom = static_cast<const uint8_t *>(map(WF_MAP_ROM, "option ROM copy", romSize));
         dev.rom.assign(rom, rom + std::min<uint64_t>(romSize, ids[4]));
-    } else if (rom) { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
+    } else if (why != Open::NoRom) { // a stock Mac (hosts/mac): its driver has no copy, and no firmware posted the card
         const char *path = getenv("WINDFALL_ROM");
         if (path && *path) {
             load_rom(dev, path);
@@ -3794,7 +3803,7 @@ int main(int argc, char **argv) {
         load_rom(dev, romPath);
     } else {
 #ifdef WINDFALL_MAC
-        open_hardware(dev, cmd != "gfx-stop");
+        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" ? Open::NoRom : Open::Look);
 #else
         open_hardware(dev);
 #endif

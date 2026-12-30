@@ -18,7 +18,7 @@ struct Card {
     std::vector<uint32_t> regs = std::vector<uint32_t>(65536), vram = std::vector<uint32_t>(4 * kMiB / 4);
     uint32_t rptr = 0, locks = 0, dma = 0, ran = 0;
     uint64_t slept = 0;
-    uint32_t dmaOff = 0, resets = 0, restores = 0;
+    uint32_t dmaOff = 0, resets = 0, restores = 0, replugs = 0;
     Result resetResult = kSuccess;
     bool run = true, unplugged = false, flushed = false, badPacket = false, gfx12 = true;
     uint64_t lastIb = 0;
@@ -71,8 +71,8 @@ const Io kIo = {
     [](void *c, uint64_t at, uint32_t v) { card(c)->vram[at / 4] = v; },
     [](void *c) { ++card(c)->dma; },
     [](void *c) { ++card(c)->dmaOff; },
-    [](void *c, bool bus) {
-        ++(bus ? card(c)->resets : card(c)->restores);
+    [](void *c, uint64_t how) {
+        ++(how == WF_RESET_RESTORE ? card(c)->restores : how == WF_RESET_REPLUG ? card(c)->replugs : card(c)->resets);
         if (!card(c)->resetResult) card(c)->unplugged = false, card(c)->rptr = 0, card(c)->regs[card(c)->wptrReg] = card(c)->regs[card(c)->wptrReg + 1] = 0;
         return card(c)->resetResult;
     },
@@ -221,7 +221,7 @@ void resets() {
               t.call(&client, WF_SEL_INFO, {}, out, 9) == kSuccess && !out[0] && !t.a->gone, "clients get errors, and the card isn't taken for unplugged");
     client_closed(*t.a, &client);
     t.hw.unplugged = false, t.hw.run = true;
-    check(t.call(&client, WF_SEL_RESET, {0}) == kBadArgument && t.call(&client, WF_SEL_RESET, {4}) == kBadArgument && t.call(&client, WF_SEL_RESET, {}) == kBadArgument, "odd RESETs");
+    check(t.call(&client, WF_SEL_RESET, {0}) == kBadArgument && t.call(&client, WF_SEL_RESET, {5}) == kBadArgument && t.call(&client, WF_SEL_RESET, {}) == kBadArgument, "odd RESETs");
     check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kSuccess && t.hw.resets == 1 && t.hw.dma == 1, "a reset, with the DMA still off");
     check(t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && t.hw.dma == 2 && work(), "and the card starts again");
 
@@ -236,6 +236,8 @@ void resets() {
     check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kTimeout && t.a->gone, "stays gone if the reset fails");
     t.hw.resetResult = kSuccess;
     check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kSuccess && !t.a->gone && t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && work(), "and comes back with one that works");
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_REPLUG}) == kSuccess && t.hw.replugs == 1 && t.a->gone && t.call(&client, WF_SEL_INFO, {}, out, 9) == kNotAttached,
+          "after REPLUG only macOS's new service has the card");
     const uint32_t before = t.hw.resets;
     t.a->closed = true;
     t.a->gone = true;
@@ -313,7 +315,7 @@ const Io kNvidiaIo = {
     [](void *c, uint64_t at, uint32_t v) { nvidia(c)->vram[at / 4] = v; },
     [](void *c) { ++nvidia(c)->dma; },
     [](void *c) { ++nvidia(c)->dmaOff; },
-    [](void *c, bool) { nvidia(c)->unplugged = false; return kSuccess; },
+    [](void *c, uint64_t) { nvidia(c)->unplugged = false; return kSuccess; },
     [](void *) {}, [](void *) {}, [](void *, uint64_t) {},
 };
 

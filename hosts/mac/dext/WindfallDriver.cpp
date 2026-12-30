@@ -38,11 +38,42 @@ void set_command(IOPCIDevice *pci, uint16_t set, uint16_t clear) {
     pci->ConfigurationWrite16(kIOPCIConfigurationOffsetCommand, uint16_t((v & ~clear) | set));
 }
 
+void log_config(IOPCIDevice *pci, const char *when) {
+    uint32_t v[10] = {}; // ID, command and status, ..., address registers
+    for (uint32_t i = 0; i < 10; ++i) pci->ConfigurationRead32(i * 4, &v[i]);
+    LOG("%s: card %08x, command %08x, addresses %08x %08x %08x %08x %08x %08x", when, v[0], v[1], v[4], v[5], v[6], v[7], v[8], v[9]);
+}
+
+// A card that lost its power while the Mac slept: macOS has given up on it, and dropped the configuration it had saved. A reset would
+// save the empty one and restore that.
+bool lost(IOPCIDevice *pci) {
+    uint32_t id = 0, bar[2] = {};
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetVendorID, &id);
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress0, &bar[0]);
+    pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress1, &bar[1]);
+    return id == 0xffffffffu || !id || (!(bar[0] & ~15u) && !(bar[1] & ~15u));
+}
+
 // macOS saves the PCI configuration before a reset and restores it afterwards. TinyGPU's order (MIT): an AMD card's function
 // reset is left out, as only a reset of the bus is known to restart a Navi 22's security processor.
-Result reset_card(void *c, bool bus) {
+Result reset_card(void *c, uint64_t how) {
     IOPCIDevice *const pci = vars(c)->pci;
-    if (!bus) {
+    if (how == WF_RESET_REPLUG) {
+        uint32_t id = 0xffffffffu, tries = 0;
+        do { // a dock's own power supply takes some seconds to turn on
+            if (tries) IOSleep(100);
+            pci->ConfigurationRead32(kIOPCIConfigurationOffsetVendorID, &id);
+        } while ((id == 0xffffffffu || !id || id == 0xffff0001u) && ++tries < 150);
+        log_config(pci, "before the reset");
+        const kern_return_t r = pci->Reset(kIOPCIDeviceResetTypeHotReset, kIOPCIDeviceResetOptionTerminate);
+        LOG("it answered after %u ms; bus reset, and macOS looks for the card anew (0x%x)", tries * 100, r);
+        return r;
+    }
+    if (lost(pci)) {
+        LOG("the card has lost its PCI configuration");
+        return kIOReturnNotAttached;
+    }
+    if (how == WF_RESET_RESTORE) {
         const kern_return_t r = pci->RestoreDeviceState();
         set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster); // it was saved with the DMA on
         return r;
@@ -51,6 +82,7 @@ Result reset_card(void *c, bool bus) {
     const bool function = !r;
     if (r) r = pci->Reset(kIOPCIDeviceResetTypeHotReset);
     LOG("%s reset of the card (0x%x)", function ? "function" : "bus", r);
+    if (!r && lost(pci)) return kIOReturnNotAttached; // macOS says that a function reset worked even if nothing answered
     set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster);
     return r;
 }
@@ -71,11 +103,7 @@ constexpr Io kIo = {
     [](void *c, uint64_t at, uint32_t v) { vars(c)->pci->MemoryWrite32(vars(c)->vramIndex, at, v); },
     [](void *c) { set_command(vars(c)->pci, kIOPCICommandBusMaster, 0); },
     [](void *c) {
-        uint32_t bar[2] = {};
-        vars(c)->pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress0, &bar[0]);
-        vars(c)->pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress1, &bar[1]);
-        const bool lost = (!(bar[0] & ~15u) && !(bar[1] & ~15u)) || bar[0] == 0xffffffffu; // then what was saved before is better
-        if (!lost) vars(c)->pci->SaveDeviceState();
+        if (!lost(vars(c)->pci)) vars(c)->pci->SaveDeviceState();
         set_command(vars(c)->pci, 0, kIOPCICommandBusMaster);
     },
     reset_card,
@@ -250,6 +278,7 @@ kern_return_t IMPL(WindfallDriver, SetPowerState) {
     Accel &a = ivars->accel;
     if (a.io.ctx && !a.closed) {
         LOG("power state %u%s", powerFlags, a.ready ? ", the card is running" : "");
+        log_config(ivars->pci, "PCI");
         if (powerFlags == kIOServicePowerCapabilityOff) {
             quiet(a);
         } else if (powerFlags == kIOServicePowerCapabilityOn && !a.ready) { // macOS has restored the PCI configuration

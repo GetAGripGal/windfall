@@ -789,6 +789,9 @@ int start(const std::string &dir, double hold, const char *logs, const std::stri
     if (only < 0 || flock(only, LOCK_EX | LOCK_NB)) fail("another windfall-nvidia runs the card (/tmp/windfall-nvidia.lock: %s)", strerror(errno));
 #endif
     CardBus bus;
+#ifdef WINDFALL_MAC
+    if (bus.rd32(0) == 0xffffffff && bus.replug()) return printf("the card was silent, so macOS looks for it anew\n"), WF_EXIT_REPLUGGED;
+#endif
     if (print_identity(bus)) return 1;
     if (identify(bus).wpr2High && reset_card(bus)) printf("the card wasn't stopped the last time, so it was reset\n");
     const Generation generation = identify(bus).generation;
