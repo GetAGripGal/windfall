@@ -1412,14 +1412,28 @@ static struct {
     uint64_t offset, bytes;
     uint32_t waveBytes, waves;
 } gScratch;
+/* Processor pairs of an Nvidia card, with those that are off, as the card counts them in numbers for scratch memory
+ * (the same as radeonsi/nvkmd_windfall.c). Of a card not listed here: the most there are in its generation. */
+static uint32_t nvidia_pairs(void) {
+    static const struct { uint16_t device; uint8_t pairs; } kCards[] = {
+        {0x2503, 14}, {0x2504, 14}, {0x2571, 13}, {0x24b0, 24}, {0x2208, 42}, {0x2bb4, 96},
+    };
+    uint64_t ids[7] = {0};
+    uint32_t n = 7;
+    if (IOConnectCallScalarMethod(gPol.conn, WF_SEL_IDS, NULL, 0, ids, &n) == KERN_SUCCESS && n)
+        for (size_t i = 0; i < sizeof kCards / sizeof *kCards; ++i)
+            if (kCards[i].device == ids[0]) return kCards[i].pairs;
+    return gPol.blackwell ? 96 : 42;
+}
 /* Room for kernels that need waveBytes per wave. Not under gpuLock. */
 static int scratch_reserve(uint32_t waveBytes) {
     enum { kMinWaves = 32, kMaxWaves = 512 };
-    /* Navi 48 has 4 shader engines with 512 waves each, GA10x up to 42 pairs with 96 warps each, GB20x up to 96 */
-    const uint32_t kEngines = gPol.blackwell ? 96 : gPol.nvidia ? 42 : 4;
+    /* Navi 48 has 4 shader engines with 512 waves each, an Nvidia processor pair has 96 warps */
     static const uint64_t kBudget = 256u << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
-    if (gPol.nvidia && waveBytes > 128u << 10) return 0;
+    /* The hardware goes further. Blender's kernels need up to 314 KiB: 414 MiB of VRAM on an RTX 3060. */
+    if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
+    const uint32_t kEngines = gPol.nvidia ? nvidia_pairs() : 4;
     if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
     else waveBytes = ((waveBytes + 255u) & ~255u) | 256u; /* an odd number of the hardware's 256-byte units, as Mesa has it */
     uint64_t waves = kBudget / kEngines / waveBytes;
@@ -3663,7 +3677,7 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         snprintf(err, errlen, "%s needs %u bytes of scratch per wave (register spills or a private array); "
                  "scratch memory is supported on RDNA4 and Nvidia only", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.scratch_bytes_per_wave && !scratch_reserve(k->h.scratch_bytes_per_wave)) {
-        snprintf(err, errlen, "%s: no room for %u bytes of scratch per wave (VRAM, or the 128 KiB that Nvidia cards allow)", p->_name, k->h.scratch_bytes_per_wave);
+        snprintf(err, errlen, "%s: no room for %u bytes of scratch per wave (VRAM, or more than 1 MiB on an Nvidia card)", p->_name, k->h.scratch_bytes_per_wave);
     } else if (k->h.lds_bytes > kMaxLds) {
         snprintf(err, errlen, "%s uses %u bytes of threadgroup memory, more than %d", p->_name, k->h.lds_bytes,
                  kMaxLds);
