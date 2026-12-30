@@ -86,6 +86,9 @@ An RTX A2000 12GB with an M4 Mac mini (32 GB), 2026-12-30, the card's clocks hel
 
 | Model | Layers | Prompt of 512 | Prompt of 2048 | Text |
 |---|---|---:|---:|---:|
+| Qwen3-Next 80B A3B UD-IQ3_XXS (33.1 GB), too large for either GPU | M4, 28 layers on its GPU and the rest on the CPU | 82 | 91 | 20.4 |
+| | M4, the experts of 24 layers on the CPU | 108 | 153 | 18.7 |
+| | both, `-ts 16/33` | **259** | **389** | **28.0** |
 | Qwen4 35B A3B UD-Q6_K, too large for either GPU | M4, the last layer on the CPU | 260 | 274 | 22.0 |
 | | both, `-ts 3/5` | 308 | **458** | **24.8** |
 | Qwen4 35B A3B UD-Q4_K_M, too large for the card | M4 | **343** | 348 | 24.9 |
@@ -93,6 +96,22 @@ An RTX A2000 12GB with an M4 Mac mini (32 GB), 2026-12-30, the card's clocks hel
 | Llama 3.2 3B Q4_K_M, fits on both | M4 | 555 | 524 | 45.3 |
 | | A2000 | **1228** | 1167 | **98.5** |
 | | both, `-ts 3/1` | 967 | **1251** | 63.8 |
+
+Qwen3-Next 80B leaves 1.1 GiB free on the card with that split. Its text reads well, but isn't word for word what the M4 and the CPU write.
+
+How large a model fits on both, with a 32 GB Mac mini (macOS gives its GPU about 27 GB) and room for a context of a few thousand
+tokens. Only 12 GB has been tried, with a model of 33 GB; the rest are estimates:
+
+| Card's memory | Model's size, about |
+|---:|---:|
+| none | 25 GB |
+| 12 GB | 36 GB |
+| 16 GB | 40 GB |
+| 24 GB | 48 GB |
+| 32 GB | 56 GB |
+
+Mixtures of experts suit this best, as each token uses only a small part of their weights. Qwen4's files are larger than what they
+need here, because llama.cpp reads one of its tables (11 to 22 GB) from the SSD.
 
 ## Chat in a browser
 
