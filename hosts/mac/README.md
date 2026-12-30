@@ -165,7 +165,10 @@ On an M4 mini (2026-12-30), in 4K frames per second with [video-bench.sh](../../
 - The first `video` starts a service (`windfall-amdgpu video`) that owns the card's video block until `./windfall-mac stop`.
 - Pictures go through shared memory and the host window, because programs reach only 32 MiB of the card's memory in a dock. The service copies each
   one to VRAM before it is encoded: HEVC ran at 16.8 fps when the encoder read them from the Mac's memory.
-- HandBrake's app encodes in sandboxed helpers. `video` also passes the plug-in on to those, and the service listens in their containers. That is untested so far.
+- HandBrake's app works too, when it is started this way and not from the Dock:
+  `./windfall-mac video /Applications/HandBrake.app/Contents/MacOS/HandBrake`. Open it normally once before, for macOS's question about a downloaded
+  app. It encodes in sandboxed helpers: `video` passes the plug-in on to those, and the service listens in their containers. Tested with 1.12.0's
+  preset "H.265 Apple VideoToolbox 2160p 4K"; hardware decoding (off in HandBrake's settings) and H.264 are untested in the app.
 - [How it works](../../package/README.md#video-encoding-and-decoding), and options for ffmpeg.
 
 ## Good to know
