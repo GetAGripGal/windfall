@@ -67,13 +67,14 @@
   .gridlines span { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
   .note { color: var(--muted); font-size: 13px; margin: 8px 0; }
   .scroll { overflow-x: auto; }
-  table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-  th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; vertical-align: bottom; }
-  th:first-child, td:first-child { text-align: left; white-space: nowrap; padding-left: 0; }
+  table { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; white-space: nowrap; border-bottom: 1px solid var(--grid); text-align: right; vertical-align: bottom; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; position: sticky; left: 0; background: var(--bg); }
   td span { color: var(--muted); }
   .sources { color: var(--muted); font-size: 13px; padding-left: 18px; }
   .sources b { color: var(--fg); }
-  @media (max-width: 640px) { body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+  /* On a phone, the system goes below the card, so that the pinned column leaves room to scroll. */
+  @media (max-width: 640px) { td:first-child span { display: block; } body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
 </style>
 </head>
 <body>
@@ -122,7 +123,7 @@
       note: 'llama-bench, UD-Q4_K_M, 128 tokens, split between the card and the CPU like the prompt chart.' },
     { section: '3D / Gaming', id: '3d-gaming' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
-      note: '1280x720 window, no vsync. One CPU core is the limit with AMD cards; with the RTX 3060 it is mostly the card.' },
+      note: '1280x720 window, no vsync. One CPU core is the limit with AMD cards; with the RTX 3060 on the M4 Mac mini it is mostly the card.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
       note: '1920x1080, full screen, no vsync. On the M4 mini, the RTX 3060 and A2000 drew straight to their own monitor (30 Hz). With the RTX PRO 6000, macOS allows two pictures per refresh of its 60 Hz monitor.' },
     { section: 'Video Acceleration', id: 'video-acceleration' },
@@ -215,6 +216,11 @@
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
       llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 105, vkquake: 304,
       source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 334 (170 fps in a window) and Godot with PR 284 on 2026-12-29.' },
+    { card: 'RTX 3060', system: 'pi5', geekbench: 68967, gb: 559103,
+      llama3b_pp: 1709.0, llama3b_tg: 112.2, llama1b_pp: 4208, llama1b_tg: 165.5,
+      qwen4iq2_pp: [328, 'best of 3 rounds'], qwen4iq2_tg: [39.9, 'best of 3 rounds'], godot: 10, vkquake: 82,
+      h264_enc: 36.3, hevc_enc: 35.2, h264_dec: 39.3, hevc_dec: 43.2,
+      source: '12 GB card, 2026-12-30, PCIe Gen 3 x1, Windfall PR 348 (4814262), clocks held high, GGML_METAL_NVIDIA=1. Qwen4\'s other two rounds gave 213 and 323 tokens/s for prompts and 33.0 and 39.7 for text, probably because its per-layer embeddings stay on the Pi and don\'t fit in its 8 GB of RAM. Games with the desktop drawn by the card: vkQuake is the middle of six runs, Godot reaches 12 fps with FSR 2 instead of MetalFX. Video with ffmpeg 9.1, best of two runs.' },
     { card: 'RTX 3080 Ti', system: 'pi5', geekbench: 123054, gb: 558686,
       llama3b_pp: 3934.5, llama3b_tg: 185.0, llama1b_pp: 9059, llama1b_tg: 252.1,
       qwen4iq2_pp: [600, 'best of 3 rounds'], qwen4iq2_tg: [56.8, 'best of 3 rounds'], godot: 9, vkquake: 92,
