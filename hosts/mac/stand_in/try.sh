@@ -30,6 +30,9 @@ expect() { # CARDS WHAT COMMAND...
 }
 everyone() { expect "$1" plain ./plain; expect "$1" hardened ./hardened; expect "$1" sandboxed ./$A/MacOS/Sandboxed; }
 
+reports() { find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -name '*.ips' ! -name '*Jetsam*' 2>/dev/null | sort; }
+reports >before.txt
+
 sudo cp -R "$PROJECT/build/mac/Windfall.app" /Applications/
 "$PACKAGE/windfall-mac" list on
 desktop=$(pgrep -x WindowServer)
@@ -63,6 +66,14 @@ echo "== a program that was open all the time"; cat watch.log
 for what in Added Removed; do grep -q "told: Windfall stand-in MTLDeviceWas$what" watch.log || { echo "FAILED: it wasn't told ($what)"; failures=$((failures + 1)); }; done
 echo "== started again"; ./plain start; sleep 2; everyone 1
 echo "== list off"; "$PACKAGE/windfall-mac" list off; everyone 0
+# macOS's own programs are told of the card too, and have pointers that a plug-in of ours doesn't
+system_profiler SPDisplaysDataType >/dev/null || { echo "FAILED: system_profiler"; failures=$((failures + 1)); }
+sleep 10 # a report comes a little after its crash
+reports | comm -13 before.txt - >crashed.txt
+if [ -s crashed.txt ]; then
+    echo "FAILED: $(wc -l <crashed.txt) programs crashed:"; sed 's|.*/||; s/-20[0-9-]*\.ips$//' crashed.txt | sort | uniq -c
+    failures=$((failures + 1))
+fi
 [ "$(pgrep -x WindowServer)" = "$desktop" ] || { echo "FAILED: the desktop restarted"; failures=$((failures + 1)); }
 log show --last 3m --style compact --predicate 'eventMessage BEGINSWITH "windfall: "' | tail -20
 [ $failures = 0 ] || { echo "$failures failed"; exit 1; }

@@ -138,8 +138,8 @@ opened from the Finder and sandboxed ones. It asks for your password, because th
 
 - The card is for computing here; it can't draw a window. The Mac's own GPU stays the default, but the card is first in the list, so a
   program that takes the first GPU, or an external one, and wants to draw with it fails. Then run `list off`.
-- macOS's own programs and games don't get the card, and programs that insist on Apple's or their own maker's signature (library validation) refuse the
-  plug-in. `WINDFALL_SYSTEM=0` hides the card from one program, `1` shows it to one of macOS's.
+- Games don't get the card, and macOS's own programs can't load the plug-in. Programs that insist on Apple's or their own maker's signature (library validation) refuse it
+  too. `WINDFALL_SYSTEM=0` hides the card from one program, `1` shows it to a game.
 - A program that was open before `start` is told that a GPU was added. After `stop` and another `start`, quit and reopen the programs that used the card.
 - After you install another version, run `list on` again.
 
