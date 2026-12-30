@@ -48,7 +48,7 @@ struct aval {
    nir_def *m[MAX_AGG];   /* AV_AGG members */
    unsigned nm;
    unsigned res;          /* buffer / texture / sampler slot */
-   nir_def *offset;       /* AV_PTR_* byte offset (32-bit; AV_PTR_ADDR: signed) */
+   nir_def *offset;       /* AV_PTR_* byte offset (32-bit; 64-bit into buffers with g_wide; AV_PTR_ADDR: signed 32-bit) */
    nir_def *nn;           /* AV_PTR_* that may be null (a select / phi with a null side): 1-bit
                            * "not null"; loads through it read 0 when null. NULL = never null */
    nir_variable *priv;    /* AV_PTR_PRIV: the uint[] variable backing the alloca */
@@ -272,6 +272,18 @@ md_find(LLVMValueRef *ops, unsigned n, const char *key)
 /* The function being translated uses the upper halves of 64-bit integers (uses_int64): they stay
  * 64-bit values and lower_int64() splits them at the end. Per thread: shaders compile in parallel. */
 static _Thread_local bool t_int64;
+static bool g_wide; /* see mf_air_wide_offsets */
+/* the size of a pointer's byte offset, and a constant one */
+static unsigned
+off_bits(enum aval_kind kind)
+{
+   return g_wide && (kind == AV_PTR_SSBO || kind == AV_PTR_UBO) ? 64 : 32;
+}
+static nir_def *
+off_imm(nir_builder *b, enum aval_kind kind, int64_t x)
+{
+   return nir_imm_intN_t(b, x, off_bits(kind));
+}
 static bool g_keep_int64; /* see mf_air_keep_int64 */
 static bool g_keep_subgroup_ops; /* see mf_air_keep_subgroup_ops */
 static bool g_image_loads; /* see mf_air_image_loads */
@@ -516,7 +528,7 @@ static nir_def *getd(struct ctx *c, LLVMValueRef v);
 static bool starts(const char *s, const char *p);
 static bool global_is_fixed_table(LLVMValueRef g);
 static struct aval *const_table(struct ctx *c, LLVMValueRef g, const char *gname);
-static nir_def *gep_offset(struct ctx *c, LLVMValueRef inst);
+static nir_def *gep_offset(struct ctx *c, LLVMValueRef inst, unsigned size);
 
 static struct aval *
 get(struct ctx *c, LLVMValueRef v)
@@ -604,7 +616,7 @@ get(struct ctx *c, LLVMValueRef v)
       r->nn = p->nn;
       r->cand = p->cand;
       r->which = p->which;
-      r->offset = LLVMGetConstOpcode(v) == LLVMGetElementPtr ? nir_iadd(b, p->offset, gep_offset(c, v)) : p->offset;
+      r->offset = LLVMGetConstOpcode(v) == LLVMGetElementPtr ? nir_iadd(b, p->offset, gep_offset(c, v, p->offset->bit_size)) : p->offset;
       b->cursor = saved;
       return r;
    }
@@ -995,7 +1007,7 @@ bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md)
             const bool is_ssbo = (space == 1 && b->shader->info.stage == MESA_SHADER_COMPUTE);
             struct aval *a = new_val(c, arg, is_ssbo ? AV_PTR_SSBO : AV_PTR_UBO);
             a->res = loc;
-            a->offset = nir_imm_int(b, 0);
+            a->offset = off_imm(b, a->kind, 0);
             c->info->buffer_mask |= 1u << loc;
             if (loc < 31) {
                c->info->buffer_size[loc] = sz >= 0 ? (uint32_t)md_int(ops[sz + 1], 0) : 0;
@@ -1550,7 +1562,7 @@ load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsigned bits, unsigne
       ld = NULL;
       u_foreach_bit64(res, p->cand) {
          nir_def *is = nir_ieq_imm(b, p->which, res);
-         nir_def *v = nir_load_ssbo(b, n, bits, nir_imm_int(b, res), nir_bcsel(b, is, p->offset, nir_imm_int(b, 0)),
+         nir_def *v = nir_load_ssbo(b, n, bits, nir_imm_int(b, res), nir_bcsel(b, is, p->offset, off_imm(b, p->kind, 0)),
                                     .align_mul = align ? align : 4, .align_offset = 0);
          ld = ld ? nir_bcsel(b, is, v, ld) : v;
       }
@@ -2220,13 +2232,14 @@ ty_offset(struct ctx *c, LLVMTypeRef st, unsigned field)
    return off;
 }
 
+/* size: of the offset it returns, 32 or 64 bits */
 static nir_def *
-gep_offset(struct ctx *c, LLVMValueRef inst)
+gep_offset(struct ctx *c, LLVMValueRef inst, unsigned size)
 {
    nir_builder *b = &c->b;
    LLVMTypeRef t = LLVMGetGEPSourceElementType(inst);
    const unsigned nidx = LLVMGetNumOperands(inst) - 1;
-   nir_def *off = nir_imm_int(b, 0);
+   nir_def *off = nir_imm_intN_t(b, 0, size);
    for (unsigned i = 0; i < nidx && !c->failed; i++) {
       LLVMValueRef idx = LLVMGetOperand(inst, i + 1);
       if (i == 0) {
@@ -2237,7 +2250,7 @@ gep_offset(struct ctx *c, LLVMValueRef inst)
             nir_def *iv = getd(c, idx);
             if (!iv)
                return off;
-            off = nir_iadd(b, off, nir_imul_imm(b, nir_u2u32(b, iv), sz));
+            off = nir_iadd(b, off, nir_imul_imm(b, nir_i2iN(b, iv, size), sz));
          }
          continue;
       }
@@ -2258,7 +2271,7 @@ gep_offset(struct ctx *c, LLVMValueRef inst)
             nir_def *iv = getd(c, idx);
             if (!iv)
                return off;
-            off = nir_iadd(b, off, nir_imul_imm(b, nir_u2u32(b, iv), sz));
+            off = nir_iadd(b, off, nir_imul_imm(b, nir_i2iN(b, iv, size), sz));
          }
          t = et;
          break;
@@ -4593,7 +4606,7 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
       struct aval q = *p;
       if (adjacent) {
          /* the two elements are next to each other */
-         q.offset = nir_iadd(b, p->offset, nir_imul_imm(b, off[0], esz));
+         q.offset = nir_iadd(b, p->offset, nir_u2uN(b, nir_imul_imm(b, off[0], esz), p->offset->bit_size));
          if (is_store) {
             store_ptr(c, &q, sgmat_to(b, m, vbf, mbits, mbf), esz);
             return;
@@ -4611,7 +4624,7 @@ emit_sgmat_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nar
       }
       nir_def *e[2];
       for (unsigned j = 0; j < 2; j++) {
-         q.offset = nir_iadd(b, p->offset, nir_imul_imm(b, off[j], esz));
+         q.offset = nir_iadd(b, p->offset, nir_u2uN(b, nir_imul_imm(b, off[j], esz), p->offset->bit_size));
          if (is_store)
             store_ptr(c, &q, sgmat_to(b, nir_channel(b, m, j), vbf, mbits, mbf), esz);
          else
@@ -5836,7 +5849,7 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
       }
       struct aval *r = new_val(c, inst, p->kind);
       *r = *p;
-      r->offset = nir_iadd(b, p->offset, nir_u2u32(b, nir_isub(b, nir_u2u64(b, v), a)));
+      r->offset = nir_iadd(b, p->offset, nir_u2uN(b, nir_isub(b, nir_u2u64(b, v), a), p->offset->bit_size));
       break;
    }
    case LLVMBitCast: {
@@ -6032,7 +6045,7 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
          r->priv = k->priv;
          r->cand = many ? many : k->cand;   /* with a null side: the other side's buffers */
          r->which = many ? nir_bcsel(b, cond, ptr_which(b, x), ptr_which(b, y)) : k->which;
-         r->offset = nir_bcsel(b, cond, xn ? nir_imm_int(b, 0) : x->offset, yn ? nir_imm_int(b, 0) : y->offset);
+         r->offset = nir_bcsel(b, cond, xn ? off_imm(b, k->kind, 0) : x->offset, yn ? off_imm(b, k->kind, 0) : y->offset);
          if (xn || yn || x->nn || y->nn)
             r->nn = nir_bcsel(b, cond, ptr_nn(b, x), ptr_nn(b, y));
          break;
@@ -6179,7 +6192,7 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
       r->nn = p->nn;
       r->cand = p->cand;
       r->which = p->which;
-      nir_def *go = gep_offset(c, inst);
+      nir_def *go = gep_offset(c, inst, p->offset->bit_size);
       struct hash_entry *se = p->kind == AV_PTR_PRIV && c->sgmat_priv
                                  ? _mesa_hash_table_search(c->sgmat_priv, p->priv) : NULL;
       if (se && !has_sgmat(LLVMGetGEPSourceElementType(inst))) {
@@ -6227,6 +6240,8 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
          struct aval *r = new_val(c, inst, pp->kind);
          r->offset = nir_channel(b, w, 0);
          nir_def *w1 = nir_channel(b, w, 1);
+         if (off_bits(r->kind) == 64) /* its upper 16 bits (of 48) are in the other word */
+            r->offset = nir_pack_64_2x32_split(b, r->offset, nir_ishr_imm(b, w1, 16));
          const uint64_t cand = pp->cand;
          r->res = cand ? (unsigned)__builtin_ctzll(cand) : 0;
          if (cand & (cand - 1)) {
@@ -6312,12 +6327,16 @@ emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs)
          }
          pp->kind = pv->kind;
          pp->cand |= pv->kind == AV_PTR_SHARED ? 0 : pv->cand ? pv->cand : 1ull << (pv->res & 63);
-         nir_def *w1 = nir_ior_imm(b, ptr_which(b, pv), PRIV_PTR_NOT_NULL);
+         nir_def *w1 = nir_ior_imm(b, ptr_which(b, pv), PRIV_PTR_NOT_NULL), *low = pv->offset;
+         if (low->bit_size == 64) {
+            w1 = nir_ior(b, w1, nir_ishl_imm(b, nir_unpack_64_2x32_split_y(b, low), 16));
+            low = nir_unpack_64_2x32_split_x(b, low);
+         }
          if (pv->nn) {
             pp->nn = true;
             w1 = nir_bcsel(b, pv->nn, w1, nir_imm_int(b, 0));
          }
-         store_ptr(c, pd, nir_vec2(b, pv->offset, w1), 4);
+         store_ptr(c, pd, nir_vec2(b, low, w1), 4);
          break;
       }
       nir_def *address = NULL;
@@ -6500,7 +6519,7 @@ emit_cfg(struct ctx *c, LLVMValueRef fn, struct outputs *outs)
                root.kind = AV_PTR_SSBO;
                root.res = (unsigned)u_bit_scan64(&(uint64_t){ many });
             }
-            nir_variable *v = nir_local_variable_create(impl, glsl_uint_type(), "pphi");
+            nir_variable *v = nir_local_variable_create(impl, off_bits(root.kind) == 64 ? glsl_uint64_t_type() : glsl_uint_type(), "pphi");
             nir_variable *nnv = ptr_may_null(c, inst)
                                    ? nir_local_variable_create(impl, glsl_bool_type(), "pphi_nn") : NULL;
             nir_variable *wv = many ? nir_local_variable_create(impl, glsl_uint_type(), "pphi_which") : NULL;
@@ -6632,7 +6651,7 @@ emit_cfg(struct ctx *c, LLVMValueRef fn, struct outputs *outs)
                continue;
             }
             if (pa->kind == AV_NULL_PTR) {
-               nir_store_var(b, v, nir_imm_int(b, 0), 1);
+               nir_store_var(b, v, off_imm(b, self->kind, 0), 1);
                if (pv->which)
                   nir_store_var(b, pv->which, nir_imm_int(b, self->res), 1);
                if (pv->nn)
@@ -7127,6 +7146,12 @@ mf_air_keep_int64(bool keep)
 }
 
 void
+mf_air_wide_offsets(bool on)
+{
+   g_wide = on;
+}
+
+void
 mf_air_image_loads(bool on)
 {
    g_image_loads = on;
@@ -7539,7 +7564,7 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
             c.simd32 = true;
       }
    }
-   t_int64 = uses_int64(fn);
+   t_int64 = g_wide || uses_int64(fn);
    bind_args(&c, fn, md[2]);
    if (!c.failed && LLVMGetTypeKind(ret) != LLVMVoidTypeKind)
       make_outputs(&c, ret, md[1], &outs);

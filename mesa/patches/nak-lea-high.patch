@@ -1,0 +1,38 @@
+The third source of LEA.HI, the upper half of what is shifted, has to be a register of the thread's own. NAK also put a
+uniform register there when the second source was a normal one, and the card stopped at that instruction ("Illegal
+Instruction Encoding"). Adding a shifted 64-bit offset to a buffer's address does that: llama.cpp's matrix products with
+offsets over 4 GiB.
+
+diff --git a/src/nouveau/compiler/nak/sm70_encode.rs b/src/nouveau/compiler/nak/sm70_encode.rs
+--- a/src/nouveau/compiler/nak/sm70_encode.rs
++++ b/src/nouveau/compiler/nak/sm70_encode.rs
+@@ -1925,12 +1925,8 @@
+         let gpr = op_gpr(self);
+         b.copy_alu_src_if_not_reg(&mut self.a, gpr, SrcType::ALU);
+         if self.dst_high {
+-            b.copy_alu_src_if_both_not_reg(
+-                &self.b,
+-                &mut self.a_high,
+-                gpr,
+-                SrcType::ALU,
+-            );
++            // Only b can be something else than a register
++            b.copy_alu_src_if_not_reg(&mut self.a_high, gpr, SrcType::ALU);
+         }
+     }
+ 
+@@ -1981,12 +1977,8 @@
+         let gpr = op_gpr(self);
+         b.copy_alu_src_if_not_reg(&mut self.a, gpr, SrcType::ALU);
+         if self.dst_high {
+-            b.copy_alu_src_if_both_not_reg(
+-                &self.b,
+-                &mut self.a_high,
+-                gpr,
+-                SrcType::ALU,
+-            );
++            // Only b can be something else than a register
++            b.copy_alu_src_if_not_reg(&mut self.a_high, gpr, SrcType::ALU);
+         }
+     }
+ 
