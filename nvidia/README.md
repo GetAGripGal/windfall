@@ -330,7 +330,14 @@ Without a monitor, or when it is pulled out, `serve` looks for the next one, on 
 name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a monitor on one Mini DisplayPort connector to
 another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector or at once.
+Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: the Pi 5 with a Pectin that has it) and `--monitor any`:
+`screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
+arranges or mirrors them. A new monitor gets the first free display. An unplugged one takes its display along after about two seconds,
+which leaves time to move the cable to another port; the last one's display stays and waits. All displays share one pool of buffers,
+four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`). It has only run in the simulator so far
+(`gsp_sim --screens`).
+
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, several at once on the Altra.
 
 Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60.
 An RTX A2000 and an RTX A4000 played there too, on the same day and monitor. On an RTX A2000 in a Pi 5
