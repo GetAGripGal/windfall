@@ -973,6 +973,14 @@ static void on_video(const struct mg_video *m, const uint8_t *bytes, size_t len)
 #include "malum_desk_frames.h"
 #endif
 
+#if TARGET_ALTRA && defined(WINDFALL_NVK)
+#include "windfall_ahead.h"
+/* tested only where WindowServer's swaps say which buffer to show: there `serve` makes this file */
+#define DESK_KEEP (access(WF_AHEAD_PATH, F_OK) ? 0u : MG_CAP_KEEP)
+#else
+#define DESK_KEEP 0u
+#endif
+
 static struct rwa_sampler *dflt_sampler(void) {
     static struct rwa_sampler *s;
     if (!s) {
@@ -1792,7 +1800,15 @@ static void dump_textures(void) {
  * one on screen, nor the one waiting for the next vertical blank. The plug-in tags the framebuffer with it, and the
  * kext shows it when it swaps that framebuffer in. */
 static struct rwa_texture *scanout[3];
+#if TARGET_ALTRA && defined(WINDFALL_NVK)
+#define DESK_AHEAD /* tested on Nvidia cards only */
+#include "malum_ahead.h"
+static void ahead_open(void);
+#define scanout_of ahead.buffer_of
+#define scanout_last_fb ahead.last
+#else
 static int scanout_of[2] = {-1, -1}, scanout_last_fb = -1;
+#endif
 static unsigned scanout_mib, scanout_step = 8, scanout_w[3], scanout_h[3]; /* the sizes follow the display's mode */
 #if TARGET_ALTRA && defined(WINDFALL_NVK)
 #include "windfall_desktop.h"
@@ -1808,6 +1824,48 @@ static void desktop_open(void) {
     if (m == MAP_FAILED) return;
     desktop_file = m;
     if (desktop_file->magic != WF_DESKTOP_MAGIC || desktop_file->version != WF_DESKTOP_VERSION) munmap(m, sizeof *desktop_file), desktop_file = NULL;
+}
+#endif
+#ifdef DESK_AHEAD
+/* serve's file; again when serve is another one. MALUM_GPU_WAIT=1 or AHEAD_OFF, to compare: every present waits */
+#define AHEAD_OFF "/private/var/run/windfall-nvidia.wait"
+static void ahead_open(void) {
+    static double next;
+    static int never = -1;
+    if (never < 0) never = getenv("MALUM_GPU_WAIT") || getenv("MALUM_GPU_SYNC") || getenv("MALUM_GPU_DUMP") || desktop_file;
+    if (never || now_ms() < next || ahead_promised()) return; /* a promised frame needs the file it was promised with */
+    next = now_ms() + 1000;
+    struct wf_ahead *f = ahead.file;
+    const int off = !access(AHEAD_OFF, F_OK);
+    if (f && !off && f->server > 0 && (!kill(f->server, 0) || errno != ESRCH)) return;
+    pthread_mutex_lock(&ahead.mu); /* the reader looks at it */
+    ahead.file = NULL;
+    pthread_mutex_unlock(&ahead.mu);
+    if (f) munmap(f, sizeof *f);
+    const int fd = off ? -1 : open(WF_AHEAD_PATH, O_RDWR | O_NOFOLLOW);
+    struct stat st;
+    if (fd < 0) return;
+    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)sizeof *f ? mmap(NULL, sizeof *f, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (m == MAP_FAILED) return;
+    f = m;
+    if (f->magic != WF_AHEAD_MAGIC || f->version != WF_AHEAD_VERSION || f->server <= 0) {
+        munmap(f, sizeof *f);
+        return;
+    }
+    pthread_mutex_lock(&ahead.mu);
+    ahead.file = f;
+    pthread_mutex_unlock(&ahead.mu);
+    printf("WindowServer needn't wait for its frames: the monitor does\n");
+}
+/* before the frame is written to buffer s (from 0): not while the monitor still reads the one before it there */
+static void ahead_writes(unsigned s) {
+    static unsigned long long late;
+    if (!ahead.file) return;
+    wf_ahead_begin(ahead.file, s + 1);
+    const double from = now_ms();
+    while (wf_ahead_busy(ahead.file, s + 1) && now_ms() - from < 50) usleep(200);
+    if (now_ms() - from >= 50 && (++late < 5 || late % 1000 == 0)) printf("the monitor still reads buffer %u, for %llu frames so far\n", s, late);
 }
 #endif
 static int scanout_only; /* MALUM_GPU_SCANOUT_ONLY=1: no copy for WindowServer, so VGA stops changing */
@@ -1842,9 +1900,18 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
     if ((uint64_t)pitch * e->h > (uint64_t)scanout_step << 20) return 0;
     fb--;
     int full = 0;
+#ifdef DESK_AHEAD
+    ahead_open();
+#endif
     if (scanout_of[fb] < 0 || (int)fb != scanout_last_fb) { /* a new frame of this framebuffer */
+#ifdef DESK_AHEAD
+        const uint32_t promised = ahead_promised();
+        const int s = ahead_take((int)fb);
+        if (promised && promised != (uint32_t)s + 1) printf("buffer %d, but WindowServer was told %u\n", s, promised);
+#else
         int s = 0;
         while (s == scanout_of[0] || s == scanout_of[1]) s++;
+#endif
         scanout_of[fb] = s;
         full = 1;
     }
@@ -1877,6 +1944,9 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, unsigned x, unsigned y,
     /* All of it, every time: draws are not all the writes to a framebuffer (copies, clears), so what changed is not
      * known, and the buffer must equal the framebuffer when it is swapped in. */
     (void)full, (void)x, (void)y, (void)w, (void)h;
+#ifdef DESK_AHEAD
+    if (full) ahead_writes(slot);
+#endif
     x = y = 0, w = e->w, h = e->h;
     unsigned o[3] = {x, y, 0}, sz[3] = {w, h, 1};
 #ifdef WINDFALL_NVK
@@ -1963,6 +2033,10 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
         mirror_pace();
     else
         finish();
+#elif defined(DESK_AHEAD)
+    /* a screen's frame is waited for once, together with its copy for the monitor */
+    const int promised = !m->dw && m->slot && ahead_promised(), once = !m->dw && m->slot && ahead.file;
+    if (!once) finish();
 #else
     finish();
 #endif
@@ -1994,6 +2068,10 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     unsigned x = m->x, y = m->y, w = m->dw, h = m->dh;
     if (!w || !h) {
         if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) {
+#ifdef DESK_AHEAD
+            if (!promised) { /* the monitor waits for a promised frame */
+                finish();
+#endif
 #ifdef WINDFALL_MIRROR
             if (!early) { /* the mirror waits for a promised frame */
                 if (ahead) finish();
@@ -2001,7 +2079,7 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
                 pool_reset();
                 evict();
                 return;
-#ifdef WINDFALL_MIRROR
+#if defined(WINDFALL_MIRROR) || defined(DESK_AHEAD)
             }
             e->dx1 = e->dy1 = 1, e->dx0 = e->dy0 = 0;
 #endif
@@ -2073,7 +2151,18 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     if (ahead && !fence) finish();
     if (!to_cpu && !fence && rwa_finish(dev, why, sizeof why)) printf("scanout finish: %s\n", why);
 #else
+#ifdef DESK_AHEAD
+    if (once && to_cpu) finish();
+#endif
     if (!to_cpu && rwa_finish(dev, why, sizeof why)) printf("scanout finish: %s\n", why);
+#ifdef DESK_AHEAD
+    if (once) dirty_since_finish = inflight = 0;
+#endif
+#endif
+#ifdef DESK_AHEAD
+    /* a frame that WindowServer didn't wait for must need nothing more of it */
+    if (shown && ahead.file && !why[0]) wf_ahead_done(ahead.file, shown);
+    *shown_ahead = shown && ahead.file && !to_cpu && !why[0];
 #endif
 #ifdef WINDFALL_NVK
     if (shown && desktop_file) wf_desktop_done(desktop_file, shown - 1, m->surface, e->w, e->h);
@@ -2159,6 +2248,9 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
                tm_gaps[0], tm_gaps[1], tm_gaps[2], tm_gap_max);
 #ifdef WINDFALL_MIRROR
         printf("answered before their draws were done: %llu presents so far\n", prom.n);
+#endif
+#ifdef DESK_AHEAD
+        printf("answered before their draws were done: %llu presents so far, %llu of them failed\n", ahead.n, ahead.failed);
 #endif
         /* idle: the renderer waited for WindowServer, so the late frame was decided upstream */
         if (tm_gaps[0])
@@ -2258,6 +2350,13 @@ static ssize_t ring_take(uint8_t *dst, size_t n) {
     uint64_t h = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE);
     if (h == t) {
         const uint32_t seq = __atomic_load_n(&ring->rd_seq, __ATOMIC_ACQUIRE);
+#ifdef DESK_AHEAD
+        /* more comes within microseconds while WindowServer draws, and waking a sleeper costs it 5 of them for each draw */
+        const uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 100000;
+        while ((h = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE)) == t && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < until)
+            for (int i = 0; i < 32; i++) __asm__ volatile("yield");
+        if (h != t) return ring_take(dst, n);
+#endif
         __atomic_store_n(&ring->rd_wait, 1, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&ring->head, __ATOMIC_SEQ_CST) == t)
             os_sync_wait_on_address_with_timeout(&ring->rd_seq, seq, 4, 1 /* shared */, 32 /* mach absolute time */,
@@ -2277,7 +2376,10 @@ static ssize_t ring_take(uint8_t *dst, size_t n) {
 }
 #endif
 
-#ifdef WINDFALL_MIRROR
+#ifdef DESK_AHEAD
+#define mirror_promise(p) (ahead_comes(p, rq_msg.h.seq), 0) /* it answers itself */
+#endif
+#if defined(WINDFALL_MIRROR) || defined(DESK_AHEAD)
 static int write_full(int fd, const void *buf, size_t n);
 static int rq_reply_fd = -1;
 static struct {
@@ -2302,6 +2404,9 @@ static void rq_scan(const uint8_t *b, size_t n) {
         if (rq_msg.got < want) return;
         rq_msg.got = 0;
         if (!rq_msg.in_present) {
+#ifdef DESK_AHEAD
+            ahead_sees(rq_msg.h.type);
+#endif
             if (rq_msg.h.type == MG_PRESENT && rq_msg.h.len == sizeof rq_msg.p) rq_msg.in_present = 1;
             else rq_msg.skip = rq_msg.h.len;
             continue;
@@ -2312,6 +2417,12 @@ static void rq_scan(const uint8_t *b, size_t n) {
         _Static_assert(sizeof a == sizeof(struct mg_hdr) + sizeof(struct mg_reply), "the reply is one piece");
         (void)write_full(rq_reply_fd, &a, sizeof a); /* a client that is gone ends the requests too */
     }
+}
+#endif
+#ifdef DESK_AHEAD
+static void ahead_answer(uint32_t seq, const struct mg_reply *r) {
+    const struct { struct mg_hdr h; struct mg_reply r; } a = {.h = {MG_MAGIC, MG_REPLY, sizeof *r, seq}, .r = *r};
+    (void)write_full(rq_reply_fd, &a, sizeof a);
 }
 #endif
 
@@ -2341,7 +2452,7 @@ static void *rq_reader(void *arg) {
             r = read(rq_fd, rq_ring + off, n);    /* the reader alone writes past rq_head */
         }
         if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-#ifdef WINDFALL_MIRROR
+#if defined(WINDFALL_MIRROR) || defined(DESK_AHEAD)
         if (r > 0) rq_scan(rq_ring + off, (size_t)r);
 #endif
         pthread_mutex_lock(&rq_mu);
@@ -2380,9 +2491,14 @@ static int rq_start(int fd, pthread_t *t) {
     rq_fd = fd;
     rq_head = rq_tail = 0;
     rq_eof = rq_stop = 0;
-#ifdef WINDFALL_MIRROR
+#if defined(WINDFALL_MIRROR) || defined(DESK_AHEAD)
     memset(&rq_msg, 0, sizeof rq_msg);
+#endif
+#ifdef WINDFALL_MIRROR
     mirror_forget();
+#endif
+#ifdef DESK_AHEAD
+    ahead_forget();
 #endif
 #ifdef __APPLE__
     rq_shm = 0;
@@ -2496,7 +2612,7 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
 #ifdef DESK_FRAMES
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | DESK_VIDEO;
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | MG_CAP_FRAMES | DESK_VIDEO | DESK_KEEP;
         if (!frames_offer((client_caps & MG_CAP_FRAMES) != 0)) client_caps &= ~MG_CAP_FRAMES;
 #else
         client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_SAME | MG_CAP_RING | DESK_VIDEO;
@@ -2618,6 +2734,9 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
                 if (mirror_promised()) reply = 0; /* rq_scan() has answered it */
                 mirror_settle(shown_ahead);
             }
+#endif
+#ifdef DESK_AHEAD
+            if (!((struct mg_present *)buf)->dw) reply = ahead_settle((struct mg_present *)buf, rep, shown_ahead);
 #endif
         }
         break;
