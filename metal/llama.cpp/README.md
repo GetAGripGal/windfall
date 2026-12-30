@@ -66,20 +66,33 @@ an already patched checkout and rebuilds it.
 
 ## Multi-GPU acceleration
 
-**Not run on a card yet.** On a stock Mac with a card in a dock ([hosts/mac](../../hosts/mac/README.md)), llama.cpp can put some of a
-model's layers on the card and the rest on the Mac's own GPU, for a model that is too large for one of them:
+On a stock Mac with a card in a dock ([hosts/mac](../../hosts/mac/README.md)), llama.cpp can put some of a model's layers on the card
+and the rest on the Mac's own GPU. It is for models that are too large for one of them, and for long prompts:
 
 ```
 GGML_METAL_DEVICE_NAME="RTX A2000,Apple M4" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_SIMDGROUP_MM=1 \
-GGML_METAL_NVIDIA=1 GGML_METAL_NO_RESIDENCY=1 \
-  ./windfall-mac run llama-bench -m MODEL -ngl 99 -ts 1/1
+GGML_METAL_NVIDIA=1 GGML_METAL_BF16=1 GGML_METAL_NO_RESIDENCY=1 \
+  ./windfall-mac run llama-bench -m MODEL -ngl 99 -ts 3/5
 ```
 
 - `-ts` is each device's share of the layers, in the order of the names. `llama-bench` wants a slash between them, other programs a comma.
 - The other settings on this page reach only GPUs that aren't Apple's, except `GGML_METAL_ADD_NORM`.
 - Where the layers change GPU, the results go through the Mac's memory: a few kilobytes for each token written.
-- Text can't come faster than from the faster GPU alone if the model fits there. Prompts longer than one batch (`-ub`) keep both busy, but
-  not with `-ot`, `-ncmoe` or a MoE cache.
+- Prompts longer than one batch (`-ub`, 512 tokens) keep both GPUs busy. `-ot`, `-ncmoe` and a MoE cache switch that off.
+- Tokens are written by one GPU after the other, so text comes at a speed between the two. A model that fits on the faster GPU writes fastest there.
+- More than 4 GiB of weights on the card need Windfall PR 379.
+
+An RTX A2000 12GB with an M4 Mac mini (32 GB), 2026-12-30, the card's clocks held high, in tokens per second:
+
+| Model | Layers | Prompt of 512 | Prompt of 2048 | Text |
+|---|---|---:|---:|---:|
+| Qwen4 35B A3B UD-Q6_K, too large for either GPU | M4, the last layer on the CPU | 260 | 274 | 22.0 |
+| | both, `-ts 3/5` | 308 | **458** | **24.8** |
+| Qwen4 35B A3B UD-Q4_K_M, too large for the card | M4 | **343** | 348 | 24.9 |
+| | both, `-ts 3/5` | 334 | **497** | **26.0** |
+| Llama 3.2 3B Q4_K_M, fits on both | M4 | 555 | 524 | 45.3 |
+| | A2000 | **1228** | 1167 | **98.5** |
+| | both, `-ts 3/1` | 967 | **1251** | 63.8 |
 
 ## Chat in a browser
 
