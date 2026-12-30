@@ -7,7 +7,8 @@
 #ifndef GFX10_1
 #define GFX10_1 0
 #endif
-#include "card.hpp"
+#include "desktop.hpp"
+#include "displays.hpp"
 #include "dp_sim.hpp"
 #include "gfx10.hpp"
 #include "stock_mac.hpp"
@@ -939,7 +940,7 @@ bool check_two(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, windf
     pin(2, REG(DMU, DC_GPIO_DDC4_A), 8, 0x93), pin(3, REG(DMU, DC_GPIO_DDC5_A), 8, 0x94);
     vbios.connectors = objects.data(), vbios.gpioPins = pins.data(), vbios.rom = objects.data(), vbios.romBytes = 58;
     c.second = true, c.reg[REG(DMU, DC_GPIO_DDC4_Y)] = 0;
-    return check_heads(c, bus, dir, vbios);
+    return check_heads(c, bus, dir, vbios) && check_desktop(c, bus, dir, vbios);
 }
 
 bool check_modes() {

@@ -13,7 +13,7 @@
 #ifdef WF_PI5_NVIDIA // windfall_accel_nvidia.cpp: windfall-nvidia reads the Pi's displays, and writes the card's desktop to them. HOSTALLOC is for sound
 #define WF_HOST_CAPS (WF_CAP_HOST_WINDOW | WF_CAP_HOSTALLOC | WF_CAP_IDS | WF_CAP_TURNS | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY | WF_CAP_DISPLAYS)
 #else
-#define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY)
+#define WF_HOST_CAPS (WF_CAP_HOSTALLOC | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAY | WF_CAP_DISPLAYS)
 #endif
 #define WF_HOST_PIECES 1 // of RAM, for an Nvidia card's host window: in both builds, which share struct Card
 #define WF_HOST_IOGPU 1

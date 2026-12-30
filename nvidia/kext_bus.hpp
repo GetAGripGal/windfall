@@ -164,48 +164,14 @@ public:
         return IOConnectCallScalarMethod(connection_, WF_SEL_ALLOC, in, 2, &offset, &n) == KERN_SUCCESS;
     }
     void release(uint64_t offset) { IOConnectCallScalarMethod(connection_, WF_SEL_FREE, &offset, 1, nullptr, nullptr); }
-    // The host's display (windfall_abi.h: DISPLAY, SCREEN)
-    void display(uint64_t what, uint64_t argument, const wf_display *monitor, uint64_t out[2]) {
-        const uint64_t in[2] = {what, argument};
-        uint32_t n = 2;
-        const kern_return_t error = IOConnectCallMethod(connection_, WF_SEL_DISPLAY, in, 2, monitor, monitor ? sizeof *monitor : 0, out, &n, nullptr, nullptr);
-        if (error != KERN_SUCCESS) fail("the kernel's display doesn't answer (%u: 0x%x)", unsigned(what), unsigned(error));
-    }
+    // The host's display (windfall_abi.h: SCREEN)
     void screen(uint64_t glyph, uint64_t out[3]) {
         uint32_t n = 3;
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
-    // The host's displays that can each have a monitor (WF_CAP_DISPLAYS): those only for the card, if it draws the desktop and
-    // there are any, or else those with a picture in RAM
-    struct Displays { uint32_t first, count; };
-    Displays displays(bool drawn) {
-        uint64_t out[2] = {};
-        display(WF_DISPLAY_COUNT, 0, nullptr, out);
-        const uint64_t first = drawn && out[0] > out[1] ? out[1] : 0;
-        return {uint32_t(first), uint32_t(std::clamp<uint64_t>((first ? out[0] : out[1]) - first, 1, WF_DISPLAYS))};
-    }
     uint64_t caps() const { return caps_; } // after allow_dma()
-    // The host's own display (SCANOUT), for a mirror of it; how many of the 8 values came, or 0
-    // With WF_CAP_DISPLAYS, of any one of its displays
-    uint32_t scanout(uint64_t out[8], int display = -1) {
-        const uint64_t in[2] = {WF_SCANOUT_VIEW, uint64_t(display)};
-        uint32_t n = 8;
-        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, display < 0 ? 0 : 2, out, &n) == KERN_SUCCESS ? n : 0;
-    }
-    // The hidden buffer of one of the host's displays with a picture in RAM, to copy a frame into, and then to show it
-    kern_return_t scanout_target(uint32_t display, uint64_t out[5]) {
-        const uint64_t in[2] = {WF_SCANOUT_TARGET, display};
-        uint32_t n = 5;
-        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 2, out, &n);
-        return error != KERN_SUCCESS || n == 5 ? error : kIOReturnUnsupported;
-    }
-    bool scanout_flip(uint32_t display, uint32_t index) {
-        const uint64_t in[3] = {WF_SCANOUT_FLIP, index, display};
-        uint64_t out[5];
-        uint32_t n = 5;
-        return IOConnectCallScalarMethod(connection_, WF_SEL_SCANOUT, in, 3, out, &n) == KERN_SUCCESS;
-    }
+    io_connect_t connection() const { return connection_; } // for displays/kernel_host.hpp
     // Commands on a channel that this program gets with its first; and whether the one with that number has run
     uint64_t push(uint64_t entry) {
         const uint64_t zero = 0;

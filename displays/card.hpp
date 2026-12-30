@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // What the desktop on several monitors (screens.hpp, mirror.hpp, host_monitors.hpp) needs of a card: its display engine and its
-// copy engine. nvidia/displays.hpp and amdgpu/displays.cpp have them. Each call throws std::runtime_error if the card fails.
+// copy engine. nvidia/displays.hpp and amdgpu/displays.hpp have them. Each call throws std::runtime_error if the card fails.
 #pragma once
 #include "dp_link.hpp"
 #include "modes.hpp"

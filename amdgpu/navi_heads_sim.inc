@@ -116,3 +116,73 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
     return !runs(1) && !c.dp.problems;
 #undef EACH
 }
+
+// macOS's displays on both (displays/desktop.hpp), over a kernel that has two displays with a picture in RAM and four for the card
+struct FakeKernel final : windfall::displays::Kernel {
+    std::map<uint32_t, wf_display> there; // the card's displays that macOS has
+    std::map<uint32_t, uint32_t> width;   // that it runs them at, instead of their first mode's
+    unsigned gone = 0;
+    bool off = false;                     // macOS turned them off
+    uint32_t scanout(uint64_t out[8], int display) override {
+        const auto at = there.find(uint32_t(display));
+        if (at == there.end()) return 0;
+        const wf_mode *m = &at->second.modes[0];
+        for (uint32_t i = 0; width.count(at->first) && i < at->second.count; ++i)
+            if (at->second.modes[i].hdisplay == width[at->first]) m = &at->second.modes[i];
+        const uint64_t v[8] = {0, m->hdisplay | uint64_t(m->vdisplay) << 32, 0, uint64_t(m->clock) * 1000000 / m->htotal / m->vtotal | (off ? WF_SCANOUT_OFF : 0), 0, 0, 0, uint64_t(display) * 100};
+        std::copy(v, v + 8, out);
+        return 8;
+    }
+    windfall::displays::HostMonitors::Answer target(uint32_t, uint64_t *) override { return windfall::displays::HostMonitors::Answer::NoMonitor; }
+    bool flip(uint32_t, uint32_t) override { return false; }
+    void display(uint64_t what, uint64_t n, const wf_display *d, uint64_t out[2]) override {
+        if (what == WF_DISPLAY_COUNT) out[0] = 6, out[1] = 2;
+        if (what == WF_DISPLAY_MODES) there[uint32_t(n)] = *d;
+        if (what == WF_DISPLAY_GONE) there.erase(uint32_t(n)), ++gone;
+    }
+};
+bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
+    using namespace windfall::amdgpu;
+    const auto fail = [](const char *what) { return printf("SIM: the desktop on two monitors: %s\n", what), false; };
+    c.dp = DpMonitor(Card::edid()), c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12;
+    const auto heads = NAVI(heads)(bus, dir, vbios, [](uint64_t, uint64_t) {});
+    if (!heads) return fail("no display engine");
+    FakeKernel kernel;
+    unsigned copies = 0;
+    CopyRing ring{kFbMc, most_copy(DCN32), [&](const uint32_t *, uint32_t, uint32_t) { return ++copies; }, [](uint32_t) { return true; }, [] { return uint64_t(0); }};
+    windfall::displays::Desktop desktop(*heads, [](uint64_t pictures, uint64_t) { return windfall::displays::Area{4ull << 30, (4ull << 30) + pictures}; },
+                                        kernel, WF_CAP_DISPLAY | WF_CAP_DISPLAYS | WF_CAP_SCANOUT, true);
+    uint32_t place = 0;
+    desktop.open([&](bool) { return std::make_unique<Copier>(ring, place++); });
+    if (place != 6) return fail("the copiers");
+#define EACH(block, name, i) (REG(DMU, block##0_##name) + (i) * (REG(DMU, block##1_##name) - REG(DMU, block##0_##name)))
+    const auto runs = [&](uint32_t pipe) { return c.reg[EACH(OTG, OTG_CONTROL, pipe)] >> 16 & 1; };
+    const auto wide = [&](uint32_t pipe) { return c.reg[EACH(OTG, OTG_H_BLANK_START_END, pipe)] & 0xffff; };
+    const auto ticks = [&](unsigned n) {
+        for (; n; --n) {
+            for (uint32_t i = 0; i < 4; ++i) c.reg[EACH(HUBPREQ, DCSURF_SURFACE_EARLIEST_INUSE, i)] = c.reg[EACH(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, i)];
+            desktop.tick();
+        }
+    };
+    ticks(4096);
+    if (desktop.lit() != 3 || kernel.there.size() != 2 || !kernel.there.count(2) || !kernel.there.count(3) || !runs(0) || !runs(1) || !c.dp.receives()) return fail("they don't come");
+    const uint32_t before = wide(1); // another mode for the second
+    kernel.width[3] = 1280;
+    ticks(64);
+    if (wide(1) == before || !runs(0) || !c.dp.receives()) return fail("a mode of its own");
+    kernel.off = true, ticks(64);
+    if (runs(0) || runs(1) || kernel.there.size() != 2 || c.dp.on) return fail("macOS's sleep");
+    kernel.off = false, ticks(64);
+    if (!runs(0) || !runs(1) || !c.dp.receives()) return fail("after sleep");
+    ticks(12000); // longer than a monitor may take to wake
+    c.dp.plugged = false, c.dp.forget(), c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0;
+    ticks(4096);
+    if (kernel.gone != 1 || kernel.there.count(2) || !kernel.there.count(3) || runs(0) || !runs(1)) return fail("a cable that is pulled");
+    c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12;
+    ticks(4096);
+    if (kernel.there.size() != 2 || !runs(0) || !runs(1) || !c.dp.receives()) return fail("a cable that comes back");
+    desktop.end();
+    heads->hide(0), heads->hide(1);
+    return !runs(0) && !runs(1) && !c.dp.problems;
+#undef EACH
+}

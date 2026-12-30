@@ -10,7 +10,7 @@ fw=$(mktemp -d)
 trap 'rm -rf "$fw"' EXIT
 mkdir -p "$root/build"
 ${CXX:-clang++} -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I"$root/amdgpu" -I"$root/displays" -I"$root/include" \
-    -isystem "$amd/include" -isystem "$amd" "$root/displays/card.cpp" "$root/amdgpu/gfx12.cpp" "$root/amdgpu/gfx12_sim.cpp" "$root/amdgpu/video_server.cpp" -pthread \
+    -isystem "$amd/include" -isystem "$amd" "$root"/displays/*.cpp "$root/amdgpu/gfx12.cpp" "$root/amdgpu/gfx12_sim.cpp" "$root/amdgpu/video_server.cpp" -pthread \
     -o "$root/build/gfx12_sim"
 "$root/build/gfx12_sim" "$fw"
 "$root/ci/check_streams.sh" "$fw"

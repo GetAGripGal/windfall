@@ -14,7 +14,7 @@ for navi14 in 0 1; do
     sim="$root/build/gfx10_sim"
     [ $navi14 = 0 ] || sim="$root/build/gfx10_1_sim"
     ${CXX:-clang++} -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DGFX10_1=$navi14 -I"$root/amdgpu" -I"$root/displays" \
-        -I"$root/include" -isystem "$amd/include" -isystem "$amd" "$root/displays/card.cpp" "$root/amdgpu/gfx10.cpp" "$root/amdgpu/gfx10_sim.cpp" -o "$sim"
+        -I"$root/include" -isystem "$amd/include" -isystem "$amd" "$root"/displays/*.cpp "$root/amdgpu/gfx10.cpp" "$root/amdgpu/gfx10_sim.cpp" -o "$sim"
     "$sim" "$fw"
     "$sim" "$fw" pi
 done
