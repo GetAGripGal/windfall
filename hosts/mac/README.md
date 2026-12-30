@@ -51,7 +51,8 @@ An RTX A2000 12GB starts the same way, in 1.8 s, passes all 165 checks of `test`
 Metal has 11,862 MiB of its VRAM. It idles at 7 W and 50 °C without `--clocks max`. llama.cpp takes it to its 70 W limit, which lowers its clock
 from 1890 to about 1300 MHz. vkQuake runs at 254 fps at 1920x1080 with `--direct` and at 163 in
 a window (later that day macOS gave the window only 60 pictures a second, the cause is unknown), Godot's demo at 92 at 1280x720. Qwen4 35B (IQ2_XXS) writes 23 tokens/s with
-`-ot per_layer_token_embd=CPU`, as it is larger than the card's memory. A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
+`-ot per_layer_token_embd=CPU`, as it is larger than the card's memory; that was measured on wrong text and is being rechecked
+([issue 382](https://github.com/geerlingguy/windfall/issues/382)). A second display at 1920x1080 and 30 Hz (a JetKVM on its Mini DisplayPort) showed all 30 pictures a
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
 Chess, SuperTuxKart, UZDoom and 0 A.D. draw right on it, too ([3D](#3d-unfinished)). UZDoom is slower than on the M4's own GPU.
 
@@ -105,6 +106,10 @@ The Mac's own GPU draws all of that. In a trial, an RTX 3060 draws the whole des
 macOS asks once to allow screen recording for Terminal. After Ctrl-C macOS still lists the display until the next run.
 `desktop` wakes the Mac's own display and keeps it awake: after it slept, macOS sent no picture of any virtual display, and
 the monitor stayed black. `desktop` says so when that happens; log out and in again, or restart the Mac.
+
+If all displays stall for a moment every 5 seconds, `./windfall-mac old-displays` lists the displays that macOS remembers: older versions of
+`desktop` could add one at each start. With `--forget` it removes the disconnected ones that `desktop` made, never a real monitor. It first
+copies macOS's list to a file beside it, and needs your password.
 
 ## Good to know
 
