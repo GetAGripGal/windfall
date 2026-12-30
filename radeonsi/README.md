@@ -122,5 +122,6 @@ shifts between Mesa versions. Drop each one once a Mesa release we use has it.
 | Zink: indirect draws whose indices start further on in the index buffer, given as the draw's `start`, as radeonsi takes it | `mesa-indirect.patch` | Maybe |
 | Zink: a pixel's place in its triangle (`gl_BaryCoordEXT`) through `VK_KHR_fragment_shader_barycentric`. Without the extension, equal weights | `mesa-barycentric.patch` | Yes |
 | A buffer's, sampler's or table's index may be an expression of function constants, as Blender's are | `air-indexes.patch` | Yes |
+| A buffer out of a local array is one of the buffers, not the texture or sampler kept beside it, as in Blender's shaders that fetch their own vertices | `air-local-buffers.patch` | Yes |
 
 Malum's own Mesa build (`radeonsi/mesa.patch`, Mesa `a2ca0acb`) has its own list. It also lets shaders write RGBA8 and BGRA8 sRGB textures on llvmpipe, which Maps asks for.
