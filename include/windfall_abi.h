@@ -196,10 +196,10 @@ struct wf_display {
 #define WF_CAP_QUEUES (1u << 14)       /* after HANDOFF: compute queues that run beside the graphics ring; WF_SUBMIT_COMPUTE */
 #define WF_CAP_NVIDIA (1u << 15)       /* an Nvidia GA10x or GB20x card runs (windfall_nvidia.h). INFO out[0] is 0, so that clients for AMD's cards leave it alone. Buffers hold its commands, INFO out[3] is VRAM's GPU address */
 #define WF_CAP_CHANNELS (1u << 17)     /* with WF_CAP_NVIDIA: PUSH */
-#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_CAP_NVIDIA_BLACKWELL (1u << 18) /* with WF_CAP_NVIDIA: a GB20x card, whose shaders and launches differ */
 #define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
 #define WF_CAP_DISPLAYS (1u << 20)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
+#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 #define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
