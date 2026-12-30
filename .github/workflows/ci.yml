@@ -122,6 +122,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/values.sh
       - name: Offsets over 4 GiB into a buffer
         run: LLVM_CONFIG=llvm-config-21 aco/test/wide.sh
+      - name: Where a kernel's stores can end
+        run: LLVM_CONFIG=llvm-config-21 aco/test/ends.sh
       - uses: actions/cache@v4
         with:
           path: |
