@@ -169,6 +169,7 @@ On an M4 mini (2026-12-30), in 4K frames per second with [video-bench.sh](../../
   `./windfall-mac video /Applications/HandBrake.app/Contents/MacOS/HandBrake`. Open it normally once before, for macOS's question about a downloaded
   app. It encodes in sandboxed helpers: `video` passes the plug-in on to those, and the service listens in their containers. Tested with 1.12.0's
   preset "H.265 Apple VideoToolbox 2160p 4K"; hardware decoding (off in HandBrake's settings) and H.264 are untested in the app.
+- Programs in macOS's `/usr/bin` can't be started this way: they are arm64e and can't load the plug-in, which is arm64.
 - [How it works](../../package/README.md#video-encoding-and-decoding), and options for ffmpeg.
 
 ## Good to know

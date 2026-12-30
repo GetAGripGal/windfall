@@ -110,14 +110,15 @@ sandboxed_helper() { # its Info.plist
 # macOS makes a sandboxed helper's container when it first runs. Without this, an app's first encode would miss the card.
 # Started like this, not by launchd, the helper does nothing else.
 make_container() { # Info.plist, bundle ID
-    local tmp="$HOME/Library/Containers/$2/Data/tmp" name pid
+    local tmp="$HOME/Library/Containers/$2/Data/tmp" name
     [ ! -d "$tmp" ] || return 0
     name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1" 2>/dev/null) || return 0
-    "${1%/Info.plist}/MacOS/$name" >/dev/null 2>&1 </dev/null &
-    pid=$!
-    for _ in $(seq 30); do [ ! -d "$tmp" ] || break; sleep 0.1; done
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    ( # it aborts without launchd, and the shell would print that
+        "${1%/Info.plist}/MacOS/$name" >/dev/null </dev/null &
+        for _ in $(seq 30); do [ ! -d "$tmp" ] || break; sleep 0.1; done
+        kill $! || true
+        wait $! || true
+    ) 2>/dev/null
     [ -d "$tmp" ] || echo "$2 has no container yet: its first encode won't reach the card, the next start's will" >&2
 }
 
