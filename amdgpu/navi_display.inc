@@ -31,7 +31,6 @@ void print_display(const Gpu &g, const char *when) {
 }
 
 #if !DCN20
-constexpr uint32_t kPins = DCN32 ? 5 : 6;
 
 // Where the monitor's port hangs, from the VBIOS's object table. All from 0. A DisplayPort connector sends HDMI to a passive
 // adapter, and DisplayPort to anything else.
