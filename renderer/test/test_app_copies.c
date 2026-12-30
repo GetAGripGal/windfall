@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -2508,6 +2508,37 @@ static int kinds(struct side *s) {
 }
 
 /* every kind of command by itself; `alone` says how each went, and goes on after one that is wrong while the renderer lives */
+/* constants that lie apart in one large buffer, as games keep them, each looked for on its own and changed for the next command
+ * buffer; and a kernel that walks on from its constant argument, over the end of what is looked at together (64 KB) */
+static int extents(struct side *s, const uint8_t *air, uint32_t n) {
+    static const uint64_t at_c[3] = {1u << 20, (3u << 19) + 16, (1u << 18) - 32};
+    uint32_t *b = (void *)(s->mem + at[SMALL]);
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = WALK;
+    code(&k->code, "walk", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    for (uint32_t round = 0; round < 3; round++) {
+        memset(b, 0, 3 * 32);
+        for (uint32_t i = 0; i < 2; i++) memcpy(s->mem + at[BIG] + at_c[i], (uint32_t[4]){1000 * i + 10 * round + 1, 1}, 16);
+        for (uint32_t i = 0; i < 8; i++) memcpy(s->mem + at[BIG] + at_c[2] + 16 * i, &(uint32_t){5000 + 100 * round + i}, 4);
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        for (uint32_t i = 0; i < 3; i++) {
+            struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+            d->pipe = i < 2 ? KERNEL : WALK;
+            d->s.buf[0] = (struct ma_bind){BUF0 + SMALL, 0, 32 * i}, d->s.buf[1] = (struct ma_bind){BUF0 + BIG, 0, at_c[i]};
+            for (int j = 0; j < 3; j++) d->size[j] = 1, d->groups[j] = j ? 1 : 8;
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        len = 0;
+        for (uint32_t i = 0; i < 24; i++) {
+            const uint32_t want = i < 16 ? 1000 * (i / 8) + 10 * round + 1 + i % 8 : 5000 + 100 * round + i % 8;
+            if (b[i] != want) return printf("round %u: word %u by constants in a large buffer is %u, not %u\n", round, i, b[i], want), 1;
+        }
+    }
+    return 0;
+}
 static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const uint32_t *n) {
     int rc = 0;
 #define CHECK(f, ...) \
@@ -2576,6 +2607,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(pairs, air[53], n[53])
     CHECK(arrays, air[54], n[54])
     CHECK(matrices, air[56], n[56])
+    CHECK(extents, air[57], n[57])
     if (alone) { /* llvmpipe by itself has the same limit, and its renderer no way around it */
         CHECK(wide, air[55], n[55])
     }
@@ -2585,10 +2617,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices"};
-    static uint8_t air[57][65536];
-    uint32_t n[57];
-    for (int i = 0; i < 57; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk"};
+    static uint8_t air[58][65536];
+    uint32_t n[58];
+    for (int i = 0; i < 58; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
