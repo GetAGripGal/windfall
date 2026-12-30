@@ -47,7 +47,7 @@ On the RTX PRO 6000's DisplayPort at 1920x1080 and 60 Hz, with the Mac's monitor
 17 while Screen Sharing was connected.
 
 On an RTX A2000 12GB's Mini DisplayPort at 1280x720 and 60 Hz (2026-12-29, 27708d1), with the Mac's monitor off and Screen Sharing connected, a video
-in Safari got a steady 30 to 32 new pictures a second, probably the video's own rate, and more movement 53 to 54. In one minute, 5 of about 6600 pictures came
+in Safari got a steady 30 to 32 new pictures a second, probably its own rate, and a 60 fps video on YouTube 54 to 60. In one minute, 5 of about 6600 pictures came
 more than 50 ms after the one before, the longest 74 ms. No draw was refused. The card used 29 W, at 42 °C.
 
 - The card's monitor shows its pictures from the card's memory. A monitor on the Mac's own port gets each one through the dock and the CPU:
