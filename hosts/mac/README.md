@@ -77,7 +77,8 @@ WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   
 WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
 
-An RTX 3060's HDMI port does the same at 57 frames a second. The monitor is set when the card starts:
+An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59.8 since `desktop` asks macOS for pictures at twice the
+monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor is set when the card starts:
 
 ```sh
 ./windfall-mac stop
