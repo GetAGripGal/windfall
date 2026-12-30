@@ -25,6 +25,8 @@ struct Io {
     uint32_t (*vramRead)(void *, uint64_t);
     void (*vramWrite)(void *, uint64_t, uint32_t);
     void (*startDma)(void *); // PCI bus mastering, off until the card's page table is there
+    void (*stopDma)(void *);
+    Result (*reset)(void *, bool bus); // true: resets the card. false: its PCI configuration as stopDma found it
     void (*lock)(void *);
     void (*unlock)(void *);
     void (*sleepUs)(void *, uint64_t);
@@ -38,8 +40,10 @@ struct Accel {
     uint16_t device;
     uint8_t revision;
     bool nvidia; // windfall-nvidia starts it, and hands over GPU channels instead of a ring
-    volatile bool ready, gone;      // gone: the card was unplugged
+    volatile bool ready, gone;      // gone: the card doesn't answer any more, unplugged as a rule
+    volatile bool closed;           // and closed: the driver has given it back to macOS
     uint64_t ringOffset, fenceOffset, fbMc, clientOffset, clientBytes, wptr;
+    uint64_t work;                  // submissions from everyone, for whoever keeps the Mac awake meanwhile
     uint32_t ringMask, seq, rptrReg, wptrReg, hdpFlushReg, hdpInvalidateReg;
     uint64_t userdOffset;           // Nvidia: the first channel's, and its doorbell and all channels
     uint64_t hostTaken;             // the start of the host window is windfall-nvidia's
@@ -318,6 +322,30 @@ inline Result wait(Accel &a, const void *client, uint32_t seq, uint64_t timeoutU
     }
 }
 
+// The card is about to lose its state: the Mac goes to sleep, or a reset follows. Clients get errors until the next HANDOFF.
+inline void quiet(Accel &a) {
+    a.io.lock(a.io.ctx);
+    const bool ran = a.ready;
+    a.ready = false;
+    a.io.stopDma(a.io.ctx);
+    a.io.unlock(a.io.ctx);
+    if (ran) a.io.sleepUs(a.io.ctx, 5000); // a WAIT looks every millisecond, without the lock: none reads the card after this
+}
+
+inline Result reset(Accel &a, uint64_t how) {
+    if (how != WF_RESET_STOP && how != WF_RESET_BUS && how != WF_RESET_RESTORE) return kBadArgument;
+    if (how == WF_RESET_RESTORE && a.ready) return kBusy; // without a STOP there is nothing to restore
+    if (how != WF_RESET_RESTORE) quiet(a);
+    a.io.lock(a.io.ctx);
+    Result r = how == WF_RESET_STOP ? kSuccess : a.io.reset(a.io.ctx, how == WF_RESET_BUS);
+    if (!r && how != WF_RESET_STOP) {
+        a.gone = false; // it may have been silent until now
+        if (a.nvidia) a.io.startDma(a.io.ctx); // its firmware needs that before HANDOFF
+    }
+    a.io.unlock(a.io.ctx);
+    return r;
+}
+
 // The user client's external methods. outputs: the room in out, then the values written.
 inline Result call(Accel &a, const void *client, uint64_t selector, const uint64_t *in, uint32_t inputs, uint64_t *out,
                    uint32_t *outputs, const void *data = nullptr, uint64_t dataBytes = 0) {
@@ -332,6 +360,7 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
     case WF_SEL_FREE: shape = {1, 0}; break;
     case WF_SEL_IDS: shape = {0, 7}; break;
     case WF_SEL_HOST: shape = {0, 2}; break;
+    case WF_SEL_RESET: shape = {1, 0}; break;
     case WF_SEL_PUSH:
         if (!a.nvidia) return kUnsupported;
         shape = {1, 1};
@@ -341,6 +370,7 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
     const uint32_t room = *outputs;
     if (inputs < shape.in || (shape.in && !in) || room < shape.out || (shape.out && !out)) return kBadArgument;
     *outputs = shape.out;
+    if (selector == WF_SEL_RESET) return a.closed ? kNotAttached : reset(a, in[0]);
     if (a.gone) return kNotAttached;
     if (selector == WF_SEL_IDS) {
         const uint64_t ids[7] = {a.device, a.revision, a.subsystem & 0xffffu, a.subsystem >> 16, 0, // no ROM copy
@@ -358,14 +388,16 @@ inline Result call(Accel &a, const void *client, uint64_t selector, const uint64
     a.io.lock(a.io.ctx);
     Result r = kSuccess;
     if (selector == WF_SEL_INFO) {
-        const uint64_t info[9] = {a.ready && !a.nvidia, a.vramBytes, a.vramMiB, a.fbMc, a.clientOffset, a.clientBytes, // windfall_abi.h: WF_CAP_NVIDIA
-                                  a.ready ? client_fence(a, client) : 0, WF_ABI_VERSION, a.ready ? a.caps : a.caps & ~WF_CAP_NVIDIA};
-        *outputs = room >= 9 ? 9 : 7;
+        const uint64_t info[10] = {a.ready && !a.nvidia, a.vramBytes, a.vramMiB, a.fbMc, a.clientOffset, a.clientBytes, // windfall_abi.h: WF_CAP_NVIDIA
+                                  a.ready ? client_fence(a, client) : 0, WF_ABI_VERSION, a.ready ? a.caps : a.caps & ~WF_CAP_NVIDIA, a.work};
+        *outputs = room >= 10 ? 10 : room >= 9 ? 9 : 7;
         for (unsigned i = 0; i < *outputs; ++i) out[i] = info[i];
     } else if (selector == WF_SEL_SUBMIT) {
         r = a.nvidia ? submit_nvidia(a, client, in[0], in[1], out) : submit(a, in[0], in[1], out);
+        a.work += !r;
     } else if (selector == WF_SEL_PUSH) {
         r = in[0] ? kBadArgument : push(a, client, static_cast<const uint64_t *>(data), dataBytes, out);
+        a.work += !r;
     } else if (selector == WF_SEL_ALLOC) {
         (void)look_at_channels(a); // may free some
         r = alloc(a, client, in[0], inputs > 1 ? in[1] : 0, out);

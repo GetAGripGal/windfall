@@ -201,6 +201,15 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_MIRROR, off, 4, nullptr, nullptr);
         if (error != KERN_SUCCESS) fail("the kernel's pointer doesn't come to the card (0x%x)", unsigned(error));
     }
+    bool reset() override { // hosts/mac's driver; the kernels of the other hosts don't
+        uint64_t info[9] = {};
+        uint32_t n = 9;
+        if (IOConnectCallScalarMethod(connection_, WF_SEL_INFO, nullptr, 0, info, &n) == KERN_SUCCESS && !(info[8] & WF_CAP_RESET)) return false;
+        const uint64_t how = WF_RESET_BUS; // INFO fails if the card went silent, and that is what a reset may help against
+        const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_RESET, &how, 1, nullptr, nullptr);
+        if (error != KERN_SUCCESS) log("the card can't be reset (0x" + hex(unsigned(error)) + ")");
+        return error == KERN_SUCCESS;
+    }
     void log(const std::string &line) override {
         printf("%s\n", line.c_str());
         fflush(stdout);
@@ -209,6 +218,11 @@ public:
 
 private:
     static constexpr uint64_t kRegisters = 16 << 20, kNoGaps = 2 << 20;
+    static std::string hex(unsigned v) {
+        char text[12];
+        snprintf(text, sizeof text, "%x", v);
+        return text;
+    }
     static uint32_t check(uint32_t reg) {
         if (reg & 3 || reg >= kRegisters) fail("register 0x%x is outside of BAR0", reg);
         return reg;

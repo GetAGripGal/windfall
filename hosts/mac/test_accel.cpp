@@ -18,6 +18,8 @@ struct Card {
     std::vector<uint32_t> regs = std::vector<uint32_t>(65536), vram = std::vector<uint32_t>(4 * kMiB / 4);
     uint32_t rptr = 0, locks = 0, dma = 0, ran = 0;
     uint64_t slept = 0;
+    uint32_t dmaOff = 0, resets = 0, restores = 0;
+    Result resetResult = kSuccess;
     bool run = true, unplugged = false, flushed = false, badPacket = false, gfx12 = true;
     uint64_t lastIb = 0;
     uint32_t rptrReg = kRptr, wptrReg = kWptr, flushReg = kFlush;
@@ -68,6 +70,12 @@ const Io kIo = {
     [](void *c, uint64_t at) { return card(c)->unplugged ? 0xffffffffu : card(c)->vram[at / 4]; },
     [](void *c, uint64_t at, uint32_t v) { card(c)->vram[at / 4] = v; },
     [](void *c) { ++card(c)->dma; },
+    [](void *c) { ++card(c)->dmaOff; },
+    [](void *c, bool bus) {
+        ++(bus ? card(c)->resets : card(c)->restores);
+        if (!card(c)->resetResult) card(c)->unplugged = false, card(c)->rptr = 0, card(c)->regs[card(c)->wptrReg] = card(c)->regs[card(c)->wptrReg + 1] = 0;
+        return card(c)->resetResult;
+    },
     [](void *c) { ++card(c)->locks; },
     [](void *c) { --card(c)->locks; },
     [](void *c, uint64_t us) { card(c)->slept += us; },
@@ -193,6 +201,47 @@ void memory() {
     check(t.call(&one, WF_SEL_HANDOFF, t.start()) == kSuccess && !t.a->blockCount, "a new HANDOFF forgets them all");
 }
 
+// The Mac sleeps, or the card is reset
+void resets() {
+    Run t;
+    int client = 0;
+    uint64_t out[10] = {}, at = 0, fence = 0;
+    const auto work = [&] {
+        return t.call(&client, WF_SEL_SUBMIT, {kFbMc + 0x200000, 16}, &fence, 1) == kSuccess && t.call(&client, WF_SEL_WAIT, {fence, 1000}, out, 1) == kSuccess;
+    };
+    check(t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && work() && work(), "a running card");
+    check(t.call(&client, WF_SEL_INFO, {}, out, 10) == kSuccess && out[9] == 2, "INFO counts the submissions");
+    t.hw.run = false;
+    check(t.call(&client, WF_SEL_SUBMIT, {kFbMc, 4}, &fence, 1) == kSuccess && t.call(&client, WF_SEL_ALLOC, {100}, &at, 1) == kSuccess, "work that is under way");
+    const uint64_t slept = t.hw.slept;
+    quiet(*t.a);
+    check(t.hw.dmaOff == 1 && !t.hw.locks && t.hw.slept - slept >= 5000, "before the Mac sleeps the DMA goes off, and nobody looks at the card any more");
+    t.hw.unplugged = true; // any read would say so
+    check(t.call(&client, WF_SEL_WAIT, {fence, 1000000}, out, 1) == kNotReady && t.call(&client, WF_SEL_SUBMIT, {kFbMc, 4}, out, 1) == kNotReady &&
+              t.call(&client, WF_SEL_INFO, {}, out, 9) == kSuccess && !out[0] && !t.a->gone, "clients get errors, and the card isn't taken for unplugged");
+    client_closed(*t.a, &client);
+    t.hw.unplugged = false, t.hw.run = true;
+    check(t.call(&client, WF_SEL_RESET, {0}) == kBadArgument && t.call(&client, WF_SEL_RESET, {4}) == kBadArgument && t.call(&client, WF_SEL_RESET, {}) == kBadArgument, "odd RESETs");
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kSuccess && t.hw.resets == 1 && t.hw.dma == 1, "a reset, with the DMA still off");
+    check(t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && t.hw.dma == 2 && work(), "and the card starts again");
+
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_RESTORE}) == kBusy && !t.hw.restores && work(), "no RESTORE under a running card");
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_STOP}) == kSuccess && t.call(&client, WF_SEL_SUBMIT, {kFbMc, 4}, out, 1) == kNotReady && t.hw.resets == 1, "STOP");
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_RESTORE}) == kSuccess && t.hw.restores == 1, "RESTORE after the card's own reset");
+
+    check(t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && work(), "once more");
+    t.hw.unplugged = true;
+    check(t.call(&client, WF_SEL_WAIT, {fence + 1, 1000}, out, 1) == kNotAttached && t.a->gone, "a card that went silent");
+    t.hw.resetResult = kTimeout;
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kTimeout && t.a->gone, "stays gone if the reset fails");
+    t.hw.resetResult = kSuccess;
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kSuccess && !t.a->gone && t.call(&client, WF_SEL_HANDOFF, t.start()) == kSuccess && work(), "and comes back with one that works");
+    const uint32_t before = t.hw.resets;
+    t.a->closed = true;
+    t.a->gone = true;
+    check(t.call(&client, WF_SEL_RESET, {WF_RESET_BUS}) == kNotAttached && t.hw.resets == before, "no RESET once macOS has the card back");
+}
+
 void windows() {
     uint64_t at = 0;
     check(host_window(0x80000000, 256 * kMiB, at) == 256 * kMiB && !at, "an aligned segment is used whole");
@@ -235,7 +284,7 @@ struct NvidiaCard {
     static constexpr uint64_t kRing = 0x10000, kStride = 0x10000, kFence = 0x8000, kUserd = 0x100000, kBase = 1ull << 37;
     static constexpr uint32_t kDoorbell = 5u << 16 | 3u, kCount = 3;
     std::vector<uint32_t> vram = std::vector<uint32_t>(4 * kMiB / 4);
-    uint32_t get[kCount] = {}, dma = 0;
+    uint32_t get[kCount] = {}, dma = 0, dmaOff = 0;
     std::vector<uint64_t> ran[kCount]; // the clients' entries
     bool run = true, unplugged = false, bad = false;
     void kick(uint32_t channel) {
@@ -263,6 +312,8 @@ const Io kNvidiaIo = {
     [](void *c, uint64_t at) { return nvidia(c)->unplugged ? 0xffffffffu : nvidia(c)->vram[at / 4]; },
     [](void *c, uint64_t at, uint32_t v) { nvidia(c)->vram[at / 4] = v; },
     [](void *c) { ++nvidia(c)->dma; },
+    [](void *c) { ++nvidia(c)->dmaOff; },
+    [](void *c, bool) { nvidia(c)->unplugged = false; return kSuccess; },
     [](void *) {}, [](void *) {}, [](void *, uint64_t) {},
 };
 
@@ -338,6 +389,10 @@ void channels() {
     check(call(&one, WF_SEL_HANDOFF, stop) == kSuccess && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotReady, "windfall-nvidia stops the card");
     hw.vram[(N::kRing + 2 * N::kStride + N::kFence + WF_NV_LOST) / 4] = 0;
     check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && !a->blockCount && call(&one, WF_SEL_PUSH, {0}, {entry}) == kSuccess, "and starts it again");
+    const uint32_t dma = hw.dma;
+    check(windfall::mac::reset(*a, WF_RESET_BUS) == kSuccess && hw.dmaOff == 1 && hw.dma == dma + 1 && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotReady,
+          "after a reset the firmware may use the host window again");
+    check(call(&one, WF_SEL_HANDOFF, good) == kSuccess && call(&one, WF_SEL_PUSH, {0}, {entry}) == kSuccess, "and the card goes on");
     hw.unplugged = true;
     check(call(&one, WF_SEL_WAIT, {5, 1000000}) == kNotAttached && call(&one, WF_SEL_PUSH, {0}, {entry}) == kNotAttached, "WAIT and PUSH end when it is unplugged");
 }
@@ -347,6 +402,7 @@ int main() {
     for (uint64_t gfx : {8, 10, 11, 12}) ring(gfx);
     bad_handoffs();
     memory();
+    resets();
     windows();
     card_rom();
     channels();

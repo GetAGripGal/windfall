@@ -38,6 +38,23 @@ void set_command(IOPCIDevice *pci, uint16_t set, uint16_t clear) {
     pci->ConfigurationWrite16(kIOPCIConfigurationOffsetCommand, uint16_t((v & ~clear) | set));
 }
 
+// macOS saves the PCI configuration before a reset and restores it afterwards. TinyGPU's order (MIT): an AMD card's function
+// reset is left out, as only a reset of the bus is known to restart a Navi 22's security processor.
+Result reset_card(void *c, bool bus) {
+    IOPCIDevice *const pci = vars(c)->pci;
+    if (!bus) {
+        const kern_return_t r = pci->RestoreDeviceState();
+        set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster); // it was saved with the DMA on
+        return r;
+    }
+    kern_return_t r = vars(c)->accel.nvidia ? pci->Reset(kIOPCIDeviceResetTypeFunctionReset) : kIOReturnUnsupported;
+    const bool function = !r;
+    if (r) r = pci->Reset(kIOPCIDeviceResetTypeHotReset);
+    LOG("%s reset of the card (0x%x)", function ? "function" : "bus", r);
+    set_command(pci, kIOPCICommandMemorySpace, kIOPCICommandBusMaster);
+    return r;
+}
+
 constexpr Io kIo = {
     nullptr,
     [](void *c, uint64_t at) {
@@ -53,6 +70,15 @@ constexpr Io kIo = {
     },
     [](void *c, uint64_t at, uint32_t v) { vars(c)->pci->MemoryWrite32(vars(c)->vramIndex, at, v); },
     [](void *c) { set_command(vars(c)->pci, kIOPCICommandBusMaster, 0); },
+    [](void *c) {
+        uint32_t bar[2] = {};
+        vars(c)->pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress0, &bar[0]);
+        vars(c)->pci->ConfigurationRead32(kIOPCIConfigurationOffsetBaseAddress1, &bar[1]);
+        const bool lost = (!(bar[0] & ~15u) && !(bar[1] & ~15u)) || bar[0] == 0xffffffffu; // then what was saved before is better
+        if (!lost) vars(c)->pci->SaveDeviceState();
+        set_command(vars(c)->pci, 0, kIOPCICommandBusMaster);
+    },
+    reset_card,
     [](void *c) { IOLockLock(vars(c)->lock); },
     [](void *c) { IOLockUnlock(vars(c)->lock); },
     [](void *, uint64_t us) { us < 1000 ? IODelay(us) : IOSleep(us / 1000); },
@@ -159,13 +185,14 @@ kern_return_t WindfallDriver::OpenCard() {
     a.io = kIo;
     a.io.ctx = ivars;
     MakeHostWindow();
-    a.caps = WF_CAP_IDS | WF_CAP_COHERENT | (a.hostBytes ? WF_CAP_HOST_WINDOW : 0u);
+    a.caps = WF_CAP_IDS | WF_CAP_COHERENT | WF_CAP_RESET | (a.hostBytes ? WF_CAP_HOST_WINDOW : 0u);
     // Nvidia's firmware works from the host window before HANDOFF. The IOMMU keeps the card from everything else.
     if (a.nvidia) set_command(pci, kIOPCICommandBusMaster, 0);
     return kIOReturnSuccess;
 }
 
 void WindfallDriver::CloseCard() {
+    ivars->accel.closed = true;
     ivars->accel.gone = true;
     ivars->accel.ready = false;
     if (ivars->hostDma) ivars->hostDma->CompleteDMA(kIODMACommandCompleteDMANoOptions);
@@ -215,6 +242,24 @@ kern_return_t IMPL(WindfallDriver, Stop) {
     CloseCard();
     if (pci) pci->Close(this, 0); // released in free(): a client's last WAIT may still look at it
     return Stop(provider, SUPERDISPATCH);
+}
+
+// A sleeping Mac turns the PCIe tunnel off, and an access to the card may then hang the Mac. windfall-keeper has stopped the card
+// by now, if it runs. Otherwise the card's state is lost here, and the next start resets it.
+kern_return_t IMPL(WindfallDriver, SetPowerState) {
+    Accel &a = ivars->accel;
+    if (a.io.ctx && !a.closed) {
+        LOG("power state %u%s", powerFlags, a.ready ? ", the card is running" : "");
+        if (powerFlags == kIOServicePowerCapabilityOff) {
+            quiet(a);
+        } else if (powerFlags == kIOServicePowerCapabilityOn && !a.ready) { // macOS has restored the PCI configuration
+            a.io.lock(a.io.ctx);
+            a.gone = false;
+            set_command(ivars->pci, kIOPCICommandMemorySpace | (a.nvidia ? kIOPCICommandBusMaster : 0), a.nvidia ? 0 : kIOPCICommandBusMaster);
+            a.io.unlock(a.io.ctx);
+        }
+    }
+    return SetPowerState(powerFlags, SUPERDISPATCH);
 }
 
 kern_return_t IMPL(WindfallDriver, NewUserClient) {
