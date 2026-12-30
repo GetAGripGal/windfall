@@ -328,7 +328,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 <sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.<br>
 <sup>4</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
 <sup>5</sup> [How to try it](hosts/mac-desktop).<br>
-<sup>6</sup> The card comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.
+<sup>6</sup> The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
