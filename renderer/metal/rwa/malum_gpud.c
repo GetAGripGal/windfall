@@ -1809,7 +1809,7 @@ static void ahead_open(void);
 #else
 static int scanout_of[2] = {-1, -1}, scanout_last_fb = -1;
 #endif
-static unsigned scanout_mib, scanout_step = 8, scanout_w[16], scanout_h[16]; /* the sizes follow the display's mode */
+static unsigned scanout_mib, scanout_step = 8, scanout_w[sizeof scanout / sizeof *scanout], scanout_h[sizeof scanout / sizeof *scanout]; /* the sizes follow the display's mode */
 #if TARGET_ALTRA && defined(WINDFALL_NVK)
 #include "windfall_desktop.h"
 _Static_assert(WF_DESKTOP_BUFFERS <= sizeof scanout / sizeof *scanout, "room for every buffer");
