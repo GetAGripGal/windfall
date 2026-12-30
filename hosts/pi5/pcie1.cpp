@@ -585,11 +585,9 @@ void probe_nvidia(State *state, Pci &pci, const Function &f, IOService *dev) {
                     .hostPieces = pieces,
                     .hostPieceCount = count,
                     .hostCtx = state->host,
-                    .capsOff = (host::has_display(state->host) ? 0 : WF_CAP_SCANOUT) | (host::has_monitor(state->host) ? 0 : WF_CAP_DISPLAY),
+                    .capsOff = host::caps_off(state->host),
                     .acceleratorOnly = acceleratorOnly});
 }
-
-constexpr uint32_t kDisplayCaps = WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP;
 
 void probe_display(State *state, Pci &pci, const Function &f, IOService *dev, uint64_t next) {
     uint32_t length = 0;
@@ -642,8 +640,7 @@ void probe_display(State *state, Pci &pci, const Function &f, IOService *dev, ui
                                .hostPa = 0,
                                .hostBytes = 0,
                                .hostCtx = state->host,
-                               .capsOff = (host::has_display(state->host) ? 0 : kDisplayCaps) |
-                                          (host::has_monitor(state->host) ? 0 : WF_CAP_DISPLAY),
+                               .capsOff = host::caps_off(state->host),
                                .acceleratorOnly = acceleratorOnly});
     }
     if (rom) kpi_IOFreeData(rom, length);

@@ -93,16 +93,29 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
     </tr>
     <tr align="center">
-      <td align="left">Same picture on several monitors <sup>2</sup></td>
+      <td align="left">Multi-display <sup>7</sup></td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>➖</td>
+      <td>✅</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>➖</td>
+    </tr>
+    <tr align="center">
+      <td align="left">Mirroring <sup>2</sup></td>
       <td>Untested</td>
       <td>✅</td>
       <td>➖</td>
       <td>➖</td>
       <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
-      <td>➖</td>
+      <td>✅</td>
+      <td>Untested</td>
+      <td>Untested</td>
+      <td>Untested</td>
       <td>➖</td>
     </tr>
     <tr align="center">
@@ -254,7 +267,8 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves, and any ray tracing on Windfall's compute-only Metal device.<br>
 <sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
-<sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.
+<sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
+<sup>7</sup> A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port.
 
 ## Benchmark results
 
@@ -297,17 +311,17 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Metal compute in Windfall's own tests | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | llama.cpp, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| [Multi-GPU acceleration](metal/llama.cpp#multi-gpu-acceleration): llama.cpp on the card and the Mac's own GPU together | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
+| [Multi-GPU acceleration](metal/llama.cpp#multi-gpu-acceleration): llama.cpp on the card and the Mac's own GPU together | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested |
 | Connecting the dock while macOS runs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Geekbench 7, started with `windfall-mac run` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | A second Mac display on the card's own port, drawn by the Mac's GPU | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 3D in one program, started with `windfall-mac draw` | ➖ | ➖ | Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot | vkQuake and Godot |
 | Sleep | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested |
 | Desktop and all apps drawn by the card | ➖ | ➖ | ➖ | ➖ | ➖ | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) | [Trial](hosts/mac-desktop) |
-| [The card in every app's list of GPUs](https://github.com/geerlingguy/windfall/issues/320) | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| [The card in apps' list of GPUs](hosts/mac#the-card-in-the-list-of-every-app), however they are started, for computing | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
-✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
+✅ works, ➖ not working yet.
 
 In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 and the RTX A2000 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
@@ -401,17 +415,17 @@ You need:
 - System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure
 
 1. Turn SIP off: shut the Mac down and hold the power button until the startup options appear. Open Options, then Utilities > Terminal, run `csrutil disable` and restart.
-2. Get the package. Signed in to GitHub, open the newest [successful build](https://github.com/geerlingguy/windfall/actions/workflows/mac-dext.yml?query=branch%3Amaster+is%3Asuccess) and download `windfall-mac` under Artifacts. Or [build it yourself](#build-the-mac-package).
-3. Unzip the download if your browser didn't, then install the driver from the folder that has `windfall-mac.tar.gz`:
+2. Download the [latest release](https://github.com/geerlingguy/windfall/releases/latest) and install the driver (or [build the package yourself](#build-the-mac-package)):
 
    ```sh
+   curl -LO https://github.com/geerlingguy/windfall/releases/latest/download/windfall-mac.tar.gz
    tar xf windfall-mac.tar.gz
    cd windfall-mac
    ./windfall-mac install
    ```
 
    Allow Windfall in System Settings > General > Login Items & Extensions > Driver Extensions.
-4. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
+3. Switch the dock's power on, connect it to the Mac, and start the card. The first start of an Nvidia card downloads its firmware.
 
    ```sh
    ./windfall-mac status            # does the driver have the card?
@@ -420,16 +434,17 @@ You need:
    ./windfall-mac test
    ```
 
-Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves, so start them through `windfall-mac`:
+Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
 
 | To | Run |
 |:---|:---|
 | Run a Metal compute program on the card, such as llama.cpp with [Windfall's patch](metal/llama.cpp) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99` |
+| Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
 | Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
 | Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
 | The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
 | Stop the card, before you unplug the dock, switch it off or put the Mac to sleep | `./windfall-mac stop` |
-| Update Windfall | `stop`, `install` from the new package, then unplug the dock's USB4 cable for a few seconds |
+| Update Windfall | `stop`, `install` from the new package, then unplug the dock's USB4 cable for a few seconds. If you use `list on`, run it again |
 | Remove the driver | `./windfall-mac stop`, `./windfall-mac uninstall`, then `csrutil enable` the same way as in step 1 |
 
 If the card doesn't start on the second try, or doesn't come back after sleep, switch the dock's power off and on. [hosts/mac/README.md](hosts/mac/README.md) has the details.
