@@ -23,7 +23,7 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 ## Nvidia cards
 
-An RTX A2000 12GB (2026-12-28) and an RTX A4000 (2026-12-29) give the Pi Metal compute. Other cards with a GA102 to GA107 chip, such as
+An RTX A2000 12GB (2026-12-28), an RTX A4000 and an RTX 3080 Ti (2026-12-29) give the Pi Metal compute. Other cards with a GA102 to GA107 chip, such as
 the RTX 30 series, should too, but haven't been tried on a Pi. The Pi's own GPU keeps drawing the desktop, on the Pi's own HDMI port.
 `sudo windfall nvidia start --monitor any` shows the desktop on the card's own ports too (2026-12-28, an HDMI monitor on the A2000's
 Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you name](#apps-drawn-by-the-card) and the desktop
@@ -62,7 +62,7 @@ connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goe
 
 ## Video encoding and decoding
 
-The PRO W7700, the RX 9070 XT, the RTX A2000 and the RTX A4000 encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
+The PRO W7700, the RX 9070 XT, the RTX A2000, the RTX A4000 and the RTX 3080 Ti encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
 decode). `windfall video` runs a program in which macOS's VideoToolbox finds the card, here Homebrew's ffmpeg:
 
 ```sh
@@ -102,7 +102,7 @@ Without `windfall video`, programs keep macOS's own encoders and decoders.
 
 ## Sound
 
-On a Navi card, or an Nvidia card that shows the desktop on its own port (heard on an RTX A2000), a monitor that
+On a Navi card, or an Nvidia card that shows the desktop on its own port (heard on an RTX A2000, an RTX A4000 and an RTX 3080 Ti), a monitor that
 lists sound in its EDID shows up as a sound output while it is connected: stereo at 48 kHz, over HDMI, DisplayPort or a
 passive adapter. Two parts do that, and both start by themselves:
 

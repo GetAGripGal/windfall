@@ -1,0 +1,247 @@
+--- a/air_private.h
++++ b/air_private.h
+@@ -347,6 +347,16 @@
+    unsigned scratch_size;
+    unsigned shared_size;
+ 
++   /* locals of nothing but simdgroup matrices, by the BASE of their load_scratch_base_ptr: they get their places in
++    * scratch memory at the end (place_matrices) */
++   struct air_matrix_local {
++      uint64_t bytes;
++      unsigned matrix, align;   /* the bytes of one matrix as LLVM counts them */
++      bool met, whole;
++      unsigned at;
++   } *matrices;
++   unsigned num_matrices;
++
+    struct air_rays *rays;   /* the ray tracing functions (air_rays.c), NULL for a shader without */
+ 
+    /* module-scope variables, by their air_global */
+--- a/air_to_nir.c
++++ b/air_to_nir.c
+@@ -600,6 +600,23 @@
+    return t && t->kind == AIR_TYPE_VECTOR && t->count == 64;
+ }
+ 
++/* The bytes of one simdgroup matrix in a type made of nothing else, all of one element type, or 0 */
++static unsigned
++matrices_only(const struct air_type *t)
++{
++   if (air_is_simd_matrix(t))
++      return 64 * (air_type_bit_size(t->elem) / 8);
++   if (t->kind == AIR_TYPE_ARRAY)
++      return matrices_only(t->elem);
++   if (t->kind != AIR_TYPE_STRUCT || t->packed || !t->num_members)
++      return 0;
++   const unsigned first = matrices_only(t->members[0]);
++   for (unsigned i = 1; first && i < t->num_members; i++)
++      if (matrices_only(t->members[i]) != first)
++         return 0;
++   return first;
++}
++
+ unsigned
+ air_nir_components(const struct air_type *t)
+ {
+@@ -7047,6 +7064,17 @@
+        */
+       uint64_t size = air_type_alloc_size(c->m, in->aux_type) * count;
+       unsigned align = MAX2(in->align, air_type_abi_align(c->m, in->aux_type));
++      const unsigned matrix = matrices_only(in->aux_type);
++      if (matrix && size <= INT32_MAX) {
++         c->matrices = reralloc(c->mem_ctx, c->matrices, struct air_matrix_local, c->num_matrices + 1);
++         c->matrices[c->num_matrices] = (struct air_matrix_local){ .bytes = size, .matrix = matrix, .align = MAX2(align, 1) };
++         air_set(c, &in->base, air_val_ptr(c, (struct air_ptr){
++            .class = AIR_PTR_SCRATCH,
++            .offset = nir_load_scratch_base_ptr(&c->b, 1, 32, .base = c->num_matrices++),
++            .pointee = in->aux_type,
++         }));
++         return true;
++      }
+       c->scratch_size = ALIGN_POT(c->scratch_size, MAX2(align, 1));
+       struct air_ptr p = {
+          .class = AIR_PTR_SCRATCH,
+@@ -10720,6 +10748,174 @@
+    return nir_progress(true, impl, nir_metadata_none);
+ }
+ 
++/*
++ * Locals of simdgroup matrices. AIR's <64 x float> is 256 bytes, of which a thread has the first two elements
++ * (air_is_simd_matrix), so an array of 256 matrices took 64 KiB of each thread's scratch memory and used 2: MetalFX's
++ * convolutions, and with all threads of an RTX 3080 Ti that was more than 8 GB. Here such a local gets room for those two
++ * elements of each matrix. An address is the local's plus terms, each a multiple of a matrix, and a constant; where one is
++ * anything else (a pointer that a loop carries, bytes at an index) the local stays as LLVM lays it out.
++ */
++struct matrix_address {
++   int local;          /* of c->matrices, -1: none met yet */
++   int64_t constant;
++   nir_def *rest;      /* of the terms, in the bytes of the packed local */
++   bool ok;
++};
++
++/* Adds def times `times` to the address; with b, also emits the terms */
++static void
++matrix_terms(struct air_ctx *c, nir_builder *b, nir_def *def, int64_t times, unsigned matrix, struct matrix_address *a)
++{
++   if (nir_src_is_const(nir_src_for_ssa(def))) {
++      if (__builtin_mul_overflow(times, nir_src_as_int(nir_src_for_ssa(def)), &times) || times != (int32_t)times)
++         a->ok = false;
++      else
++         a->constant += times;
++      return;
++   }
++   nir_instr *instr = nir_def_instr(def);
++   if (instr->type == nir_instr_type_intrinsic &&
++       nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_scratch_base_ptr) {
++      a->ok &= times == 1 && a->local < 0;
++      a->local = nir_intrinsic_base(nir_instr_as_intrinsic(instr));
++      return;
++   }
++   if (instr->type == nir_instr_type_alu && def->num_components == 1) {
++      nir_alu_instr *alu = nir_instr_as_alu(instr);
++      nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
++      if (alu->op == nir_op_iadd) {
++         matrix_terms(c, b, x, times, matrix, a);
++         matrix_terms(c, b, nir_ssa_for_alu_src(b, alu, 1), times, matrix, a);
++         return;
++      }
++      /* (the lower half of a 64-bit sum or product is that of the lower halves) */
++      if ((alu->op == nir_op_u2u32 || alu->op == nir_op_i2i32) && x->bit_size == 64) {
++         matrix_terms(c, b, x, times, matrix, a);
++         return;
++      }
++      if (alu->op == nir_op_imul || alu->op == nir_op_ishl) {
++         nir_def *y = nir_ssa_for_alu_src(b, alu, 1);
++         if (alu->op == nir_op_imul && nir_src_is_const(nir_src_for_ssa(x))) {
++            nir_def *t = x;
++            x = y, y = t;
++         }
++         if (nir_src_is_const(nir_src_for_ssa(y))) {
++            int64_t by = nir_src_as_int(nir_src_for_ssa(y));
++            if (alu->op == nir_op_ishl)
++               by = 1ll << (by & 31);
++            if (!__builtin_mul_overflow(times, by, &by) && by == (int32_t)by) {
++               matrix_terms(c, b, x, by, matrix, a);
++               return;
++            }
++         }
++      }
++   }
++   if (times % matrix) {
++      a->ok = false;
++      return;
++   }
++   nir_def *term = nir_imul_imm(b, nir_u2u32(b, def), times / 32);
++   a->rest = a->rest ? nir_iadd(b, a->rest, term) : term;
++}
++
++/* Whether all that is made of a matrix local's address is sums, and the places of loads and stores */
++static bool
++only_addresses(nir_def *def)
++{
++   nir_foreach_use_including_if(use, def) {
++      if (nir_src_is_if(use))
++         return false;
++      nir_instr *user = nir_src_use_instr(use);
++      if (user->type == nir_instr_type_alu) {
++         nir_alu_instr *alu = nir_instr_as_alu(user);
++         if (alu->op != nir_op_iadd || alu->def.num_components != 1 || !only_addresses(&alu->def))
++            return false;
++      } else if (user->type == nir_instr_type_intrinsic) {
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(user);
++         if (!(in->intrinsic == nir_intrinsic_load_scratch || (in->intrinsic == nir_intrinsic_store_scratch && use == &in->src[1])))
++            return false;
++      } else {
++         return false;
++      }
++   }
++   return true;
++}
++
++static bool
++place_matrices(struct air_ctx *c)
++{
++   if (!c->num_matrices)
++      return false;
++   nir_function_impl *impl = nir_shader_get_entrypoint(c->nir);
++   nir_builder b = nir_builder_create(impl);
++   nir_foreach_block(block, impl) nir_foreach_instr(instr, block) {
++      if (instr->type == nir_instr_type_intrinsic &&
++          nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_scratch_base_ptr) {
++         struct air_matrix_local *l = &c->matrices[nir_intrinsic_base(nir_instr_as_intrinsic(instr))];
++         l->met = true;
++         l->whole |= !only_addresses(&nir_instr_as_intrinsic(instr)->def);
++      }
++   }
++   /* first which of them can be packed, then the packing */
++   for (unsigned pass = 0; pass < 2; pass++) {
++      if (pass) {
++         uint64_t size = c->nir->scratch_size;
++         for (unsigned i = 0; i < c->num_matrices; i++) {
++            struct air_matrix_local *l = &c->matrices[i];
++            if (!l->met)
++               continue;
++            size = align64(size, l->whole ? l->align : l->matrix / 32);
++            l->at = size;
++            size += l->whole ? l->bytes : l->bytes / 32;
++         }
++         c->nir->scratch_size = MIN2(size, UINT32_MAX);
++      }
++      nir_foreach_block(block, impl) nir_foreach_instr_safe(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++         const bool load = in->intrinsic == nir_intrinsic_load_scratch;
++         if (!load && in->intrinsic != nir_intrinsic_store_scratch)
++            continue;
++         b.cursor = nir_before_instr(instr);
++         struct matrix_address a = { .local = -1, .ok = true };
++         matrix_terms(c, &b, in->src[load ? 0 : 1].ssa, 1, 32, &a); /* whose local it is, before the size of its matrices is known */
++         if (a.local < 0 || c->matrices[a.local].whole)
++            continue;
++         struct air_matrix_local *l = &c->matrices[a.local];
++         const unsigned own = l->matrix / 32, bytes = load ? in->def.num_components * in->def.bit_size / 8
++                                                          : in->src[0].ssa->num_components * in->src[0].ssa->bit_size / 8;
++         a = (struct matrix_address){ .local = -1, .ok = true };
++         matrix_terms(c, &b, in->src[load ? 0 : 1].ssa, 1, l->matrix, &a);
++         const unsigned within = (unsigned)(a.constant & (l->matrix - 1));
++         if (!pass) {
++            /* past the thread's own two elements are 62 that nothing has a value for */
++            l->whole |= !a.ok || (within < own && within + bytes > own) || within + bytes > l->matrix;
++            continue;
++         }
++         if (within >= own) {
++            if (load)
++               nir_def_rewrite_uses(&in->def, nir_undef(&b, in->def.num_components, in->def.bit_size));
++            nir_instr_remove(instr);
++            continue;
++         }
++         const int64_t place = (a.constant - within) / 32 + within + l->at;
++         nir_src_rewrite(&in->src[load ? 0 : 1], a.rest ? nir_iadd_imm(&b, a.rest, place) : nir_imm_int(&b, (int)place));
++         const unsigned mul = MIN2(nir_intrinsic_align_mul(in), own);
++         nir_intrinsic_set_align(in, mul, nir_intrinsic_align_offset(in) % mul);
++      }
++   }
++   nir_foreach_block(block, impl) nir_foreach_instr_safe(instr, block) {
++      if (instr->type == nir_instr_type_intrinsic &&
++          nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_scratch_base_ptr) {
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++         b.cursor = nir_before_instr(instr);
++         nir_def_replace(&in->def, nir_imm_int(&b, (int)c->matrices[nir_intrinsic_base(in)].at));
++      }
++   }
++   return nir_progress(true, impl, nir_metadata_control_flow);
++}
++
+ #include <time.h>
+ static double
+ air_ms(void)
+@@ -11401,6 +11597,8 @@
+ 
+    NIR_PASS(_, c.nir, nir_opt_copy_prop);
+    NIR_PASS(_, c.nir, nir_opt_dce);
++   if (place_matrices(&c))
++      NIR_PASS(_, c.nir, nir_opt_dce);
+    nir_shader_alu_pass(c.nir, note_exact, nir_metadata_all, NULL);
+    if (c.nir->info.stage == MESA_SHADER_VERTEX)
+       NIR_PASS(_, c.nir, nir_propagate_invariant, true);

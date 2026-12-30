@@ -85,6 +85,7 @@
 <p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
+  <label>Show <select id="show"><option value="fastest">Fastest result per card</option><option value="all">All results</option></select></label>
   <button type="button" id="all">Download all PNGs (3840×2160, zip)</button> <span id="status" class="note" role="status"></span>
 </div>
 <ul class="legend" id="legend"></ul>
@@ -146,7 +147,7 @@
   // Every card's vendor, in the order of "By card".
   var CARDS = {
     'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
-    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
+    'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3080 Ti': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
 
@@ -214,6 +215,11 @@
     { card: 'RTX 3060', system: 'm4mini', geekbench: 88869, gb: 554923,
       llama3b_pp: 1800, llama3b_tg: 117.2, llama1b_pp: 4562, llama1b_tg: 174.2, godot: 105, vkquake: 304,
       source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 334 (170 fps in a window) and Godot with PR 284 on 2026-12-29.' },
+    { card: 'RTX 3080 Ti', system: 'pi5', geekbench: 123054, gb: 558686,
+      llama3b_pp: 3934.5, llama3b_tg: 185.0, llama1b_pp: 9059, llama1b_tg: 252.1,
+      qwen4iq2_pp: [600, 'best of 3 rounds'], qwen4iq2_tg: [56.8, 'best of 3 rounds'], godot: 9, vkquake: 92,
+      h264_enc: 34.9, hevc_enc: 35.3, h264_dec: 39.3, hevc_dec: 43.2,
+      source: '12 GB, 2026-12-29, PCIe Gen 3 x1, Windfall PR 348 (a49212d, Godot with 4814262), clocks held high, GGML_METAL_NVIDIA=1. Qwen4\'s other two rounds gave 320 and 592 tokens/s for prompts and 44.2 and 49.7 for text, probably because its per-layer embeddings stay on the Pi and don\'t fit in its 8 GB of RAM. Games with the desktop drawn by the card: vkQuake is the middle of six runs, Godot reaches 12 fps with FSR 2 instead of MetalFX. Video with ffmpeg 9.1, best of two runs.' },
     { card: 'RTX A4000', system: 'pi5', geekbench: 89329, gb: 558220,
       llama3b_pp: 2353.5, llama3b_tg: 123.96, llama1b_pp: 5792, llama1b_tg: 188.6,
       qwen4iq2_pp: [429, 'best of 4 rounds'], qwen4iq2_tg: [47.8, 'best of 4 rounds'], godot: 9, vkquake: 87,
@@ -230,6 +236,9 @@
       qwen4q4_pp: 96.82, qwen4q4_tg: 17.03, godot: 15, vkquake: [117.2, '120 fps limit'],
       h264_enc: 79.9, hevc_enc: 71.9, h264_dec: 89.8, hevc_dec: 132.9,
       source: '12 GB, 2026-12-29, PCIe Gen 4 x16, Windfall 2d62a9b, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit about half of the time. Qwen4 with -ncmoe 33 -t 24. Qwen4 and Godot ran once.' },
+    { card: 'RTX A2000', system: 'm4mini', geekbench: 77418, gb: 559022,
+      llama3b_pp: 1209.5, llama3b_tg: 97.7, llama1b_pp: 3232.6, llama1b_tg: 152.7,
+      source: '12 GB, 2026-12-30, in a USB4 dock, Windfall PR 358, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit.' },
     { card: 'RTX A2000', system: 'pi5', geekbench: 61830, gb: 555409,
       llama3b_pp: 1185.3, llama3b_tg: 89.1, llama1b_pp: 3070, llama1b_tg: 132.3, godot: 9, vkquake: 72,
       h264_enc: 35.1, hevc_enc: 35.5, h264_dec: 38.7, hevc_dec: 42.8,
@@ -265,12 +274,15 @@
     { card: 'Built-in CPU', system: 'pi5', llama3b_pp: 33.53, llama3b_tg: 5.46, llama1b_pp: 55.59, llama1b_tg: 8.74,
       h264_enc: 7.3, hevc_enc: 3.5, h264_dec: 66.0, hevc_dec: 48.8,
       source: '4 threads of the 8 GB Pi 5, 2026-12-28, in macOS with llama.cpp 0e66caddc and no layers on the card. Video on 2026-12-29 in macOS 27.2.1 with ffmpeg 9.1, 2.4 GHz throughout and no overclock; faster presets reach 14.6 fps (x264 veryfast) and 6.7 fps (x265 superfast).' },
+    { card: 'Built-in GPU', system: 'm5ultra', geekbench: 363052, gb: 558798,
+      llama3b_pp: 10170.19, llama3b_tg: 284.92, llama1b_pp: 25082.78, llama1b_tg: 445.72,
+      qwen4iq2_pp: 3382.68, qwen4iq2_tg: 109.45, qwen4q4_pp: [3274.15, 'all on the GPU'], qwen4q4_tg: [102.62, 'all on the GPU'],
+      h264_enc: 266.8, hevc_enc: 256.1, h264_dec: 236.3, hevc_dec: 225.9,
+      source: '80-core GPU, 256 GB, 2026-12-29, stock macOS 27.2.1 without a display, llama.cpp 3e09b63 and ffmpeg 9.1, with mac-bench.sh. Another Geekbench run scored 354,808. Geekbench\'s averages are 345,404 for the 80-core GPU and 333,629 for the 64-core one.' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
-    { card: 'Built-in GPU', system: 'm5ultra', geekbench: [345404, 'average'], smaller: 333629,
-      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 64-core GPU averages 333,629.' },
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'], smaller: 224474,
       llama3b_pp: 3334.43, llama3b_tg: 154.60,
-      source: '80-core GPU, average from the same page. The 60-core GPU averages 224,474. Llama on 2025-12-08, 512 GB, macOS 26.2, llama.cpp 4d3726278 (ai-benchmarks issue 42).' },
+      source: '80-core GPU, average on browser.geekbench.com/mac-benchmarks, read on 2026-12-28. The 60-core GPU averages 224,474. Llama on 2025-12-08, 512 GB, macOS 26.2, llama.cpp 4d3726278 (ai-benchmarks issue 42).' },
     { card: 'Built-in GPU', system: 'm2ultra', geekbench: [221091, 'average'],
       source: '76-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm1ultra', geekbench: [146502, 'average'],
@@ -317,12 +329,16 @@
     return v.toLocaleString('en-US', v >= 10000 ? { notation: 'compact', maximumFractionDigits: 1 } : {});
   }
 
-  function build(m, sort) {
+  // which: 'all', or 'fastest' for each card's best result in this chart. Built-in CPUs and GPUs always stay: each is a different chip.
+  function build(m, sort, which) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
       return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), smaller: m.key === 'geekbench' ? r.smaller : 0 };
     });
     if (!rows.length) return null;
+    if (which === 'fastest') rows = rows.filter(function (r) {
+      return r.vendor === 'builtin' || !rows.some(function (o) { return o.card === r.card && o.value > r.value; });
+    });
     var card = function (r) { return CARD_ORDER.indexOf(r.card); }, system = function (r) { return SYSTEM_ORDER.indexOf(r.system); };
     rows.sort(function (a, b) {
       return (sort === 'card' ? card(a) - card(b) : sort === 'system' ? system(a) - system(b) : 0) || b.value - a.value;
@@ -570,7 +586,7 @@
     });
   }
 
-  var charts, root = document.getElementById('charts'), sort = document.getElementById('sort');
+  var charts, root = document.getElementById('charts'), sort = document.getElementById('sort'), which = document.getElementById('show');
   function show() {
     charts = [];
     root.replaceChildren();
@@ -580,11 +596,12 @@
         anchor(h, m.id); root.appendChild(h);
         return;
       }
-      var c = build(m, sort.value);
+      var c = build(m, sort.value, which.value);
       if (c) { charts.push(c); root.appendChild(render(c)); }
     });
   }
   sort.addEventListener('change', show);
+  which.addEventListener('change', show);
   legend(); show(); table(); sources(); contents();
   // One zip, because browsers drop some files when a page starts many downloads at once.
   var all = document.getElementById('all');
