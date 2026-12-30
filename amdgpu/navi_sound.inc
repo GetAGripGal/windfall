@@ -23,16 +23,24 @@ void announce_sound(const Gpu &g, bool on) { // dce_aud_az_enable, _disable
 }
 bool sound_is_on(const Gpu &g) { return endpoint(g, kHotPlug) >> 31; }
 
-void stop_sound(const Gpu &g) {
-    if (!sound_is_on(g)) return;
+// The front end that has the sound, or -1. Only one monitor at a time has it.
+int sound_front(const Gpu &g) {
+    for (uint32_t i = 0; i < std::min(kPipes, kPins); ++i)
+        if (g.rd(DCN_REG(DIG, AFMT_CNTL, i)) & 1) return int(i);
+    return -1;
+}
+bool sound_is_on(const Gpu &g, uint32_t pipe) { // this pipe's
+    const int front = sound_front(g);
+    return front >= 0 && sound_is_on(g) && (DCN41 ? g.rd(DCN_REG(DIG, DIG_FE_CNTL, front)) & 7 : uint32_t(front)) == pipe; // DIG_SOURCE_SELECT
+}
+void stop_sound(const Gpu &g, uint32_t pipe) {
+    if (!sound_is_on(g, pipe)) return;
+    const uint32_t i = uint32_t(sound_front(g)); // the link may be another by now
     announce_sound(g, false);
-    for (uint32_t i = 0; i < (DCN41 ? kPins : 1); ++i) { // the front end that has it: the link may be another by now
-        if (!(g.rd(DCN_REG(DIG, AFMT_CNTL, i)) & 1)) continue;
-        update(g, DCN_REG(AFMT, AFMT_AUDIO_PACKET_CONTROL, i), 1, 0); // AUDIO_SAMPLE_SEND
-        update(g, DCN_REG(DP, DP_SEC_CNTL, i), 0x1111, 0);
-        update(g, DCN_REG(DIG, HDMI_INFOFRAME_CONTROL0, i), 1u << 4, 0);
-        update(g, DCN_REG(DIG, AFMT_CNTL, i), 1, 0);
-    }
+    update(g, DCN_REG(AFMT, AFMT_AUDIO_PACKET_CONTROL, i), 1, 0); // AUDIO_SAMPLE_SEND
+    update(g, DCN_REG(DP, DP_SEC_CNTL, i), 0x1111, 0);
+    update(g, DCN_REG(DIG, HDMI_INFOFRAME_CONTROL0, i), 1u << 4, 0);
+    update(g, DCN_REG(DIG, AFMT_CNTL, i), 1, 0);
 }
 
 // How an HDMI monitor gets the sample rate back from the pixel clock: N, and CTS in kHz of that clock (HDMI 1.4b, 7.2).
@@ -49,7 +57,8 @@ constexpr SoundClock sound_clock(unsigned rate, uint32_t khz) { // rate: 0 for 3
 
 // The picture has to run already. A monitor without sound gets none.
 void start_sound(const Gpu &g, const Port &port, uint32_t khz, const windfall::Monitor &m) {
-    stop_sound(g);
+    stop_sound(g, port.pipe);
+    if (sound_is_on(g)) return; // another monitor has it
     if (!m.pcm || (!port.dp && (!m.hdmi || encoder_mode(khz) != kHdmi))) return;
     // The controller's 24 MHz, from the pixel clock or from DisplayPort's reference; in units of 100 Hz
     const uint32_t source = REG(DMU, DCCG_AUDIO_DTO_SOURCE);
@@ -63,7 +72,7 @@ void start_sound(const Gpu &g, const Port &port, uint32_t khz, const windfall::M
         g.wr(REG(DMU, DCCG_AUDIO_DTO1_MODULE), kDpReference * 10);
         g.wr(REG(DMU, DCCG_AUDIO_DTO1_PHASE), 240000);
     } else {
-        update(g, source, kSelect | 7, 0); // DTO0, from OTG0
+        update(g, source, kSelect | 7, port.pipe); // DTO0, from the pipe's timing generator
         g.wr(REG(DMU, DCCG_AUDIO_DTO0_MODULE), khz * 10);
         g.wr(REG(DMU, DCCG_AUDIO_DTO0_PHASE), 240000);
     }
