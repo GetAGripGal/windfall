@@ -317,9 +317,11 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
+| M4 Max Mac Studio's GPU, 40 cores | 3919 | 2.0 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | RX 9070 XT, M4 Mac mini | 1252 | 6.1 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
+| M4 Max Mac Studio's CPU, 16 cores | 325 | 23.6 s |
 | RTX A4000, Ampere Altra | 280 | 27.4 s |
 | M4 Mac mini's CPU | 183 | 42.0 s |
 
