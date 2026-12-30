@@ -180,7 +180,44 @@ end:
   ret void
 }
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16}
+; struct part { float w; thread float *extra; } parts[2]; extra points at one of two other thread arrays, or nowhere:
+; o[i] = parts[i & 1].extra ? parts[i & 1].extra[i & 3] : 0
+%part = type { float, ptr }
+define void @extras(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %x = alloca [4 x i32], align 4
+  %y = alloca [4 x i32], align 4
+  %parts = alloca [2 x %part], align 8
+  %b0 = and i32 %i, 1
+  %b1 = and i32 %i, 3
+  %n = zext i32 %i to i64
+  %n0 = zext i32 %b0 to i64
+  %n1 = zext i32 %b1 to i64
+  %x1 = getelementptr inbounds [4 x i32], ptr %x, i64 0, i64 %n1
+  %y1 = getelementptr inbounds [4 x i32], ptr %y, i64 0, i64 %n1
+  store i32 7, ptr %x1, align 4
+  store i32 9, ptr %y1, align 4
+  %e0 = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 0, i32 1
+  %e1 = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 1, i32 1
+  %big = icmp ugt i32 %i, 100
+  %some = select i1 %big, ptr null, ptr %y
+  store ptr %x, ptr %e0, align 8
+  store ptr %some, ptr %e1, align 8
+  %e = getelementptr inbounds [2 x %part], ptr %parts, i64 0, i64 %n0, i32 1
+  %extra = load ptr, ptr %e, align 8
+  %none = icmp eq ptr %extra, null
+  br i1 %none, label %end, label %yes
+yes:
+  %q = getelementptr inbounds i32, ptr %extra, i64 %n1
+  %v = load i32, ptr %q, align 4
+  br label %end
+end:
+  %r = phi i32 [ 0, %0 ], [ %v, %yes ]
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  store i32 %r, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16, !17}
 !15 = !{ptr @maybe, !10, !11}
 !0 = !{ptr @store, !10, !11}
 !1 = !{ptr @read, !10, !11}
@@ -197,3 +234,4 @@ end:
 !13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
 !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 !16 = !{ptr @cases, !10, !11}
+!17 = !{ptr @extras, !10, !11}
