@@ -584,7 +584,8 @@ struct Frames {
     }
     int follows(int display) const { // which of the host's displays that one mirrors, or -1
         const uint32_t n = file && uint32_t(display) < WF_DESKTOP_DISPLAYS ? __atomic_load_n(&file->follows[display], __ATOMIC_SEQ_CST) : 0;
-        return n <= WF_DESKTOP_DISPLAYS && int(n) - 1 != display ? int(n) - 1 : -1;
+        if (!n || n > WF_DESKTOP_DISPLAYS || __atomic_load_n(&file->follows[n - 1], __ATOMIC_SEQ_CST)) return -1; // that one shows its own
+        return int(n) - 1;
     }
 };
 
