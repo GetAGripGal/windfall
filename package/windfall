@@ -231,8 +231,10 @@ serve_nvidia() { # launchd's job: starts the card and stays, for the firmware's 
     # not at install: 61 MiB that only these cards need
     until ( fetch_firmware "$ROOT/nvidia-firmware" "$ROOT/nvidia.sha256" "$NVIDIA_FIRMWARE" ); do sleep 30; done
     echo "$(date '+%F %T') starting the Nvidia card"
+    local drawn=()
+    [ ! -e "$FLAG" ] || drawn=(--desktop card)
     # shellcheck disable=SC2046 # the file holds several arguments
-    exec "$ROOT/windfall-nvidia" serve "$ROOT/nvidia-firmware" $(cat "$ROOT/nvidia.args" 2>/dev/null || true)
+    exec "$ROOT/windfall-nvidia" serve "$ROOT/nvidia-firmware" ${drawn[@]+"${drawn[@]}"} $(cat "$ROOT/nvidia.args" 2>/dev/null || true)
 }
 
 nvidia() { # COMMAND [OPTIONS]
