@@ -34,12 +34,14 @@ calls "$init
 stop"
 echo "PASS: start and stop"
 
-./windfall-mac start vbios --pm-limit 100 >/dev/null
-SECONDS=0
-launchctl bootout "$job" || true # as launchd ends it when the Mac shuts down
-for _ in $(seq 60); do launchctl print "$job" >/dev/null 2>&1 || break; sleep 0.2; done
-echo "the job lasted $SECONDS s"
-calls "$init
+for _ in 1 2 3; do
+    ./windfall-mac start vbios --pm-limit 100 >/dev/null
+    SECONDS=0
+    launchctl bootout "$job" || true # as launchd ends it when the Mac shuts down
+    for _ in $(seq 60); do launchctl print "$job" >/dev/null 2>&1 || break; sleep 0.2; done
+    echo "the job lasted $SECONDS s"
+    calls "$init
 stop"
-! pgrep -qf "^$dir/windfall-keeper " || { echo "FAILED: the job ended before the keeper"; exit 1; }
+    ! pgrep -qf "^$dir/windfall-keeper " || { echo "FAILED: the job ended before the keeper"; exit 1; }
+done
 echo "PASS: launchd waited until the card was stopped"

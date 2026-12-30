@@ -87,9 +87,10 @@ card_stop() {
 # A Mac that restarts or shuts down gives its programs only a few seconds, but waits for launchd's own jobs: this one passes the end on to
 # the keeper and lasts as long as that does. It is gone after a restart.
 guard() { # the keeper's PID
-    local plist domain
+    local dir plist domain r=1
     domain=user/$(id -u)
-    plist=$(mktemp -d)/$GUARD.plist
+    dir=$(mktemp -d)
+    plist=$dir/$GUARD.plist
     cat >"$plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -100,15 +101,20 @@ guard() { # the keeper's PID
 <key>ExitTimeOut</key><integer>30</integer>
 <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>
 trap 'kill -TERM $1; while kill -0 $1; do sleep 0.2; done; exit 0' TERM
+: &gt;'$dir/ready'
 while kill -0 $1; do sleep 5 &amp; wait; done
 </string></array>
 </dict></plist>
 END
     launchctl bootout "$domain/$GUARD" 2>/dev/null || true
     for _ in $(seq 20); do launchctl print "$domain/$GUARD" >/dev/null 2>&1 || break; sleep 0.2; done
-    launchctl bootstrap "$domain" "$plist"
-    local r=$?
-    rm -rf "$(dirname "$plist")"
+    if launchctl bootstrap "$domain" "$plist"; then # until its shell has set the trap, the end of the Mac would just end it
+        for _ in $(seq 50); do
+            if [ -e "$dir/ready" ]; then r=0; break; fi
+            sleep 0.1
+        done
+    fi
+    rm -rf "$dir"
     return $r
 }
 
