@@ -14,5 +14,5 @@ them for both hosts; this commit is the unchanged copy.
 macos-on-ampere has since removed `malum/malum-metal/` and builds from `metal/` here. Its llvmpipe build and launchd
 jobs stay there (`malum/altra-gpu/`).
 
-Windfall's own additions: `metal/rwa/malum_mirror.h` (with its hook in `malum_gpud.c`, under `WINDFALL_MIRROR`), `metal/rwa/malum_direct.h`, `metal/malum_frame.h` with `metal/rwa/malum_{app,desk}_frames.h`,
+Windfall's own additions: `metal/rwa/malum_mirror.h` (with its hook in `malum_gpud.c`, under `WINDFALL_MIRROR`), `metal/rwa/malum_direct.h`, `metal/rwa/malum_ahead.h`, `metal/malum_kept.h`, `metal/malum_frame.h` with `metal/rwa/malum_{app,desk}_frames.h`,
 `metal/windfall_desktop.h` and the `WINDFALL_HOST_PECTIN` parts of `MalumAltraMetal.m`, `desktop/` and `test/cmptex.py`.

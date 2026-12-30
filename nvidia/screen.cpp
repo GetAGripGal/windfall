@@ -120,7 +120,10 @@ bool Screen::begin(ScreenHost host, Port port) {
 void Screen::tick() {
     if (!now_.clock) return;
     const ScreenHost::State s = host_.state(glyph_);
-    if (s.slot && s.slot <= count_ && s.slot != shown_ && (dark_ || d_.flip(picture(s.slot - 1)))) shown_ = s.slot, frames_ += !dark_;
+    if (host_.next && before_ && (dark_ || d_.settled())) before_ = 0;
+    const uint32_t reads = 1u << shown_ | 1u << before_; // bit 0: none
+    const uint32_t next = host_.next ? host_.next(reads, shown_, s.slot) : s.slot;
+    if (next && next <= count_ && next != shown_ && (dark_ || d_.flip(picture(next - 1)))) before_ = shown_, shown_ = next, frames_ += !dark_;
     if ((s.pointer != last_.pointer || (s.pointer && (s.x != last_.x || s.y != last_.y))) && !dark_ && d_.pointer(s.pointer, s.x, s.y)) last_ = s;
     changed_ |= d_.changed();
     // Asking whether there is a monitor takes 50 ms over HDMI, three frames, so while one shows a picture, that's done only when
