@@ -25,6 +25,10 @@ card) [ $# -eq 3 ] || what= ;;
 *) what= ;;
 esac
 [ -n "$what" ] || { sed -n '2,/^set/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 1; }
+read -r -a wrap <<<"$WRAP"
+for program in "$BLENDER" ${wrap[0]+"${wrap[0]}"}; do
+  command -v "$program" >/dev/null || { echo "No program at $program: check BLENDER and WRAP." >&2; exit 1; }
+done
 mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
 
 kernel_source() {
@@ -40,7 +44,14 @@ kernel_source() {
   [ "$changed" = 2 ] || { echo "$changed files changed instead of 2: is this Blender 4.2.0?" >&2; exit 1; }
 }
 
-blender() { "$@" -b --factory-startup --python-exit-code 1 --python "$here/blender-bench.py" -- "$dir" "$mode" "$RUNS" "$name" 2>&1 | grep --line-buffered '^\[bench\]\|Error\|error'; }
+# Everything Blender writes goes to DIR/log-MODE.txt, and the results to the screen too.
+blender() {
+  local log="$dir/log-$mode.txt" status=0
+  # Cycles looks for --warm-up among the arguments: with it, the first start waits for the kernels made for an Apple GPU.
+  "$@" -b --factory-startup --python-exit-code 1 --python "$here/blender-bench.py" -- "$dir" "$mode" "$RUNS" "$name" --warm-up 2>&1 |
+    tee "$log" | { grep --line-buffered '^\[bench\]' || true; } || status=$?
+  [ $status = 0 ] || { tail -15 "$log"; echo "Blender ended with $status. All of its output: $log" >&2; exit $status; }
+}
 
 if [ "$what" != cpu ] && [ ! -s "$dir/cpu.png" ]; then
   echo "Rendering the CPU's picture to compare with."

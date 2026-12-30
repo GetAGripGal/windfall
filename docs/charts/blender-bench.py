@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The part of blender-bench.sh that runs inside Blender: DIR cpu|apple|card|picture RUNS NAME"""
+"""The part of blender-bench.sh that runs inside Blender: DIR cpu|apple|card|picture RUNS NAME --warm-up"""
 import hashlib
 import os
 import sys
@@ -12,7 +12,7 @@ SAMPLES = 128
 SCENE_SUM = "3e27ea4c59556c5bafad4de86babe3fd6ba84240e362194c01eea948230420af"  # the charts' scene: results with another one don't compare
 VERSION = "4.2.0"
 
-folder, what, runs, name = sys.argv[sys.argv.index("--") + 1:]
+folder, what, runs, name = sys.argv[sys.argv.index("--") + 1:][:4]
 here = os.path.dirname(os.path.abspath(__file__))
 scenes = os.path.join(here, "..", "..", "renderer", "test", "blender")
 
