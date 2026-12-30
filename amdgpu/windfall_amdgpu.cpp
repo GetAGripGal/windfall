@@ -51,6 +51,8 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 #ifdef __linux__
@@ -3214,7 +3216,7 @@ void usage() {
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
             "                                         [--tiling FILE]  (radeonsi: amdgpu's tiling tables from a recording)\n"
-            "                                         (Navi 14: also --pp-step, the SMU's features one by one, and --pp-pll, the engine clock from its PLL)\n"
+            "                                         (Navi 14: also --pp-step, the SMU's features one by one, --pp-pll, the engine clock from its PLL, and --pp-soft-table, the firmware's power table)\n"
             "                                         (Navi 22: --no-pm, --power-limit, --sclk-max; --pp-feature takes SMU feature bits)\n"
             "                                         [--card FILE]    (Navi cards: writes the card's description, for radeonsi)\n"
             "                                         [--pcie-gen N | --no-pcie-retrain]  (default: the fastest PCIe speed)\n"
@@ -3230,6 +3232,7 @@ void usage() {
             "       sudo windfall-amdgpu clocks [--sclk MHZ] [--mclk MHZ] [--fan PCT]   (show clocks/temp/fan, or set)\n"
             "       sudo windfall-amdgpu pcie [--gen N]   (the card's side of the PCIe link; --gen: retrain at Gen N)\n"
             "       sudo windfall-amdgpu power [--power-limit W] [--sclk-max MHZ]   (Navi 22: start power management after gfx-init --no-pm)\n"
+            "       sudo windfall-amdgpu power-tables [--fw DIR]   (Navi 14: how the VBIOS's power table and the firmware's differ)\n"
             "       sudo windfall-amdgpu clocks [--sclk MHZ|0] [--profile burst|default|3d|compute|list]   (Navi cards: show them; hold the engine clock, or 0: free it; how eagerly it rises)\n"
             "                                         (Navi cards: --mclk MHZ keeps the memory clock at least so high)\n"
             "       sudo windfall-amdgpu clocks --mclk-level max|auto|N   (max: memory at its highest clock, for benchmarks, until\n"
@@ -3657,6 +3660,17 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
 }
 
 // Navi 14 (gfx10.cpp built for GFX10.1). Its display is set up through the VBIOS's command tables.
+// The power table in the SMU's firmware file (smc_firmware_header_v2_0): for cards whose VBIOS says to take the driver's
+// (smu_v11_0_setup_pptable). Empty if there is none.
+std::vector<uint8_t> firmware_power_table(const char *fwDir) {
+    std::ifstream in(std::string(fwDir) + "/navi14_smc.bin", std::ios::binary);
+    const std::vector<uint8_t> f((std::istreambuf_iterator<char>(in)), {});
+    if (f.size() < 44) return {};
+    const Rom b{f};
+    const uint32_t at = b.u32(36), bytes = b.u32(40);
+    if (b.u16(8) != 2 || b.u16(10) != 0 || bytes < 8 || at > f.size() || bytes > f.size() - at) return {};
+    return {f.begin() + at, f.begin() + at + bytes};
+}
 int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir, const char *path,
                const char *check, const char *card, const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz,
                int profile, bool ownMode, const char *modeName, const Video &video, bool scanout, bool fullFrames) {
@@ -3704,6 +3718,26 @@ int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (atom::data_table(ctx, kPowerPlayInfo, &table, &size, nullptr, nullptr) && whole()) vbios.powerPlay = dev.rom.data() + table;
     if (atom::data_table(ctx, kSmcDpmInfo, &table, &size, &tf, &tc) && whole() && tf == 4 && tc == 5)
         vbios.board = dev.rom.data() + table; // atom_smc_dpm_info_v4_5
+    const uint32_t tableId = crev >= 3 ? rom.u32(at + 60u) : 0; // pplib_pptable_id
+    static std::vector<uint8_t> soft;
+    if (cmd == "power-tables" || tableId || power.softTable) soft = firmware_power_table(fwDir);
+    if (cmd == "power-tables") { // offline too: what the VBIOS's power table and the firmware's differ in
+        const auto u16 = [](const uint8_t *p) { return uint32_t(p[0] | p[1] << 8); };
+        printf("The VBIOS asks for power table %u (0: its own); its table has %u bytes, the firmware's %zu\n", tableId,
+               vbios.powerPlay ? u16(vbios.powerPlay) : 0, soft.size());
+        if (!vbios.powerPlay || soft.empty() || u16(vbios.powerPlay) != soft.size()) return 1;
+        for (size_t i = 0; i + 1 < soft.size(); i += 2)
+            if (u16(vbios.powerPlay + i) != u16(&soft[i]))
+                printf("  %4zu: VBIOS 0x%04x, firmware 0x%04x\n", i, u16(vbios.powerPlay + i), u16(&soft[i]));
+        for (const uint8_t *p : {vbios.powerPlay, vbios.board})
+            for (uint32_t i = 0; p && i < u16(p); ++i) printf("%02x%s", p[i], i % 64 == 63 || i + 1 == u16(p) ? "\n" : "");
+        return 0;
+    }
+    if (tableId || power.softTable) {
+        if (soft.empty()) printf("The SMU's firmware file has no power table (--fw DIR)\n");
+        else printf("Power table: the firmware's (the VBIOS asks for %u)\n", tableId);
+        vbios.powerPlay = soft.empty() ? nullptr : soft.data(); // without one power management stays off
+    }
     if (cmd == "modeset") {
         const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
         return set_navi_mode([&](wf_display *follow) { return navi14::gfx10_modeset(bus, fwDir, vbios, ownMode, want, follow); });
@@ -3831,7 +3865,7 @@ int main(int argc, char **argv) {
     int profile = -1;
     int pcieGen = 0;
     int fanPct = -1;
-    bool noPm = false, mclkHigh = false, ppStep = false, ppPll = false;
+    bool noPm = false, mclkHigh = false, ppStep = false, ppPll = false, ppSoft = false;
     uint32_t powerLimitW = 0, sclkMaxMHz = 0, mclkMaxMHz = 0;
     uint64_t ppFeature = 0; // Polaris: amdgpu's PP_FEATURE_MASK; Navi 22: SMU feature bits
     int mclkLevel = -1;
@@ -3873,6 +3907,7 @@ int main(int argc, char **argv) {
         else if (a == "--mclk-high") mclkHigh = true;
         else if (a == "--pp-step") ppStep = true;
         else if (a == "--pp-pll") ppPll = true;
+        else if (a == "--pp-soft-table") ppSoft = true;
         else if (a == "--no-mclk-high") {} // the default now; Malum's scripts still pass it
         else if (a == "--power-limit" && i + 1 < argc) powerLimitW = uint32_t(strtoul(argv[++i], nullptr, 10));
         else if (a == "--sclk-max" && i + 1 < argc) sclkMaxMHz = uint32_t(strtoul(argv[++i], nullptr, 10));
@@ -3903,7 +3938,7 @@ int main(int argc, char **argv) {
         cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
-        cmd != "power" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
+        cmd != "power" && cmd != "power-tables" && cmd != "audio" && cmd != "video" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
@@ -3975,7 +4010,7 @@ int main(int argc, char **argv) {
     }
 
     if (navi14) {
-        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep, ppPll},
+        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh, ppStep, ppPll, ppSoft},
                                  sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
