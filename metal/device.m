@@ -1431,7 +1431,7 @@ static int scratch_reserve(uint32_t waveBytes) {
     /* Navi 48 has 4 shader engines with 512 waves each, an Nvidia processor pair has 96 warps */
     static const uint64_t kBudget = 256u << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
-    /* The hardware goes further. Blender's kernels need up to 314 KiB: 412 MiB of VRAM on an RTX 3060. */
+    /* The hardware goes further. Blender's kernels need up to 743 KiB: 975 MiB of VRAM on an RTX 3060. */
     if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
     const uint32_t kEngines = gPol.nvidia ? nvidia_pairs() : 4;
     if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
