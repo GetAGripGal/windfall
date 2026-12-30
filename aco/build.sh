@@ -160,20 +160,21 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_compile.c" -o "$OBJ/paco_compile.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_nak.c" -o "$OBJ/paco_nak.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_texture.c" -o "$OBJ/paco_texture.o"
+"$CC" "${CFLAGS[@]}" -c "$HERE/paco_cache.c" -o "$OBJ/paco_cache.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_nv_texture.c" -o "$OBJ/paco_nv_texture.o"
 "$CC" "${CFLAGS[@]}" -I"$LLVM_INC" -c "$HERE/windfall_aco.c" -o "$OBJ/windfall_aco.o"
 # libpaco.a: the compiler without its command line, for the WindfallMetal
 # Metal plug-in (metal/build.sh), with the Mesa archives it needs
 # listed in mesa.libs.
 rm -f "$ROOT/libpaco.a"
-"$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_nv_texture.o" \
+"$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
     "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o"
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$ROOT/mesa.libs"
 # NAK and NIR call each other, which only GNU ld needs to be told.
 GROUP=("${LIBS[@]/#/$BUILD/}")
 [ "$(uname)" = Darwin ] || GROUP=(-Wl,--start-group "${GROUP[@]}" -Wl,--end-group)
-"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_nv_texture.o" \
+"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
     "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
     -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
