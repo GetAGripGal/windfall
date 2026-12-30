@@ -220,6 +220,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: clang -O2 -Wall -Wextra -Wno-missing-field-initializers -Werror -fno-objc-arc -framework Metal -framework Foundation -framework CoreGraphics metal/test_arguments.m -o /tmp/arguments && /tmp/arguments
+      - name: The test of barycentric coordinates, against Apple's
+        run: clang -O2 -Wall -Wextra -Wno-missing-field-initializers -Werror -fobjc-arc -framework Metal -framework Foundation renderer/test/test_app_barycentric.m -o /tmp/barycentric && /tmp/barycentric
 
   radeonsi:
     # Mesa's radeonsi for macOS over Windfall's kernel interface, cross-built like the malum job

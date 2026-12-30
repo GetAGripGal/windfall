@@ -1,0 +1,101 @@
+diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
+index 865d6d6..5d74f9d 100644
+--- a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
++++ b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
+@@ -107,7 +107,8 @@ struct ntv_context {
+          local_invocation_index_var, helper_invocation_var,
+          local_group_size_var, view_index_var,
+          base_vertex_var, base_instance_var, draw_id_var,
+-         frag_coord_var, layer_var;
++         frag_coord_var, layer_var,
++         barycentric_var[2][3]; // [no perspective][pixel, centroid, sample]
+ 
+    SpvId shared_mem_size;
+ 
+@@ -2890,6 +2891,34 @@ emit_load_vec_input(struct ntv_context *ctx, nir_intrinsic_instr *intr, SpvId *v
+    store_def(ctx, intr->def.index, result, type);
+ }
+ 
++/* the weights of a primitive's vertices; equal ones without the extension */
++static void
++emit_load_barycentric_coord(struct ntv_context *ctx, nir_intrinsic_instr *intr)
++{
++   const unsigned where = intr->intrinsic == nir_intrinsic_load_barycentric_coord_centroid ? 1 :
++                          intr->intrinsic == nir_intrinsic_load_barycentric_coord_sample ? 2 : 0;
++   const bool flat = nir_intrinsic_interp_mode(intr) == INTERP_MODE_NOPERSPECTIVE;
++   if (!ctx->sinfo->have_barycentric) {
++      SpvId third = emit_float_const(ctx, 32, 1.0 / 3.0);
++      SpvId parts[] = {third, third, third};
++      SpvId value = spirv_builder_const_composite(&ctx->builder, get_fvec_type(ctx, 32, 3), parts, 3);
++      store_def(ctx, intr->def.index, value, nir_type_float);
++      return;
++   }
++   SpvId *var = &ctx->barycentric_var[flat][where];
++   const bool first = !*var;
++   spirv_builder_emit_extension(&ctx->builder, "SPV_KHR_fragment_shader_barycentric");
++   spirv_builder_emit_cap(&ctx->builder, SpvCapabilityFragmentBarycentricKHR);
++   emit_load_vec_input(ctx, intr, var, flat ? "gl_BaryCoordNoPerspEXT" : "gl_BaryCoordEXT",
++                       flat ? SpvBuiltInBaryCoordNoPerspKHR : SpvBuiltInBaryCoordKHR, nir_type_float);
++   if (first && where == 1)
++      spirv_builder_emit_decoration(&ctx->builder, *var, SpvDecorationCentroid);
++   if (first && where == 2) {
++      spirv_builder_emit_cap(&ctx->builder, SpvCapabilitySampleRateShading);
++      spirv_builder_emit_decoration(&ctx->builder, *var, SpvDecorationSample);
++   }
++}
++
+ static void
+ emit_interpolate(struct ntv_context *ctx, nir_intrinsic_instr *intr)
+ {
+@@ -3911,6 +3940,12 @@ emit_intrinsic(struct ntv_context *ctx, nir_intrinsic_instr *intr)
+       emit_load_vec_input(ctx, intr, &ctx->sample_pos_var, "gl_SamplePosition", SpvBuiltInSamplePosition, nir_type_float);
+       break;
+ 
++   case nir_intrinsic_load_barycentric_coord_pixel:
++   case nir_intrinsic_load_barycentric_coord_centroid:
++   case nir_intrinsic_load_barycentric_coord_sample:
++      emit_load_barycentric_coord(ctx, intr);
++      break;
++
+    case nir_intrinsic_load_frag_coord:
+       emit_load_vec_input(ctx, intr, &ctx->frag_coord_var, "gl_FragCoord", SpvBuiltInFragCoord, nir_type_float);
+       break;
+diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.h b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.h
+index 4171f72..84c1e78 100644
+--- a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.h
++++ b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.h
+@@ -54,6 +54,7 @@ struct ntv_info {
+    bool is_native_vulkan; //ignore zink-isms
+    bool have_shader_viewport_index_layer;
+    bool have_shader_output_layer;
++   bool have_barycentric;
+    struct {
+       uint8_t flush_denorms:3; // 16, 32, 64
+       uint8_t preserve_denorms:3; // 16, 32, 64
+diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
+index ae547d6..df5f5a4 100644
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -1361,6 +1361,7 @@ zink_screen_init_compiler(struct zink_screen *screen)
+    screen->nir_options.support_indirect_outputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES);
+ 
+    screen->ntv_info.have_vulkan_memory_model = screen->info.have_KHR_vulkan_memory_model;
++   screen->ntv_info.have_barycentric = screen->info.have_KHR_fragment_shader_barycentric;
+    screen->ntv_info.have_workgroup_memory_explicit_layout = screen->info.have_KHR_workgroup_memory_explicit_layout;
+    screen->ntv_info.has_demote_to_helper = screen->info.have_EXT_shader_demote_to_helper_invocation;
+    screen->ntv_info.broken_arbitary_type_const = screen->driver_compiler_workarounds.broken_const;
+diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
+index eb46fa1..d57e95c 100644
+--- a/src/gallium/drivers/zink/zink_device_info.py
++++ b/src/gallium/drivers/zink/zink_device_info.py
+@@ -167,6 +167,10 @@ EXTENSIONS = [
+               alias="interlock",
+               features=True,
+               conditions=["$feats.fragmentShaderSampleInterlock", "$feats.fragmentShaderPixelInterlock"]),
++    Extension("VK_KHR_fragment_shader_barycentric",
++              alias="barycentric",
++              features=True,
++              conditions=["$feats.fragmentShaderBarycentric"]),
+     Extension("VK_EXT_sample_locations",
+               alias="sample_locations",
+               properties=True),

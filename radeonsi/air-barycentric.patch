@@ -1,0 +1,22 @@
+diff --git a/air_metal.c b/air_metal.c
+index 8270e34..abfb31f 100644
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -1454,7 +1454,7 @@ sw_fbfetch_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ }
+ 
+ /* the weights of a primitive's vertices, from the two that AMD's rasterizer gives: of the second and the third. llvmpipe
+- * has neither and gets equal weights */
++ * has neither and gets equal weights. Zink asks the card for them itself (mesa-barycentric.patch) */
+ static bool
+ barycentric_weights(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ {
+@@ -2417,7 +2417,7 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+       NIR_PASS(_, nir, nir_opt_dce);
+    }
+    bool amd = strstr(screen->get_name(screen), "radeonsi") != NULL;
+-   if (nir->info.stage == MESA_SHADER_FRAGMENT)
++   if (nir->info.stage == MESA_SHADER_FRAGMENT && !is_zink(screen))
+       NIR_PASS(_, nir, nir_shader_intrinsics_pass, barycentric_weights, nir_metadata_control_flow, &amd);
+    /* A fragment shader's [[position]]: the frontend hands it over as a system-value
+     * variable, because that is the one form both of the drivers behind this library can

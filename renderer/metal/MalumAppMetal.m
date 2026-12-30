@@ -96,6 +96,11 @@ static BOOL app_chess_family(NSInteger f) {
     const char *prog = getprogname();
     return (f == 1001 || f == 1002) && prog && !strcmp(prog, "Chess") && getenv("WINDFALL_3D");
 }
+/* Blender's window opens only on a Mac2 device. Mac1 has it use more than 31 textures at a time */
+static BOOL app_blender_family(NSInteger f) {
+    const char *prog = getprogname();
+    return (f == 2001 || f == 2002) && prog && !strcmp(prog, "Blender");
+}
 /* To find out what a program needs: WINDFALL_APP_FAMILIES=2002,5001 has it see these families too, and tells of each one that it asks
  * for. They promise more than works here, so it is only for tests */
 static BOOL app_test_family(NSInteger f, BOOL known) {
@@ -3396,9 +3401,9 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
 - (id)counterSets { return nil; }
 /* Only what works: the first common family, and none of the Mac or Apple ones, which promise compressed textures and more.
- * WebKit, Godot and Chess are the exceptions (app_webgl, app_apple_family, app_chess_family) */
+ * WebKit, Godot, Chess and Blender are the exceptions (app_webgl, app_apple_family, app_chess_family, app_blender_family) */
 - (BOOL)supportsFamily:(NSInteger)f {
-    return app_test_family(f, f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f) || app_chess_family(f));
+    return app_test_family(f, f == 3001 || (f == 2002 && app_webgl()) || app_apple_family(f) || app_chess_family(f) || app_blender_family(f));
 }
 /* macOS GPU family 1, versions 1 and 2, that every Mac has. By them wgpu (Veloren) knows a Mac, border colors and depth clipping */
 - (BOOL)supportsFeatureSet:(NSUInteger)f { return f == 10000 || f == 10001; }
@@ -3422,8 +3427,9 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)supportsRaytracingFromRender { return YES; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
 - (BOOL)supportsPullModelInterpolation { return NO; }
-- (BOOL)supportsShaderBarycentricCoordinates { return NO; }
-- (BOOL)areBarycentricCoordsSupported { return NO; }
+/* llvmpipe's are always a third */
+- (BOOL)supportsShaderBarycentricCoordinates { return _model != nil; }
+- (BOOL)areBarycentricCoordsSupported { return _model != nil; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 /* every Mac has them, so what a game does without them may never have been tried: 0 A.D.'s own unpacking left noise */
