@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 job=user/$(id -u)/org.windfall.mac.keeper
 ! pgrep -qf 'windfall-keeper ' || { echo "a keeper runs here" >&2; exit 1; }
 dir=$(cd "$(mktemp -d)" && pwd -P)
-trap 'cat /tmp/windfall-keeper.log; pkill -KILL -f "^$dir/windfall-keeper " || true; launchctl bootout "$job" 2>/dev/null || true; rm -rf "$dir"' EXIT
+[ ! -e /tmp/windfall-nvidia.lock ] || { echo "/tmp/windfall-nvidia.lock is there: windfall-nvidia ran on this Mac" >&2; exit 1; }
+trap 'cat /tmp/windfall-keeper.log; pkill -KILL -f "^$dir/windfall-keeper " || true; launchctl bootout "$job" 2>/dev/null || true; rm -rf "$dir" /tmp/windfall-nvidia.lock' EXIT
 "$here/build_keeper.sh" "$dir/windfall-keeper"
 cp "$here/windfall-mac" "$here/card.sh" "$dir/"
 : >"$dir/firmware.sha256"
@@ -67,3 +68,24 @@ stop"
     ! pgrep -qf "^$dir/windfall-keeper " || { echo "FAILED: the job ended before the keeper"; exit 1; }
 done
 echo "PASS: launchd waited until the card was stopped"
+
+# An Nvidia card, on a Mac that shuts down: macOS has told the server itself to end, and pgrep doesn't work any more
+: >"$dir/firmware-nvidia.sha256"
+cat >"$dir/windfall-nvidia" <<'END'
+#!/bin/bash
+echo $$ >/tmp/windfall-nvidia.lock
+trap 'sleep 4; echo "stopped, the card is as it was"; echo stopped >>"$(dirname "$0")/calls"; exit' TERM
+echo "the card is the kernel's"
+while :; do sleep 0.1; done
+END
+printf '#!/bin/sh\necho "\\"model\\" = \\"NVIDIA made-up card\\""\n' >"$dir/bin/ioreg"
+printf '#!/bin/sh\necho "sysmond service not found" >&2\nexit 3\n' >"$dir/bin/pgrep"
+cp "$dir/bin/pgrep" "$dir/bin/pkill"
+chmod +x "$dir/windfall-nvidia" "$dir/bin/"*
+PATH="$dir/bin:$PATH" ./windfall-mac start >/dev/null
+kill -TERM "$(cat /tmp/windfall-nvidia.lock)"
+launchctl bootout "$job" || true
+for _ in $(seq 60); do launchctl print "$job" >/dev/null 2>&1 || break; sleep 0.2; done
+calls stopped
+tail -n 1 /tmp/windfall-keeper.log | grep 'the card is stopped$'
+echo "PASS: an Nvidia card at a shutdown"

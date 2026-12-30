@@ -785,8 +785,10 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
 int start(const std::string &dir, double hold, const char *logs, const std::string &what, const std::vector<std::string> &files, bool fast, std::optional<Screen::Port> port, [[maybe_unused]] const windfall::Mode &wantMode) {
 #ifdef WINDFALL_MAC
     // A card that another windfall-nvidia still runs looks like one that was left running, and that one gets a reset. Held until the end
-    const int only = open("/tmp/windfall-nvidia.lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    // windfall-mac finds this program by the PID in it, also while the Mac shuts down, when pgrep doesn't work any more
+    const int only = open("/tmp/windfall-nvidia.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (only < 0 || flock(only, LOCK_EX | LOCK_NB)) fail("another windfall-nvidia runs the card (/tmp/windfall-nvidia.lock: %s)", strerror(errno));
+    if (ftruncate(only, 0) || dprintf(only, "%d\n", int(getpid())) < 0) fail("/tmp/windfall-nvidia.lock: %s", strerror(errno));
 #endif
     CardBus bus;
 #ifdef WINDFALL_MAC

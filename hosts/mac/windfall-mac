@@ -29,7 +29,12 @@ sip_off() { csrutil status | grep -q 'status: disabled'; }
 
 # shellcheck source=card.sh
 source "$HERE/card.sh"
-nvidia_tool() { pgrep -f "^$HERE/windfall-nvidia serve"; }
+nvidia_tool() { # not with pgrep: a Mac that shuts down ends the service behind it first
+    local pid
+    pid=$(cat /tmp/windfall-nvidia.lock 2>/dev/null) || return 1
+    [ -n "$pid" ] || return 1
+    case "$(ps -o command= -p "$pid" 2>/dev/null)" in *"$HERE/windfall-nvidia serve "*) echo "$pid" ;; *) return 1 ;; esac
+}
 keeper() { pgrep -f "^$HERE/windfall-keeper "; }
 
 fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
