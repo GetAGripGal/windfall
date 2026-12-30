@@ -294,14 +294,14 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Video
 
-4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29 and 2026-12-30. The CPUs use x264 and x265 with the `medium` preset.
+4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) on 2026-12-29 and 2026-12-30. The RX 9070 XT was in the M4 Mac mini's dock. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX 3060, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU | M5 Ultra Mac Studio's VideoToolbox |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Encode H.264 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 36.3 | 35.1 | 69.1 | 60.5 | | 7.3 | 266.8 |
-| Encode HEVC | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.2 | 35.5 | 19.5 | 57.9 | | 3.5 | 256.1 |
-| Decode H.264 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 | 236.3 |
-| Decode HEVC | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 43.2 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 |
+| | RX 9070 XT, M4 Mac mini | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX 3060, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU | M5 Ultra Mac Studio's VideoToolbox |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Encode H.264 | 124.4 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 36.3 | 35.1 | 69.1 | 60.5 | | 7.3 | 266.8 |
+| Encode HEVC | 78.1 | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.2 | 35.5 | 19.5 | 57.9 | | 3.5 | 256.1 |
+| Decode H.264 | 94.6 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 39.3 | 38.7 | 390.1 | 150.3 | | 66.0 | 236.3 |
+| Decode HEVC | 94.7 | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 43.2 | 42.8 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 |
 
 ### Apple silicon Macs
 
@@ -314,11 +314,12 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested |
 | 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Listed as a GPU in apps <sup>4</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
+| Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | Untested | ✅ | ➖ | ➖ | ➖ |
+| Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | Mac GPU display on eGPU port | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Desktop drawn by the card <sup>5</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
+| Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
 | eGPU hotplug | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Sleep <sup>6</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |
+| Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |
 | Works with SIP on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
 ✅ works, ➖ not working yet.
@@ -326,9 +327,10 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 <sup>1</sup> Started with `windfall-mac run`.<br>
 <sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).<br>
 <sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.<br>
-<sup>4</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
-<sup>5</sup> [How to try it](hosts/mac-desktop).<br>
-<sup>6</sup> The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.
+<sup>4</sup> H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).<br>
+<sup>5</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
+<sup>6</sup> [How to try it](hosts/mac-desktop).<br>
+<sup>7</sup> The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
