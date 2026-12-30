@@ -13,6 +13,7 @@
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
+#   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
 #   ./windfall-mac uninstall       then turn SIP back on (csrutil enable, in Recovery)
 set -euo pipefail
@@ -121,6 +122,25 @@ draw)
     fi
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
+old-displays) # too many of them, and all displays stall every 5 seconds (old_displays.m)
+    tool="$HERE/windfall-old-displays"
+    [ "${2:-}" = --forget ] || { [ $# -eq 1 ] || die "usage: $0 old-displays [--forget]"; exec "$tool"; }
+    [ "$(id -u)" != 0 ] || die "Run this without sudo: it asks for your password itself"
+    old=$("$tool" --ids)
+    [ -n "$old" ] || { echo "macOS remembers no old display of Windfall's"; exit; }
+    "$tool"
+    copy="$HERE/old-displays-$(date +%Y%m%d-%H%M%S).backup"
+    echo "Removing the ones marked \"old, Windfall\". macOS does that only for root, so it needs your password. A copy of its list: $copy"
+    # shellcheck disable=SC2086 # one word for each display
+    sudo "$tool" --forget "$copy" $old
+    for _ in $(seq 20); do # macOS says it worked even when it refused, so look
+        left=$("$tool" --ids)
+        [ -n "$left" ] || { "$tool"; exit; }
+        sleep 1
+    done
+    "$tool"
+    die "macOS still remembers some of them"
+    ;;
 status)
     csrutil status
     systemextensionsctl list | grep -i windfall || echo "The extension is not installed"
@@ -136,5 +156,5 @@ uninstall)
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

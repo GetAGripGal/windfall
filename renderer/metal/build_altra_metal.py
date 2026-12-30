@@ -246,6 +246,8 @@ exports:
       - _IOSurfaceGetWidth
       - _IOSurfaceGetHeight
       - _IOSurfaceGetBytesPerRow
+      - _IOSurfaceGetBytesPerElement
+      - _IOSurfaceGetBytesPerElementOfPlane
       - _IOSurfaceGetAllocSize
       - _IOSurfaceGetPlaneCount
       - _IOSurfaceGetBaseAddressOfPlane

@@ -29,7 +29,8 @@
 
 struct ma_ctl {
     uint32_t magic, version, pid;
-    uint32_t claimed;  /* by the app daemon: 1, by the renderer: 2 once it is ready, MA_NO_RENDERER if it can't start */
+    uint32_t claimed;  /* by the app daemon: 1, and 0 again if the renderer ended before it was ready; by the renderer: 2 once
+                        * it is ready, MA_NO_RENDERER if it can't start; by the app: MA_NO_RENDERER once it waits no longer */
     uint32_t req, rep; /* waited on with os_sync_wait_on_address */
     uint32_t len;      /* bytes of commands in data */
     uint32_t status;   /* 0 ok, else `err` says what went wrong first */

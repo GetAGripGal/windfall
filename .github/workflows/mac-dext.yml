@@ -19,6 +19,12 @@ jobs:
       - run: shellcheck -S error hosts/mac/windfall-mac hosts/mac/*.sh
       - name: The driver's logic against a made-up card
         run: hosts/mac/test.sh
+  old-displays:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Only disconnected displays that Windfall made are forgotten
+        run: hosts/mac/test_old_displays.sh
   extension:
     runs-on: macos-26
     steps:

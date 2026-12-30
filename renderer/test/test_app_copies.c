@@ -11,7 +11,7 @@
 #include "app_side.h"
 #include "malum_app_rates.h"
 
-enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, DEPTH_FOUR };
+enum { ARENA = 1, BUF0 = 10, BUFS = 5, LINEAR = 20, CARD = 21, KERNEL = 30, DRAWS, BLENDS, SETS, ANSWERS, DETAIL, TRILINEAR, DEPTH, DEPTH_SMALL, TEXEL, PEEK = 60, STAGED, TINT, ORDERED, CUBIC, IMPULSE, ROW, ROW_IN, ROW_OUT, TILE, ALIAS, TILED, TILED_RAW, PRODUCT, GAPS, GAP_TEXELS, GAP_BLOCK, SAMPLES, LAYERS, CELLS, PATCHES, ENCODE, COMMANDS, MESHES, MESH_COMMANDS, SPREAD, SPREAD_COLOR, SPREAD_DEPTH, SPREAD_STENCIL, COUNT_UP, HANDLES, HANDLE_A, HANDLE_B, NUMBERS, CHOSEN, TABLE, TURNS, RATED, CHAIN, KEPT, LEGACY, LEGACY_ALPHA, LAPS = 880, SLOTS = 900, FAR, SLOT_IN, SLOT_OUT, MOVED, UNSEEN, HIGH, COPY, CALLS, NARROW, NARROW_ALPHA, ALPHAS, FADE, FADES, FADED, FADED_TWO, FADED_THREE, TRADE, TRADED, TRADED_TWO, UNORDERED, PICK, DEEP, PUNNED, FACES, FACES_FLAT, FACES_CUBE, PAIRS, PAIRED, ARRAYS, WIDE, MATRICES, ARRAY_TEX, LATER_MEM = ARRAY_TEX + 9, LATER_TEX = LATER_MEM + 2, PRIVATE_ARGS = LATER_TEX + 4, OVER_PRIVATE, OVER_PRIVATE_TEX, WALK, DEPTH_FOUR, EXACT, LEFT, LEVELED, BOUNDS, BOUND_LOW, BOUND_OVER };
 #define W 64u
 #define H 48u
 #define STRIDE 512u /* wider than a row: the padding is the app's */
@@ -1722,6 +1722,100 @@ static int swizzles(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     }
     return 0;
 }
+/* a sampler's lowest level is kept in steps of 1/64, rounded down: 2.505 is 2.5, whose nearest level is 2, and 2.52 is over it */
+static int bounds(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1}, low[2] = {2.505f, 2.52f};
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    len = 0;
+    struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[1] + n[6]);
+    r->id = BOUNDS, r->colors = 1, r->samples = 1;
+    r->color[0] = (struct ma_blend){.format = 80, .mask = 15};
+    code(&r->code, "corner", n[1], "texel", n[6]);
+    memcpy(r + 1, air[1], n[1]);
+    memcpy((uint8_t *)(r + 1) + n[1], air[6], n[6]);
+    struct ma_texture *m = add(MA_TEXTURE, sizeof *m);
+    *m = (struct ma_texture){m->h, LEVELED, 80, 2, 8, 8, 1, 1, 4, 1, 1, 0, 0, 0};
+    for (uint32_t l = 0; l < 4; l++) {
+        const uint32_t w = 8 >> l;
+        struct ma_tex_io *t = add(MA_TEX_WRITE, sizeof *t + w * w * 4);
+        t->tex = LEVELED, t->level = l, t->stride = w * 4, t->size[0] = t->size[1] = w, t->size[2] = 1;
+        memset(t + 1, (int)(10 + l), w * w * 4);
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_sampler *f = add(MA_SAMPLER, sizeof *f);
+        f->id = BOUND_LOW + i, f->mip = 1, f->aniso = 1, f->normalized = 1, f->lod_min = low[i], f->lod_max = 1000;
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+        struct ma_draw *d = add(MA_DRAW, sizeof *d);
+        d->pipe = BOUNDS, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+        d->v.buf[0].id = BUF0 + POINTS, d->f.tex[0] = LEVELED, d->f.smp[0] = BOUND_LOW + i;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (post(s)) return 1;
+        len = 0;
+        const uint8_t level = s->mem[at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * (W / 2)] - 10;
+        if (level != 2 + i) return printf("a lowest level of %g reads level %u\n", low[i], level), 1;
+    }
+    return 0;
+}
+/* a sum over the SIMD group that is used only after a discard counts the pixels that are left, as Apple's compiler has it */
+static int left(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    len = 0;
+    struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[1] + n[59]);
+    r->id = LEFT, r->colors = 1, r->samples = 1;
+    r->color[0] = (struct ma_blend){.format = 80, .mask = 15};
+    code(&r->code, "corner", n[1], "left", n[59]);
+    memcpy(r + 1, air[1], n[1]);
+    memcpy((uint8_t *)(r + 1) + n[1], air[59], n[59]);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_pass *p = add(MA_PASS, sizeof *p);
+    p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = 1;
+    struct ma_draw *d = add(MA_DRAW, sizeof *d);
+    d->pipe = LEFT, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+    d->v.buf[0].id = BUF0 + POINTS;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t x = 0; x < W; x++) {
+        const uint8_t *t = s->mem + at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * x; /* BGRA */
+        if (x & 1 ? t[1] || t[2] : !t[1] || t[1] != t[2]) return printf("pixel %u counts %u of %u\n", x, t[2], t[1]), 1;
+    }
+    return 0;
+}
+/* bytes and 16-bit fields as the floats nearest to them, and sinpi and tanpi within 2 and 4 steps, with their zeros and poles */
+static int exact(struct side *s, const uint8_t *air, uint32_t n) {
+    float *b = (void *)(s->mem + at[SMALL]);
+    memset(b, 0, 512 * 32);
+    len = 0;
+    struct ma_compute_pipe *k = add(MA_COMPUTE_PIPE, sizeof *k + n);
+    k->id = EXACT;
+    code(&k->code, "exact", n, NULL, 0);
+    memcpy(k + 1, air, n);
+    add(MA_BEGIN, sizeof(struct ma_cmd));
+    struct ma_dispatch *d = add(MA_DISPATCH, sizeof *d);
+    d->pipe = EXACT, d->s.buf[0].id = BUF0 + SMALL;
+    for (int i = 0; i < 3; i++) d->size[i] = d->groups[i] = 1;
+    d->size[0] = 64, d->groups[0] = 8;
+    add(MA_END, sizeof(struct ma_cmd));
+    if (post(s)) return 1;
+    for (uint32_t i = 0; i < 512; i++) {
+        const uint32_t w = i * 66051;
+        const float *g = b + 8 * i;
+        for (int c = 0; c < 4; c++)
+            if (g[c] != (float)((w >> 8 * c & 255) / 255.)) return printf("byte %u gives %a\n", w >> 8 * c & 255, g[c]), 1;
+        for (int c = 0; c < 2; c++) {
+            const int v = (int16_t)(w >> 16 * c);
+            if (g[4 + c] != (float)(v < -32767 ? -1. : v / 32767.)) return printf("%d of 32767 gives %a\n", v, g[4 + c]), 1;
+        }
+        const double x = M_PI * (i / 128.), sn = i % 128 ? sin(x) : 0, tn = i % 32 ? tan(x) : i % 128 == 0 ? 0 : i % 128 == 32 ? 1 : i % 128 == 96 ? -1 : INFINITY;
+        if (fabs(g[6] - sn) > fabs(sn) * 0x1p-22) return printf("sinpi(%g) gives %a\n", i / 128., g[6]), 1;
+        if (i % 128 == 64 ? !isinf(g[7]) : fabs(g[7] - tn) > (i % 32 ? fabs(tn) * 0x1p-21 : 0)) return printf("tanpi(%g) gives %a\n", i / 128., g[7]), 1;
+    }
+    return 0;
+}
 /* a kernel reads one texture through its swizzle and writes another through that one's, which is the swizzle undone: a channel
  * takes the first component that names it, or its own if none does */
 static int copies(struct side *s, const uint8_t *air, uint32_t n) {
@@ -2583,6 +2677,9 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(meshes, air, n)
     CHECK(details, air, n)
     CHECK(swizzles, air, n)
+    CHECK(bounds, air, n)
+    CHECK(left, air, n)
+    CHECK(exact, air[58], n[58])
     CHECK(stencils, air[8], n[8])
     CHECK(stages, air[9], n[9])
     CHECK(flats, air, n)
@@ -2634,10 +2731,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk"};
-    static uint8_t air[58][65536];
-    uint32_t n[58];
-    for (int i = 0; i < 58; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk", "exact", "left"};
+    static uint8_t air[60][65536];
+    uint32_t n[60];
+    for (int i = 0; i < 60; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
