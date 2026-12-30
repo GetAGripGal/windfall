@@ -1721,7 +1721,9 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
 
 /* A kernel that spills (scratch: slow) is compiled again in two other ways, and the
  * one with the least scratch wins: with simdgroup_matrix loops rolled, as unrolled ones keep every tile in registers,
- * and with every calculation next to its first use. */
+ * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
+ * 2,200,000 dwords and take minutes each time. */
+#define MAX_DWORDS_AGAIN 200000u
 bool
 paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
@@ -1732,7 +1734,7 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
    if (!compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
                     errlen))
       return false;
-   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes; way++) {
+   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes && out->h.code_dw < MAX_DWORDS_AGAIN; way++) {
       struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;

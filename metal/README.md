@@ -44,7 +44,7 @@ written but hasn't run on a card yet.
 
 Argument buffers with buffers and values work: a kernel follows a buffer's
 address from memory, reads, writes and does atomics through it, and passes it
-around. Not run on a card yet. The app has to name such buffers with
+around (tested on an RTX A4000). The app has to name such buffers with
 `useResource:usage:`, as Metal demands: that is how the plug-in knows which host
 copies to upload before the kernel and, with `MTLResourceUsageWrite`, to read
 back after it. `useHeap:` does this for private heaps only, whose memory needs
