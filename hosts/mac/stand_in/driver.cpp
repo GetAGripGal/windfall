@@ -27,18 +27,18 @@ constexpr uint64_t kVram = 256u << 20;
 WindfallDriver_IVars *vars(void *ctx) { return static_cast<WindfallDriver_IVars *>(ctx); }
 
 constexpr Io kIo = {
-    nullptr,
-    [](void *c, uint64_t at) {
+    .ctx = nullptr,
+    .regRead = [](void *c, uint64_t at) {
         const Accel &a = vars(c)->accel;
         return at == uint64_t(a.rptrReg) * 4 ? uint32_t(a.wptr & a.ringMask) : 0u;
     },
-    [](void *, uint64_t, uint32_t) {},
-    [](void *c, uint64_t at) { return at == vars(c)->accel.fenceOffset ? vars(c)->accel.seq : vars(c)->vram[at / 4]; },
-    [](void *c, uint64_t at, uint32_t v) { vars(c)->vram[at / 4] = v; },
-    [](void *) {},
-    [](void *c) { IOLockLock(vars(c)->lock); },
-    [](void *c) { IOLockUnlock(vars(c)->lock); },
-    [](void *, uint64_t us) { IODelay(us); },
+    .regWrite = [](void *, uint64_t, uint32_t) {},
+    .vramRead = [](void *c, uint64_t at) { return at == vars(c)->accel.fenceOffset ? vars(c)->accel.seq : vars(c)->vram[at / 4]; },
+    .vramWrite = [](void *c, uint64_t at, uint32_t v) { vars(c)->vram[at / 4] = v; },
+    .startDma = [](void *) {},
+    .lock = [](void *c) { IOLockLock(vars(c)->lock); },
+    .unlock = [](void *c) { IOLockUnlock(vars(c)->lock); },
+    .sleepUs = [](void *, uint64_t us) { IODelay(us); },
 };
 } // namespace
 
