@@ -1354,8 +1354,9 @@ paco_init_locked(char *err, size_t errlen)
    mf_air_constant_tables(true);         /* they go behind the code */
    /* Larger arrays go to scratch memory: paco_nak.c, pick_arrays. With 128 words as RDNA4's limit, Blender's shade_background
     * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
-    * run yet keep in registers what they did before. */
-   mf_air_private_words(is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
+    * run yet keep in registers what they did before, unless WINDFALL_PRIVATE_WORDS says otherwise. */
+   const char *words = getenv("WINDFALL_PRIVATE_WORDS");
+   mf_air_private_words(words && atoi(words) > 0 ? (unsigned)atoi(words) : is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
    ready = true;
    return true;
 }
