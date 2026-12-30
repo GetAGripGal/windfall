@@ -307,7 +307,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | [The card in apps' list of GPUs](hosts/mac#the-card-in-the-list-of-every-app), however they are started, for computing | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | System Integrity Protection on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
-✅ works, ➖ not working yet. Whether macOS allows the card in every app's list of GPUs isn't known.
+✅ works, ➖ not working yet.
 
 In [the trial](hosts/mac-desktop), the RTX 3060, the RTX A2000 and the RTX PRO 6000 draw the whole macOS desktop and all apps' windows, on their own ports. On the RTX 3060 and the RTX A2000 at 1280x720 and 60 Hz, video and windows move smoothly. It needs System Integrity Protection and macOS's library validation off, and ends when you log out or restart.
 
@@ -420,11 +420,12 @@ You need:
    ./windfall-mac test
    ```
 
-Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves, so start them through `windfall-mac`:
+Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
 
 | To | Run |
 |:---|:---|
 | Run a Metal compute program on the card, such as llama.cpp with [Windfall's patch](metal/llama.cpp) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac run llama-bench -m MODEL -ngl 99` |
+| Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
 | Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
 | Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
 | The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
