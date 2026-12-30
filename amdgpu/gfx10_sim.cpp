@@ -547,6 +547,9 @@ struct Card {
         case PPSMC_MSG_GetRunningSmuFeaturesLow: answer = uint32_t(features); break;
         case PPSMC_MSG_GetRunningSmuFeaturesHigh: answer = uint32_t(features >> 32); break;
         case PPSMC_MSG_GetMinDpmFreq: answer = 500; break;
+#if GFX10_1
+        case PPSMC_MSG_GetVoltageByDpm: answer = 900 * 4; break;
+#endif
         case PPSMC_MSG_GetMaxDpmFreq: answer = arg >> 16 == PPCLK_UCLK ? 1000 : 2854; break;
         case PPSMC_MSG_SetHardMinByFreq:
             if (arg >> 16 == PPCLK_UCLK && features >> FEATURE_DPM_UCLK_BIT & 1) {

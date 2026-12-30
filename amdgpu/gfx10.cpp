@@ -939,6 +939,17 @@ void print_voltages(const Gpu &g) {
     const auto mv = [](uint32_t v) { return (6200 - int(v >> 16 & 0xff) * 25) / 4; };
     printf("    graphics %d mV, SoC %d mV (0x%x, 0x%x)\n", mv(a), mv(b), a, b);
 }
+// What the SMU makes of the chip's fused voltage curve (navi10_overdrive_get_gfx_clk_base_voltage), next to print_voltages.
+void print_curve(const Gpu &g, const PPTable_t &t) {
+    printf("  engine voltages the SMU wants:");
+    for (uint32_t mhz : {300u, 500u, 800u, 1100u, 1400u, 1700u, uint32_t(t.FreqTableGfx[1])}) {
+        uint32_t v = 0;
+        if (mhz > t.FreqTableGfx[1]) continue;
+        if (!smu_call(g, "engine voltage", PPSMC_MSG_GetVoltageByDpm, uint32_t(PPCLK_GFXCLK) << 16 | mhz, &v)) break;
+        printf(" %u MHz %u mV", mhz, (v & 0xffff) / 4);
+    }
+    printf("\n");
+}
 // Instead of EnableAllSmuFeatures: the last line printed names the feature after which the SMU stopped answering.
 bool step_features(const Gpu &g, uint64_t want) {
     const auto one = [&](unsigned bit) {
@@ -1054,6 +1065,9 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
     if (ok && power.maxMHz)
         ok = smu_call(g, "highest engine clock", PPSMC_MSG_SetSoftMaxByFreq,
                       uint32_t(PPCLK_GFXCLK) << 16 | std::min<uint32_t>(power.maxMHz, t.FreqTableGfx[1]));
+#if GFX10_1
+    if (ok && (on & f(FEATURE_DPM_GFXCLK_BIT))) print_curve(g, t);
+#endif
     if (ok && !burst_profile(g)) printf("  no burst profile: short jobs will run at low clocks\n");
     if (ok) return true;
     printf("  power management FAILED: back to the boot clocks\n");

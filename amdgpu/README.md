@@ -224,7 +224,7 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
 
 ### Navi 14 (Radeon Pro W5500)
 
-The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). The display, sound and `gfx-init` have run only against the simulated card in `ci/gfx10_sim.sh`.
+The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). On a Raspberry Pi 5, `gfx-init --no-pm` starts the card, all Metal checks pass, and one monitor at a time works at 1080p60, over DisplayPort and through a passive HDMI adapter (2026-12-30). Sound has run only against the simulated card in `ci/gfx10_sim.sh`.
 
 Its display engine (DCN 2.0) has no firmware of its own, so the tool runs the VBIOS's command tables to set up the connectors. The card has four DisplayPorts and no HDMI.
 
@@ -246,6 +246,8 @@ WINDFALL_PCI=0000:08:00.0 build/windfall-amdgpu run-kernel copy.paco --check cop
 ```
 
 Power management works as on the RX 6700 XT, with Navi 14's own power table and without the display's clocks. On the W5500 (105 W limit) the engine held about 1840 MHz under load for half a minute: 5.1 TFLOPS of multiply-adds at 90 W, 84 C hotspot, fan at 3400 rpm. The SMU raises the memory clock from 100 to 875 MHz when a kernel uses the memory (170 GB/s written, no errors in the samples checked); at rest the card takes 8 to 9 W, or 17 W with `--mclk-level max`. If a picture is on the display already, the memory clock is held at its highest, which has only run in the simulator.
+
+Power management doesn't work yet with the W5500 on the Pi: the SMU stops answering when the engine clock comes under its control. It ran at 800 MHz with the lowest engine voltage raised from 700 to 900 mV (`power --pp-feature 0x83a380033b --sclk-max 800 --pp-patch 104:e10`). Whether that card, its power supply or the code is at fault is open. To look into it, `power` also takes `--pp-step` (the SMU's features one by one), `--pp-pll` (the engine clock from its PLL), `--pp-soft-table` (the firmware's power table) and `--pp-patch OFFSET:HEX` (a 16-bit word of the table), and `power-tables` shows how the two tables differ.
 
 RDNA1 can't be told a texture's row pitch. A texture on a buffer works only if its rows are its width rounded up to 256 bytes; any other `bytesPerRow` is refused.
 
