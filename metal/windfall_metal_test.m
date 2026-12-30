@@ -125,6 +125,11 @@ static NSString *const kComputeSource = @
     "                 uint i [[thread_position_in_grid]]) {\n"
     "    if (i < n) c[i] = a[i] + b[i];\n"
     "}\n"
+    "struct FarArgs { ulong from[2], to; };\n" /* llama.cpp adds such offsets to a buffer bound at its start */
+    "kernel void far_copy(device const uchar *a [[buffer(0)]], device uchar *b [[buffer(1)]], constant FarArgs &k [[buffer(2)]],\n"
+    "                     uint i [[thread_position_in_grid]]) {\n"
+    "    for (uint j = 0; j < 2; ++j) ((device uint *)(b + k.to))[2 * i + j] = ((device const uint *)(a + k.from[j]))[i];\n"
+    "}\n"
     "struct SaxpyParams { float alpha; uint n; };\n"
     "kernel void saxpy(device const float *x [[buffer(0)]], device float *y [[buffer(1)]],\n"
     "                  constant SaxpyParams &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -2066,7 +2071,7 @@ int main(int argc, char **argv) {
             check(lib != nil, [NSString stringWithFormat:@"compile Metal source to AIR (%.0f ms)%s%s", libS * 1e3,
                                                          lib ? "" : ": ", lib ? "" : err.description.UTF8String]);
             NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pso = [NSMutableDictionary dictionary];
-            for (NSString *name in @[ @"vadd", @"saxpy", @"grid2d", @"grid_size", @"unaligned_tg", @"group_sum", @"count_odd", @"simd_ops", @"simd_matrix" ]) {
+            for (NSString *name in @[ @"vadd", @"saxpy", @"grid2d", @"grid_size", @"unaligned_tg", @"group_sum", @"count_odd", @"simd_ops", @"simd_matrix", @"far_copy" ]) {
                 id<MTLFunction> fn = [lib newFunctionWithName:name];
                 NSError *perr = nil;
                 t = now_s();
@@ -2523,6 +2528,31 @@ int main(int argc, char **argv) {
                     const uint32_t *w = probe.contents;
                     check(ran && w[0] == 0x3c3c3c3c && w[1] == 0x3c3c3c3c && w[2] == 0x3c3c3c3c,
                           @"fill 4 GiB + 4 KiB of a private buffer in one call");
+                    if (pso[@"far_copy"]) {
+                        /* a kernel reads at 0 and at 4 GiB, and writes 2 KiB behind that */
+                        const struct { uint64_t from[2], to; } k = {{0, 4ull << 30}, (4ull << 30) + 2048};
+                        id<MTLBuffer> back = [dev newBufferWithLength:512 options:MTLResourceStorageModeShared];
+                        BOOL far = run(q, ^(id<MTLBlitCommandEncoder> e) {
+                            [e fillBuffer:vast range:NSMakeRange(0, 256) value:0x11];
+                            [e fillBuffer:vast range:NSMakeRange(k.from[1], 256) value:0x22];
+                        });
+                        id<MTLCommandBuffer> cb = [q commandBuffer];
+                        id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                        [e setComputePipelineState:pso[@"far_copy"]];
+                        [e setBuffer:vast offset:0 atIndex:0];
+                        [e setBuffer:vast offset:0 atIndex:1];
+                        [e setBytes:&k length:sizeof k atIndex:2];
+                        [e dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                        [e endEncoding];
+                        [cb commit];
+                        [cb waitUntilCompleted];
+                        far &= cb.status == MTLCommandBufferStatusCompleted && run(q, ^(id<MTLBlitCommandEncoder> b) {
+                            [b copyFromBuffer:vast sourceOffset:k.to toBuffer:back destinationOffset:0 size:512];
+                        });
+                        const uint32_t *f = back.contents;
+                        for (uint32_t j = 0; j < 128; ++j) far &= f[j] == (j & 1 ? 0x22222222u : 0x11111111u);
+                        check(far, @"a kernel reads and writes over 4 GiB into a buffer");
+                    }
                 } else {
                     printf("  fill over 4 GiB: skipped, not enough VRAM\n");
                 }

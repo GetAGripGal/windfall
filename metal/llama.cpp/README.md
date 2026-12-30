@@ -7,6 +7,7 @@ environment variables:
 
 - `GGML_METAL_DEVICE_NAME=<text>`: use the first Metal device whose name
   contains the text, for example `RX 460`.
+  Several, separated by commas, are one device each, in that order: see [Multi-GPU acceleration](#multi-gpu-acceleration).
 - `GGML_METAL_SIMDGROUP_REDUCTION=1`: use the kernels that need 32-wide
   `simd_*` operations, which WindfallMetal provides.
 - `GGML_METAL_SIMDGROUP_MM=1`: use the matrix-matrix kernels (`kernel_mul_mm_*`,
@@ -15,7 +16,8 @@ environment variables:
   through subgroup shuffles. Without it, prompts run through matrix-vector
   kernels one row at a time.
 - `GGML_METAL_BF16=1`: use the `bfloat` kernels. A model with BF16 weights needs it, or llama.cpp multiplies those on the
-  CPU: Qwen4 35B A3B UD-IQ2_XXS writes 87 tokens per second with it on an RX 9070 XT, 29 without.
+  CPU: Qwen4 35B A3B UD-IQ2_XXS writes 87 tokens per second with it on an RX 9070 XT, 29 without
+  (being rechecked, [issue 382](https://github.com/geerlingguy/windfall/issues/382)).
 - `GGML_METAL_MUL_MM_GCN=1`: with `GGML_METAL_SIMDGROUP_MM=1`, multiply Q4_K, Q6_K and Q8_0
   weights with `mul_mm_gcn.metal`, written for GCN's 64-lane waves instead of
   8x8 `simdgroup_matrix` operations. Other types, and rows whose length isn't a
@@ -61,6 +63,55 @@ GGML_METAL_DEVICE_NAME="RX 460" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_NO_R
 `pi-round.sh` (copied to the Pi as `~/pi-round.sh`) runs the usual test
 steps there; its `llama-mm` step adds the `GGML_METAL_SIMDGROUP_MM` change to
 an already patched checkout and rebuilds it.
+
+## Multi-GPU acceleration
+
+On a stock Mac with a card in a dock ([hosts/mac](../../hosts/mac/README.md)), llama.cpp can put some of a model's layers on the card
+and the rest on the Mac's own GPU. It is for models that are too large for one of them, and for long prompts:
+
+```
+GGML_METAL_DEVICE_NAME="RTX A2000,Apple M4" GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_SIMDGROUP_MM=1 \
+GGML_METAL_NVIDIA=1 GGML_METAL_BF16=1 GGML_METAL_NO_RESIDENCY=1 \
+  ./windfall-mac run llama-bench -m MODEL -ngl 99 -ts 3/5
+```
+
+- `-ts` is each device's share of the layers, in the order of the names. `llama-bench` wants a slash between them, other programs a comma.
+- The other settings on this page reach only GPUs that aren't Apple's, except `GGML_METAL_ADD_NORM`.
+- Where the layers change GPU, the results go through the Mac's memory: a few kilobytes for each token written.
+- Prompts longer than one batch (`-ub`, 512 tokens) keep both GPUs busy. `-ot`, `-ncmoe` and a MoE cache switch that off.
+- Tokens are written by one GPU after the other, so text comes at a speed between the two. A model that fits on the faster GPU writes fastest there.
+- More than 4 GiB of weights on the card need Windfall PR 379.
+
+An RTX A2000 12GB with an M4 Mac mini (32 GB), 2026-12-30, the card's clocks held high, in tokens per second:
+
+| Model | Layers | Prompt of 512 | Prompt of 2048 | Text |
+|---|---|---:|---:|---:|
+| Qwen3-Next 80B A3B UD-IQ3_XXS (33.1 GB), too large for either GPU | M4, 28 layers on its GPU and the rest on the CPU | 82 | 91 | 20.4 |
+| | M4, the experts of 24 layers on the CPU | 108 | 153 | 18.7 |
+| | both, `-ts 16/33` | **259** | **389** | **28.0** |
+| Qwen4 35B A3B UD-Q6_K, too large for either GPU | M4, the last layer on the CPU | 260 | 274 | 22.0 |
+| | both, `-ts 3/5` | 308 | **458** | **24.8** |
+| Qwen4 35B A3B UD-Q4_K_M, too large for the card | M4 | **343** | 348 | 24.9 |
+| | both, `-ts 3/5` | 334 | **497** | **26.0** |
+| Llama 3.2 3B Q4_K_M, fits on both | M4 | 555 | 524 | 45.3 |
+| | A2000 | **1228** | 1167 | **98.5** |
+| | both, `-ts 3/1` | 967 | **1251** | 63.8 |
+
+Qwen3-Next 80B leaves 1.1 GiB free on the card with that split. Its text reads well, but isn't word for word what the M4 and the CPU write.
+
+How large a model fits on both, with a 32 GB Mac mini (macOS gives its GPU about 27 GB) and room for a context of a few thousand
+tokens. Only 12 GB has been tried, with a model of 33 GB; the rest are estimates:
+
+| Card's memory | Model's size, about |
+|---:|---:|
+| none | 25 GB |
+| 12 GB | 36 GB |
+| 16 GB | 40 GB |
+| 24 GB | 48 GB |
+| 32 GB | 56 GB |
+
+Mixtures of experts suit this best, as each token uses only a small part of their weights. Qwen4's files are larger than what they
+need here, because llama.cpp reads one of its tables (11 to 22 GB) from the SSD.
 
 ## Chat in a browser
 

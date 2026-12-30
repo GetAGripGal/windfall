@@ -41,6 +41,10 @@
 ;   float halves(device float *b, half2 h, uint) { return *b = helper(h.x + h.y); } with helper adding 1
 ; pick: v[i] with z = 0 and w = the value for v[i].z in a switch over 0 to 3 without a default: 1, 3, 5 or 8
 ; place, again: v[i] with z = v[i].z * v[i].w + 0.1 and w = 1, and a color, for which again uses the product too
+;   kernel void exact(device float4 *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i * 2] = unpack_unorm4x8_to_float(i * 66051);
+;     b[i * 2 + 1] = float4(unpack_snorm2x16_to_float(i * 66051), precise::sinpi(i / 128.0f), precise::tanpi(i / 128.0f)); }
+;   fragment float4 left(float4 p [[position]]) { float n = simd_sum(1.0f); if (uint(p.x) & 1) discard_fragment();
+;     return float4(n / 255, simd_sum(1.0f) / 255, 0, 1); }
 ; answers has no Metal source: b[0 to 7] are comparisons of the floats b[16] and b[17], b[8] the mip levels of a written texture, b[9] entry b[18] of a constant table
 ;   struct Px { half4 c [[color(0)]]; };
 ;   kernel void tile(imageblock<Px> t, ushort2 p [[thread_position_in_threadgroup]]) { Px v = t.read(p); v.c.rgb *= 0.5; t.write(v, p); }
@@ -2064,3 +2068,62 @@ define void @walk(ptr addrspace(1) %b, ptr addrspace(2) %c, i32 %i) {
 !3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
 !4 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"c"}
 !5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+;;; exact
+declare <4 x float> @air.unpack.unorm4x8.v4f32(i32)
+declare <2 x float> @air.unpack.snorm2x16.v2f32(i32)
+declare float @air.sinpi.f32(float)
+declare float @air.tanpi.f32(float)
+define void @exact(ptr addrspace(1) %b, i32 %i) {
+  %w = mul i32 %i, 66051
+  %u = call <4 x float> @air.unpack.unorm4x8.v4f32(i32 %w)
+  %n = call <2 x float> @air.unpack.snorm2x16.v2f32(i32 %w)
+  %f = uitofp i32 %i to float
+  %x = fmul float %f, 7.812500e-03
+  %s = call float @air.sinpi.f32(float %x)
+  %t = call float @air.tanpi.f32(float %x)
+  %n4 = shufflevector <2 x float> %n, <2 x float> undef, <4 x i32> <i32 0, i32 1, i32 undef, i32 undef>
+  %r0 = insertelement <4 x float> %n4, float %s, i64 2
+  %r1 = insertelement <4 x float> %r0, float %t, i64 3
+  %j = shl i32 %i, 1
+  %k = or i32 %j, 1
+  %p = getelementptr inbounds <4 x float>, ptr addrspace(1) %b, i32 %j
+  store <4 x float> %u, ptr addrspace(1) %p, align 16
+  %q = getelementptr inbounds <4 x float>, ptr addrspace(1) %b, i32 %k
+  store <4 x float> %r1, ptr addrspace(1) %q, align 16
+  ret void
+}
+!air.kernel = !{!10}
+!10 = !{ptr @exact, !11, !12}
+!11 = !{}
+!12 = !{!13, !14}
+!13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"b"}
+!14 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
+;;; left
+declare float @air.simd_sum.f32(float) #0
+declare void @air.discard_fragment() #1
+define <4 x float> @left(<4 x float> %p) {
+  %n = call float @air.simd_sum.f32(float 1.0) #0
+  %x = extractelement <4 x float> %p, i64 0
+  %i = fptoui float %x to i32
+  %o = and i32 %i, 1
+  %c = icmp eq i32 %o, 0
+  br i1 %c, label %on, label %gone
+gone:
+  call void @air.discard_fragment() #1
+  br label %on
+on:
+  %m = call float @air.simd_sum.f32(float 1.0) #0
+  %r = fdiv float %n, 255.0
+  %g = fdiv float %m, 255.0
+  %c0 = insertelement <4 x float> <float undef, float undef, float 0.0, float 1.0>, float %r, i64 0
+  %c1 = insertelement <4 x float> %c0, float %g, i64 1
+  ret <4 x float> %c1
+}
+attributes #0 = { convergent nounwind }
+attributes #1 = { nounwind }
+!air.fragment = !{!60}
+!60 = !{ptr @left, !61, !63}
+!61 = !{!62}
+!62 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!63 = !{!64}
+!64 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}

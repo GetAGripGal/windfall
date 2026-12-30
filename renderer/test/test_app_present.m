@@ -14,10 +14,13 @@ static void note(const char *what) { strcat(strcat(seen, seen[0] ? " " : ""), wh
 static double app_now(void) { return 0; }
 #define app_log(...) note("gave-up")
 #define ravyn_invoke_block1(block, arg) ((void)(arg), note(locked ? "locked" : running && !telling ? "in-the-way" : ((Handler *)(block))->_name), [((Handler *)(block))->_drawable present])
+static int held; /* another handler has not returned: no drawable may be presented but on _hear, behind it */
+static int turns; /* what goes to _back is noted, too */
 static int running, telling; /* a handler may wait for the queue's next work, so none is called on _work or _back */
 #define dispatch_async(queue, ...) do { \
     const int was = telling; \
-    telling = strstr(#queue, "_tell") != NULL; \
+    telling = strstr(#queue, "_tell") || strstr(#queue, "_hear"); \
+    if (turns && !telling) note("behind:"); \
     (__VA_ARGS__)(); \
     telling = was; \
 } while (0)
@@ -50,7 +53,7 @@ struct app_handlers { id *b; int n, ran; };
 @end
 @interface Thing : Object @end
 @implementation Thing
-- (void)present { note(gOrder.first ? "present(others still wait)" : "present"); }
+- (void)present { note(held && !telling ? "present(before a handler)" : gOrder.first ? "present(others still wait)" : "present"); }
 - (id)retain { return self; }
 @end
 /* signaled by an app that first waits for the command buffer to be scheduled */
@@ -58,11 +61,15 @@ struct app_handlers { id *b; int n, ran; };
 - (void)raise:(uint64_t)v until:(uint32_t)n;
 - (void)send:(uint64_t)v until:(uint32_t)n;
 @end
-static int sent_only; /* the event's work is in the renderer, its results are not back */
+static int sent_only; /* the event's work is in the renderer, its results are not back: 2 once somebody waited for them */
+static int both; /* ... and another queue's command buffer uses the same surface */
 @implementation Event
 - (BOOL)waitSent:(uint64_t)v ms:(uint64_t)ms { return sent_only || [self wait:v ms:ms]; }
 - (void)send:(uint64_t)v until:(uint32_t)n { note("sent"); }
-- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms { return v == 0 || strstr(seen, "scheduled") != NULL; }
+- (BOOL)wait:(uint64_t)v ms:(uint64_t)ms {
+    if (sent_only == 1 && ms && !both) sent_only = 2, note("results");
+    return sent_only == 2 || v == 0 || strstr(seen, "scheduled") != NULL;
+}
 - (void)setSignaledValue:(uint64_t)v { note("signal"); }
 - (void)raise:(uint64_t)v until:(uint32_t)n { _until = n, note("signal"); }
 @end
@@ -113,7 +120,7 @@ typedef IMP MalumIMP;
 #define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming; id _tell, _back; pthread_t _on[3]; int _slots; }
+@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _ahead, _telling; id _tell, _hear, _back; pthread_t _on[4]; int _slots; }
 - (void)close;
 @end
 @implementation MalumAppQueue
@@ -136,6 +143,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     struct ma_order _order;
     struct ma_order_use *_uses;
     MalumAppQueue *_queue;
+    int _early, _undrawn;
 }
 @end
 /* what the renderer answers when it may: the number of results that are still on their way, and whether they come at all */
@@ -186,6 +194,51 @@ static void check(const char *name, int surface, int wrote, int kind, uint64_t v
     printf("%s ... then waited for: %s\n", ok ? "ok  " : "FAIL", seen);
     failed |= !ok;
 }
+/* a scheduled handler of this or an earlier command buffer is still running */
+static void check_held(void) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    struct ma_order_use use = {7, 1};
+    Handler *completed = make("Handler");
+    completed->_name = "completed";
+    c->_uses = &use, c->_status = 2, c->_n = 16, c->_npresent = 1, c->_present[0] = make("Thing"), c->_queue = make("MalumAppQueue");
+    c->_queue->_telling = 1;
+    [c __waitUntilCompletedAsync:completed];
+    ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, 1);
+    seen[0] = 0;
+    held = 1, [c execute], held = 0;
+    const int ok = !strcmp(seen, "run present completed") && c->_status == 4 && c->_queue->_telling == 1;
+    printf("%s a scheduled handler still runs: %s\n", ok ? "ok  " : "FAIL", seen);
+    failed |= !ok;
+}
+/* no surface, and maybe an earlier command buffer whose results, and so its handlers, are still to come */
+static void check_turn(const char *name, uint32_t coming, const char *want) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    Handler *scheduled = make("Handler");
+    scheduled->_name = "scheduled";
+    c->_status = 2, c->_n = 16, c->_npresent = 1, c->_present[0] = make("Thing"), c->_queue = make("MalumAppQueue");
+    c->_queue->_coming = coming;
+    [c addScheduledHandler:scheduled];
+    seen[0] = 0;
+    turns = 1, [c execute], turns = 0;
+    const int ok = !strcmp(seen, want) && c->_status == 4 && c->_queue->_coming == coming && !c->_queue->_telling;
+    printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
+    failed |= !ok;
+}
+/* it waits, before all of its work, for what only the renderer has: its work need not wait for the results, all others do */
+static void check_first(const char *name, size_t n, int heard, const char *want) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    Handler *scheduled = make("Handler"), *completed = make("Handler");
+    scheduled->_name = "scheduled", completed->_name = "completed";
+    c->_status = 2, c->_n = n, c->_npresent = 1, c->_present[0] = make("Thing"), c->_queue = make("MalumAppQueue");
+    c->_nacts = 1, c->_acts[0] = (struct app_act){0, 0, make("Event"), 1};
+    if (heard) [c addScheduledHandler:scheduled];
+    [c __waitUntilCompletedAsync:completed];
+    seen[0] = 0;
+    sent_only = turns = 1, [c execute], sent_only = turns = 0;
+    const int ok = !strcmp(seen, want) && c->_status == 4 && !c->_queue->_coming && completed->_released == 1 && scheduled->_released == heard;
+    printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
+    failed |= !ok;
+}
 /* results that come after the renderer's answer: nobody hears of the command buffer, or presents, before they are there */
 static void check_later(const char *name, size_t at, int gone, const char *want) {
     MalumAppCommands *c = make("MalumAppCommands");
@@ -199,7 +252,7 @@ static void check_later(const char *name, size_t at, int gone, const char *want)
     ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, 1);
     seen[0] = 0;
     [c execute];
-    const int ok = !strcmp(seen, want) && c->_status == (gone ? 5 : 4) && !c->_queue->_coming && completed->_released == 1;
+    const int ok = !strcmp(seen, want) && c->_status == (gone ? 5 : 4) && c->_undrawn == 2 * gone && !c->_queue->_coming && completed->_released == 1;
     printf("%s %s: %s\n", ok ? "ok  " : "FAIL", name, seen);
     failed |= !ok;
     on_its_way = 0, lost = 0;
@@ -229,14 +282,18 @@ int main(void) {
     check("waits for a past event", 1, 1, 0, 0, "run run scheduled present completed");
     check("waits for an app that waits for it", 1, 1, 0, 1, "run wait scheduled run(scheduled) present completed"); /* wait: nothing of its own queue is on its way any more */
     check("signals an event", 1, 1, 1, 1, "run signal run scheduled present completed");
+    check_held();
+    check_turn("nothing is still to come", 0, "scheduled run(scheduled) present");
+    check_turn("an earlier one's results are still to come", 1, "behind: scheduled run(scheduled) behind: present");
     sent_only = 1;
-    check("waits for work that the renderer has", 1, 1, 0, 1, "run run scheduled present completed");
+    check("waits for work that the renderer has", 1, 1, 0, 1, "run run results scheduled present completed");
+    sent_only = 1;
     uint32_t other = 0;
     const struct ma_order_use its = {7, 1};
     struct ma_order theirs;
-    ma_order_add(&theirs, &other, &its, 1), other = 1; /* it draws into the same surface, and is itself waiting */
+    ma_order_add(&theirs, &other, &its, 1), other = both = 1; /* it draws into the same surface, and is itself waiting */
     check("the same, with a surface that both use", 1, 1, 0, 1, "run wait scheduled run(scheduled) present(others still wait) completed");
-    ma_order_done(&theirs);
+    ma_order_done(&theirs), both = 0;
     sent_only = 0;
     check_event("signaled by an earlier command buffer", 5, 3, 0, 0);
     check_event("signaled by the app or a later command buffer", 5, 9, 0, 1);
@@ -245,6 +302,9 @@ int main(void) {
     check_later("results come later, a signal at the end", 16, 0, "run sent came back signal present completed");
     check_later("results come later, a signal in the middle", 8, 0, "run signal run came back present completed");
     check_later("results never come", 16, 1, "run sent came back signal present completed");
+    check_first("starts with that wait", 16, 1, "behind: results scheduled run(scheduled) behind: present completed");
+    check_first("the same, without a scheduled handler", 16, 0, "behind: results run(scheduled) behind: present completed");
+    check_first("the same without work", 0, 1, "behind: results scheduled behind: present completed");
     /* an app that calls the drawable's own present, as MoltenVK does */
     const int direct = getenv("WINDFALL_DIRECT") != NULL;
     for (int sent = 0; sent < 2; sent++) {

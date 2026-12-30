@@ -24,10 +24,15 @@ struct paco_kernel {
    bool disasm;    /* print ACO's disassembly to stdout */
    uint32_t private_bytes; /* out: of h.scratch_bytes_per_wave, what private arrays take, not spills */
    uint32_t tg_mask; /* out: [[threadgroup(n)]] buffer arguments the kernel declares */
+   /* out: the kernel follows buffer addresses that it finds in memory (argument buffers), and stores through addresses.
+    * Buffers it reaches only that way aren't in h.buffer_mask or h.write_mask. */
+   bool loads_addresses, stores_addresses;
+   bool texture_handles; /* out: and uses textures it finds there, by the handles that the driver gives out */
    /* Nvidia. In: the buffers that will be bound at a multiple of 16 bytes, one bit each; 0 is always right. Out: those for
     * which the code relies on it. */
    uint32_t aligned;
    uint32_t constants; /* the same for a multiple of 64 bytes, at which the card's constant cache can read a buffer */
+   bool wide; /* in: a buffer has more than 4 GiB from where it is bound, so offsets need 64 bits */
    /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
     * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
 #define PACO_MAX_INLINE_SAMPLERS 32

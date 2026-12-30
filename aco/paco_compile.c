@@ -127,8 +127,9 @@ slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned comp
  * of the 32-bit offset are added after the widening to 64 bits, so that
  * accesses at x, x + 4, x + 8, ... share one base and differ by a constant:
  * only then can nir_opt_load_store_vectorize merge them (u2u64(x + 4) is not
- * u2u64(x) + 4 as far as NIR knows, since the 32-bit add could wrap). Buffer
- * offsets stay far below 4 GiB, so splitting them changes nothing. Without
+ * u2u64(x) + 4 as far as NIR knows, since the 32-bit add could wrap). These
+ * offsets stay below 4 GiB, so splitting them changes nothing: a kernel with
+ * more behind a binding is compiled with 64-bit ones (paco_kernel.wide). Without
  * this, llama.cpp's float4 loads became one flat_load_dword each, with its
  * own 64-bit address arithmetic.
  */
@@ -136,24 +137,24 @@ static nir_def *
 slot_address(nir_builder *b, struct lower_state *st, nir_def *index, nir_def *offset)
 {
    nir_def *entry = slot_entry(b, st, index, 0);
-   if (offset->bit_size != 32 || offset->num_components != 1)
-      return nir_iadd(b, entry, nir_u2u64(b, offset));
+   assert(offset->num_components == 1);
+   const bool wide = offset->bit_size == 64;
    int64_t c = 0;
    nir_scalar x = nir_get_scalar(offset, 0);
    for (int depth = 0; depth < 8 && nir_scalar_is_alu(x) && nir_scalar_alu_op(x) == nir_op_iadd; depth++) {
       nir_scalar l = nir_scalar_chase_alu_src(x, 0), r = nir_scalar_chase_alu_src(x, 1);
       if (nir_scalar_is_const(r)) {
-         c += (int32_t)nir_scalar_as_uint(r);
+         c += wide ? nir_scalar_as_int(r) : (int32_t)nir_scalar_as_uint(r);
          x = l;
       } else if (nir_scalar_is_const(l)) {
-         c += (int32_t)nir_scalar_as_uint(l);
+         c += wide ? nir_scalar_as_int(l) : (int32_t)nir_scalar_as_uint(l);
          x = r;
       } else {
          break;
       }
    }
    if (nir_scalar_is_const(x)) {
-      c += (int64_t)(uint32_t)nir_scalar_as_uint(x);
+      c += (int64_t)nir_scalar_as_uint(x);
       return nir_iadd_imm(b, entry, c);
    }
    nir_def *base = nir_iadd(b, entry, nir_u2u64(b, nir_mov_scalar(b, x)));
@@ -198,6 +199,8 @@ lower_buffers(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                                    intr->src[2].ssa, intr->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(intr));
       break;
    case nir_intrinsic_load_ssbo_address:
+      if (st->air->stores_addresses) /* perhaps through this one */
+         note_write(st, intr->src[0].ssa);
       res = slot_address(b, st, intr->src[0].ssa, intr->src[1].ssa);
       break;
    case nir_intrinsic_get_ssbo_size:
@@ -417,7 +420,7 @@ lower_bicubic(nir_builder *b, nir_tex_instr *t, void *data)
 {
    const struct mf_air_info *air = data;
    if ((t->op != nir_texop_txl && t->op != nir_texop_tex) || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_shadow ||
-       t->sampler_index < MF_AIR_INLINE_SAMPLER_BASE ||
+       t->sampler_index < MF_AIR_INLINE_SAMPLER_BASE || nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0 ||
        t->sampler_index - MF_AIR_INLINE_SAMPLER_BASE >= air->inline_sampler_count ||
        !paco_inline_sampler_is_bicubic(air->inline_sampler_bits[t->sampler_index - MF_AIR_INLINE_SAMPLER_BASE]))
       return false;
@@ -544,6 +547,59 @@ widen_textures(nir_builder *b, nir_instr *instr, void *data)
    return true;
 }
 
+/* Textures from memory (argument buffers) and samplers from a constant list. Threads can each pick another one, but AMD's
+ * instructions take one texture and sampler per wave: those become loops over the different ones. */
+static bool
+mark_handles(nir_builder *b, nir_tex_instr *t, void *data)
+{
+   (void)b;
+   (void)data;
+   t->texture_non_uniform = nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0;
+   t->sampler_non_uniform = nir_tex_instr_src_index(t, nir_tex_src_sampler_handle) >= 0;
+   return t->texture_non_uniform || t->sampler_non_uniform;
+}
+
+/* The descriptors behind the handles. A texture's is the address of its descriptor, or on Nvidia the place of its first
+ * header (the driver's side: gpuResourceID in metal/device.m); 0 is no texture. */
+static bool
+lower_handles(nir_builder *b, nir_tex_instr *t, void *data)
+{
+   struct lower_state *st = data;
+   const int tex = nir_tex_instr_src_index(t, nir_tex_src_texture_handle), smp = nir_tex_instr_src_index(t, nir_tex_src_sampler_handle);
+   if (tex < 0 && smp < 0)
+      return false;
+   b->cursor = nir_before_instr(&t->instr);
+   uint32_t bicubic = 0;
+   for (unsigned i = 0; i < st->air->inline_sampler_count; i++)
+      bicubic |= (uint32_t)paco_inline_sampler_is_bicubic(st->air->inline_sampler_bits[i]) << i;
+   if (smp >= 0 ? bicubic & st->air->listed_samplers
+                : nir_tex_instr_need_sampler(t) && t->sampler_index >= MF_AIR_INLINE_SAMPLER_BASE &&
+                     bicubic >> (t->sampler_index - MF_AIR_INLINE_SAMPLER_BASE) & 1)
+      st->fail = "filter::bicubic with a texture from an argument buffer or a list of samplers";
+   if (tex >= 0 && !is_nvidia()) {
+      uint32_t none[8];
+      nir_def *handle = t->src[tex].src.ssa, *null[8];
+      paco_null_texture_descriptor(none);
+      for (unsigned i = 0; i < 8; i++)
+         null[i] = nir_imm_int(b, (int)none[i]);
+      nir_def *zeros = nir_vec(b, null, 8);
+      nir_push_if(b, nir_ine_imm(b, handle, 0));
+      nir_def *desc = nir_load_global_constant(b, 8, 32, handle, .align_mul = 32, .access = ACCESS_CAN_REORDER | ACCESS_NON_WRITEABLE);
+      nir_pop_if(b, NULL);
+      desc = nir_if_phi(b, desc, zeros);
+      nir_src_rewrite(&t->src[tex].src, desc);
+   }
+   if (smp >= 0) {
+      nir_def *pick = t->src[smp].src.ssa, *desc = NULL;
+      u_foreach_bit(i, st->air->listed_samplers) {
+         nir_def *d = sampler_descriptor(b, st, MF_AIR_INLINE_SAMPLER_BASE + i, false);
+         desc = desc ? nir_bcsel(b, nir_ieq_imm(b, pick, i), d, desc) : d;
+      }
+      nir_src_rewrite(&t->src[smp].src, desc);
+   }
+   return true;
+}
+
 static bool
 lower_textures(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -580,7 +636,8 @@ lower_textures(nir_builder *b, nir_instr *instr, void *data)
    b->cursor = nir_before_instr(instr);
    if (t->sampler_dim == GLSL_SAMPLER_DIM_MS)
       st->fail = "a multisample texture";
-   if (t->op == nir_texop_txf && is_cube(st, slot))
+   const bool handle = nir_tex_instr_src_index(t, nir_tex_src_texture_handle) >= 0; /* lower_handles */
+   if (t->op == nir_texop_txf && !handle && is_cube(st, slot))
       st->fail = "unfiltered reads of a cube texture"; /* those need a 2D array descriptor */
    if (is_nvidia() && t->op == nir_texop_descriptor_amd) { /* lower_bicubic's: the entry of the binding table */
       nir_def *entry = texture_descriptor(b, st, slot);
@@ -589,8 +646,9 @@ lower_textures(nir_builder *b, nir_instr *instr, void *data)
       nir_def_replace(&t->def, nir_pad_vector_imm_int(b, entry, 0, t->def.num_components));
       return true;
    }
-   nir_tex_instr_add_src(t, nir_tex_src_texture_handle, texture_descriptor(b, st, slot));
-   if (nir_tex_instr_need_sampler(t))
+   if (!handle)
+      nir_tex_instr_add_src(t, nir_tex_src_texture_handle, texture_descriptor(b, st, slot));
+   if (nir_tex_instr_need_sampler(t) && nir_tex_instr_src_index(t, nir_tex_src_sampler_handle) < 0)
       nir_tex_instr_add_src(t, nir_tex_src_sampler_handle, sampler_descriptor(b, st, t->sampler_index, t->backend_flags & SAMPLE_POINT));
    t->backend_flags = 0;
    t->texture_index = t->sampler_index = 0;
@@ -1059,6 +1117,11 @@ distrust_buffer_align(nir_builder *b, nir_intrinsic_instr *in, void *data)
    (void)b;
    struct buffer_align *st = data;
    const bool store = in->intrinsic == nir_intrinsic_store_ssbo;
+   if (in->intrinsic == nir_intrinsic_load_global || in->intrinsic == nir_intrinsic_store_global) {
+      /* through an address from memory, of which nothing is known */
+      nir_intrinsic_set_align(in, (in->intrinsic == nir_intrinsic_store_global ? in->src[0].ssa->bit_size : in->def.bit_size) / 8, 0);
+      return true;
+   }
    if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo && !store)
       return false;
    const unsigned bytes = (store ? in->src[0].ssa->bit_size : in->def.bit_size) / 8;
@@ -1099,16 +1162,23 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
    if (!paco_init(err, errlen))
       return false;
    const uint32_t aligned = out->aligned, constants = out->constants;
+   const bool wide = out->wide;
    memset(out, 0, sizeof(*out));
    out->constants = constants;
+   out->wide = wide;
+   mf_air_wide_offsets(wide);
    struct mf_air_varyings varyings;
    struct mf_air_info air;
    memset(&varyings, 0, sizeof(varyings));
    memset(&air, 0, sizeof(air));
    nir_shader *s = mf_air_to_nir_linked(NULL, air_bytes, air_size, kernel, NULL, linked, linked_count, &varyings, &air, err,
                                         errlen);
+   mf_air_wide_offsets(false);
    if (!s)
       return false;
+   out->loads_addresses = air.loads_addresses;
+   out->stores_addresses = air.stores_addresses;
+   out->texture_handles = air.texture_handles;
    if (s->info.stage != MESA_SHADER_COMPUTE) {
       snprintf(err, errlen, "%s is not a kernel function", kernel);
       ralloc_free(s);
@@ -1147,6 +1217,14 @@ lower_texture_access(nir_shader *s, struct lower_state *st, const char *kernel, 
    NIR_PASS(_, s, nir_shader_tex_pass, lower_bicubic, nir_metadata_control_flow, (void *)st->air);
    if (is_nvidia())
       NIR_PASS(_, s, nir_shader_instructions_pass, widen_textures, nir_metadata_control_flow, NULL);
+   if (st->air->texture_handles || st->air->listed_samplers) {
+      if (!is_nvidia() && nir_shader_tex_pass(s, mark_handles, nir_metadata_all, NULL))
+         NIR_PASS(_, s, nir_lower_non_uniform_access,
+                  &(nir_lower_non_uniform_access_options){
+                     .types = nir_lower_non_uniform_texture_access | nir_lower_non_uniform_texture_query,
+                  });
+      NIR_PASS(_, s, nir_shader_tex_pass, lower_handles, nir_metadata_none, st);
+   }
    NIR_PASS(_, s, nir_shader_intrinsics_pass, note_image_stores, nir_metadata_all, st);
    NIR_PASS(_, s, nir_shader_instructions_pass, lower_textures, nir_metadata_control_flow, st);
    s->info.num_textures = s->info.num_images = 0; /* no binding table of Mesa's */
@@ -1168,7 +1246,7 @@ compile_nvidia(nir_shader *s, const char *kernel, const unsigned local[3], const
                  .sampler_mask = air->sampler_mask & BITFIELD_MASK(PACO_SAMPLER_SLOTS)},
       .out = out,
    };
-   if (air->texture_mask && !lower_texture_access(s, &st, kernel, err, errlen))
+   if ((air->texture_mask || air->texture_handles) && !lower_texture_access(s, &st, kernel, err, errlen))
       return false;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_buffers, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_grid_size, nir_metadata_control_flow, &st);
@@ -1365,7 +1443,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
                .lower_boolean_reduce = 1,
                .lower_boolean_shuffle = true,
             });
-   if (air.texture_mask) {
+   if (air.texture_mask || air.texture_handles) {
       if (!lower_texture_access(s, &st, kernel, err, errlen))
          return false;
       NIR_PASS(_, s, ac_nir_lower_tex_coords,
@@ -1599,7 +1677,9 @@ paco_kernel_free(struct paco_kernel *k)
 
 /* A kernel that spills (scratch: slow, and refused before GFX12) is compiled again in two other ways, and the
  * one with the least scratch wins: with simdgroup_matrix loops rolled, as unrolled ones keep every tile in registers,
- * and with every calculation next to its first use. */
+ * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
+ * 2,200,000 dwords and take minutes each time. */
+#define MAX_DWORDS_AGAIN 200000u
 bool
 paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
                     const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
@@ -1610,8 +1690,8 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
    if (!paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out,
                           err, errlen))
       return false;
-   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes; way++) {
-      struct paco_kernel other = {.aligned = aligned, .constants = constants};
+   for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes && out->h.code_dw < MAX_DWORDS_AGAIN; way++) {
+      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = paco_compile_once(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir,
