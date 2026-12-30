@@ -99,3 +99,60 @@ index eb46fa1..d57e95c 100644
      Extension("VK_EXT_sample_locations",
                alias="sample_locations",
                properties=True),
+--- a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
+@@ -601,6 +601,10 @@
+       replacement = nir_vec(b, comp, 2);
+       break;
+    }
++   case nir_intrinsic_load_provoking_vtx_amd:
++      /* two bits for each quad: at which corner its triangle's barycentrics start. Older cards don't tell. */
++      replacement = args->ac.load_provoking_vtx.used ? ac_nir_load_arg(b, &args->ac, args->ac.load_provoking_vtx) : nir_imm_int(b, 0);
++      break;
+    case nir_intrinsic_load_poly_line_smooth_enabled:
+       replacement = nir_imm_bool(b, key->ps.mono.poly_line_smoothing);
+       break;
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
+@@ -486,6 +486,9 @@
+          if (sel->info.base.fs.pops && sel->screen->info.gfx_level < GFX11)
+             ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.pops_collision_wave_id);
+ 
++         if (sel->info.base.fs.provoking_corner && sel->screen->info.gfx_level >= GFX10_3)
++            ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.load_provoking_vtx);
++
+          /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+          if (sel->screen->info.gfx_level < GFX11)
+             ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_info.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_info.c
+@@ -366,6 +366,9 @@
+          if (intr->intrinsic == nir_intrinsic_load_barycentric_at_sample)
+             info->uses_interp_at_sample = true;
+          break;
++      case nir_intrinsic_load_provoking_vtx_amd:
++         info->base.fs.provoking_corner = true;
++         break;
+       case nir_intrinsic_load_frag_coord:
+          if (nir_def_components_read(&intr->def) & BITFIELD_BIT(3))
+             info->uses_sysval_frag_coord_w = true;
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_info.h
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_info.h
+@@ -70,6 +70,7 @@
+             bool uses_sample_shading:1;
+             bool early_fragment_tests:1;
+             bool post_depth_coverage:1;
++            bool provoking_corner:1; /* Windfall: barycentric coordinates, which start at another corner in some triangles */
+             bool pops:1; /* Windfall: Metal's raster order groups (primitive ordered pixel shading) */
+             enum gl_frag_depth_layout depth_layout:3;
+          } fs;
+--- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
++++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+@@ -1837,6 +1837,7 @@
+                   S_00B028_SGPRS(si_shader_encode_sgprs(shader)) |
+                   S_00B028_DX10_CLAMP(sscreen->info.gfx_level < GFX12) |
+                   S_00B028_MEM_ORDERED(shader->config.mem_ordered) |
++                  S_00B028_LOAD_PROVOKING_VTX(info->base.fs.provoking_corner && sscreen->info.gfx_level >= GFX10_3) |
+                   S_00B028_FLOAT_MODE(shader->config.float_mode));
+ 
+    unsigned lds_alloc = ac_shader_encode_lds_size(shader->config.lds_size, sscreen->info.gfx_level, MESA_SHADER_FRAGMENT);
