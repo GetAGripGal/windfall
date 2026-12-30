@@ -773,6 +773,7 @@ int client_run_kernel(const char *path, const char *check) {
     bus.fbMc = info[3];
     bus.area = info[4];
     bus.gfx10 = kernel_caps() & WF_CAP_GFX10;
+    bus.gfx10_1 = kernel_caps() & WF_CAP_GFX10_1;
     bus.gfx11 = kernel_caps() & WF_CAP_GFX11;
     bus.gfx12 = kernel_caps() & WF_CAP_GFX12;
     return windfall::amdgpu::gfx_client_run_kernel(bus, path, check);
@@ -3341,7 +3342,7 @@ int post_navi(const Device &dev, atom::Context *ctx, uint32_t scratch7) {
 int start_done(const windfall::amdgpu::Handoff &h, bool described) {
     hand_off(h);
     printf("\n===== Results =====\nRESULT: the GPU is running and the kernel owns its ring. Without sudo, run:\n"
-           "  ./windfall-amdgpu client-run fill%llu.paco\n", (unsigned long long)h.gfx);
+           "  ./windfall-amdgpu client-run fill%s.paco\n", h.gfx == WF_HANDOFF_GFX10_1 ? "10.1" : std::to_string(h.gfx).c_str());
     return described ? 0 : 1;
 }
 
@@ -3522,7 +3523,8 @@ int play_sound() {
     static Device dev;
     if (!nvidia) open_hardware(dev);
     const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId), navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
-    if (!nvidia && !navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
+    const bool navi14 = windfall::amdgpu::is_navi14(dev.deviceId);
+    if (!nvidia && !navi14 && !navi22 && !navi48 && !windfall::amdgpu::is_navi32(dev.deviceId)) return printf("Sound: not on this card yet\n"), 0;
     dev.soc15 = true;
     const auto map = [](io_connect_t from, uint32_t type, const char *what) {
         mach_vm_address_t at = 0;
@@ -3569,6 +3571,7 @@ int play_sound() {
     }
     static windfall::amdgpu::Bus bus = navi_bus(dev);
     card.connected = navi22   ? +[](void *, bool &dp) { return windfall::amdgpu::gfx10_sound_connected(bus, dp); }
+                     : navi14 ? +[](void *, bool &dp) { return windfall::amdgpu::navi14::gfx10_sound_connected(bus, dp); }
                      : navi48 ? +[](void *, bool &dp) { return windfall::amdgpu::gfx12_sound_connected(bus, dp); }
                               : +[](void *, bool &dp) { return windfall::amdgpu::gfx11_sound_connected(bus, dp); };
     run_sound(card);
@@ -3652,14 +3655,17 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     return post_navi(dev, ctx, scratch7);
 }
 
-// Navi 14: posting, the state of its blocks, and the graphics engine's first tests (gfx10.cpp built for GFX10.1).
+// Navi 14 (gfx10.cpp built for GFX10.1). Its display is set up through the VBIOS's command tables.
 int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir, const char *path,
-               const char *check, const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz, int profile) {
-    const windfall::amdgpu::Bus bus = navi_bus(dev);
+               const char *check, const char *card, const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz,
+               int profile, bool ownMode, const char *modeName, const Video &video, bool scanout, bool fullFrames) {
+    namespace navi14 = windfall::amdgpu::navi14;
+    windfall::amdgpu::Bus bus = navi_bus(dev);
     const Rom rom{dev.rom};
     windfall::amdgpu::Gfx10Vbios vbios{};
+    vbios.connector = g_naviConnector;
     uint16_t at = 0;
-    uint8_t frev = 0, crev = 0, f = 0, c = 0;
+    uint8_t frev = 0, crev = 0;
     if (!atom::data_table(ctx, kFirmwareInfo, &at, nullptr, &frev, &crev) || frev != 3)
         die("the VBIOS has no firmware information table of version 3");
     vbios.engineClock = rom.u32(at + 8u);
@@ -3667,29 +3673,70 @@ int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     vbios.capability = rom.u32(at + 16u);                // the same places as in run_navi22
     if (crev >= 4) vbios.reservedKb = rom.u32(at + 84u);
     const uint32_t scratch7 = rom.u32(at + 24u) + 7;
-    atom::command_revision(ctx, 0, &f, &c);
-    printf("Navi 14 VBIOS: firmware information %u.%u, engine %u MHz, memory %u MHz, capabilities 0x%x, %u KiB reserved; "
-           "ASIC_Init %u.%u\n",
-           frev, crev, vbios.engineClock / 100, vbios.memoryClock / 100, vbios.capability, vbios.reservedKb, f, c);
-    if (cmd == "info") return 0;
+    uint16_t smu = 0;
+    uint8_t smuRev = 0;
+    if (atom::data_table(ctx, kSmuInfo, &smu, nullptr, &smuRev, nullptr) && smuRev == 3) vbios.refClock = rom.u32(smu + 16u);
+    display_tables(dev, ctx, vbios);
+    vbios.command = [ctx](int table, uint32_t *params, int dwords) {
+        // The revisions whose parameters navi_display.inc writes: the encoder's 1.5, the transmitter's 1.6, the pixel
+        // clock's 1.7 and power gating's 2.1
+        const uint8_t want = table == kDIGxEncoderControl ? 5 : table == kDIG1TransmitterControl ? 6 : table == kSetPixelClock ? 7 : 1;
+        const uint8_t have = command_crev(ctx, table);
+        if (have != want) return printf("  %s has revision %u, not %u\n", command_name(table), have, want), false;
+        const int r = atom::execute_table(ctx, table, params, dwords);
+        if (r || atom::errors(ctx)) printf("  %s: %d, %u problems\n", command_name(table), r, atom::errors(ctx));
+        return !r && !atom::errors(ctx);
+    };
+    if (cmd == "info") {
+        uint8_t f = 0, c = 0;
+        atom::command_revision(ctx, 0, &f, &c);
+        printf("Navi 14 VBIOS: firmware information %u.%u, engine %u MHz, memory %u MHz, capabilities 0x%x, %u KiB reserved; "
+               "ASIC_Init %u.%u\n",
+               frev, crev, vbios.engineClock / 100, vbios.memoryClock / 100, vbios.capability, vbios.reservedKb, f, c);
+        printf("Display tables: encoder %u, transmitter %u, pixel clock %u, power gating %u\n", command_crev(ctx, kDIGxEncoderControl),
+               command_crev(ctx, kDIG1TransmitterControl), command_crev(ctx, kSetPixelClock), command_crev(ctx, kEnableDispPowerGating));
+        return dev.offline ? 0 : navi14::gfx10_display_port(bus, vbios); // desk-auto.sh asks every few seconds
+    }
     uint16_t table = 0, size = 0;
     uint8_t tf = 0, tc = 0;
     const auto whole = [&] { return size_t(table) + size <= dev.rom.size() && size > 8; };
     if (atom::data_table(ctx, kPowerPlayInfo, &table, &size, nullptr, nullptr) && whole()) vbios.powerPlay = dev.rom.data() + table;
     if (atom::data_table(ctx, kSmcDpmInfo, &table, &size, &tf, &tc) && whole() && tf == 4 && tc == 5)
         vbios.board = dev.rom.data() + table; // atom_smc_dpm_info_v4_5
-    if (cmd != "post" && cmd != "gfx-status" && cmd != "gfx-test" && cmd != "run-kernel" && cmd != "clocks" && cmd != "power")
-        die("'%s' does not support Navi 14 yet (only info, regs, post, gfx-status, gfx-test, run-kernel, clocks and power)", cmd.c_str());
-    if (const int r = post_navi(dev, ctx, scratch7)) return r; // through VFIO the card has usually just been reset
-    if (cmd == "gfx-status") return windfall::amdgpu::navi14::gfx10_status(bus);
-    if (cmd == "run-kernel") return windfall::amdgpu::navi14::gfx10_run_kernel(bus, fwDir, vbios, path, check);
-    if (cmd == "power") return windfall::amdgpu::navi14::gfx10_power(bus, vbios, power);
-    if (cmd == "clocks") { // after a reset, through VFIO before every command, there is nothing to ask yet
-        if (!windfall::amdgpu::navi14::gfx10_runs(bus))
-            if (const int r = windfall::amdgpu::navi14::gfx10_ring_test(bus, fwDir, vbios, power)) return r;
-        return windfall::amdgpu::navi14::gfx10_clocks(bus, sclkMHz, mclkMHz, profile);
+    if (cmd == "modeset") {
+        const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
+        return set_navi_mode([&](wf_display *follow) { return navi14::gfx10_modeset(bus, fwDir, vbios, ownMode, want, follow); });
     }
-    return cmd == "post" ? 0 : windfall::amdgpu::navi14::gfx10_ring_test(bus, fwDir, vbios, power);
+#ifdef WINDFALL_MALUM
+    if (cmd == "mirror-off") return mirror(dev, false);
+    if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, navi14::gfx10_display_watch);
+#endif
+    if (cmd == "desktop") {
+        windfall::amdgpu::Gfx10Screen screen;
+        return navi14::gfx10_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, navi14::kGfx10ScreenCalls, video, scanout, fullFrames) : 1;
+    }
+    if (cmd == "display-status") return navi14::gfx10_display_status(bus);
+    if (cmd == "display-edid") return navi14::gfx10_display_edid(bus, vbios);
+    if (cmd == "display-link-on" || cmd == "display-link-off")
+        return navi14::gfx10_display_link(bus, fwDir, vbios, cmd == "display-link-on");
+    if (cmd != "post" && cmd != "gfx-init" && cmd != "gfx-status" && cmd != "gfx-test" && cmd != "run-kernel" && cmd != "clocks" && cmd != "power")
+        die("'%s' does not support Navi 14 yet (only info, regs, post, modeset, desktop --scanout, mirror-off, display-status, display-edid, display-watch, display-link-on, display-link-off, clocks, power, gfx-status, gfx-test, run-kernel and gfx-init)", cmd.c_str());
+    if (const int r = post_navi(dev, ctx, scratch7)) return r; // through VFIO the card has usually just been reset
+    if (cmd == "gfx-init") {
+        host_window(bus);
+        windfall::amdgpu::Handoff h{};
+        if (const int r = navi14::gfx10_init(bus, fwDir, vbios, power, h)) return r;
+        return start_done(h, !card || navi14::gfx10_write_card(bus, fwDir, vbios, card));
+    }
+    if (cmd == "gfx-status") return navi14::gfx10_status(bus);
+    if (cmd == "run-kernel") return navi14::gfx10_run_kernel(bus, fwDir, vbios, path, check);
+    if (cmd == "power") return navi14::gfx10_power(bus, vbios, power);
+    if (cmd == "clocks") { // after a reset, through VFIO before every command, there is nothing to ask yet
+        if (!navi14::gfx10_runs(bus))
+            if (const int r = navi14::gfx10_ring_test(bus, fwDir, vbios, power)) return r;
+        return navi14::gfx10_clocks(bus, sclkMHz, mclkMHz, profile);
+    }
+    return cmd == "post" ? 0 : navi14::gfx10_ring_test(bus, fwDir, vbios, power);
 }
 
 // Navi 48: posting, the state of its blocks, and the graphics engine's first tests (gfx12.cpp).
@@ -3925,8 +3972,8 @@ int main(int argc, char **argv) {
     }
 
     if (navi14) {
-        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
-                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile);
+        const int r = run_navi14(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
+                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
     }

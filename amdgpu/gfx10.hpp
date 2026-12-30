@@ -23,6 +23,8 @@ struct Gfx10Vbios {
     const uint8_t *connectors = nullptr, *gpioPins = nullptr; // displayobjectinfo v1.4 and gpio_pin_lut v2.1
     const uint8_t *rom = nullptr; // all of it, for the display controller's firmware
     uint32_t romBytes = 0;
+    // Runs one of the VBIOS's command tables, with its parameters in dwords: Navi 14's display is set up through them
+    std::function<bool(int table, uint32_t *params, int dwords)> command;
     int connector = -1; // the display port to use, as info counts them; -1: the first with a monitor
 };
 // Power management at the start: on unless off is set.
@@ -109,7 +111,7 @@ int gfx10_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const
 // The same start and tests; then runs a kernel compiled by windfall-aco --gfx 10, as gfx_run_kernel does.
 int gfx10_run_kernel(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path, const char *check);
 
-// RDNA1 (GFX10.1): Navi 14 (Radeon Pro W5500). gfx10.cpp built for its registers; no display or handoff yet.
+// RDNA1 (GFX10.1): Navi 14 (Radeon Pro W5500). gfx10.cpp built for its registers.
 namespace navi14 {
 int gfx10_status(const Bus &bus);
 int gfx10_firmware_check(const char *fwDir);
@@ -118,6 +120,18 @@ int gfx10_run_kernel(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios,
 int gfx10_power(const Bus &bus, const Gfx10Vbios &vbios, const Gfx10Power &power);
 int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile);
 bool gfx10_runs(const Bus &bus); // started since the last reset
+int gfx10_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out);
+bool gfx10_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path);
+int gfx10_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool own, const ModeRequest &want = {},
+                  wf_display *follow = nullptr);
+int gfx10_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds = 0);
+int gfx10_display_port(const Bus &bus, const Gfx10Vbios &vbios);
+bool gfx10_sound_connected(const Bus &bus, bool &dp);
+bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
+extern const ScreenCalls kGfx10ScreenCalls;
+int gfx10_display_status(const Bus &bus);
+int gfx10_display_edid(const Bus &bus, const Gfx10Vbios &vbios);
+int gfx10_display_link(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool on);
 } // namespace navi14
 
 } // namespace windfall::amdgpu
