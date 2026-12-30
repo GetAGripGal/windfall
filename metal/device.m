@@ -2206,6 +2206,7 @@ static const uint64_t kPiece = 16ull << 20;
     uint64_t _preparedGen, _writtenGen; /* commits that uploaded it / that the GPU wrote it in */
     uint64_t _readGen, _writeOnlyGen; /* a commit that reads it / that only writes it (no upload) */
     uint64_t _writtenStart, _writtenEnd;
+    uint64_t _provenEnd; /* nothing in this commit writes behind it. _writtenEnd, except with WINDFALL_WRITE_ENDS=0 or check */
     id _heapOwner;       /* the heap it was made from (retained): its usedSize counts this buffer */
     BOOL _placed;        /* a part of that heap's own VRAM block (and its host copy), at _heapOffset */
     WindfallBuffer *_block; /* that block, if it has a host copy; not retained: the heap keeps it */
@@ -2412,6 +2413,15 @@ static void managed_read_back(WindfallBuffer *b) {
     b->_gpuStart = b->_gpuEnd = 0;
     gpu_wait_idle(); /* an earlier command buffer that wrote it may still be running */
     [b gpuWroteFrom:start to:end];
+}
+
+/* How much of a buffer that a kernel stores to comes back. 1: up to where its stores can end (paco_write_end).
+ * WINDFALL_WRITE_ENDS=0: all of it, for comparisons. =check: all of it, and complains if anything behind that end changed. */
+static int write_ends(void) {
+    static int mode = -1;
+    const char *e;
+    if (mode < 0) mode = !(e = getenv("WINDFALL_WRITE_ENDS")) ? 1 : !strcmp(e, "check") ? 2 : atoi(e) != 0;
+    return mode;
 }
 
 /* --- shared buffers nobody has asked the contents of --- */
@@ -2636,17 +2646,33 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     if (_writtenGen != gPol.commitGen) {
         _writtenGen = gPol.commitGen;
         _writtenStart = start;
-        _writtenEnd = end;
+        _writtenEnd = _provenEnd = end;
     }
     if (start < _writtenStart) _writtenStart = start;
     if (end > _writtenEnd) _writtenEnd = end;
+    if (end > _provenEnd) _provenEnd = end;
+}
+/* More comes back than the commit writes. */
+- (void)readBackTo:(uint64_t)end {
+    if (_writtenGen == gPol.commitGen && _writtenEnd > _writtenStart && end > _writtenEnd) _writtenEnd = end;
 }
 /* After the commit's last submission: the host copy reads back what it wrote. */
 - (void)finishCommit {
     if (_writtenGen != gPol.commitGen || _writtenEnd <= _writtenStart) return;
     const uint64_t start = _writtenStart, end = _writtenEnd;
     _writtenEnd = _writtenStart = 0;
+    const uint64_t behind = (_provenEnd + 7) & ~7ull; /* it reads whole 8-byte words */
+    uint8_t *const before = write_ends() == 2 && behind < end ? malloc(end - behind) : NULL;
+    if (before) memcpy(before, _host + behind, end - behind);
     [self gpuWroteFrom:start to:end];
+    for (uint64_t i = 0; before && i < end - behind; ++i) {
+        if (before[i] == _host[behind + i]) continue;
+        fprintf(stderr, "[WindfallMetal] WRITE END WRONG: %s: byte %llu of %llu changed, its stores end at %llu\n",
+                gFinishName ? gFinishName : "?", (unsigned long long)(behind + i), (unsigned long long)_length,
+                (unsigned long long)_provenEnd);
+        break;
+    }
+    free(before);
 }
 /* After the GPU wrote [start, end): the host copy reads it back. */
 - (void)gpuWroteFrom:(uint64_t)start to:(uint64_t)end {
@@ -3560,6 +3586,7 @@ typedef struct {
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
     BOOL wide; /* its offsets into buffers have 64 bits */
+    struct paco_write_ends *ends; /* where its stores into each buffer end, malloc'd; NULL: not known */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
     uint64_t codeOffset, codeBytes; /* heap allocation */
     uint32_t inlineCount; /* Nvidia: constexpr samplers, and their places in the card's table */
@@ -3674,6 +3701,8 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
     } else {
         v.inlineCount = k->inline_samplers;
         for (uint32_t i = 0; i < k->inline_samplers; ++i) v.inlinePlace[i] = (uint16_t)nv_sampler_place(k->inline_sampler[i]);
+        v.ends = malloc(sizeof *v.ends);
+        if (v.ends) *v.ends = k->ends;
         p->_variants[p->_variantCount] = v;
         if (nv_check_on()) nv_check_add_code(v.codeOffset, (uint64_t)k->h.code_dw * 4u, k->code, p->_name);
         wf_log("compiled %s for %ux%ux%u: %u dwords, %u SGPRs, %u VGPRs, %u bytes LDS, %.1f ms", p->_name,
@@ -3761,7 +3790,10 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
 @implementation WindfallComputePipeline
 - (void)dealloc {
     gpu_wait_idle();
-    for (uint32_t i = 0; i < _variantCount; ++i) code_free(_variants[i].codeOffset);
+    for (uint32_t i = 0; i < _variantCount; ++i) {
+        code_free(_variants[i].codeOffset);
+        free(_variants[i].ends);
+    }
     for (uint32_t i = 0; i < _linkedCount; ++i) {
         free((void *)_linked[i].name);
         free((void *)_linked[i].bitcode);
@@ -3973,7 +4005,13 @@ static int record_dispatch(const WfOp *op) {
             /* Read back only what the kernel may store to: a read-only
              * slot can be the client's read-only memory (llama.cpp wraps
              * its mmap'd model file with newBufferWithBytesNoCopy:). */
-            if (d->variant->h.write_mask & (1u << s)) [d->buf[s] willWriteFrom:d->off[s] to:d->buf[s]->_length];
+            if (d->variant->h.write_mask & (1u << s)) {
+                const uint64_t all = d->buf[s]->_length, from = MIN(d->off[s], all);
+                const uint64_t most = d->variant->ends ? paco_write_end(d->variant->ends, s, d->groups) : UINT64_MAX;
+                const uint64_t end = most < all - from ? from + most : all;
+                [d->buf[s] willWriteFrom:from to:end];
+                if (write_ends() != 1) [d->buf[s] readBackTo:all];
+            }
         } else if (d->bytes[s]) {
             table[s] = (WfBinding){arena_put(d->bytes[s], d->len[s]), d->len[s]};
         }

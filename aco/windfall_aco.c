@@ -98,7 +98,7 @@ compile_all(const void *bitcode, size_t size, const unsigned local[3], const uin
 static void
 usage(void)
 {
-   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--aligned] [--wide] [--nir] "
+   fprintf(stderr, "usage: windfall-aco [--air FILE --kernel NAME | --builtin fill_buffer|copy_bytes|copy_plane] [--local X,Y,Z] [--tg INDEX=BYTES] [--link FUNCTION=FILE]... [--aligned] [--wide] [--groups X,Y,Z] [--nir] "
                    "[--disasm] [--gfx 8|10|11|12|sm86|sm120] -o OUT.paco\n"
                    "       windfall-aco --air FILE --all   (compile every kernel in FILE, report each)\n");
    exit(2);
@@ -109,6 +109,7 @@ main(int argc, char **argv)
 {
    const char *air_path = NULL, *kernel = NULL, *out = NULL, *builtin = NULL;
    unsigned local[3] = {64, 1, 1};
+   uint32_t groups[3] = {0};
    bool print_nir = false, disasm = false, all = false;
    uint32_t tg_len[PACO_MAX_TG_BUFFERS] = {0};
    struct mf_air_linked_function linked[16];   /* as MTLLinkedFunctions */
@@ -151,7 +152,10 @@ main(int argc, char **argv)
          g_aligned = ~0u;
       else if (!strcmp(argv[i], "--wide"))
          g_wide = true;
-      else if (!strcmp(argv[i], "--nir"))
+      else if (!strcmp(argv[i], "--groups") && i + 1 < argc) { /* where a dispatch of that many threadgroups stores */
+         if (sscanf(argv[++i], "%u,%u,%u", &groups[0], &groups[1], &groups[2]) != 3)
+            usage();
+      } else if (!strcmp(argv[i], "--nir"))
          print_nir = true;
       else if (!strcmp(argv[i], "--disasm"))
          disasm = true;
@@ -223,6 +227,15 @@ main(int argc, char **argv)
           out, k.h.code_dw, k.h.gfx, k.h.num_sgprs, k.h.num_vgprs, k.h.lds_bytes, k.h.scratch_bytes_per_wave, k.h.rsrc1,
           k.h.rsrc2, k.h.buffer_mask, k.h.write_mask, k.loads_addresses ? ", follows addresses" : "",
           k.stores_addresses ? ", writes through addresses" : "");
+   for (unsigned i = 0; groups[0] && i < PACO_TABLE_SLOTS; i++) {
+      const uint64_t end = paco_write_end(&k.ends, i, groups);
+      if (!(k.h.write_mask >> i & 1))
+         continue;
+      if (end == UINT64_MAX)
+         printf("buffer %u: stores anywhere\n", i);
+      else
+         printf("buffer %u: stores end at %llu\n", i, (unsigned long long)end);
+   }
    if (k.h.scratch_bytes_per_wave)
       fprintf(stderr, "warning: the kernel needs scratch memory, which run-kernel does not set up yet\n");
    paco_kernel_free(&k);
