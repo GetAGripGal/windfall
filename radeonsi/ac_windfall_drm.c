@@ -1738,16 +1738,20 @@ void ac_windfall_frame_free(unsigned name)
 }
 /* The name for the next import of another process's frame, at the address that it told; 0 where no process has VRAM */
 static __thread uint64_t guest_offset, guest_size;
-unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+unsigned ac_windfall_frame_at(uint64_t offset, uint64_t bytes) /* the same, by its place in VRAM */
 {
    guest_size = 0;
    bytes = (bytes + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1); /* as frame_alloc made it */
-   if (!the_dev || mc < the_dev->fb_mc + the_dev->client_offset || mc - the_dev->fb_mc >= the_dev->vram_size ||
-       bytes > the_dev->vram_size - (mc - the_dev->fb_mc) || (mc - the_dev->fb_mc) & ((1u << 20) - 1))
+   if (!the_dev || offset < the_dev->client_offset || offset >= the_dev->vram_size || bytes > the_dev->vram_size - offset ||
+       offset & ((1u << 20) - 1))
       return 0;
-   guest_offset = mc - the_dev->fb_mc;
+   guest_offset = offset;
    guest_size = bytes;
-   return (unsigned)(guest_offset >> 20);
+   return (unsigned)(offset >> 20);
+}
+unsigned ac_windfall_frame_guest(uint64_t mc, uint64_t bytes)
+{
+   return the_dev && mc >= the_dev->fb_mc ? ac_windfall_frame_at(mc - the_dev->fb_mc, bytes) : 0;
 }
 /* Frames for the host's second screen (WF_SEL_VGA): a block of the kext's host window beside GTT, in place of the last
  * one. Returns the name an import takes, 0 for none; the next MiB is the next name. */
