@@ -1507,7 +1507,7 @@ bool load_paco(const char *path, Kernel &k, const Bus &bus) {
     } else if (k.h.gfx != gfx) {
         fprintf(stderr, "%s: compiled for GFX%s; use windfall-aco --gfx %s\n", path, paco_gfx_name(k.h.gfx), paco_gfx_name(gfx));
         ok = false;
-    } else if (k.h.user_sgprs != PACO_USER_SGPRS || k.h.scratch_bytes_per_wave || k.h.lds_bytes > 32768) {
+    } else if ((k.h.user_sgprs & ~PACO_WAVE32) != PACO_USER_SGPRS || k.h.scratch_bytes_per_wave || k.h.lds_bytes > 32768) {
         fprintf(stderr, "%s: needs scratch, more threadgroup memory or another ABI than run-kernel provides\n", path);
         ok = false;
     }
@@ -1537,13 +1537,14 @@ struct Runner {
         const uint64_t table = g.mc(tableOffset);
         return dispatch_raw(kShaderOffset, k.h.rsrc1, k.h.rsrc2, k.h.local, groups,
                             {uint32_t(table), uint32_t(table >> 32), groups, 1, 1,
-                             groups * k.h.local[0], k.h.local[1], k.h.local[2]});
+                             groups * k.h.local[0], k.h.local[1], k.h.local[2]},
+                            k.h.user_sgprs & PACO_WAVE32);
     }
 
     // One DISPATCH_DIRECT of `groups` threadgroups of the code at `pgmOffset`,
     // after a cache sync, then waits for the end-of-pipe fence.
     bool dispatch_raw(uint64_t pgmOffset, uint32_t rsrc1, uint32_t rsrc2, const uint32_t local[3], uint32_t groups,
-                      std::initializer_list<uint32_t> userData) {
+                      std::initializer_list<uint32_t> userData, bool wave32 = false) {
         g.publish();
         const uint64_t pgm = g.mc(pgmOffset);
         if (g.bus.gfx10) {
@@ -1563,7 +1564,7 @@ struct Runner {
         ring.emit(1);
         ring.emit(1);
         // COMPUTE_SHADER_EN, FORCE_START_AT_000
-        ring.emit(1u << 0 | 1u << 2 | (g.bus.gfx10 ? uint32_t(WF10_ORDER_MODE) : 0u));
+        ring.emit(1u << 0 | 1u << 2 | (g.bus.gfx10 ? uint32_t(WF10_ORDER_MODE) : 0u) | (wave32 ? uint32_t(WF10_CS_W32_EN) : 0u));
         if (ring.ib) {
             while (ring.wptr & 7) ring.emit(packet3(PACKET3_NOP, 0x3fff));
             g.publish();

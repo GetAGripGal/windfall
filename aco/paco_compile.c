@@ -1689,7 +1689,6 @@ pick_arrays(struct util_dynarray *vars, void *data)
       (*v)->data.pass_flags = true;
 }
 
-/* experiments: WINDFALL_WAVE=32, WINDFALL_PASSES=bits */
 static unsigned
 setting(const char *name, unsigned otherwise)
 {
@@ -1697,10 +1696,23 @@ setting(const char *name, unsigned otherwise)
    return e ? strtoul(e, NULL, 0) : otherwise;
 }
 
+/* On by default for RDNA4 only, as no other card has run them yet. WINDFALL_PASSES=bits for another choice. */
+enum {
+   PASS_SCRATCH = 1, /* merge neighboring accesses to private arrays in scratch memory */
+   PASS_ATOMICS = 2, /* one atomic operation per wave where all its threads go to the same address */
+};
+static unsigned
+pick_passes(void)
+{
+   return is_nvidia() ? 0 : setting("WINDFALL_PASSES", g_info.gfx_level >= GFX12 ? PASS_SCRATCH | PASS_ATOMICS : 0);
+}
+
+/* Lanes per wave. Metal's SIMD-groups have 32, and with 32 lanes fewer wait for others that took another way.
+ * WINDFALL_WAVE=64 for comparisons, 32 to try it on RDNA1 to 3. Kernels with matrix instructions are written for 64. */
 static unsigned
 pick_wave(nir_shader *s)
 {
-   if (is_nvidia() || g_info.gfx_level < GFX10 || setting("WINDFALL_WAVE", 64) != 32)
+   if (is_nvidia() || g_info.gfx_level < GFX10 || setting("WINDFALL_WAVE", g_info.gfx_level >= GFX12 ? 32 : 64) != 32)
       return 64;
    nir_foreach_function_impl(impl, s) {
       nir_foreach_block(block, impl) {
@@ -1727,20 +1739,6 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    t_wave = pick_wave(s);
    bool scratch = false;
    if (!is_nvidia()) {
-      if (setting("WINDFALL_PASSES", 0) & 64) { /* what was just written isn't read back from memory */
-         bool more;
-         do {
-            more = false;
-            NIR_PASS(_, s, nir_opt_constant_folding);
-            NIR_PASS(_, s, nir_opt_algebraic);
-            NIR_PASS(_, s, nir_opt_copy_prop);
-            NIR_PASS(_, s, nir_opt_dce);
-            NIR_PASS(_, s, nir_opt_cse);
-            NIR_PASS(more, s, nir_opt_copy_prop_vars);
-            NIR_PASS(more, s, nir_opt_dead_write_vars);
-            NIR_PASS(more, s, nir_lower_vars_to_ssa);
-         } while (more);
-      }
       NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
       out->private_bytes = align(align(s->scratch_size, 4) * t_wave, g_info.gfx_level >= GFX11 ? 256 : 1024);
       scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
@@ -1782,24 +1780,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_flrp, 16 | 32 | 64, false);
    NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
-   const unsigned passes = is_nvidia() ? 0 : setting("WINDFALL_PASSES", 0);
-   if (passes & 1)
-      NIR_PASS(_, s, nir_opt_fp_math_ctrl);
+   const unsigned passes = pick_passes();
    optimize(s);
-   if (passes & 1) {
-      bool more;
-      do {
-         more = false;
-         NIR_PASS(more, s, nir_opt_copy_prop_vars);
-         NIR_PASS(more, s, nir_opt_dead_write_vars);
-         NIR_PASS(_, s, nir_lower_phis_to_scalar, ac_nir_lower_phis_to_scalar_cb, NULL);
-         NIR_PASS(more, s, nir_opt_intrinsics);
-         NIR_PASS(more, s, nir_opt_phi_to_bool);
-         NIR_PASS(more, s, nir_opt_phi_precision);
-         optimize(s);
-      } while (more);
-      NIR_PASS(_, s, nir_opt_shrink_vectors, true);
-   }
    out->tg_mask = air.tg_buffer_mask;
    if (air.tg_buffer_mask) {
       struct tg_place tp = {0};
@@ -1900,7 +1882,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
-   if (passes & 128) { /* threads that add to one counter: once for the whole wave */
+   if (passes & PASS_ATOMICS) { /* threads that add to one counter: once for the whole wave */
       bool atomics = false;
       NIR_PASS(atomics, s, nir_opt_uniform_atomics, false);
       if (atomics) {
@@ -1909,8 +1891,6 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
          optimize(s);
       }
    }
-   if (passes & 2)
-      NIR_PASS(_, s, nir_opt_licm, NULL);
    NIR_PASS(_, s, nir_opt_idiv_const, 8);
    NIR_PASS(_, s, nir_lower_idiv, &(nir_lower_idiv_options){.allow_fp16 = false});
    NIR_PASS(_, s, ac_nir_lower_intrinsics_to_args, &args,
@@ -1926,7 +1906,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    optimize(s);
    /* wider memory accesses, as RADV does: adjacent loads and stores merge (dwordx4,
     * ds_read_b64/b128), with alignments derived from the offsets */
-   const bool scratch_vec = passes & 32;
+   const bool scratch_vec = passes & PASS_SCRATCH;
    if (scratch_vec) {
       struct hash_table *lsb = _mesa_pointer_hash_table_create(NULL);
       NIR_PASS(_, s, nir_shader_intrinsics_pass, scratch_offsets, nir_metadata_control_flow, lsb);
@@ -1979,8 +1959,6 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    optimize(s);
    /* the late rules turn what the driver options lower (ineg, isub, ...) into
     * instructions ACO selects (radv_optimize_nir_algebraic) */
-   if (passes & 8)
-      NIR_PASS(_, s, nir_opt_reassociate_for_fma);
    bool late;
    do {
       late = false;
@@ -2005,13 +1983,6 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    NIR_PASS(_, s, nir_opt_copy_prop);
    NIR_PASS(_, s, nir_opt_dce);
-   if (passes & 4) {
-      const nir_move_options move = nir_move_const_undef | nir_move_copies | nir_dont_move_byte_word_vecs | nir_move_comparisons |
-                                    nir_move_alu | (passes & 16 ? nir_move_load_global : 0);
-      NIR_PASS(_, s, nir_opt_sink, move);
-      NIR_PASS(_, s, nir_opt_move, move);
-      NIR_PASS(_, s, nir_opt_move, nir_move_comparisons);
-   }
    if (t_sink)
       sink_to_first_use(nir_shader_get_entrypoint(s));
    nir_validate_shader(s, "windfall-aco");

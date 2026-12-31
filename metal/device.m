@@ -1447,7 +1447,7 @@ static uint32_t scratch_engines(void) { return gPol.nvidia ? nvidia_pairs() : gP
 /* Room for kernels that need waveBytes per wave. Not under gpuLock. */
 static int scratch_reserve(uint32_t waveBytes) {
     const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = scratch_most_waves();
-    const uint64_t kBudget = (uint64_t)(getenv("WINDFALL_SCRATCH_MB") ? atoi(getenv("WINDFALL_SCRATCH_MB")) : 256) << 20;
+    static const uint64_t kBudget = 256u << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
     /* The hardware goes further. Blender's kernels need up to 743 KiB: 975 MiB of VRAM on an RTX 3060. */
     if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
@@ -1546,8 +1546,8 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     static uint64_t scratchSet; /* the scratch memory this batch's registers name */
     static uint32_t scratchCut; /* and what they give each wave of it */
     if (first) scratchSet = 0;
-    static int cutEach = -1; /* WINDFALL_SCRATCH_CUT=0: always what the largest kernel needs (A/B) */
-    if (cutEach < 0) cutEach = !getenv("WINDFALL_SCRATCH_CUT") || atoi(getenv("WINDFALL_SCRATCH_CUT"));
+    static int cutEach = -1; /* WINDFALL_SCRATCH_CUT=0: always what the largest kernel needs, 1: not on RDNA4 only */
+    if (cutEach < 0) cutEach = getenv("WINDFALL_SCRATCH_CUT") ? atoi(getenv("WINDFALL_SCRATCH_CUT")) : gPol.gfx12;
     const uint32_t cut = !h->scratch_bytes_per_wave ? 0 : cutEach ? scratch_wave_bytes(h->scratch_bytes_per_wave) : gScratch.waveBytes;
     const int newScratch = cut && (scratchSet != gScratch.offset + 1 || cut > scratchCut || (cut < scratchCut && !gDispatchConcurrent));
     const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode() && /* GPU timestamps need one at a time */
@@ -1590,13 +1590,7 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     static int limitsEvery = -1;
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
-    /* INST_PREF_SIZE, in 128 bytes: how much of the code a new wave fetches ahead. Experiment, WINDFALL_PREFETCH=most */
-    static int prefetch = -1;
-    if (prefetch < 0) prefetch = getenv("WINDFALL_PREFETCH") ? atoi(getenv("WINDFALL_PREFETCH")) & 255 : 0;
-    if ((first || prefetch) && gPol.gfx10) {
-        const uint32_t ahead = gPol.gfx12 ? MIN((h->code_dw * 4u + 127u) / 128u, (uint32_t)prefetch) : 0;
-        ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){ahead << 4}, 1);
-    }
+    if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
     /* The memory is cut for what this kernel needs: with one size for all, a kernel with little scratch would run in no more
      * waves than the largest one. Kernels that overlap keep the size (newScratch). */
     if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
@@ -4068,11 +4062,6 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     }
     if (max > 1024) max = 1024;
     if (descMax && descMax < max) max = descMax;
-    /* experiment, WINDFALL_MAX_GROUP=threads: a small threadgroup finds room on a CU sooner than one that fills it */
-    if (getenv("WINDFALL_MAX_GROUP") && !v->h.lds_bytes) {
-        const NSUInteger most = strtoul(getenv("WINDFALL_MAX_GROUP"), NULL, 0);
-        if (most >= 32 && most < max) max = most;
-    }
     p->_maxThreads = max;
     p->_lds = v->h.lds_bytes;
     return p;
