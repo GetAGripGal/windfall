@@ -55,7 +55,7 @@ Keep the mirror on when the card draws the desktop. The mirror also sends the ca
 without it the CPU copies every frame: window drags on an RX 460 run at 52-60 fps with the mirror and about 18 fps
 without.
 
-With several monitors on a Navi card, each one gets a display of its own if Pectin has them, or else the first one gets the picture. `sudo windfall mirror on 2 1920x1080@60` picks
+With several monitors on an AMD card, each one gets a display of its own if Pectin has them, or else the first one gets the picture. `sudo windfall mirror on 2 1920x1080@60` picks
 connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goes back.
 
 [amdgpu/README.md](../amdgpu/README.md#extending-the-desktop) has more on the mirror.
@@ -141,11 +141,11 @@ once, as the device that draws. With `all`, or without its name, it also sees Wi
 bundle says that it is a game: games that went looking for the fastest card picked that one and failed. Another app that
 does so has to be named, or started with `WINDFALL_SYSTEM=0`. `WINDFALL_SYSTEM=1` shows the device to any program.
 
-Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). On Navi cards it has
-up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 64 and 512 MiB, and up to 16 MiB of the
-Pi's RAM. An app for which there isn't enough left is drawn by the Pi's GPU: beside the desktop's 160 MiB, there is room
-for about two apps on a Navi card and one on a Polaris card with a 256 MiB window. So name the ones that need it rather
-than all.
+Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). It has up to 2 GiB of
+VRAM, up to 256 MiB more of the VRAM that the CPU reaches (80 MiB on Polaris), and up to 16 MiB of the Pi's RAM. An app for
+which there isn't enough left is drawn by the Pi's GPU: beside the desktop's 160 MiB (96 on Polaris) of what the CPU
+reaches, there is room for about two apps on a Navi card and one on a Polaris card with a 256 MiB window. So name the ones
+that need it rather than all.
 
 ## Switching the desktop off and on
 

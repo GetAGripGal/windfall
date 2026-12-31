@@ -879,7 +879,7 @@ static struct {
     uint64_t commits, submits, asyncSubmits, dispatches, uploaded, staged;
     double hashT, readT, hostT;
     uint64_t hashed, readBytes, hostUp, hostDown;
-    uint64_t sharedBack, sharedSame, managedBack, managedWritten, unreadWritten, zeroFilled;
+    uint64_t sharedBack, sharedSame, managedBack, managedWritten, managedRepeats, unreadWritten, zeroFilled;
 } gStats;
 /* What crosses PCIe: by kind (shared readbacks: by the kernel that wrote them) and buffer size. Holds gpuLock. */
 static struct CopyStat {
@@ -925,6 +925,8 @@ static void print_stats(void) {
             gStats.managedWritten / 1048576.0);
     fprintf(stderr, "[WindfallMetal] shared buffers the app never asked for: %.1f MiB written, not read back\n",
             gStats.unreadWritten / 1048576.0);
+    fprintf(stderr, "[WindfallMetal] managed buffers changed to the same bytes: %.1f MiB not uploaded again\n",
+            gStats.managedRepeats / 1048576.0);
     fprintf(stderr, "[WindfallMetal] new managed buffers nobody wrote: %.1f MiB of zeros not uploaded\n",
             gStats.zeroFilled / 1048576.0);
     qsort(gCopyStats, gCopyStatCount, sizeof gCopyStats[0], copy_stat_order);
@@ -946,12 +948,35 @@ static uint64_t hash_bytes_timed(const void *p, uint64_t n) {
     return h;
 }
 
+/* Another hash, of large pieces on several cores: only comparable with itself for the same n */
+static uint64_t hash_bytes_parallel(const uint8_t *p, uint64_t n) {
+    enum { kParts = 4 };
+    if (n < (4u << 20)) return hash_bytes_timed(p, n);
+    const double t0 = now_s();
+    const uint64_t part = (n / kParts + 63) & ~63ull;
+    uint64_t h[kParts], *const out = h;
+    dispatch_apply(kParts, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        const uint64_t at = i * part;
+        out[i] = hash_bytes(p + at, i + 1 < kParts ? part : n - at);
+    });
+    gStats.hashT += now_s() - t0;
+    gStats.hashed += n;
+    return hash_bytes(h, sizeof h);
+}
+
 /* WINDFALL_PROFILE=1 (debug): every operation is its own submission,
  * timed from submit to fence; at exit, the time per kernel. Includes one
  * submit and wait per operation (see the fill/copy rows for that cost). */
-enum { kProfMax = 256 };
+/* WINDFALL_WAVE_TRIAL=1 (debug): each dispatch picks waves of 32 or 64 by chance. With WINDFALL_PROFILE=gpu-sizes, one run then
+ * times every kernel with both, in the same places. */
+static int wave_trial(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("WINDFALL_WAVE_TRIAL") && gPol.gfx10 && !gPol.nvidia;
+    return on;
+}
+enum { kProfMax = 8192 };
 static struct {
-    char name[96];
+    char name[200];
     uint64_t count;
     double total, max;
 } gProf[kProfMax];
@@ -976,7 +1001,7 @@ static void print_prof(void) {
     double all = 0;
     for (int i = 0; i < gProfCount; ++i) all += gProf[i].total;
     fprintf(stderr, "[WindfallMetal] PROFILE %.1f ms in all\n", all * 1e3);
-    for (int i = 0; i < gProfCount && i < 30; ++i)
+    for (int i = 0; i < gProfCount && (i < 30 || wave_trial()); ++i)
         fprintf(stderr, "[WindfallMetal] PROFILE %8.1f ms %5.1f%% %6llu x avg %7.1f us max %7.1f us  %s\n",
                 gProf[i].total * 1e3, 100 * gProf[i].total / (all > 0 ? all : 1), (unsigned long long)gProf[i].count,
                 gProf[i].total / gProf[i].count * 1e6, gProf[i].max * 1e6, gProf[i].name);
@@ -1138,9 +1163,9 @@ static void ts_batch_done(void) {
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
         if (t[i + 1] >= t[i]) {
-            char name[96];
+            char name[200];
             const uint32_t *g = gTs.groups[i];
-            if (gTsSizes) snprintf(name, sizeof name, "%.60s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
+            if (gTsSizes) snprintf(name, sizeof name, "%.150s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
             prof_add(gTsSizes ? name : gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
         }
     gTs.n = 0;
@@ -2282,6 +2307,8 @@ static const uint64_t kPiece = 16ull << 20;
     struct { uint64_t start, end; } *_dirty; /* the CPU's changes since the last upload; under gDirtyLock */
     uint32_t _dirtyCount, _dirtyCap;
     uint64_t _gpuStart, _gpuEnd; /* what the GPU wrote since the last readback */
+    uint64_t _sentStart, _sentEnd, _sentHash; /* managed_repeated: these bytes are in VRAM. Nothing if _sentEnd is 0 */
+    uint32_t _sentWait, _sentSkip;
     /* A shared buffer whose -contents nobody has called: the CPU can't see its memory, so it stays on the card. On a
      * heap's block it covers every buffer in it. Goes to NO under gpuLock, or under gDirtyLock before first GPU use. */
     BOOL _unread;
@@ -2433,6 +2460,44 @@ static int managed_upload_range(WindfallBuffer *b, uint64_t start, uint64_t end)
     if (ok && end > start) ok = managed_upload_part(b, start, end);
     return ok;
 }
+/* What of a managed buffer's VRAM still is what the CPU sent last ends where something else writes to it. */
+static void managed_forget(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    if (start < b->_sentEnd && end > b->_sentStart) b->_sentEnd = 0;
+}
+/* Apps report a whole input as changed though they wrote the same bytes again (each round of Geekbench 7's image workloads),
+ * and hashing is about six times as fast as USB4. Whether [start, end) is what was sent last, and still there. If it isn't, the
+ * caller has to send it. Input that is new each time is hashed less and less often. WINDFALL_REPEATS=0: off (A/B) */
+static BOOL managed_repeated(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_REPEATS") || atoi(getenv("WINDFALL_REPEATS"));
+    if (!on || b->_heapOwner) return NO; /* a heap's buffers may share their VRAM */
+    const BOOL known = b->_sentEnd && b->_sentStart == start && b->_sentEnd == end;
+    if (!known && b->_sentSkip) {
+        --b->_sentSkip;
+        managed_forget(b, start, end);
+        return NO;
+    }
+    /* A small change beside or in the big range that is remembered */
+    if (!known && b->_sentEnd && end - start < b->_sentEnd - b->_sentStart) {
+        managed_forget(b, start, end);
+        return NO;
+    }
+    const uint64_t h = hash_bytes_parallel(b->_host + start, end - start);
+    if (known && h == b->_sentHash) {
+        b->_sentWait = 0;
+        return YES;
+    }
+    if (known) {
+        b->_sentWait = MIN(b->_sentWait ? b->_sentWait * 2 : 1, 64u);
+        b->_sentSkip = b->_sentWait;
+        b->_sentEnd = 0;
+        return NO;
+    }
+    b->_sentStart = start;
+    b->_sentEnd = end;
+    b->_sentHash = h;
+    return NO;
+}
 /* Before the GPU uses the buffer. Holds gpuLock. */
 static void managed_upload(WindfallBuffer *b, BOOL fresh) {
     os_unfair_lock_lock(&gDirtyLock);
@@ -2457,10 +2522,20 @@ static void managed_upload(WindfallBuffer *b, BOOL fresh) {
             b->_managedNew = !upload_bytes(b->_offset, b->_high, b->_host, b->_hostBytes);
         }
     } else if (count) {
-        gpu_wait_idle(); /* a command buffer still running may read the old contents */
+        BOOL idle = NO;
         for (uint32_t i = 0; i < count; ++i) {
-            note_copy("up, managed, changed", b->_length, ranges[i].end - ranges[i].start);
-            if (!managed_upload_range(b, ranges[i].start, ranges[i].end)) managed_dirty(b, ranges[i].start, ranges[i].end);
+            const uint64_t start = ranges[i].start, end = ranges[i].end;
+            if (managed_repeated(b, start, end)) {
+                gStats.managedRepeats += end - start;
+                continue;
+            }
+            if (!idle) gpu_wait_idle(); /* a command buffer still running may read the old contents */
+            idle = YES;
+            note_copy("up, managed, changed", b->_length, end - start);
+            if (!managed_upload_range(b, start, end)) {
+                managed_forget(b, start, end);
+                managed_dirty(b, start, end);
+            }
         }
     }
     free(ranges);
@@ -2688,6 +2763,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
 }
 /* An operation of this commit writes [start, end). */
 - (void)willWriteFrom:(uint64_t)start to:(uint64_t)end {
+    managed_forget(self, start, end);
     if (!_host || _readOnlyHost || end <= start) return;
     if (_managed) {
         gStats.managedWritten += end - start;
@@ -3663,11 +3739,13 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
  * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
  * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64, and on every card one for
  * buffers with more than 4 GiB from where they are bound (paco_kernel.wide). */
-enum { kMaxVariants = 64, kMaxLds = 65536 };
+enum { kMaxVariants = 128, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
+    uint32_t wave; /* AMD: the lanes per wave that were asked for, 0: none */
+    char *label; /* wave_trial */
     BOOL wide; /* its offsets into buffers have 64 bits */
     struct paco_write_ends *ends; /* where its stores into each buffer end, malloc'd; NULL: not known */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
@@ -3846,7 +3924,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
-    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide,
+    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide, .wave = k->wave,
                    .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses,
                    .textureHandles = k->texture_handles, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
@@ -3865,6 +3943,10 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         for (uint32_t i = 0; i < k->inline_samplers; ++i) v.inlinePlace[i] = (uint16_t)nv_sampler_place(k->inline_sampler[i]);
         v.ends = malloc(sizeof *v.ends);
         if (v.ends) *v.ends = k->ends;
+        if (wave_trial()) {
+            v.label = malloc(200);
+            snprintf(v.label, 200, "%.80s %ux%ux%u wave %u vgprs %u", p->_name, l[0], l[1], l[2], v.h.user_sgprs & PACO_WAVE32 ? 32 : 64, v.h.num_vgprs);
+        }
         p->_variants[p->_variantCount] = v;
         if (nv_check_on()) nv_check_add_code(v.codeOffset, (uint64_t)k->h.code_dw * 4u, k->code, p->_name);
         wf_log("compiled %s for %ux%ux%u: %u dwords, %u SGPRs, %u VGPRs, %u bytes LDS, %.1f ms", p->_name,
@@ -3894,10 +3976,10 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
         if (p->_tgMask & (1u << i)) tgLen[i] = (tgLenIn[i] + 15u) & ~15u;
     const WfVariant *found = NULL;
-    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide};
+    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide, .wave = !wave_trial() ? 0 : tgLenIn && arc4random() & 1 ? 32 : 64};
     for (uint32_t i = 0; i < p->_variantCount && !found; ++i) {
         if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen) ||
-            p->_variants[i].wide != wide)
+            p->_variants[i].wide != wide || p->_variants[i].wave != k.wave)
             continue;
         /* the next one for this size is for any offsets */
         if (p->_variants[i].aligned & odd) k.aligned = 0;
@@ -4312,7 +4394,7 @@ static int record_dispatch(const WfOp *op) {
     if (d->variant->storesAddresses)
         EACH_USED(i, d)
             if (d->used->_item[i].write) [d->used->_item[i].buf willWriteFrom:0 to:d->used->_item[i].buf->_length];
-    gTsNext = d->pso->_name;
+    gTsNext = d->variant->label ? d->variant->label : d->pso->_name;
     /* debug: WINDFALL_CONCURRENT_ONLY=name,name: only a dispatch of a
      * kernel whose name contains one of these may overlap, and only one
      * that also matched before it */

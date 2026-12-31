@@ -7,7 +7,7 @@
 # the mirror; plugging or pulling a cable restarts it with the new set. With --scanout-only the
 # mirror watches the pins itself, so a monitor that answers EDID but never raises its pin is found
 # only when the mirror starts.
-# With --scanout-only, a Navi card and a kernel that has a display for each monitor, `windfall-amdgpu displays` does all of
+# With --scanout-only and a kernel that has a display for each monitor, `windfall-amdgpu displays` does all of
 # this instead: a macOS display on every monitor, to arrange or mirror in System Settings.
 set -u
 scanout_only=0

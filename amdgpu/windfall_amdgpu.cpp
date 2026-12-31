@@ -20,6 +20,7 @@
  */
 
 #include "atom_bios.hpp"
+#include "dce11_screen.hpp"
 #include "desktop_mac.hpp"
 #include "displays.hpp"
 #include "direct_frames.hpp"
@@ -157,45 +158,29 @@ bool is_hdmi(uint8_t connector_id) { return connector_id == 0x0C || connector_id
 
 // ---------------------------------------------------------------------------
 // DCE 11.2 registers (dword offsets, dce_11_2_d.h) for CRTC 0. Add
-// kCrtcOffset[n] for other CRTCs (vid.h CRTCn_REGISTER_OFFSET).
+// kCrtcOffset[n] for other CRTCs. dce11_screen.hpp has those of the picture and the cursor.
 // ---------------------------------------------------------------------------
-constexpr uint32_t kCrtcOffset[6] = {0x0, 0x200, 0x400, 0x2600, 0x2800, 0x2a00};
+using namespace windfall::dce11;
 constexpr uint32_t kHpdOffset[6] = {0x0, 0x8, 0x10, 0x18, 0x20, 0x28};
 enum : uint32_t {
     mmVGA_RENDER_CONTROL = 0xc0,
     mmVGA_HDP_CONTROL = 0xca,
     mmD1VGA_CONTROL = 0xcc,
     mmPIPE0_DMIF_BUFFER_CONTROL = 0x321,
-    mmMC_VM_FB_LOCATION = 0x809,
     mmCONFIG_MEMSIZE = 0x150a,
     mmHDP_MEM_COHERENCY_FLUSH_CNTL = 0x1520,
     mmDC_HPD_INT_STATUS = 0x1898,
     mmDC_HPD_CONTROL = 0x189a,
-    mmGRPH_ENABLE = 0x1a00,
     mmGRPH_CONTROL = 0x1a01,
     mmGRPH_LUT_10BIT_BYPASS = 0x1a02,
     mmGRPH_SWAP_CNTL = 0x1a03,
-    mmGRPH_PRIMARY_SURFACE_ADDRESS = 0x1a04,
     mmGRPH_SECONDARY_SURFACE_ADDRESS = 0x1a05,
-    mmGRPH_PITCH = 0x1a06,
-    mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH = 0x1a07,
-    // CRTC 0 hardware cursor (dce_11_2_d.h); its image rows are 128 pixels apart.
-    mmCUR_CONTROL = 0x1a66,
-    mmCUR_SURFACE_ADDRESS = 0x1a67,
-    mmCUR_SIZE = 0x1a68,
-    mmCUR_SURFACE_ADDRESS_HIGH = 0x1a69,
-    mmCUR_POSITION = 0x1a6a,
-    mmCUR_HOT_SPOT = 0x1a6b,
-    mmCUR_UPDATE = 0x1a6e,
     mmGRPH_SECONDARY_SURFACE_ADDRESS_HIGH = 0x1a08,
     mmGRPH_SURFACE_OFFSET_X = 0x1a09,
     mmGRPH_SURFACE_OFFSET_Y = 0x1a0a,
     mmGRPH_X_START = 0x1a0b,
     mmGRPH_Y_START = 0x1a0c,
-    mmGRPH_X_END = 0x1a0d,
-    mmGRPH_Y_END = 0x1a0e,
     mmINPUT_GAMMA_CONTROL = 0x1a10,
-    mmGRPH_UPDATE = 0x1a11,
     mmGRPH_FLIP_CONTROL = 0x1a12,
     mmPRESCALE_GRPH_CONTROL = 0x1a2d,
     mmINPUT_CSC_CONTROL = 0x1a35,
@@ -226,7 +211,6 @@ enum : uint32_t {
     mmVIEWPORT_SIZE = 0x1b5d,
     mmCRTC_H_TOTAL = 0x1b80,
     mmCRTC_V_TOTAL = 0x1b87,
-    mmCRTC_CONTROL = 0x1b9c,
     mmCRTC_BLANK_CONTROL = 0x1b9d,
     mmCRTC_STATUS = 0x1ba3,
     mmCRTC_STATUS_POSITION = 0x1ba4,
@@ -304,6 +288,7 @@ void card_wr(void *cookie, uint32_t reg, uint32_t value) { static_cast<Device *>
 #ifdef __APPLE__
 #ifdef WINDFALL_MALUM
 io_connect_t open_accelerator();
+int g_romLock = -1; // held while this process may use the SMC's index register
 void load_rom(Device &dev, const char *path);
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
@@ -345,7 +330,7 @@ void open_hardware(Device &dev, [[maybe_unused]] Open why = Open::Look) {
             load_rom(dev, path);
         } else if (polaris_chip(dev.deviceId, dev.revision)) {
             // Another windfall-amdgpu would read through the same index register: one at a time, until this one exits.
-            const int lock = ::open("/tmp/windfall-polaris.lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+            const int lock = g_romLock = ::open("/tmp/windfall-polaris.lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
             if (lock < 0 || flock(lock, LOCK_EX)) die("/tmp/windfall-polaris.lock: %s", strerror(errno));
             dev.rom = windfall::polaris_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); });
             if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
@@ -1218,33 +1203,33 @@ bool open(uint64_t scanMc, uint32_t W, uint32_t H, uint32_t pitch) {
 }
 
 #ifdef WINDFALL_MAC
-// The virtual display's frames on Navi 32 and 48: copied to the surface that is not shown, which is then flipped in at the
+// The virtual display's frames: copied to the surface that is not shown, which is then flipped in at the
 // next vertical blank.
-struct NaviDesktop {
+struct CardDesktop {
     windfall::amdgpu::Bus bus{};
     const windfall::amdgpu::ScreenCalls *calls = nullptr;
     windfall::amdgpu::Gfx10Screen screen{};
-    uint64_t home = 0;             // the surface `modeset` filled; the other one is behind it, as the kernel has it
+    uint64_t home = 0, other = 0;  // the surface `modeset` filled, and a second one (the same if there is no memory for it)
     bool second = false;           // shown: the other one
     unsigned frames = 0;
     uint32_t last[64][4];          // what the frame before changed, which the hidden surface lacks
     unsigned lastCount = 0;
 };
-constexpr uint64_t kSecondSurface = 32u << 20;
+constexpr uint64_t kSecondSurface = 32u << 20; // on Navi it is behind the first, as the kernel has it
 constexpr uint32_t kNaviPiece = 32u << 10; // GFX11 and later copy less than this in one packet (Mesa's si_cp_dma.c)
 
-bool navi_flip(NaviDesktop &d, bool second) {
-    d.calls->flip(d.bus, d.screen, d.home + (second ? kSecondSurface : 0));
+bool desk_flip(CardDesktop &d, bool second) {
+    d.calls->flip(d.bus, d.screen, second ? d.other : d.home);
     d.second = second;
     return true;
 }
-void navi_home(void *cookie) { navi_flip(*static_cast<NaviDesktop *>(cookie), false); }
+void desk_home(void *cookie) { desk_flip(*static_cast<CardDesktop *>(cookie), false); }
 
-bool navi_copy(const uint8_t *base, size_t stride, const uint32_t (&rect)[4]) {
+bool desk_copy(const uint8_t *base, size_t stride, const uint32_t (&rect)[4]) {
     const uint64_t rowBytes = uint64_t(g.pitch) * 4;
     const auto [x, y, w, h] = rect;
     const bool whole = !x && w == g.W && w == g.pitch;
-    const uint32_t step = whole ? std::max<uint32_t>(1, uint32_t((kNaviPiece - 1) / rowBytes)) : 1;
+    const uint32_t step = whole ? std::max<uint32_t>(1, uint32_t(((g_navi ? kNaviPiece : kPiece) - 1) / rowBytes)) : 1;
     for (uint32_t r = 0; r < h; r += step) {
         const uint32_t rows = std::min(step, h - r);
         const uint64_t bytes = uint64_t(w) * 4 * rows;
@@ -1256,32 +1241,32 @@ bool navi_copy(const uint8_t *base, size_t stride, const uint32_t (&rect)[4]) {
     return true;
 }
 
-int navi_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4], unsigned count) {
-    NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
+int desk_copy_rects(void *cookie, const uint8_t *base, size_t stride, const uint32_t (*rects)[4], unsigned count) {
+    CardDesktop &d = *static_cast<CardDesktop *>(cookie);
     for (int i = 0; d.calls->flip_pending(d.bus, d.screen) && i < 200; ++i) usleep(250); // still shown until then
-    g.scanMc = d.home + (d.second ? 0 : kSecondSurface);
+    g.scanMc = d.second ? d.home : d.other;
     const uint32_t all[1][4] = {{0, 0, g.W, g.H}};
     bool ok = true;
     if (d.frames < 2) {
-        ok = navi_copy(base, stride, all[0]); // each surface needs one whole frame
+        ok = desk_copy(base, stride, all[0]); // each surface needs one whole frame
     } else {
-        for (unsigned i = 0; ok && i < d.lastCount; ++i) ok = navi_copy(base, stride, d.last[i]);
-        for (unsigned i = 0; ok && i < count; ++i) ok = navi_copy(base, stride, rects[i]);
+        for (unsigned i = 0; ok && i < d.lastCount; ++i) ok = desk_copy(base, stride, d.last[i]);
+        for (unsigned i = 0; ok && i < count; ++i) ok = desk_copy(base, stride, rects[i]);
     }
-    if (!ok || !flush()) return navi_home(cookie), 0;
+    if (!ok || !flush()) return desk_home(cookie), 0;
     d.lastCount = std::min(count, 64u);
     memcpy(d.last, rects, sizeof d.last[0] * d.lastCount);
     ++d.frames;
-    return navi_flip(d, !d.second);
+    return desk_flip(d, !d.second);
 }
 
-bool navi_direct(void *cookie, bool alone, uint64_t *shown, bool *waiting) {
+bool desk_direct(void *cookie, bool alone, uint64_t *shown, bool *waiting) {
     static windfall_desktop::DirectFrames direct;
     static windfall_desktop::DirectScreen screen;
-    NaviDesktop &d = *static_cast<NaviDesktop *>(cookie);
+    CardDesktop &d = *static_cast<CardDesktop *>(cookie);
     if (!screen.width) {
         screen = {d.screen.width, d.screen.height, d.screen.pitch * 4, 0, [&d] { return !d.calls->flip_pending(d.bus, d.screen); },
-                  [&d](uint32_t, uint64_t mc) { d.calls->flip(d.bus, d.screen, mc); }, [&d] { navi_home(&d), d.frames = 0; }};
+                  [&d](uint32_t, uint64_t mc) { d.calls->flip(d.bus, d.screen, mc); }, [&d] { desk_home(&d), d.frames = 0; }};
     }
     const bool on = direct.step(screen, mach_absolute_time(), alone);
     *shown = direct.shown, *waiting = direct.waiting;
@@ -1381,43 +1366,14 @@ volatile sig_atomic_t g_quit = 0;
 void on_quit(int) { g_quit = 1; }
 
 // The card's scanout is double-buffered so a copy never shows half done: frames go into
-// the hidden surface, which is then flipped in at vertical blank (dce_v11_0_page_flip:
-// GRPH_FLIP_CONTROL H_RETRACE_EN 0, write the primary address, read it back to post).
-// GRPH_UPDATE bit 2 (GRPH_SURFACE_UPDATE_PENDING) stays set until the flip is taken.
-constexpr uint32_t kSurfacePending = 0x4;
-// Register offsets of the CRTCs that show CRTC 0's surface (modeset --crtc N clones); CRTC 0 first.
-std::vector<uint32_t> g_crtcs = {0};
-void find_clones(const Device &dev) {
-    g_crtcs = {0};
-    const uint32_t addr = dev.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS), hi = dev.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH);
-    for (uint8_t c = 1; c < 6; ++c) {
-        const uint32_t o = kCrtcOffset[c];
-        if (!(dev.rd(mmCRTC_CONTROL + o) & 1) || !(dev.rd(mmGRPH_ENABLE + o) & 1)) continue;
-        if (dev.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS + o) != addr || dev.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH + o) != hi)
-            continue;
-        if (dev.rd(mmGRPH_X_END + o) != dev.rd(mmGRPH_X_END) || dev.rd(mmGRPH_Y_END + o) != dev.rd(mmGRPH_Y_END) ||
-            dev.rd(mmGRPH_PITCH + o) != dev.rd(mmGRPH_PITCH)) {
-            printf("  CRTC%u shows the surface at another size: not mirrored to it\n", c);
-            continue;
-        }
-        g_crtcs.push_back(o);
-        printf("  CRTC%u shows the same surface: mirrored to it too\n", c);
-    }
-}
-void wr_crtcs(const Device &dev, uint32_t reg, uint32_t v) {
-    for (uint32_t o : g_crtcs) dev.wr(reg + o, v);
-}
+// the hidden surface, which is then flipped in at vertical blank (dce11_screen.hpp on Polaris).
 void flip_to(const Device &dev, uint64_t mc) {
     if (g_navi) return g_screen->flip(g_naviBus, *g_navi, mc);
-    for (uint32_t o : g_crtcs) {
-        dev.wr(mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH + o, uint32_t(mc >> 32));
-        dev.wr(mmGRPH_PRIMARY_SURFACE_ADDRESS + o, uint32_t(mc));
-    }
-    (void)dev.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS);
+    flip(dev, mc);
 }
 bool flip_pending(const Device &dev) {
     if (g_navi) return g_screen->flip_pending(g_naviBus, *g_navi);
-    return dev.rd(mmGRPH_UPDATE) & kSurfacePending;
+    return windfall::dce11::flip_pending(dev);
 }
 // Waits up to 50 ms for a flip to be taken; false if it never was.
 bool flip_taken(const Device &dev) {
@@ -1431,19 +1387,7 @@ bool flip_taken(const Device &dev) {
 // The card's hardware cursor: w x h pixels at mc, 128 to a row, their corner at x, y; mc 0 hides it.
 void show_cursor(const Device &dev, uint64_t mc, uint32_t w, uint32_t h, int32_t x, int32_t y) {
     if (g_navi) return g_screen->cursor(g_naviBus, *g_navi, mc, x, y);
-    wr_crtcs(dev, mmCUR_UPDATE, 0x10000); // CURSOR_UPDATE_LOCK: the changes below land together
-    if (mc) {
-        const uint32_t hx = x < 0 ? uint32_t(-x) : 0, hy = y < 0 ? uint32_t(-y) : 0;
-        wr_crtcs(dev, mmCUR_SURFACE_ADDRESS_HIGH, uint32_t(mc >> 32));
-        wr_crtcs(dev, mmCUR_SURFACE_ADDRESS, uint32_t(mc));
-        wr_crtcs(dev, mmCUR_SIZE, (w - 1) << 16 | (h - 1));
-        wr_crtcs(dev, mmCUR_HOT_SPOT, hx << 16 | hy);
-        wr_crtcs(dev, mmCUR_POSITION, uint32_t(x < 0 ? 0 : x) << 16 | uint32_t(y < 0 ? 0 : y));
-        wr_crtcs(dev, mmCUR_CONTROL, 1u | 2u << 8); // CURSOR_EN, 32-bit premultiplied alpha
-    } else {
-        wr_crtcs(dev, mmCUR_CONTROL, 0);
-    }
-    wr_crtcs(dev, mmCUR_UPDATE, 0);
+    cursor(dev, mc, w, h, x, y);
 }
 
 // WindowServer's own scanout buffers in VRAM (include/rx_scanout.h, /private/tmp/windfall_ws_rx_scanout):
@@ -2558,7 +2502,11 @@ struct Plan {
     uint8_t encoderMode = ATOM_ENCODER_MODE_DVI;
     int dig = 0;
     uint8_t pll = 0;
-    uint64_t fbOffset = 16u << 20; // VRAM offset of the scanout surface
+    uint64_t fbOffset = kModesetSurface; // VRAM offset of the scanout surface
+    uint32_t width = 0, height = 0;      // of the picture, if it's smaller than the mode: the card enlarges it
+    bool quiet = false, others = false;  // for `displays`: no test pattern or report; another CRTC runs, so the clocks stay
+    uint32_t w() const { return width ? width : mode.hdisplay; }
+    uint32_t h() const { return height ? height : mode.vdisplay; }
     windfall::DpSink sink;         // with ATOM_ENCODER_MODE_DP
     windfall::DpLink link{0x06, 4};
     uint8_t laneCount() const { return encoderMode == ATOM_ENCODER_MODE_DP ? link.lanes : 4; } // single link
@@ -2698,14 +2646,12 @@ void load_lut(const Device &d, uint32_t o) { // dce_v11_0_crtc_load_lut with an 
 
 // Linear surfaces need a 256-byte-aligned pitch (amdgpu_align_pitch: 64 px at 4 bytes per pixel).
 // The hardware ignores the low bits of GRPH_PITCH, so an unaligned width such as 1366 slants the image.
-uint32_t pitch_px(const Mode &m) { return (uint32_t(m.hdisplay) + 63u) & ~63u; }
+uint32_t pitch_px(const Plan &p) { return (p.w() + 63u) & ~63u; }
 
 void vga_enable(const Device &d, uint8_t crtc, bool on) {
     const uint32_t reg = mmD1VGA_CONTROL + 2u * crtc;
     d.wr(reg, (d.rd(reg) & ~1u) | (on ? 1u : 0u));
 }
-
-uint64_t fb_base(const Device &d) { return uint64_t(d.rd(mmMC_VM_FB_LOCATION) & 0xffff) << 24; }
 
 void set_base(const Device &d, const Plan &p) { // dce_v11_0_crtc_do_set_base, linear XRGB8888
     const uint32_t o = kCrtcOffset[p.crtc];
@@ -2724,16 +2670,16 @@ void set_base(const Device &d, const Plan &p) { // dce_v11_0_crtc_do_set_base, l
     d.wr(mmGRPH_SURFACE_OFFSET_Y + o, 0);
     d.wr(mmGRPH_X_START + o, 0);
     d.wr(mmGRPH_Y_START + o, 0);
-    d.wr(mmGRPH_X_END + o, p.mode.hdisplay);
-    d.wr(mmGRPH_Y_END + o, p.mode.vdisplay);
-    d.wr(mmGRPH_PITCH + o, pitch_px(p.mode));
+    d.wr(mmGRPH_X_END + o, p.w());
+    d.wr(mmGRPH_Y_END + o, p.h());
+    d.wr(mmGRPH_PITCH + o, pitch_px(p));
     d.wr(mmGRPH_ENABLE + o, 1);
-    d.wr(mmLB_DESKTOP_HEIGHT + o, p.mode.vdisplay);
+    d.wr(mmLB_DESKTOP_HEIGHT + o, p.h());
     d.wr(mmVIEWPORT_START + o, 0);
-    d.wr(mmVIEWPORT_SIZE + o, uint32_t(p.mode.hdisplay) << 16 | ((p.mode.vdisplay + 1u) & ~1u));
+    d.wr(mmVIEWPORT_SIZE + o, p.w() << 16 | ((p.h() + 1u) & ~1u));
     d.wr(mmCRTC_MASTER_UPDATE_MODE + o, 0);
     printf("  surface at MC 0x%llx (VRAM +%llu MiB), pitch %u px\n", (unsigned long long)surface,
-           (unsigned long long)(p.fbOffset >> 20), pitch_px(p.mode));
+           (unsigned long long)(p.fbOffset >> 20), pitch_px(p));
 }
 
 void line_buffer(const Device &d, const Plan &p) { // dce_v11_0_line_buffer_adjust
@@ -2772,7 +2718,7 @@ void flush_hdp(const Device &d) {
 }
 
 void draw_pattern(const Device &d, const Plan &p) {
-    const uint32_t w = p.mode.hdisplay, h = p.mode.vdisplay, pitch = pitch_px(p.mode);
+    const uint32_t w = p.mode.hdisplay, h = p.mode.vdisplay, pitch = pitch_px(p);
     if (p.fbOffset + uint64_t(pitch) * h * 4 > d.vramSize) die("framebuffer does not fit in the VRAM aperture");
     auto *fb = reinterpret_cast<volatile uint32_t *>(d.vram + p.fbOffset);
     static const uint32_t bars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000};
@@ -2841,21 +2787,25 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     print_mode("  mode", p.mode);
 
     // hw_init: disable VGA rendering, init the PHYs, set the display engine clocks.
-    d.mask(mmVGA_HDP_CONTROL, 0, 0x10);
-    d.mask(mmVGA_RENDER_CONTROL, 0x30000, 0);
-    Args a;
-    a.u8(1, ATOM_INIT);
-    run(ctx, kEnableDispPowerGating, a);
+    if (!p.others) {
+        d.mask(mmVGA_HDP_CONTROL, 0, 0x10);
+        d.mask(mmVGA_RENDER_CONTROL, 0x30000, 0);
+        Args a;
+        a.u8(1, ATOM_INIT);
+        run(ctx, kEnableDispPowerGating, a);
+    }
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_INIT);
-    Rom rom{d.rom};
-    uint16_t fwi = 0;
-    uint32_t dispclk = 0;
-    if (atom::data_table(ctx, kFirmwareInfo, &fwi, nullptr, nullptr, nullptr)) dispclk = rom.u32(fwi + 40u);
-    if (!dispclk) dispclk = 60000;
-    uint32_t actual = 0;
-    set_dce_clock(ctx, dispclk, DCE_CLOCK_TYPE_DISPCLK, ATOM_GCK_DFS, &actual);
-    printf("  DISPCLK %u MHz requested, %u MHz set\n", dispclk / 100, actual / 100);
-    set_dce_clock(ctx, 0, DCE_CLOCK_TYPE_DPREFCLK, ATOM_GCK_DFS, nullptr);
+    if (!p.others) {
+        Rom rom{d.rom};
+        uint16_t fwi = 0;
+        uint32_t dispclk = 0;
+        if (atom::data_table(ctx, kFirmwareInfo, &fwi, nullptr, nullptr, nullptr)) dispclk = rom.u32(fwi + 40u);
+        if (!dispclk) dispclk = 60000;
+        uint32_t actual = 0;
+        set_dce_clock(ctx, dispclk, DCE_CLOCK_TYPE_DISPCLK, ATOM_GCK_DFS, &actual);
+        printf("  DISPCLK %u MHz requested, %u MHz set\n", dispclk / 100, actual / 100);
+        set_dce_clock(ctx, 0, DCE_CLOCK_TYPE_DPREFCLK, ATOM_GCK_DFS, nullptr);
+    }
     if (p.con.hpd >= 0) d.mask(mmDC_HPD_CONTROL + kHpdOffset[p.con.hpd], 0, 0x10000000);
 
     // encoder prepare: route the DIG to the CRTC.
@@ -2896,10 +2846,16 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     set_base(d, p);
     line_buffer(d, p);
     watermarks(d, p);
-    Args os; // SET_CRTC_OVERSCAN_PARAMETERS: all borders zero
+    const bool enlarge = p.w() != p.mode.hdisplay || p.h() != p.mode.vdisplay; // as amdgpu's RMX_ASPECT: black borders keep its shape
+    const uint32_t shownW = std::min<uint32_t>(p.mode.hdisplay, p.mode.vdisplay * p.w() / p.h()), shownH = std::min<uint32_t>(p.mode.vdisplay, p.mode.hdisplay * p.h() / p.w());
+    Args os; // SET_CRTC_OVERSCAN_PARAMETERS: right, left, bottom, top
+    if (enlarge) {
+        const uint16_t x = uint16_t((p.mode.hdisplay - shownW) / 2), y = uint16_t((p.mode.vdisplay - shownH) / 2);
+        os.u16(0, x), os.u16(2, x), os.u16(4, y), os.u16(6, y);
+    }
     os.u8(8, p.crtc);
     run(ctx, kSetCRTC_OverScan, os);
-    crtc_cmd(ctx, kEnableScaler, p.crtc, 0); // ATOM_SCALER_DISABLE
+    crtc_cmd(ctx, kEnableScaler, p.crtc, enlarge ? 2 : 0); // ATOM_SCALER_EXPANSION, ATOM_SCALER_DISABLE
     d.mask(mmCUR_CONTROL + o, 0x1, 0);        // hide the cursor
 
     // encoder mode_set: transmitter off, progressive line buffer.
@@ -2907,7 +2863,7 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_DISABLE);
     d.mask(mmLB_DATA_FORMAT + o, 0x8, 0);
 
-    if (p.crtc == 0) draw_pattern(d, p); // a clone CRTC shares CRTC 0's surface: leave its picture
+    if (p.crtc == 0 && !p.quiet) draw_pattern(d, p); // a clone CRTC shares CRTC 0's surface: leave its picture
 
     // crtc commit: CRTC on, unblank, LUT, unlock.
     crtc_cmd(ctx, kEnableCRTC, p.crtc, ATOM_ENABLE);
@@ -2929,21 +2885,36 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
         transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_ENABLE);
     }
 
-    report_crtc(d, p.crtc);
+    if (!p.quiet) report_crtc(d, p.crtc);
     return shown ? 0 : 1;
 }
 
+void stop_crtc(const Device &d, atom::Context *ctx, uint8_t crtc) {
+    vga_enable(d, crtc, true);
+    crtc_cmd(ctx, kBlankCRTC, crtc, ATOM_ENABLE);
+    vga_enable(d, crtc, false);
+    crtc_cmd(ctx, kEnableCRTC, crtc, ATOM_DISABLE);
+    d.wr(mmGRPH_ENABLE + kCrtcOffset[crtc], 0);
+}
 int disable(const Device &d, atom::Context *ctx, Plan &p) {
     p.dig = pick_dig(p.con);
     if (p.encoderMode == ATOM_ENCODER_MODE_DP) dig_encoder(ctx, p, ATOM_ENCODER_CMD_DP_VIDEO_OFF);
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_DISABLE);
-    vga_enable(d, p.crtc, true);
-    crtc_cmd(ctx, kBlankCRTC, p.crtc, ATOM_ENABLE);
-    vga_enable(d, p.crtc, false);
-    crtc_cmd(ctx, kEnableCRTC, p.crtc, ATOM_DISABLE);
-    d.wr(mmGRPH_ENABLE + kCrtcOffset[p.crtc], 0);
-    report_crtc(d, p.crtc);
+    stop_crtc(d, ctx, p.crtc);
+    if (!p.quiet) report_crtc(d, p.crtc);
     return 0;
+}
+
+// A monitor's modes that this display path sends; returns the fastest pixel clock, 0 if the EDID says nothing
+uint32_t sendable(const Connector &c, const windfall::DpSink &link, const uint8_t *edid, size_t bytes, windfall::Monitor &sink) {
+    // DisplayPort stops at 340 MHz as well: nothing faster has run on this display path yet
+    uint32_t carried = link.lanes ? std::min<uint32_t>(windfall::dp_capacity(link.rate, link.lanes), 340000) : 0;
+    if (link.adapterClock) carried = std::min(carried, link.adapterClock);
+    if (!windfall::read_monitor(edid, bytes, sink, carried)) return 0;
+    // Above 165 MHz a link needs HDMI, and above 340 MHz scrambling, which this path does not set up.
+    const uint32_t most = carried ? carried : std::min<uint32_t>(is_hdmi(c.id()) && sink.hdmi ? 340000 : 165000, sink.maxClock);
+    std::erase_if(sink.modes, [most](const Mode &k) { return k.clock > most; });
+    return most;
 }
 
 // ---------------------------------------------------------------------------
@@ -3124,6 +3095,15 @@ void show_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, const cha
 constexpr int kMaxTempForRaise = 80;
 constexpr int kMclkLevelMax = 100, kMclkLevelAuto = 101; // --mclk-level max, auto // C; Polaris throttles near 90 and shuts down near 104
 
+// With DPM running: only the highest memory level that the SMC takes (it refuses those the card lacks), or all of them again
+bool memory_levels(const windfall::amdgpu::Bus &bus, bool highest) {
+    static int top = 7; // found by the first call
+    int l = top;
+    while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, highest ? 1u << l : (2u << l) - 1)) l--;
+    if (l >= 0) top = l;
+    return l >= 0;
+}
+
 int set_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, uint32_t sclkMHz, uint32_t mclkMHz, int fanPct,
                int mclkLevel) {
     uint32_t ds = 0, dm = 0;
@@ -3136,14 +3116,8 @@ int set_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, uint32_t sc
         // With DPM running, restrict its memory levels instead: the display starves at the lowest under GPU load.
         const int temp = windfall::amdgpu::gpu_temperature(bus);
         bool ok = windfall::amdgpu::dpm_running(bus) && temp >= 0 && temp < kMaxTempForRaise;
-        if (ok && mclkLevel == kMclkLevelMax) { // the SMC refuses a level the card lacks: highest it takes
-            int l = 7;
-            while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, 1u << l)) l--;
-            ok = l >= 0;
-        } else if (ok && mclkLevel == kMclkLevelAuto) { // every level the card has
-            int l = 7;
-            while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, (2u << l) - 1)) l--;
-            ok = l >= 0;
+        if (mclkLevel == kMclkLevelMax || mclkLevel == kMclkLevelAuto) {
+            ok = ok && memory_levels(bus, mclkLevel == kMclkLevelMax);
         } else {
             ok = ok && mclkLevel < 8 && windfall::amdgpu::dpm_memory_levels(bus, 1u << mclkLevel);
         }
@@ -3283,7 +3257,7 @@ void usage() {
             "       sudo windfall-amdgpu [--fw DIR] display-watch   (the Astra, Navi cards: macOS offers the monitor's modes and sets them)\n"
             "       sudo windfall-amdgpu audio   (Navi cards on the Pi, started by launchd: sound for the Core Audio plug-in)\n"
             "       sudo windfall-amdgpu regs [--write OFFSET=VALUE,...] --reg OFFSET[:COUNT],... [--se N]   (dwords)\n"
-            "       sudo windfall-amdgpu display-status | display-edid (Navi cards, read only)\n"
+            "       sudo windfall-amdgpu display-edid | display-status (read only; the second on Navi cards)\n"
             "       sudo windfall-amdgpu [--fw DIR] [--own-mode | --mode WxH[@HZ]] modeset (Navi cards; Navi 22 without options: UEFI's mode; 1920x1080 without one or\n"
             "           with --own-mode; or one that display-edid lists)\n"
             "       sudo windfall-amdgpu [--fw DIR] display-link-off | display-link-on (Navi 22, HDMI at 1920x1080)\n"
@@ -3322,7 +3296,7 @@ void usage() {
             "options:\n"
             "  --connector N   connector index from 'info' (default: first with a monitor, else 0)\n"
             "  --crtc N        display controller 0-5 (default 0); another CRTC at CRTC 0's size shows the same surface\n"
-            "  --mode M        edid (default), 1080p, 720p or 1024x768\n"
+            "  --mode M        edid (default), 1080p, 720p, 1024x768, or WxH[@HZ] as display-edid lists it\n"
             "  --hdmi          HDMI encoder mode instead of DVI (Polaris; no audio either way)\n"
             "  --rom FILE      parse a VBIOS dump instead of the attached card (info only)\n"
             "  -v              trace every AtomBIOS command table\n"
@@ -3481,6 +3455,8 @@ int mirror_navi(const Device &dev, const windfall::amdgpu::Bus &bus, windfall::a
 #endif
 }
 
+#include "polaris_heads.inc"
+
 // `displays`: macOS's displays on all the card's monitors (displays/desktop.hpp). 3: this host can't, so its one display is for
 // `modeset` and `desktop --scanout`.
 constexpr int kNoDisplays = 3;
@@ -3505,7 +3481,7 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
     n = 1;
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &commands, &n) != KERN_SUCCESS || commands + in[0] > apertureBytes) die("no VRAM for the copies' commands");
     amd::CopyRing ring;
-    ring.fbMc = info[3], ring.most = amd::most_copy(caps & (WF_CAP_GFX11 | WF_CAP_GFX12));
+    ring.fbMc = info[3], ring.most = amd::most_copy(caps & (WF_CAP_GFX11 | WF_CAP_GFX12)), ring.l2 = !polaris_chip(bus.deviceId, bus.revision);
     ring.submit = [&](const uint32_t *from, uint32_t dwords, uint32_t place) {
         const uint64_t at = commands + uint64_t(place) * kBytes;
         volatile uint32_t *const to = reinterpret_cast<volatile uint32_t *>(aperture + at);
@@ -3585,27 +3561,38 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
 
 #ifdef WINDFALL_MAC
 // desktop on a stock Mac: a virtual display of macOS's, copied into the picture `modeset` put up
-int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Screen &screen,
+int desktop_card(const Device &dev, const windfall::amdgpu::Bus &bus, const windfall::amdgpu::Gfx10Screen &screen,
                  const windfall::amdgpu::ScreenCalls &calls, void (*flushCard)(const windfall::amdgpu::Bus &), const char *name,
                  uint32_t monitorId, const Video &video, bool left, bool cpuCopy) {
-    static dmadesk::NaviDesktop desk;
+    static dmadesk::CardDesktop desk;
     static void (*flushVram)(const windfall::amdgpu::Bus &);
     flushVram = flushCard;
+    const bool polaris = polaris_chip(dev.deviceId, dev.revision);
     desk.bus = bus, desk.calls = &calls, desk.screen = screen, desk.home = screen.home;
-    dmadesk::navi_home(&desk); // an earlier desktop may have ended on the other surface
+    desk.other = polaris ? screen.home : screen.home + dmadesk::kSecondSurface;
+    dmadesk::desk_home(&desk); // an earlier desktop may have ended on the other surface
     windfall_desktop::Target target{reinterpret_cast<volatile uint32_t *>(dev.vram + (16u << 20)), screen.width, screen.height,
-                                    screen.pitch, [](void *c) { flushVram(static_cast<dmadesk::NaviDesktop *>(c)->bus); }, &desk};
+                                    screen.pitch, [](void *c) { flushVram(static_cast<dmadesk::CardDesktop *>(c)->bus); }, &desk};
     if (!cpuCopy && dmadesk::open(screen.home, screen.width, screen.height, screen.pitch)) {
-        dmadesk::g_navi = &desk.screen;
-        target.copy_rects = dmadesk::navi_copy_rects;
+        if (!polaris) {
+            dmadesk::g_navi = &desk.screen; // the packets differ
+        } else { // programs' memory begins 64 MiB into VRAM there, too early for two large surfaces
+            uint64_t in[2] = {uint64_t(screen.pitch) * screen.height * 4, 0}, at = 0;
+            uint32_t n = 1;
+            bool got = IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &at, &n) == KERN_SUCCESS;
+            if (!got) in[1] = WF_ALLOC_HIGH, n = 1, got = IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &at, &n) == KERN_SUCCESS;
+            if (got) desk.other = dmadesk::g.fbMc + at;
+            else printf("No VRAM for a second surface: the picture may tear\n");
+        }
+        target.copy_rects = dmadesk::desk_copy_rects;
         target.ready = [](void *c) {
-            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            auto &d = *static_cast<dmadesk::CardDesktop *>(c);
             return !d.calls->flip_pending(d.bus, d.screen);
         };
         target.gpu_stats = dmadesk::stats;
     }
-    target.home = dmadesk::navi_home;
-    target.direct = dmadesk::navi_direct;
+    target.home = dmadesk::desk_home;
+    target.direct = dmadesk::desk_direct;
     // The pointer over a program's own frames, if the CPU reaches the memory that its picture gets
     constexpr uint32_t kSide = windfall_desktop::Target::kPointerSide;
     static_assert(kSide == windfall::amdgpu::kGfx10CursorSide);
@@ -3618,7 +3605,7 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
         mc = screen.home - (16u << 20) + at; // `home` is 16 MiB into VRAM, as above
         pixels = reinterpret_cast<volatile uint32_t *>(dev.vram + at);
         target.pointer = [](void *c, bool on, int32_t x, int32_t y, const uint32_t *image) {
-            auto &d = *static_cast<dmadesk::NaviDesktop *>(c);
+            auto &d = *static_cast<dmadesk::CardDesktop *>(c);
             for (uint32_t i = 0; image && i < kSide * kSide; ++i) pixels[i] = image[i];
             if (image) flushVram(d.bus);
             d.calls->cursor(d.bus, d.screen, on ? mc : 0, x, y);
@@ -3629,13 +3616,39 @@ int desktop_navi(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
     target.seconds = video.seconds, target.only = video.only;
     return windfall_desktop::run(target, video.fps, left);
 }
+
+// A Polaris card's. connector: as for modeset, -1 for the first with a monitor
+int desktop_polaris(const Device &dev, atom::Context *ctx, int connector, const Video &video, bool left, bool cpuCopy) {
+    const windfall::amdgpu::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+    windfall::amdgpu::Gfx10Screen screen;
+    if (!windfall::dce11::screen(dev, dev.vramSize, screen)) return 1;
+    find_clones(dev);
+    uint32_t id = 0;
+    const auto cons = connectors(dev, ctx);
+    for (size_t i = 0; i < cons.size() && !id; ++i) {
+        uint8_t edid[256];
+        windfall::DpSink link;
+        if (connector >= 0 && size_t(connector) != i) continue;
+        if (dp_sink(dev, ctx, cons[i], link) ? link.monitor && read_dp_edid(ctx, cons[i], edid) : read_edid(ctx, cons[i], edid))
+            id = windfall::edid_hash(edid);
+    }
+    close(g_romLock); // from here on only the display's own registers: `clocks` and others can run beside this
+    const bool polaris11 = windfall::amdgpu::is_polaris11(dev.deviceId, dev.revision);
+    return desktop_card(dev, bus, screen, windfall::dce11::kScreenCalls,
+                        [](const windfall::amdgpu::Bus &b) { flush_hdp(*static_cast<const Device *>(b.cookie)); },
+                        dev.deviceId == 0x67df && dev.revision == 0xe7 ? "Radeon RX 580"
+                        : polaris11 && dev.revision == 0xcf            ? "Radeon RX 460"
+                                                                       : "Radeon RX 400/500 Series",
+                        id, video, left, cpuCopy);
+}
 #endif
 
 int g_naviConnector = -1; // --connector
 // Navi 22: posting, the state of its blocks, and the graphics engine's first tests (gfx10.cpp).
 int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, const char *fwDir, const char *path,
                const char *check, const char *card, const windfall::amdgpu::Gfx10Power &power, int sclkMHz, int mclkMHz,
-               int profile, bool ownMode, const char *modeName, const Video &video, bool scanout, bool fullFrames) {
+               int profile, bool ownMode, const char *modeName, const Video &video, [[maybe_unused]] bool left,
+               [[maybe_unused]] bool cpuCopy, [[maybe_unused]] bool scanout, [[maybe_unused]] bool fullFrames) {
     windfall::amdgpu::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId,
                             dev.revision};
     const Rom rom{dev.rom};
@@ -3677,10 +3690,20 @@ int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "mirror-off") return mirror(dev, false);
     if (cmd == "display-watch") return display_watch(bus, fwDir, vbios, windfall::amdgpu::gfx10_display_watch);
 #endif
+#ifdef WINDFALL_MAC
+    if (cmd == "desktop") {
+        windfall::amdgpu::Gfx10Screen screen;
+        return windfall::amdgpu::gfx10_screen(bus, vbios, screen)
+                   ? desktop_card(dev, bus, screen, windfall::amdgpu::kGfx10ScreenCalls, windfall::amdgpu::gfx10_flush, "Radeon RX 6700 XT",
+                                  windfall::amdgpu::gfx10_monitor_id(bus, vbios), video, left, cpuCopy)
+                   : 1;
+    }
+#else
     if (cmd == "desktop") {
         windfall::amdgpu::Gfx10Screen screen;
         return windfall::amdgpu::gfx10_screen(bus, vbios, screen) ? mirror_navi(dev, bus, screen, windfall::amdgpu::kGfx10ScreenCalls, video, scanout, fullFrames) : 1;
     }
+#endif
     if (cmd == "displays") return show_displays(bus, [&](windfall::amdgpu::Fill fill) { return windfall::amdgpu::gfx10_heads(bus, fwDir, vbios, std::move(fill)); }, modeName, video.seconds);
     if (cmd == "display-status") return windfall::amdgpu::gfx10_display_status(bus);
     if (cmd == "display-edid") return windfall::amdgpu::gfx10_display_edid(bus, vbios);
@@ -3699,7 +3722,7 @@ int run_navi22(const Device &dev, atom::Context *ctx, const std::string &cmd, co
         return start_done(h, !card || windfall::amdgpu::gfx10_write_card(bus, fwDir, vbios, card));
     }
     if (cmd != "post")
-        die("'%s' does not support Navi 22 yet (only info, regs, post, modeset, desktop --scanout, mirror-off, display-status, display-edid, display-watch, display-link-on, display-link-off, clocks, power, gfx-status, gfx-test, run-kernel and gfx-init)", cmd.c_str());
+        die("'%s' does not support Navi 22 yet (only info, regs, post, modeset, desktop --scanout, or desktop on a stock Mac, mirror-off, display-status, display-edid, display-watch, display-link-on, display-link-off, clocks, power, gfx-status, gfx-test, run-kernel and gfx-init)", cmd.c_str());
     return post_navi(dev, ctx, scratch7);
 }
 
@@ -3821,7 +3844,7 @@ int run_navi32(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "desktop") {
         windfall::amdgpu::Gfx10Screen screen;
         return windfall::amdgpu::gfx11_screen(bus, vbios, screen)
-                   ? desktop_navi(dev, bus, screen, windfall::amdgpu::kGfx11ScreenCalls, windfall::amdgpu::gfx11_flush, "Radeon PRO W7700",
+                   ? desktop_card(dev, bus, screen, windfall::amdgpu::kGfx11ScreenCalls, windfall::amdgpu::gfx11_flush, "Radeon PRO W7700",
                                   windfall::amdgpu::gfx11_monitor_id(bus, vbios), video, left, cpuCopy)
                    : 1;
     }
@@ -4018,7 +4041,7 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     if (cmd == "desktop") {
         windfall::amdgpu::Gfx10Screen screen;
         return windfall::amdgpu::gfx12_screen(bus, vbios, screen)
-                   ? desktop_navi(dev, bus, screen, windfall::amdgpu::kGfx12ScreenCalls, windfall::amdgpu::gfx12_flush, "Radeon RX 9070 XT",
+                   ? desktop_card(dev, bus, screen, windfall::amdgpu::kGfx12ScreenCalls, windfall::amdgpu::gfx12_flush, "Radeon RX 9070 XT",
                                   windfall::amdgpu::gfx12_monitor_id(bus, vbios), video, left, cpuCopy)
                    : 1;
     }
@@ -4180,7 +4203,6 @@ int main(int argc, char **argv) {
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
 #endif
-    if (cmd == "displays" && !dev.soc15) return printf("Several monitors need a Navi card\n"), kNoDisplays;
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
@@ -4217,7 +4239,7 @@ int main(int argc, char **argv) {
     const int naviMclk = mclkLevel == kMclkLevelMax ? INT_MAX : mclkLevel == kMclkLevelAuto ? 0 : mclkSet ? int(mclkMHz) : -1;
     if (navi22) {
         const int r = run_navi22(dev, ctx, cmd, fwDir, video.path, check, cardFile, {noPm, powerLimitW, sclkMaxMHz, ppFeature, mclkHigh},
-                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, scanout, fullFrames);
+                                 sclkSet ? int(sclkMHz) : -1, naviMclk, profile, ownMode, modeName, video, left, cpuCopy, scanout, fullFrames);
         atom::destroy(ctx);
         return r;
     }
@@ -4354,6 +4376,8 @@ int main(int argc, char **argv) {
         const int r = windfall_desktop::run(target, video.fps, left);
         atom::destroy(ctx);
         return r;
+#elif defined(WINDFALL_MAC)
+        return desktop_polaris(dev, ctx, connectorIndex, video, left, cpuCopy);
 #else
         (void)left;
         die("desktop needs macOS");
@@ -4411,6 +4435,15 @@ int main(int argc, char **argv) {
         return r;
     }
 
+    if (cmd == "displays") {
+        const windfall::amdgpu::Bus bus{&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+        const int r = show_displays(bus, [&](windfall::amdgpu::Fill fill) -> std::unique_ptr<windfall::displays::Heads> {
+            return std::make_unique<PolarisHeads>(dev, bus, ctx, connectorIndex, std::move(fill));
+        }, modeName, video.seconds);
+        atom::destroy(ctx);
+        return r;
+    }
+
     const auto cons = connectors(dev, ctx);
     std::vector<bool> monitor(cons.size());
     std::vector<std::vector<uint8_t>> edids(cons.size());
@@ -4440,16 +4473,15 @@ int main(int argc, char **argv) {
         monitor[i] = got != 0;
         edids[i].assign(edid, edid + got);
         windfall::Monitor sink;
-        // DisplayPort stops at 340 MHz as well: nothing faster has run on this display path yet
-        uint32_t carried = link.lanes ? std::min<uint32_t>(windfall::dp_capacity(link.rate, link.lanes), 340000) : 0;
-        if (link.adapterClock) carried = std::min(carried, link.adapterClock);
-        if (got && windfall::read_monitor(edid, got, sink, carried)) {
-            // Above 165 MHz a link needs HDMI, and above 340 MHz scrambling, which this path does not set up.
-            const uint32_t most = carried ? carried : std::min<uint32_t>(is_hdmi(c.id()) && sink.hdmi ? 340000 : 165000, sink.maxClock);
-            sink.modes.erase(std::remove_if(sink.modes.begin(), sink.modes.end(),
-                                            [most](const Mode &k) { return k.clock > most; }), sink.modes.end());
+        if (const uint32_t most = got ? sendable(c, link, edid, got, sink) : 0) {
             sinkOf[i] = int(sinks.size());
             sinks.push_back(sink);
+            if (cmd == "display-edid") {
+                printf("Connector %zu, %s: %s, up to %u MHz\nModes:\n", i, connector_name(c.id()), sink.name[0] ? sink.name : "Unnamed", most / 1000);
+                for (const Mode &k : sink.modes)
+                    printf("  %ux%u@%u  (%.2f MHz, %.2f Hz)\n", k.hdisplay, k.vdisplay, (k.millihertz() + 500) / 1000, k.clock / 1000.0,
+                           k.millihertz() / 1000.0);
+            }
         }
         if (cmd == "modeset" && !dev.offline && !got && !is_dp(c.id()) && c.hpd >= 0) { // DisplayPort answers or is not there
             dev.mask(mmDC_HPD_CONTROL + kHpdOffset[c.hpd], 0, 0x10000000); // the pin reads low without it
@@ -4486,6 +4518,11 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (cmd == "display-edid") {
+        atom::destroy(ctx);
+        return sinks.empty() ? printf("No monitor answered\n"), 1 : 0;
+    }
+
     if (cons.empty()) die("no connectors found in the VBIOS object table");
     if (connectorIndex < 0) {
         connectorIndex = 0;
@@ -4511,7 +4548,12 @@ int main(int argc, char **argv) {
         p.mode = k1080p;
         if (sink >= 0 && !windfall::shared_mode(sinks, size_t(sink), p.mode))
             printf("No size suits every monitor on the card; using 1080p60\n");
-    } else usage();
+    } else {
+        const windfall::amdgpu::ModeRequest want = wanted_mode(modeName);
+        if (sink < 0) die("no monitor to take a mode from");
+        if (!windfall::find_mode(sinks[size_t(sink)].modes, want.width, want.height, want.hz, p.mode))
+            die("the monitor does not list %s, or it needs more than this connector carries", modeName);
+    }
     if (cmd == "modeset" && p.crtc != 0 && !dev.offline && (dev.rd(mmCRTC_CONTROL) & 1)) {
         // a clone shows CRTC 0's surface, so it needs CRTC 0's size
         const uint32_t w = dev.rd(mmGRPH_X_END), h = dev.rd(mmGRPH_Y_END);

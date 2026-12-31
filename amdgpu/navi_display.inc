@@ -1374,12 +1374,7 @@ int modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool own
         Port port{};
         if (!open_port(g, vbios, port) || !monitor_there(g, port) || !read_monitor(g, port, monitor, edid))
             return printf("No monitor to take a mode from\n"), 1;
-        for (const windfall::Mode &m : usable_modes(monitor)) {
-            const uint32_t hz = (m.millihertz() + 500) / 1000;
-            if (m.hdisplay != want.width || m.vdisplay != want.height || (want.hz && hz != want.hz)) continue;
-            if (!listed || m.millihertz() > mode.millihertz()) mode = m;
-            listed = true;
-        }
+        listed = windfall::find_mode(usable_modes(monitor), want.width, want.height, want.hz, mode);
         if (!listed) return printf("The monitor does not list %ux%u%s\n", want.width, want.height, want.hz ? " at that rate" : ""), 1;
     }
     if (DCN32) own = true, pipe = -1; // UEFI's setup of Navi 32 isn't one this code goes on with
@@ -1600,14 +1595,12 @@ int display_port(const Bus &bus, const Gfx10Vbios &vbios) {
 }
 
 // A number for the monitor on the link in use, the same each time; 0 without one
-[[maybe_unused]] uint32_t monitor_id(const Bus &bus, const Gfx10Vbios &vbios) {
+uint32_t monitor_id(const Bus &bus, const Gfx10Vbios &vbios) {
     Gpu g(bus);
     Port port{};
     uint8_t edid[128];
     if (!open_gpu(g, false) || !open_port(g, vbios, port) || !read_edid(g, port, 0, edid) || !windfall::edid_block_ok(edid)) return 0;
-    uint32_t id = 0x811c9dc5;
-    for (const uint8_t b : edid) id = (id ^ b) * 0x01000193;
-    return id;
+    return windfall::edid_hash(edid);
 }
 
 Gfx10Screen screen_of(const Gpu &g, uint32_t pipe, uint32_t hpd) {

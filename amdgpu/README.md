@@ -14,7 +14,7 @@
 | RX 5600 XT, 5700, 5700 XT | Navi 10 | 731f | ➖ | ➖ | ➖ |
 | Radeon Pro W5700 | Navi 10 | 7312 | ➖ | ➖ | ➖ |
 | RX 5500 XT | Navi 14 | 7340 | ➖ | ➖ | ➖ |
-| Radeon Pro W5500 | Navi 14 | 7341 | ✅ <sup>1</sup> | Untested | ➖ |
+| Radeon Pro W5500 | Navi 14 | 7341 | ✅ <sup>1</sup> | ✅ <sup>1</sup> | ➖ |
 | RX 6800, 6800 XT, 6900 XT, 6950 XT | Navi 21 | 73bf, 73af, 73a5 | ➖ | ➖ | ➖ |
 | PRO W6800 | Navi 21 | 73a3 | ➖ | ➖ | ➖ |
 | RX 6700 XT | Navi 22 | 73df | ✅ | ✅ | ✅ |
@@ -34,7 +34,7 @@
 | Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
-1. <sub>At its slow boot clocks only, with one monitor at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
+1. <sub>At its slow boot clocks by default, with up to two monitors on the card at 1080p60 on the Raspberry Pi 5, and Metal compute only on the Ampere Altra. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 
@@ -62,6 +62,7 @@ The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 | `sudo windfall-amdgpu pattern` | Redraws the test pattern into the scanout buffer. |
 | `sudo windfall-amdgpu play FILE` | Plays raw video frames into the screen `modeset` set up, scaled by a whole number and centred. Only rows that change are rewritten. |
 | `sudo windfall-amdgpu desktop` | Adds a virtual display the size of the current mode, so macOS extends the desktop onto it, and copies what WindowServer draws there into VRAM. Runs until Ctrl-C. |
+| `sudo windfall-amdgpu display-edid` | Lists the modes of the connected monitors that the card can set. |
 | `sudo windfall-amdgpu off` | Blanks the CRTC and turns the transmitter off. |
 | `sudo windfall-amdgpu gfx-status` | Prints the memory-controller, command-processor and RLC registers. Changes nothing. |
 | `sudo windfall-amdgpu gfx-test` | Loads the graphics microcode, starts the GFX command ring in VRAM, runs three ring tests and dispatches a compute shader. See [Graphics engine](#graphics-engine). |
@@ -70,7 +71,7 @@ The binary lands in `build/windfall-amdgpu`. Copy it to the Pi.
 | `windfall-amdgpu client-run FILE.paco` | No root needed. After `gfx-init`, runs the same checks as `run-kernel` through `WindfallAccelerator`: the tool maps only VRAM, writes indirect buffers into a 4 MiB client area and submits them to the kernel's ring. |
 | `sudo windfall-amdgpu turns [on\|off]` | How long the desktop's and other programs' work waited for the card since the last call. `off` runs it in the order it comes, to compare. See [GPU queues](../docs/gpu-queues.md). |
 
-Options: `--connector N`, `--mode edid|1080p|720p|1024x768`, `--hdmi` (HDMI encoder mode instead of DVI), `-v` (trace every command table).
+Options: `--connector N`, `--mode edid|1080p|720p|1024x768` or `--mode WxH[@HZ]` with a mode that `display-edid` lists, `--hdmi` (HDMI encoder mode instead of DVI), `-v` (trace every command table).
 
 For `play`, convert a video you have on the Mac with ffmpeg. The default input is 480×360, 1 bit per pixel at 30 fps:
 
@@ -110,11 +111,12 @@ The agent waits until `gfx-init` has run after each boot, or runs it itself when
 
 ### Several monitors at once
 
-On a Navi card, with a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) runs the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
+With a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) (Navi) and [polaris_heads.inc](polaris_heads.inc) (Polaris) run the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
 
 - After `windfall desktop on` the card draws into the monitors' buffers itself. Otherwise the Pi's GPU draws, and the card's monitors borrow the displays of the Pi's two HDMI ports, so two is the most.
 - On an Ampere Altra all of macOS's displays are for the card, so it needs `--desktop card`, and the BMC's VGA shows the first one's frames. This has only been compiled so far.
-- On a Polaris card, or with an older kernel, the command exits with status 3 and the login item mirrors as before.
+- On a Polaris card the memory clock stays at its highest while several monitors are on, as in Linux, because their vertical blanks don't come at the same time. There is no sound yet.
+- With an older kernel the command exits with status 3 and the login item mirrors as before.
 - The card's monitors stay dark until someone logs in. Sound goes to one monitor.
 - On December 30, 2026, a Radeon Pro W5500 in a Pi 5 drove a JetKVM (through a passive HDMI adapter) and an MSI G241 on DisplayPort, both at 1920x1080, 60 Hz. Display sleep, mirroring, a pulled and replugged DisplayPort cable, and a window moved at about 230 moves/s worked, both with the Pi's GPU drawing and with the card drawing the desktop on both and on the Pi's own monitor.
 - Without power management (`gfx-init --no-pm`, or no power option on a W5500) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
@@ -225,7 +227,7 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
 
 ### Navi 14 (Radeon Pro W5500)
 
-The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). On a Raspberry Pi 5, `gfx-init` starts the card at its boot clocks (300 MHz engine, 100 MHz memory; `--pm` turns power management on), all Metal checks pass, and one monitor at a time works at 1080p60, over DisplayPort and through a passive HDMI adapter (2026-12-30). Sound has run only against the simulated card in `ci/gfx10_sim.sh`.
+The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). On a Raspberry Pi 5, `gfx-init` starts the card at its boot clocks (300 MHz engine, 100 MHz memory; `--pm` turns power management on), all Metal checks pass, and [two monitors at once](#several-monitors-at-once) work at 1080p60, over DisplayPort and through a passive HDMI adapter (2026-12-30). Sound has run only against the simulated card in `ci/gfx10_sim.sh`.
 
 Its display engine (DCN 2.0) has no firmware of its own, so the tool runs the VBIOS's command tables to set up the connectors. The card has four DisplayPorts and no HDMI.
 
@@ -248,7 +250,7 @@ WINDFALL_PCI=0000:08:00.0 build/windfall-amdgpu run-kernel copy.paco --check cop
 
 Power management works as on the RX 6700 XT, with Navi 14's own power table and without the display's clocks. On the W5500 (105 W limit) the engine held about 1840 MHz under load for half a minute: 5.1 TFLOPS of multiply-adds at 90 W, 84 C hotspot, fan at 3400 rpm. The SMU raises the memory clock from 100 to 875 MHz when a kernel uses the memory (170 GB/s written, no errors in the samples checked); at rest the card takes 8 to 9 W, or 17 W with `--mclk-level max`. If a picture is on the display already, the memory clock is held at its highest, which has only run in the simulator.
 
-Power management doesn't work yet with the W5500 on the Pi, so `gfx-init` leaves it off: the SMU stops answering when the engine clock comes under its control. It ran at 800 MHz with the lowest engine voltage raised from 700 to 900 mV (`power --pp-feature 0x83a380033b --sclk-max 800 --pp-patch 104:e10`). Another 6-pin cable changed nothing. Whether that card or the code is at fault is open. To look into it, `power` also takes `--pp-step` (the SMU's features one by one), `--pp-pll` (the engine clock from its PLL), `--pp-soft-table` (the firmware's power table) and `--pp-patch OFFSET:HEX` (a 16-bit word of the table), and `power-tables` shows how the two tables differ.
+Power management doesn't work yet with the W5500 on the Pi, so `gfx-init` leaves it off: the SMU stops answering when the engine clock comes under its control. It ran at 800 MHz with the lowest engine voltage raised from 700 to 900 mV (`power --pp-feature 0x83a380033b --sclk-max 800 --pp-patch 104:e10`). Another 6-pin cable changed nothing. In the Ampere Altra the same card stops in Linux's amdgpu too, and with that voltage it ran at 1800 MHz under macOS (`power --pp-feature 0x83a380033b --sclk-max 1800 --pp-patch 104:e10`, once after `gfx-init`; a restart clears it): all 174 Metal checks passed at the boot clocks, and Blender's benchmark scene took 31.7 s instead of 201.6. To look into it, `power` also takes `--pp-step` (the SMU's features one by one), `--pp-pll` (the engine clock from its PLL), `--pp-soft-table` (the firmware's power table) and `--pp-patch OFFSET:HEX` (a 16-bit word of the table), and `power-tables` shows how the two tables differ.
 
 RDNA1 can't be told a texture's row pitch. A texture on a buffer works only if its rows are its width rounded up to 256 bytes; any other `bytesPerRow` is refused.
 
