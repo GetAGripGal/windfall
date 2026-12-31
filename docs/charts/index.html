@@ -158,7 +158,7 @@
     { key: 'qwen3next_pp', title: 'Qwen3-Next 80B A3B (IQ3_XXS), Prompt Processing', unit: 'tokens/s',
       note: 'llama-bench, UD-IQ3_XXS (33 GB), 512-token prompt. Too big for the M4 and most cards: split over both, or with the CPU\'s help. Only the RTX PRO 6000 holds it alone.' },
     { key: 'qwen3next_tg', title: 'Qwen3-Next 80B A3B (IQ3_XXS), Text Generation', unit: 'tokens/s',
-      note: 'llama-bench, UD-IQ3_XXS (33 GB), 128 tokens, split between the card and the Mac\'s own GPU like the prompt chart.' },
+      note: 'llama-bench, UD-IQ3_XXS (33 GB), 128 tokens, split like the prompt chart, or all on the RTX PRO 6000.' },
     { section: '3D / Gaming', id: '3d-gaming' },
     { key: 'blender', title: 'Blender Cycles Render', unit: 'samples per minute',
       note: 'Blender 4.2.0, our own scene, 1920x1080, 128 samples, and the whole render in seconds. The Macs\' GPUs, the RTX PRO 6000 and the RX 9070 XT trace rays in hardware.' },
