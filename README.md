@@ -410,6 +410,7 @@ As a longer run for the faster GPUs, Blender also renders 70 frames of a shot fr
 |---|---:|---:|
 | M5 Ultra Mac Studio's GPU, 80 cores | 546.6 | 7:41 min |
 | RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 366.8 | 11:26 min |
+| RTX 3080 Ti, M4 Mac mini | 115.6 | 36:19 min |
 | M4 Mac mini's own GPU | 90.9 | 46:10 min |
 
 ### Apple silicon Macs
