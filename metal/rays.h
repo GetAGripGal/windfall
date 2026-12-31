@@ -219,6 +219,25 @@ struct wf_rays_primitive {
     int opaque;          /* nothing but opaque triangles */
     struct rays_box box;
 };
+/* The triangles as the cores want them, in the leaves' order */
+struct wf_rays_leaves {
+    float (*corners)[9];
+    const uint32_t *order, *numbers;
+    uint8_t *to;
+};
+static void wf_rays_leaves(void *with, int part, uint32_t from, uint32_t to) {
+    const struct wf_rays_leaves *l = (const struct wf_rays_leaves *)with;
+    (void)part;
+    for (uint32_t i = from; i < to; i++) {
+        const uint32_t p = l->order[i];
+        uint32_t w[32] = {0};
+        for (int k = 0; k < 9; k++) l->corners[p][k] += 0.0f; /* no -0 */
+        memcpy(w, l->corners[p], 36);
+        w[30] = 1u << 31 | l->numbers[p];
+        w[31] = 0x20007fff;
+        memcpy(l->to + (size_t)i * sizeof w, w, sizeof w);
+    }
+}
 /* NULL, or what is wrong */
 static const char *wf_rays_primitive_make(struct wf_rays_primitive *out, const struct wf_rays_geometry_in *g, uint32_t count) {
     memset(out, 0, sizeof *out);
@@ -306,19 +325,13 @@ static const char *wf_rays_primitive_make(struct wf_rays_primitive *out, const s
             if (out->roots[boxes] == UINT64_MAX) wrong = "out of memory";
             else if (boxes) out->boxes_nodes = (uint32_t)((leaves - out->roots[1]) / WF_RAYS_NODE);
         }
-        for (uint32_t i = 0; i < n && !wrong; i++) {
-            const uint32_t p = order[i];
-            if (boxes) {
-                const struct wf_rays_box b = {numbers[p], 0};
-                memcpy(out->bytes.p + leaves + i * sizeof b, &b, sizeof b);
-                continue;
-            }
-            uint32_t w[32] = {0};
-            for (int k = 0; k < 9; k++) corners[p][k] += 0.0f; /* no -0 */
-            memcpy(w, corners[p], 36);
-            w[30] = 1u << 31 | numbers[p];
-            w[31] = 0x20007fff;
-            memcpy(out->bytes.p + leaves + (size_t)i * sizeof w, w, sizeof w);
+        for (uint32_t i = 0; i < n && !wrong && boxes; i++) {
+            const struct wf_rays_box b = {numbers[order[i]], 0};
+            memcpy(out->bytes.p + leaves + i * sizeof b, &b, sizeof b);
+        }
+        if (n && !wrong && !boxes) {
+            struct wf_rays_leaves l = {corners, order, numbers, out->bytes.p + leaves};
+            rays_parts(n, rays_threads(n), wf_rays_leaves, &l);
         }
         free(refs);
         free(corners);
