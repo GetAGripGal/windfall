@@ -20,6 +20,7 @@
 #define WINDFALL_RAYS_H
 #include <stddef.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #define AIR_RAYS_LEVELS 62 /* of the binary tree */
 #define AIR_RAYS_IS_LEAF 0x80000000u
@@ -46,8 +47,8 @@ struct wf_rays_bytes {
     uint8_t *p;
     uint64_t size, room;
 };
-/* `n` more bytes of zeros, from a multiple of 128 on; returns where, UINT64_MAX without memory */
-static uint64_t wf_rays_room(struct wf_rays_bytes *b, uint64_t n) {
+/* `n` more bytes from a multiple of 128 on, with anything in them; returns where, UINT64_MAX without memory */
+static uint64_t wf_rays_space(struct wf_rays_bytes *b, uint64_t n) {
     const uint64_t at = (b->size + 127) & ~127ull, end = at + n;
     if (end > b->room) {
         const uint64_t room = end > 2 * b->room ? end : 2 * b->room;
@@ -55,15 +56,22 @@ static uint64_t wf_rays_room(struct wf_rays_bytes *b, uint64_t n) {
         if (!p) return UINT64_MAX;
         b->p = p, b->room = room;
     }
-    memset(b->p + b->size, 0, end - b->size);
+    memset(b->p + b->size, 0, at - b->size);
     b->size = end;
+    return at;
+}
+/* the same, zeroed */
+static uint64_t wf_rays_room(struct wf_rays_bytes *b, uint64_t n) {
+    const uint64_t at = wf_rays_space(b, n);
+    if (at != UINT64_MAX) memset(b->p + at, 0, n);
     return at;
 }
 
 /* ---- wide nodes ---- */
 /* a child of a joined node: a node of the binary tree, or a leaf */
 struct wf_rays_child { struct rays_box b; uint32_t is; };
-struct wf_rays_wide { uint32_t node, parent, place; }; /* `node` of the binary tree becomes this one's list, opened */
+struct wf_rays_wide { uint32_t node, parent, place, child, leaf; }; /* `node` of the binary tree becomes this one's list, opened;
+                                                                      * its first child and first leaf */
 
 static int wf_rays_children(const struct air_rays_node *n, struct wf_rays_child *c) {
     int k = 0;
@@ -116,68 +124,125 @@ static void wf_rays_node_words(uint32_t *w, enum wf_rays_kind kind, const struct
     }
 }
 
+/* threads to use: a power of two, up to 16, for large structures */
+static int wf_rays_threads(uint32_t count) {
+    int n = 1;
+    const long cpus = count < 20000 ? 1 : sysconf(_SC_NPROCESSORS_ONLN);
+    while (n * 2 <= cpus && n < RAYS_PARTS) n *= 2;
+    return n;
+}
+/* a node's children: the biggest one is replaced with its own as long as there is room */
+static int wf_rays_open(const struct air_rays_node *tree, uint32_t node, struct wf_rays_child *c) {
+    int k = wf_rays_children(&tree[node], c);
+    float area[WF_RAYS_WIDE];
+    for (int i = 0; i < k; i++) area[i] = c[i].is & AIR_RAYS_IS_LEAF ? -1 : rays_area(&c[i].b);
+    while (k < WF_RAYS_WIDE) {
+        int most = -1;
+        float a = -1;
+        for (int i = 0; i < k; i++)
+            if (area[i] > a) a = area[i], most = i;
+        if (most < 0) break;
+        struct wf_rays_child two[2];
+        const int more = wf_rays_children(&tree[c[most].is], two);
+        c[most] = c[--k], area[most] = area[k];
+        for (int i = 0; i < more; i++) area[k] = two[i].is & AIR_RAYS_IS_LEAF ? -1 : rays_area(&two[i].b), c[k++] = two[i];
+    }
+    return k;
+}
+/* One level of the wide tree after the other, each in parts: a node's children are counted first, which says where they go. */
+struct wf_rays_level {
+    const struct air_rays_node *tree;
+    enum wf_rays_kind kind;
+    struct wf_rays_wide *wide;
+    uint32_t (*words)[32];
+    uint32_t *order;
+    uint32_t from; /* the level's first node */
+    uint32_t nodes[RAYS_PARTS], leaves[RAYS_PARTS]; /* children of a part's nodes; then where they begin */
+};
+static void wf_rays_level_count(void *with, int part, uint32_t from, uint32_t to) {
+    struct wf_rays_level *l = (struct wf_rays_level *)with;
+    uint32_t nodes = 0, leaves = 0;
+    for (uint32_t at = l->from + from; at < l->from + to; at++) {
+        struct wf_rays_child c[WF_RAYS_WIDE];
+        const int k = wf_rays_open(l->tree, l->wide[at].node, c);
+        uint32_t *w = l->words[at];
+        memset(w, 0, sizeof *l->words);
+        wf_rays_node_words(w, l->kind, c, k, NULL);
+        l->wide[at].child = nodes, l->wide[at].leaf = leaves;
+        for (int i = 0; i < k; i++) c[i].is & AIR_RAYS_IS_LEAF ? leaves++ : nodes++;
+    }
+    l->nodes[part] = nodes, l->leaves[part] = leaves;
+}
+static void wf_rays_level_place(void *with, int part, uint32_t from, uint32_t to) {
+    struct wf_rays_level *l = (struct wf_rays_level *)with;
+    for (uint32_t at = l->from + from; at < l->from + to; at++) {
+        struct wf_rays_child c[WF_RAYS_WIDE];
+        const int k = wf_rays_open(l->tree, l->wide[at].node, c);
+        uint32_t child = l->nodes[part] + l->wide[at].child, leaf = l->leaves[part] + l->wide[at].leaf, *w = l->words[at];
+        w[4] = leaf; /* until all nodes are known */
+        w[5] = l->wide[at].place << 28;
+        w[6] = l->wide[at].parent - at;
+        w[7] = child - at; /* never 0, also without children */
+        for (int i = 0; i < k; i++) {
+            if (c[i].is & AIR_RAYS_IS_LEAF) l->order[leaf++] = c[i].is & ~AIR_RAYS_IS_LEAF;
+            else l->wide[child++] = (struct wf_rays_wide){c[i].is, at, (uint32_t)i, 0, 0};
+        }
+    }
+}
+
 /* The tree over the refs, whose leaves' order comes back in `order` (refs' `prim`). `leaf_bytes`: one's size; the leaves follow the
- * nodes, zeroed, from *leaves on. Returns where the root is, UINT64_MAX without memory. */
+ * nodes, not written yet, from *leaves on. Returns where the root is, UINT64_MAX without memory. */
 static uint64_t wf_rays_tree(struct wf_rays_bytes *out, enum wf_rays_kind kind, struct rays_ref *refs, uint32_t n, uint32_t leaf_bytes,
                              uint32_t *order, uint64_t *leaves) {
-    struct air_rays_node *tree = NULL;
-    if (!rays_hierarchy(refs, n, 1, &tree)) return UINT64_MAX;
+    /* as rays_hierarchy, with its nodes left where they are: joining them brings them together anyway */
+    const int threads = wf_rays_threads(n);
+    struct air_rays_node *tree = (struct air_rays_node *)malloc(((size_t)n + 2) * sizeof *tree);
+    if (!tree) return UINT64_MAX;
+    struct rays_build build = {refs, tree, 1};
+    struct rays_task all = {&build, 0, n, 0, 0, 1, threads};
+    rays_range(&all);
     uint32_t room = n / 4 + 16, count = 1, placed = 0;
-    struct wf_rays_wide *wide = (struct wf_rays_wide *)malloc(room * sizeof *wide);
-    uint32_t (*words)[32] = (uint32_t(*)[32])malloc((size_t)room * sizeof *words);
-    int ok = wide && words;
-    if (ok) wide[0] = (struct wf_rays_wide){0, 0, 15};
-    for (uint32_t at = 0; at < count && ok; at++) {
-        struct wf_rays_child c[WF_RAYS_WIDE];
-        int k = wf_rays_children(&tree[wide[at].node], c);
-        /* the biggest child is replaced with its own as long as there is room */
-        while (k < WF_RAYS_WIDE) {
-            int most = -1;
-            float area = -1;
-            for (int i = 0; i < k; i++)
-                if (!(c[i].is & AIR_RAYS_IS_LEAF) && rays_area(&c[i].b) > area) area = rays_area(&c[i].b), most = i;
-            if (most < 0) break;
-            struct wf_rays_child two[2];
-            const int more = wf_rays_children(&tree[c[most].is], two);
-            c[most] = c[--k];
-            for (int i = 0; i < more; i++) c[k++] = two[i];
+    struct wf_rays_level l = {.tree = tree, .kind = kind, .order = order};
+    l.wide = (struct wf_rays_wide *)malloc(room * sizeof *l.wide);
+    l.words = (uint32_t(*)[32])malloc((size_t)room * sizeof *l.words);
+    int ok = l.wide && l.words;
+    if (ok) l.wide[0] = (struct wf_rays_wide){0, 0, 15, 0, 0};
+    while (l.from < count && ok) {
+        const uint32_t here = count - l.from, end = count;
+        const int parts = here < 512 ? 1 : threads;
+        rays_parts(here, parts, wf_rays_level_count, &l);
+        for (int i = 0; i < parts; i++) {
+            const uint32_t nodes = l.nodes[i], some = l.leaves[i];
+            l.nodes[i] = count, l.leaves[i] = placed;
+            count += nodes, placed += some;
         }
-        if (count + WF_RAYS_WIDE > room) {
-            room = room * 2 + WF_RAYS_WIDE;
-            void *a = realloc(wide, room * sizeof *wide), *b = realloc(words, (size_t)room * sizeof *words);
-            if (a) wide = (struct wf_rays_wide *)a;
-            if (b) words = (uint32_t(*)[32])b;
+        if (count > room) {
+            room = count * 2;
+            void *a = realloc(l.wide, room * sizeof *l.wide), *b = realloc(l.words, (size_t)room * sizeof *l.words);
+            if (a) l.wide = (struct wf_rays_wide *)a;
+            if (b) l.words = (uint32_t(*)[32])b;
             if (!a || !b) ok = 0;
             if (!ok) break;
         }
-        uint32_t *w = words[at];
-        memset(w, 0, sizeof *words);
-        wf_rays_node_words(w, kind, c, k, NULL);
-        w[4] = placed; /* until all nodes are known */
-        w[5] = wide[at].place << 28;
-        w[6] = wide[at].parent - at;
-        w[7] = count - at; /* never 0, also without children */
-        for (int i = 0; i < k; i++) {
-            if (c[i].is & AIR_RAYS_IS_LEAF) order[placed++] = c[i].is & ~AIR_RAYS_IS_LEAF;
-            else wide[count++] = (struct wf_rays_wide){c[i].is, at, (uint32_t)i};
-        }
+        rays_parts(here, parts, wf_rays_level_place, &l);
+        l.from = end;
     }
     uint64_t root = UINT64_MAX;
-    if (ok && (root = wf_rays_room(out, (uint64_t)count * WF_RAYS_NODE)) != UINT64_MAX) {
-        const uint64_t first = *leaves = wf_rays_room(out, (uint64_t)placed * leaf_bytes);
+    if (ok && (root = wf_rays_space(out, (uint64_t)count * WF_RAYS_NODE)) != UINT64_MAX) {
+        const uint64_t first = *leaves = wf_rays_space(out, (uint64_t)placed * leaf_bytes);
         if (first == UINT64_MAX) root = UINT64_MAX;
         for (uint32_t i = 0; i < count && root != UINT64_MAX; i++) {
-            uint32_t *w = words[i];
+            uint32_t *w = l.words[i];
             const uint64_t from = first + (uint64_t)w[4] * leaf_bytes - (root + (uint64_t)i * WF_RAYS_NODE);
             w[4] = (uint32_t)from;
             w[5] |= (uint32_t)(from >> 32) & 0x1ffff;
             if (w[7] + i >= count) w[7] = i + 1 < count ? count - 1 - i : 1; /* it has no children: any node will do */
         }
-        if (root != UINT64_MAX) memcpy(out->p + root, words, (size_t)count * sizeof *words);
+        if (root != UINT64_MAX) memcpy(out->p + root, l.words, (size_t)count * sizeof *l.words);
     }
     free(tree);
-    free(wide);
-    free(words);
+    free(l.wide);
+    free(l.words);
     return root;
 }
 
@@ -311,7 +376,7 @@ static const char *wf_rays_primitive_make(struct wf_rays_primitive *out, const s
         }
         if (n && !wrong && !boxes) {
             struct wf_rays_leaves l = {corners, order, numbers, out->bytes.p + leaves};
-            rays_parts(n, rays_threads(n), wf_rays_leaves, &l);
+            rays_parts(n, wf_rays_threads(n), wf_rays_leaves, &l);
         }
         free(refs);
         free(corners);
