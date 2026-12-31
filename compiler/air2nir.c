@@ -2,7 +2,7 @@
  * See air2nir.h for scope. Uses only the LLVM-C API (Homebrew LLVM 23 reads
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
-#include "air_rays.h"
+#include "air_rays_nv.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -5044,7 +5044,7 @@ emit_builtin_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned n
    return true;
 }
 
-/* One question to Nvidia's ray tracing cores (air_rays.cpp): seven vec4 for their slots 0x00, 0x04, 0x05, 0x08, 0x10, 0x18
+/* One question to Nvidia's ray tracing cores (air_rays_nv.cpp): seven vec4 for their slots 0x00, 0x04, 0x05, 0x08, 0x10, 0x18
  * and 0x19, and whether the walk starts, with the root in the fifth, or goes on. The answer: what to go on with, three vec4 for
  * the fifth to seventh, then slots 0x32 and 0x30. */
 static void

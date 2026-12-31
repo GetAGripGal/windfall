@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: MIT
- * air_rays: Metal's intersector in compute kernels, for Nvidia's ray tracing cores (TTU).
+ * air_rays_nv: Metal's intersector in compute kernels, for Nvidia's ray tracing cores (TTU).
  *
  * AIR has one call for a ray, air.intersect with a suffix for each tag of the intersector. It becomes a function here, written
  * as LLVM text: a loop that puts a question to the cores (MF_AIR_RAY_SESSION), looks at what they met, and lets the scene's
@@ -33,7 +33,7 @@
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include "air2nir.h"
-#include "air_rays.h"
+#include "air_rays_nv.h"
 #include "rays_nvidia.h"
 
 using namespace llvm;
@@ -475,7 +475,10 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%settings.1 = or i32 %%settings.0, %%opacity.cull");
    t("  %%settings.no = icmp eq i32 %%settings.1, 0");
    t("  %%mixed.no = xor i1 %%mixed, true");
-   t("  %%plain.0 = and i1 %%opaque.all, %%settings.no");
+   t("  %%boxes.f = and i32 %%flags, %u", WF_RAYS_HAS_BOXES);
+   t("  %%boxes.no = icmp eq i32 %%boxes.f, 0");
+   t("  %%opaque.tri = and i1 %%opaque.all, %%boxes.no");
+   t("  %%plain.0 = and i1 %%opaque.tri, %%settings.no");
    t("  %%plain = and i1 %%plain.0, %%mixed.no");
    t("  %%how = select i1 %%plain, i32 32, i32 2");
    t("  %%ends.first = and i1 %%plain, %%any");
@@ -599,7 +602,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%mid.0 = add i32 %%lo, %%hi");
    t("  %%mid = lshr i32 %%mid.0, 1");
    t("  %%mid.w = zext i32 %%mid to i64");
-   t("  %%mid.at = getelementptr inbounds [16 x i8], ptr addrspace(1) %%list, i64 %%mid.w");
+   t("  %%mid.at = getelementptr inbounds [%u x i8], ptr addrspace(1) %%list, i64 %%mid.w", (unsigned)sizeof(struct wf_rays_geometry));
    t("  %%mid.first = load i32, ptr addrspace(1) %%mid.at, align 16");
    t("  %%mid.below = icmp ule i32 %%mid.first, %%flat");
    t("  %%lo.1 = select i1 %%mid.below, i32 %%mid, i32 %%lo");
@@ -609,7 +612,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  br i1 %%more, label %%look, label %%found");
    t("found:");
    t("  %%g.w = zext i32 %%lo.1 to i64");
-   t("  %%g.at = getelementptr inbounds [16 x i8], ptr addrspace(1) %%list, i64 %%g.w");
+   t("  %%g.at = getelementptr inbounds [%u x i8], ptr addrspace(1) %%list, i64 %%g.w", (unsigned)sizeof(struct wf_rays_geometry));
    t("  %%g = load <4 x i32>, ptr addrspace(1) %%g.at, align 16");
    for (unsigned i = 0; i < 3; i++)
       t("  %%g%u = extractelement <4 x i32> %%g, i32 %u", i, i);
@@ -625,7 +628,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%i.ccw.f = and i32 %%c.flags, %u", WF_RAYS_FRONT_CCW);
    t("  %%i.ccw = icmp ne i32 %%i.ccw.f, 0");
    t("  %%r.ccw = icmp ne i32 %%winding, 0");
-   t("  %%ccw = xor i1 %%i.ccw, %%r.ccw");
+   t("  %%ccw = or i1 %%i.ccw, %%r.ccw");
    t("  %%c.front.1 = xor i1 %%c.front.0, %%ccw");
    t("  %%c.front = and i1 %%c.front.1, %%tri");
    t("  %%i.opaque.f = and i32 %%c.flags, %u", WF_RAYS_OPAQUE);
@@ -766,14 +769,26 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%e.t = load float, ptr %%v.best");
    t("  %%e.uv = load <2 x float>, ptr %%v.uv");
    t("  %%e.front = load i1, ptr %%v.front");
-   if (world) {
-      t("  %%w.met = icmp ne i32 %%e.type, 0");
-      t("  br i1 %%w.met, label %%transforms, label %%give");
-      t("transforms:");
-      t("  %%w.inst = zext i32 %%e.inst to i64");
-      t("  %%w.records.at = getelementptr inbounds i8, ptr addrspace(1) %%as, i64 %d", (int)offsetof(struct wf_rays_head, records));
-      t("  %%w.records = load ptr addrspace(1), ptr addrspace(1) %%w.records.at, align 8");
-      t("  %%w.record = getelementptr inbounds [%u x i8], ptr addrspace(1) %%w.records, i64 %%w.inst", (unsigned)sizeof(struct wf_rays_record));
+   /* the data of the primitive, and the transforms; they cost nothing when the kernel doesn't use them */
+   t("  %%w.met = icmp ne i32 %%e.type, 0");
+   t("  br i1 %%w.met, label %%more.about, label %%give");
+   t("more.about:");
+   t("  %%w.inst = zext i32 %%e.inst to i64");
+   t("  %%w.records.at = getelementptr inbounds i8, ptr addrspace(1) %%as, i64 %d", (int)offsetof(struct wf_rays_head, records));
+   t("  %%w.records = load ptr addrspace(1), ptr addrspace(1) %%w.records.at, align 8");
+   t("  %%w.record = getelementptr inbounds [%u x i8], ptr addrspace(1) %%w.records, i64 %%w.inst", (unsigned)sizeof(struct wf_rays_record));
+   t("  %%w.list.at = getelementptr inbounds i8, ptr addrspace(1) %%w.record, i64 %d", (int)offsetof(struct wf_rays_record, geometries));
+   t("  %%w.list = load ptr addrspace(1), ptr addrspace(1) %%w.list.at, align 8");
+   t("  %%w.geom = zext i32 %%e.geom to i64");
+   t("  %%w.g = getelementptr inbounds [%u x i8], ptr addrspace(1) %%w.list, i64 %%w.geom", (unsigned)sizeof(struct wf_rays_geometry));
+   t("  %%w.stride.at = getelementptr inbounds i8, ptr addrspace(1) %%w.g, i64 %d", (int)offsetof(struct wf_rays_geometry, data_stride));
+   t("  %%w.stride = load i32, ptr addrspace(1) %%w.stride.at, align 4");
+   t("  %%w.data.at = getelementptr inbounds i8, ptr addrspace(1) %%w.g, i64 %d", (int)offsetof(struct wf_rays_geometry, data));
+   t("  %%w.data = load ptr addrspace(1), ptr addrspace(1) %%w.data.at, align 8");
+   t("  %%w.off = mul i32 %%w.stride, %%e.prim");
+   t("  %%w.off.w = zext i32 %%w.off to i64");
+   t("  %%w.prim = getelementptr inbounds i8, ptr addrspace(1) %%w.data, i64 %%w.off.w");
+   if (world)
       for (unsigned m = 0; m < 2; m++) {
          const size_t where = m ? offsetof(struct wf_rays_record, to_world) : offsetof(struct wf_rays_record, to_object);
          for (unsigned r = 0; r < 3; r++) {
@@ -786,14 +801,14 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
             t("  %%w%u.%u = insertelement <3 x float> %%w%u.%u.a, float %%w%u.%u.z, i32 2", m, k, m, k, m, k);
          }
       }
-      t("  br label %%give");
-      t("give:");
-      for (unsigned m = 0; m < 2; m++)
-         for (unsigned k = 0; k < 4; k++)
-            t("  %%column%u%u = phi <3 x float> [ zeroinitializer, %%over ], [ %%w%u.%u, %%transforms ]", m, k, m, k);
-   }
+   t("  br label %%give");
+   t("give:");
+   t("  %%e.data = phi ptr addrspace(1) [ null, %%over ], [ %%w.prim, %%more.about ]");
+   for (unsigned m = 0; m < 2 && world; m++)
+      for (unsigned k = 0; k < 4; k++)
+         t("  %%column%u%u = phi <3 x float> [ zeroinitializer, %%over ], [ %%w%u.%u, %%more.about ]", m, k, m, k);
    bool good = put("i32", "%e.type") && put("float", "%e.t") && put("i32", "%e.prim") && put("i32", "%e.geom") &&
-               put("ptr addrspace(1)", "null"); /* there is no data for primitives yet */
+               put("ptr addrspace(1)", "%e.data");
    if (instancing)
       good = good && put("i32", "%e.inst") && put("i32", "%e.user");
    if (triangle_data)

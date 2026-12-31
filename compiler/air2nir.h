@@ -183,7 +183,7 @@ struct mf_air_linked_function {
    size_t size;
 };
 
-/* Kernels may trace rays (Metal's intersector): 'lower' replaces those calls first (mf_air_rays, air_rays.h). NULL, the
+/* Kernels may trace rays (Metal's intersector): 'lower' replaces those calls first (mf_air_rays, air_rays_nv.h). NULL, the
  * default: they fail. */
 struct LLVMOpaqueModule;
 typedef bool (*mf_air_rays_fn)(struct LLVMOpaqueModule *mod, const void *air, size_t air_size,

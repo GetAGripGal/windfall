@@ -29,7 +29,7 @@
 #include "paco_compile.h"
 
 #include "air2nir.h"
-#include "air_rays.h"
+#include "air_rays_nv.h"
 #include "paco_nak.h"
 #include "paco_texture.h"
 

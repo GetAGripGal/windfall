@@ -157,7 +157,7 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
 "$CXX" "${ARCH[@]}" -O2 -g -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -I"$LLVM_INC" \
     -c "$PROJECT/compiler/air2nir_passes.cpp" -o "$OBJ/air2nir_passes.o"
 "$CXX" "${ARCH[@]}" -O2 -g -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -I"$LLVM_INC" -I"$PROJECT/include" \
-    -c "$PROJECT/compiler/air_rays.cpp" -o "$OBJ/air_rays.o"
+    -c "$PROJECT/compiler/air_rays_nv.cpp" -o "$OBJ/air_rays_nv.o"
 "$CC" "${CFLAGS[@]}" -c "$MESA/src/amd/common/amdgpu_devices.c" -o "$OBJ/amdgpu_devices.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_compile.c" -o "$OBJ/paco_compile.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_nak.c" -o "$OBJ/paco_nak.o"
@@ -171,13 +171,13 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
 rm -f "$ROOT/libpaco.a"
 "$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
-    "$OBJ/air2nir_passes.o" "$OBJ/air_rays.o" "$OBJ/amdgpu_devices.o"
+    "$OBJ/air2nir_passes.o" "$OBJ/air_rays_nv.o" "$OBJ/amdgpu_devices.o"
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$ROOT/mesa.libs"
 # NAK and NIR call each other, which only GNU ld needs to be told.
 GROUP=("${LIBS[@]/#/$BUILD/}")
 [ "$(uname)" = Darwin ] || GROUP=(-Wl,--start-group "${GROUP[@]}" -Wl,--end-group)
 "$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
-    "$OBJ/air2nir_passes.o" "$OBJ/air_rays.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
+    "$OBJ/air2nir_passes.o" "$OBJ/air_rays_nv.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
     -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
 echo "built $ROOT/windfall-aco"

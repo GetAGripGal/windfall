@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  * Metal acceleration structures and intersection function tables in the card's memory, for Nvidia's ray tracing cores.
- * metal/rays.h writes them, compiler/air_rays.cpp makes kernels that read them. Little-endian; addresses are the GPU's.
+ * metal/rays.h writes them, compiler/air_rays_nv.cpp makes kernels that read them. Little-endian; addresses are the GPU's.
  *
  * A structure's address is that of its wf_rays_head. The trees behind it are in the cores' own format (metal/rays.h).
  */
@@ -17,6 +17,7 @@
 enum { /* wf_rays_head.flags */
    WF_RAYS_ALL_OPAQUE = 1u,  /* nothing but opaque triangles: the cores can settle it alone */
    WF_RAYS_MIXED_MASKS = 2u, /* the last of `masks` stands for several */
+   WF_RAYS_HAS_BOXES = 4u,   /* which the kernel has to look at, whatever the ray wants */
 };
 struct wf_rays_head {
    uint64_t root;     /* the node to start from, always one whose children are instances */
@@ -49,7 +50,9 @@ struct wf_rays_geometry {
    uint32_t first; /* its first primitive's number among all of the structure's */
    uint32_t table_offset;
    uint32_t flags; /* WF_RAYS_GEOMETRY_OPAQUE */
-   uint32_t pad;
+   uint32_t data_stride;
+   uint64_t data;  /* of its primitives, `data_stride` bytes each */
+   uint64_t pad;
 };
 #define WF_RAYS_GEOMETRY_OPAQUE 1u
 

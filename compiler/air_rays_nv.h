@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * air_rays: Metal's ray tracing calls in compute kernels, for Nvidia's ray tracing cores. */
-#ifndef AIR_RAYS_LOWER_H
-#define AIR_RAYS_LOWER_H
+ * air_rays_nv: Metal's ray tracing calls in compute kernels, for Nvidia's ray tracing cores. */
+#ifndef AIR_RAYS_NV_H
+#define AIR_RAYS_NV_H
 
 #include <stdbool.h>
 #include <stddef.h>
