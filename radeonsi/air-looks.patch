@@ -8,7 +8,7 @@ Buffers that the next commands will probably use are compared by helper threads 
 +/* Begins to look for what rwa_buffer_in would send, on other threads. The caller's memory may change from here on only where
 + * rwa_buffer_look_off follows, before the next rwa_buffer_in, or with the calls below. */
 +void rwa_buffer_look(struct rwa_buffer *buffer);
-+bool rwa_buffer_looked(const struct rwa_buffer *buffer); /* and it wasn't called off since */
++int rwa_buffer_looked(const struct rwa_buffer *buffer); /* and it wasn't called off since */
 +void rwa_buffer_look_off(struct rwa_buffer *buffer);
  /* right after the caller wrote these bytes itself, in order with the card's work: only they are sent, uncompared */
  uint64_t rwa_buffer_sent(const struct rwa_buffer *buffer);
@@ -211,7 +211,7 @@ Buffers that the next commands will probably use are compared by helper threads 
 +      buffer->look = look_begin(buffer, 0, buffer->size);
 +}
 +
-+bool
++int
 +rwa_buffer_looked(const struct rwa_buffer *buffer)
 +{
 +   return buffer->look != NULL;
