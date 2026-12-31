@@ -42,4 +42,14 @@ PY
         FAILED=1
     fi
 done
+# GFX8 with WINDFALL_WIDE_SCRATCH=1: the 20 words of a record are written four at a time
+"$BIN/llvm-as" "$HERE/records.ll" -o "$OUT/records.air"
+WINDFALL_PASSES=1 WINDFALL_WIDE_SCRATCH=1 "$ROOT/windfall-aco" --gfx 8 --air "$OUT/records.air" --kernel records --local 64,1,1 --disasm \
+    -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
+if [ "$(grep -ac 'buffer_store_dwordx4 .*storage:scratch' "$OUT/code")" = 5 ] && ! grep -aq 'buffer_store_dword .*storage:scratch' "$OUT/code"; then
+    echo "records (GFX8): PASS"
+else
+    echo "records (GFX8): FAIL, not five stores of four words"
+    FAILED=1
+fi
 exit "$FAILED"

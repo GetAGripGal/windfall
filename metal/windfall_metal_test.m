@@ -1215,7 +1215,20 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "kernel void small(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<96>(i); }\n"
         "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n"
         "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n"
-        "kernel void huge(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<2560>(i); }\n";
+        "kernel void huge(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<2560>(i); }\n"
+        "struct record { uint w[20]; };\n" /* read and written several words at a time, at another place by each thread */
+        "kernel void records(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    record a[64];\n"
+        "    for (uint k = 0; k < 64; ++k) for (uint w = 0; w < 20; ++w) a[k].w[w] = (i + 3 * k) * (w + 1);\n"
+        "    uint s = 0;\n"
+        "    for (uint r = 0; r < 40; ++r) {\n"
+        "        thread record &x = a[(i * 5 + r * 11) % 64];\n"
+        "        s = s * 31 + (x.w[1] ^ x.w[2] ^ x.w[3]) + x.w[6] * x.w[7] + x.w[17];\n"
+        "        thread record &y = a[(i + r * 7) % 64];\n"
+        "        y.w[2] += s; y.w[3] ^= r; y.w[4] = s >> 3; y.w[9] = r; y.w[10] = s; y.w[19] += 1;\n"
+        "    }\n"
+        "    for (uint k = 0; k < 64; ++k) for (uint w = 0; w < 20; ++w) s = s * 33 + a[k].w[w];\n"
+        "    b[i] = s; }\n";
     printf("Private arrays:\n");
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
@@ -1255,6 +1268,29 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
             check(ran && !wrong, [NSString stringWithFormat:@"private array of %u words, %u threads (%u wrong)", N, n, wrong]);
         }
     }
+    id<MTLComputePipelineState> records = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"records"] error:&err];
+    const uint32_t n = 100000;
+    id<MTLBuffer> b = [dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared];
+    const BOOL ran = records && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:records];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    const uint32_t *v = b.contents;
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < n; i += 97) {
+        uint32_t a[64][20], s = 0;
+        for (uint32_t k = 0; k < 64; ++k) for (uint32_t w = 0; w < 20; ++w) a[k][w] = (i + 3 * k) * (w + 1);
+        for (uint32_t r = 0; r < 40; ++r) {
+            const uint32_t *x = a[(i * 5 + r * 11) % 64];
+            s = s * 31 + (x[1] ^ x[2] ^ x[3]) + x[6] * x[7] + x[17];
+            uint32_t *y = a[(i + r * 7) % 64];
+            y[2] += s; y[3] ^= r; y[4] = s >> 3; y[9] = r; y[10] = s; y[19] += 1;
+        }
+        for (uint32_t k = 0; k < 64; ++k) for (uint32_t w = 0; w < 20; ++w) s = s * 33 + a[k][w];
+        wrong += v[i] != s;
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"private array of 64 records of 20 words, %u threads (%u wrong)", n, wrong]);
 }
 
 /* Pipelines made on several threads at once, as Blender does. A second run of this test takes them from the cache on disk. */

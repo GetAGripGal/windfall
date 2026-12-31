@@ -1194,6 +1194,7 @@ place_tg_buffers(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * turns it off.
  */
 static _Thread_local bool t_unaligned_global;
+static _Thread_local bool t_wide_scratch; /* GFX8: 16 bytes of a thread's scratch memory are in one piece */
 
 static bool
 paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, unsigned num_components,
@@ -1203,6 +1204,11 @@ paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, 
        high->intrinsic == nir_intrinsic_load_global && bit_size < 32 && hole_size <= 0 &&
        nir_combined_align(align_mul, align_offset) < 4 && bit_size * num_components <= 128)
       return true;
+   if (t_wide_scratch && (low->intrinsic == nir_intrinsic_load_scratch || low->intrinsic == nir_intrinsic_store_scratch)) {
+      const unsigned mul = MIN2(align_mul, 16);
+      return hole_size <= 0 && bit_size == 32 && num_components <= 4 && mul >= 4 && align_offset % 4 == 0 &&
+             align_offset % mul + 4 * num_components <= mul;
+   }
    return ac_nir_mem_vectorize_callback(align_mul, align_offset, bit_size, num_components, hole_size, low, high,
                                         data);
 }
@@ -1227,6 +1233,30 @@ word_offset(nir_builder *b, nir_def *x, struct hash_table *lsb, int32_t *add)
          break;
       *add += (int32_t)nir_scalar_as_uint(r);
       s = nir_scalar_chase_movs(l);
+   }
+   /* (y + 3) << 2, or (y | 3) << 2 where y is a multiple of 4: (y << 2) + 12 */
+   if (t_wide_scratch && nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_ishl &&
+       nir_scalar_is_const(nir_scalar_chase_alu_src(s, 1))) {
+      const uint32_t by = nir_scalar_as_uint(nir_scalar_chase_alu_src(s, 1)) & 31;
+      nir_scalar y = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+      int32_t more = 0;
+      while (by >= 2 && nir_scalar_is_alu(y) && (nir_scalar_alu_op(y) == nir_op_iadd || nir_scalar_alu_op(y) == nir_op_ior)) {
+         nir_scalar l = nir_scalar_chase_alu_src(y, 0), r = nir_scalar_chase_alu_src(y, 1);
+         if (nir_scalar_is_const(l)) {
+            nir_scalar t = l;
+            l = r;
+            r = t;
+         }
+         if (!nir_scalar_is_const(r) ||
+             (nir_scalar_alu_op(y) == nir_op_ior && nir_def_num_lsb_zero(lsb, l) < util_last_bit(nir_scalar_as_uint(r))))
+            break;
+         more += (int32_t)(nir_scalar_as_uint(r) << by);
+         y = nir_scalar_chase_movs(l);
+      }
+      if (more) {
+         *add += more;
+         return nir_ishl_imm(b, nir_mov_scalar(b, y), by);
+      }
    }
    nir_def *rest = nir_mov_scalar(b, s);
    if (nir_scalar_is_const(s) || nir_def_num_lsb_zero(lsb, s) >= 2)
@@ -1709,6 +1739,18 @@ pick_arrays(struct util_dynarray *vars, void *data)
       (*v)->data.pass_flags = true;
 }
 
+/* Arrays start at 16 bytes, so that WINDFALL_WIDE_SCRATCH can tell which words are in one piece */
+static void
+scratch_size_align(const struct glsl_type *type, unsigned *size, unsigned *alignment)
+{
+   if (!glsl_type_is_array_or_matrix(type) && !glsl_type_is_struct(type)) {
+      glsl_get_natural_size_align_bytes(type, size, alignment);
+      return;
+   }
+   glsl_size_align_handle_array_and_structs(type, scratch_size_align, size, alignment);
+   *alignment = MAX2(*alignment, 16);
+}
+
 static unsigned
 setting(const char *name, unsigned otherwise)
 {
@@ -1800,7 +1842,9 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    t_wave = pick_wave(s, out->wave);
    bool scratch = false;
    if (!is_nvidia()) {
-      NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
+      t_wide_scratch = g_info.gfx_level == GFX8 && setting("WINDFALL_WIDE_SCRATCH", 0) && pick_passes() & PASS_SCRATCH;
+      NIR_PASS(_, s, nir_lower_vars_to_scratch_global, t_wide_scratch ? scratch_size_align : glsl_get_natural_size_align_bytes,
+               pick_arrays, NULL);
       out->private_bytes = align(align(s->scratch_size, 4) * t_wave, g_info.gfx_level >= GFX11 ? 256 : 1024);
       scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
    }
@@ -2085,6 +2129,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       /* Measured on RDNA4 only: shade_surface takes 829 ms of a render with room for 6 waves (240 registers), 845 with 7, 892 with 256
        * registers, and much more from 10 waves on. */
       .min_waves = setting("WINDFALL_MIN_WAVES", g_info.gfx_level >= GFX12 ? 6 : 0),
+      .wide_scratch = t_wide_scratch,
    };
    struct aco_shader_info si = {
       .hw_stage = AC_HW_COMPUTE_SHADER,
