@@ -183,6 +183,13 @@ struct mf_air_linked_function {
    size_t size;
 };
 
+/* Kernels may trace rays (Metal's intersector): 'lower' replaces those calls first (mf_air_rays, air_rays_nv.h). NULL, the
+ * default: they fail. */
+struct LLVMOpaqueModule;
+typedef bool (*mf_air_rays_fn)(struct LLVMOpaqueModule *mod, const void *air, size_t air_size,
+                               const struct mf_air_linked_function *linked, unsigned linked_count, char *err, size_t err_size);
+void mf_air_ray_tracing(mf_air_rays_fn lower);
+
 struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size,
                                         const char *name, const struct mf_air_constants *constants,
                                         const struct mf_air_linked_function *linked, unsigned linked_count,
