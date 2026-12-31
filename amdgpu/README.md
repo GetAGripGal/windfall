@@ -14,7 +14,7 @@
 | RX 5600 XT, 5700, 5700 XT | Navi 10 | 731f | ➖ | ➖ | ➖ |
 | Radeon Pro W5700 | Navi 10 | 7312 | ➖ | ➖ | ➖ |
 | RX 5500 XT | Navi 14 | 7340 | ➖ | ➖ | ➖ |
-| Radeon Pro W5500 | Navi 14 | 7341 | ✅ <sup>1</sup> | Untested | ➖ |
+| Radeon Pro W5500 | Navi 14 | 7341 | ✅ <sup>1</sup> | ✅ <sup>1</sup> | ➖ |
 | RX 6800, 6800 XT, 6900 XT, 6950 XT | Navi 21 | 73bf, 73af, 73a5 | ➖ | ➖ | ➖ |
 | PRO W6800 | Navi 21 | 73a3 | ➖ | ➖ | ➖ |
 | RX 6700 XT | Navi 22 | 73df | ✅ | ✅ | ✅ |
@@ -34,7 +34,7 @@
 | Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
-1. <sub>At its slow boot clocks only, with up to two monitors on the card at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
+1. <sub>At its slow boot clocks only, with up to two monitors on the card at 1080p60 on the Raspberry Pi 5, and Metal compute only on the Ampere Altra. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 

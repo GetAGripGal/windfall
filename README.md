@@ -13,7 +13,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 | | RX 460 | RX 580 | Radeon Pro W5500 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A2000 | RTX A4000 | RTX 3080 Ti | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
 | M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ➖ | ✅ |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
@@ -335,7 +335,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti ran two on the card and one on the Pi's own port. So did the Radeon Pro W5500; other AMD Navi cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
 
-8. <sub>The Radeon Pro W5500 runs at its slow boot clocks ([#404](https://github.com/geerlingguy/windfall/pull/404)).</sub>
+8. <sub>The Radeon Pro W5500 runs at its slow boot clocks. On the Ampere Altra it has run only Metal compute so far ([#404](https://github.com/geerlingguy/windfall/pull/404)).</sub>
 
 9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
 
