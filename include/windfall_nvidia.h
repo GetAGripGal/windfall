@@ -178,6 +178,22 @@ static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
 static inline void wf_nv_qmd_stays(uint32_t card, uint32_t *q) {
     if (card == WF_NV_CARD_BLACKWELL) q[624 / 32] &= ~(3u << 624 % 32);
 }
+/* Blackwell: a launch can start up to WF_NV_STARTS others itself when it is done, without a command. As q's k-th, it starts the
+ * one at address: right away, or, if that waits for several launches (wf_nv_qmd_awaits), once the last of them is done. */
+#define WF_NV_STARTS 2u
+static inline void wf_nv_qmd_starts(uint32_t *q, uint32_t k, uint64_t address, uint32_t several) {
+    q[10] |= (1u | (several ? 4u : 1u) << 1 | 1u << 4) << (16 + 8 * k); /* enable, DECREMENT_DEPENDENCE or SCHEDULE, prefetch */
+    q[12 + k] = (uint32_t)(address >> 8);
+}
+static inline void wf_nv_qmd_starts_none(uint32_t *q) { q[10] &= ~0x1f1f0000u; }
+/* What such launches start: it sees what they wrote. launches: how many it waits for; 0: a command starts it after all. The card
+ * counts down in q[6], and reports SKEDCHECK36_DEPENDENCE_COUNTER_UNDERFLOW if only q[4] has the number. */
+static inline void wf_nv_qmd_awaits(uint32_t *q, uint32_t launches) {
+    const uint32_t count = launches > 1 ? launches : 0;
+    q[4] = (q[4] & ~0xffffu) | count;
+    q[6] = (q[6] & ~0xffffu) | count;
+    q[14] |= 0x2fu << 24; /* it empties the texture, shader data and constant caches, as wf_nv_barrier does */
+}
 /* The description of a launch (QMD version 3, Blackwell 5), as Mesa's nak_fill_qmd makes it: wf_nv_qmd_dwords() of them */
 static inline void wf_nv_qmd(uint32_t card, uint32_t *q, const struct wf_nv_dispatch *d) {
     const uint32_t shared = (d->sharedBytes + 255u) & ~255u;
