@@ -949,9 +949,16 @@ static uint64_t hash_bytes_timed(const void *p, uint64_t n) {
 /* WINDFALL_PROFILE=1 (debug): every operation is its own submission,
  * timed from submit to fence; at exit, the time per kernel. Includes one
  * submit and wait per operation (see the fill/copy rows for that cost). */
-enum { kProfMax = 256 };
+/* WINDFALL_WAVE_TRIAL=1 (debug): each dispatch picks waves of 32 or 64 by chance. With WINDFALL_PROFILE=gpu-sizes, one run then
+ * times every kernel with both, in the same places. */
+static int wave_trial(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("WINDFALL_WAVE_TRIAL") && gPol.gfx10 && !gPol.nvidia;
+    return on;
+}
+enum { kProfMax = 8192 };
 static struct {
-    char name[96];
+    char name[200];
     uint64_t count;
     double total, max;
 } gProf[kProfMax];
@@ -976,7 +983,7 @@ static void print_prof(void) {
     double all = 0;
     for (int i = 0; i < gProfCount; ++i) all += gProf[i].total;
     fprintf(stderr, "[WindfallMetal] PROFILE %.1f ms in all\n", all * 1e3);
-    for (int i = 0; i < gProfCount && i < 30; ++i)
+    for (int i = 0; i < gProfCount && (i < 30 || wave_trial()); ++i)
         fprintf(stderr, "[WindfallMetal] PROFILE %8.1f ms %5.1f%% %6llu x avg %7.1f us max %7.1f us  %s\n",
                 gProf[i].total * 1e3, 100 * gProf[i].total / (all > 0 ? all : 1), (unsigned long long)gProf[i].count,
                 gProf[i].total / gProf[i].count * 1e6, gProf[i].max * 1e6, gProf[i].name);
@@ -1138,9 +1145,9 @@ static void ts_batch_done(void) {
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
         if (t[i + 1] >= t[i]) {
-            char name[96];
+            char name[200];
             const uint32_t *g = gTs.groups[i];
-            if (gTsSizes) snprintf(name, sizeof name, "%.60s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
+            if (gTsSizes) snprintf(name, sizeof name, "%.150s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
             prof_add(gTsSizes ? name : gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
         }
     gTs.n = 0;
@@ -3663,11 +3670,13 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
  * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
  * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64, and on every card one for
  * buffers with more than 4 GiB from where they are bound (paco_kernel.wide). */
-enum { kMaxVariants = 64, kMaxLds = 65536 };
+enum { kMaxVariants = 128, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
+    uint32_t wave; /* AMD: the lanes per wave that were asked for, 0: none */
+    char *label; /* wave_trial */
     BOOL wide; /* its offsets into buffers have 64 bits */
     struct paco_write_ends *ends; /* where its stores into each buffer end, malloc'd; NULL: not known */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
@@ -3846,7 +3855,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
-    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide,
+    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide, .wave = k->wave,
                    .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses,
                    .textureHandles = k->texture_handles, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
@@ -3865,6 +3874,10 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         for (uint32_t i = 0; i < k->inline_samplers; ++i) v.inlinePlace[i] = (uint16_t)nv_sampler_place(k->inline_sampler[i]);
         v.ends = malloc(sizeof *v.ends);
         if (v.ends) *v.ends = k->ends;
+        if (wave_trial()) {
+            v.label = malloc(200);
+            snprintf(v.label, 200, "%.80s %ux%ux%u wave %u vgprs %u", p->_name, l[0], l[1], l[2], v.h.user_sgprs & PACO_WAVE32 ? 32 : 64, v.h.num_vgprs);
+        }
         p->_variants[p->_variantCount] = v;
         if (nv_check_on()) nv_check_add_code(v.codeOffset, (uint64_t)k->h.code_dw * 4u, k->code, p->_name);
         wf_log("compiled %s for %ux%ux%u: %u dwords, %u SGPRs, %u VGPRs, %u bytes LDS, %.1f ms", p->_name,
@@ -3894,10 +3907,10 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
         if (p->_tgMask & (1u << i)) tgLen[i] = (tgLenIn[i] + 15u) & ~15u;
     const WfVariant *found = NULL;
-    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide};
+    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide, .wave = !wave_trial() ? 0 : tgLenIn && arc4random() & 1 ? 32 : 64};
     for (uint32_t i = 0; i < p->_variantCount && !found; ++i) {
         if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen) ||
-            p->_variants[i].wide != wide)
+            p->_variants[i].wide != wide || p->_variants[i].wave != k.wave)
             continue;
         /* the next one for this size is for any offsets */
         if (p->_variants[i].aligned & odd) k.aligned = 0;
@@ -4312,7 +4325,7 @@ static int record_dispatch(const WfOp *op) {
     if (d->variant->storesAddresses)
         EACH_USED(i, d)
             if (d->used->_item[i].write) [d->used->_item[i].buf willWriteFrom:0 to:d->used->_item[i].buf->_length];
-    gTsNext = d->pso->_name;
+    gTsNext = d->variant->label ? d->variant->label : d->pso->_name;
     /* debug: WINDFALL_CONCURRENT_ONLY=name,name: only a dispatch of a
      * kernel whose name contains one of these may overlap, and only one
      * that also matched before it */
