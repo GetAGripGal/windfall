@@ -44,41 +44,78 @@ def moving(o):
     bpy.context.scene.render.use_motion_blur = True
 
 
-def fur(o, count=3000):
-    o.modifiers.new("Fur", "PARTICLE_SYSTEM")
-    s = o.particle_systems[0].settings
-    s.type, s.count, s.hair_length, s.render_step, s.display_step = "HAIR", count, 0.6, 4, 4
-    s.brownian_factor, s.root_radius, s.tip_radius, s.radius_scale = 0.05, 1.0, 0.2, 0.02
+def group(o, name):
+    """A new group of geometry nodes for o, and what adds a node to it"""
+    g = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    for way in "INPUT", "OUTPUT":
+        g.interface.new_socket("Geometry", in_out=way, socket_type="NodeSocketGeometry")
+    o.modifiers.new(name, "NODES").node_group = g
+    return g, g.nodes.new
+
+
+def fur(o, mat):
+    """One bent hair on each corner of the ball, divided once more: the same in every run, unlike a particle system's. It's a
+    Curves object, as only those are drawn as hair."""
+    skin, o = o, bpy.data.objects.new("Fur", bpy.data.hair_curves.new("Fur"))
+    bpy.context.collection.objects.link(o)
+    o.parent = skin
+    g, n = group(o, "Fur")
+    hair = n("GeometryNodeCurveQuadraticBezier")
+    hair.inputs["Resolution"].default_value = 6
+    for name, at in (("Start", (0, 0, 0)), ("Middle", (0.02, 0.05, 0.3)), ("End", (0.2, 0.0, 0.55))):
+        hair.inputs[name].default_value = at
+    normal, turn = n("GeometryNodeInputNormal"), n("FunctionNodeAlignEulerToVector")
+    turn.axis = "Z"
+    each, whole, thick, colour, ball_mesh = (n("GeometryNode" + k) for k in (
+        "InstanceOnPoints", "RealizeInstances", "SetCurveRadius", "SetMaterial", "ObjectInfo"))
+    dense = n("GeometryNodeSubdivisionSurface")
+    dense.inputs["Level"].default_value = 1
+    thick.inputs["Radius"].default_value = 0.008
+    colour.inputs["Material"].default_value = mat
+
+    def way(x, i, y, j):
+        g.links.new(x.outputs[i], y.inputs[j])
+
+    end = n("NodeGroupOutput")
+    ball_mesh.inputs["Object"].default_value = skin
+    way(ball_mesh, "Geometry", dense, "Mesh")
+    way(dense, 0, each, "Points")
+    way(hair, 0, each, "Instance")
+    way(normal, 0, turn, "Vector")
+    way(turn, 0, each, "Rotation")
+    way(each, 0, whole, 0)
+    way(whole, 0, thick, "Curve")
+    way(thick, 0, colour, 0)
+    way(colour, 0, end, 0)
 
 
 def hair_thick():
-    fur(ball(ours.material("Fur", (0.45, 0.2, 0.08))))
+    mat = ours.material("Fur", (0.45, 0.2, 0.08))
+    fur(ball(mat), mat)
     bpy.context.scene.cycles_curves.shape = "THICK"
 
 
 def hair_ribbons():
-    fur(ball(ours.material("Fur", (0.45, 0.2, 0.08))))
+    mat = ours.material("Fur", (0.45, 0.2, 0.08))
+    fur(ball(mat), mat)
     bpy.context.scene.cycles_curves.shape = "RIBBONS"
 
 
 def hair_moving():
-    o = ball(ours.material("Fur", (0.45, 0.2, 0.08)))
-    fur(o)
+    mat = ours.material("Fur", (0.45, 0.2, 0.08))
+    o = ball(mat)
+    fur(o, mat)
     bpy.context.scene.cycles_curves.shape = "THICK"
     moving(o)
 
 
 def cloud(o, mat):
-    g = bpy.data.node_groups.new("Points", "GeometryNodeTree")
-    g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    a, b, c, d = (g.nodes.new(n) for n in ("NodeGroupInput", "GeometryNodeMeshToPoints", "GeometryNodeSetMaterial", "NodeGroupOutput"))
+    g, n = group(o, "Points")
+    a, b, c, d = (n(k) for k in ("NodeGroupInput", "GeometryNodeMeshToPoints", "GeometryNodeSetMaterial", "NodeGroupOutput"))
     b.inputs["Radius"].default_value = 0.045
     c.inputs["Material"].default_value = mat
-    g.links.new(a.outputs[0], b.inputs["Mesh"])
-    g.links.new(b.outputs[0], c.inputs["Geometry"])
-    g.links.new(c.outputs[0], d.inputs[0])
-    o.modifiers.new("Points", "NODES").node_group = g
+    for x, y in ((a, b), (b, c), (c, d)):
+        g.links.new(x.outputs[0], y.inputs[0])
 
 
 def points():
