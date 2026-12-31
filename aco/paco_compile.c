@@ -2010,6 +2010,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .family = g_info.family,
       .gfx_level = g_info.gfx_level,
       .address32_hi = g_info.address32_hi,
+      /* GFX12 only. In Cycles' shade_surface 6 lines were best: 4 and 8 are close, 16 push out code that is still needed. */
+      .code_prefetch = setting("WINDFALL_CODE_PREFETCH", 6),
    };
    struct aco_shader_info si = {
       .hw_stage = AC_HW_COMPUTE_SHADER,
