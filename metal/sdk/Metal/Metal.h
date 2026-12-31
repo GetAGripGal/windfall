@@ -54,7 +54,8 @@ extern NSString *const MTLLibraryErrorDomain;
 
 @protocol MTLCommandBuffer, MTLFunction, MTLTexture;
 @class MTLTextureDescriptor, MTLSamplerDescriptor, MTLHeapDescriptor, MTLComputePipelineDescriptor,
-    MTLStitchedLibraryDescriptor;
+    MTLStitchedLibraryDescriptor, MTLBinaryArchiveDescriptor;
+@protocol MTLBinaryArchive;
 typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
 
 // The protocols, with the members pectin's test tool uses.
@@ -204,6 +205,7 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                              options:(MTLPipelineOption)options
                                                           reflection:(id *)reflection error:(NSError **)error;
+- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor error:(NSError **)error;
 - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
                                                        maxCommandCount:(NSUInteger)count options:(MTLResourceOptions)options;
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor error:(NSError **)error;
@@ -263,8 +265,16 @@ typedef NS_ENUM(NSUInteger, MTLLanguageVersion) { MTLLanguageVersion3_1 = (3 << 
 @interface MTLCompileOptions : NSObject
 @property MTLLanguageVersion languageVersion;
 @end
+@protocol MTLBinaryArchive <NSObject>
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error;
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error;
+@end
+@interface MTLBinaryArchiveDescriptor : NSObject
+@property(nonatomic, copy) NSURL *url;
+@end
 @interface MTLComputePipelineDescriptor : NSObject
 @property BOOL supportIndirectCommandBuffers;
+@property(nonatomic, copy) NSArray *binaryArchives;
 @property(nonatomic, retain) id computeFunction;
 @property(nonatomic, copy) MTLLinkedFunctions *linkedFunctions;
 - (NSString *)label;
