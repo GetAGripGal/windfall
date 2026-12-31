@@ -32,7 +32,7 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 
 ## With SIP on
 
-**Untested with a card.** macOS loads a driver extension with SIP on if it is signed with an Apple Developer account and has a provisioning profile that
+Works on an M4 MacBook Air (macOS 27.2.1) whose SIP has never been off, with an RTX PRO 6000 in a dock (2026-12-31). macOS loads a driver extension with SIP on if it is signed with an Apple Developer account and has a provisioning profile that
 allows it. A paid account can make one for its own Macs without asking Apple. Others can't use such a build:
 [issue 321](https://github.com/geerlingguy/windfall/issues/321) has what a release for everyone needs.
 
@@ -65,16 +65,19 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in windfall-mac-signed.tar.gz.
 
 If the Mac has a Windfall driver that was installed with SIP off, run `./windfall-mac uninstall` before you turn SIP on. After that, install and start as above.
 A MacBook asks whether to allow a new accessory when you connect the dock: unlock it and allow that. Keep the lid open and the charger connected while the card
-runs, because closing the lid is [a sleep](#sleep-restarts-and-the-docks-power). No MacBook has been tried yet.
+runs, because closing the lid is [a sleep](#sleep-restarts-and-the-docks-power).
 The profiles hold your name and your Macs' IDs, and so does the signed `Windfall.app`: don't publish them. They expire after a year.
 
-What to expect with SIP on, from Apple's documentation, macOS's code and a test of the loading on a Mac with SIP on (macOS 26.7.3, no card):
+What works with SIP on. ✅ ran on that MacBook Air; the rest is from Apple's documentation, macOS's code and tests without a card:
 
 | | With SIP on |
 |---|---|
-| `start`, `test`, `desktop`, `monitor` | Should work once the driver is signed |
-| `run`, `draw` and `video` with programs without the hardened runtime: llama.cpp, vkQuake, Homebrew's ffmpeg and HandBrakeCLI | Should work: such programs load the library. ffmpeg did in the test |
-| The same with hardened apps: Geekbench 7, Blender, HandBrake's app | No: macOS leaves the library out without a word. A copy with another signature takes it, as for [Chess](#3d-unfinished), but whether these three then run is untested. An app that allows both `DYLD` variables and other makers' libraries works as it is |
+| `install`, `start`, `test` | ✅ All checks pass |
+| `desktop`, `monitor` | Should work: they only talk to the driver |
+| `run` with llama.cpp | ✅ `llama-server` writes 292 tokens/s with Llama 3.2 3B Q4_K_M, over a 1,449-token answer |
+| `run`, `draw` and `video` with other programs without the hardened runtime: vkQuake, Homebrew's ffmpeg and HandBrakeCLI | Should work: such programs load the library. ffmpeg loaded a test library |
+| Blender 4.2 with Cycles on the card | ✅ As a copy with another signature, which [`blender-demo.sh`](blender-demo.sh) makes. The Mac's own GPU draws the window. 1,024 samples of our scene take 7.1 s |
+| Hardened apps as they are: Geekbench 7, Blender, HandBrake's app | No: macOS leaves the library out without a word. A copy with another signature takes it, if it is signed before its first start. Untested for Geekbench 7 and HandBrake. An app that allows both `DYLD` variables and other makers' libraries works as it is |
 | `list on`, the card in every app's list | No. macOS protects `/Library/GPUBundles` and lets only its own service write there, which takes nothing but Apple's and Nvidia's plug-ins |
 | [The whole desktop](../mac-desktop/README.md) drawn by the card | No. WindowServer loads no library from outside |
 
