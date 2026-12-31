@@ -122,6 +122,14 @@ a window (162 without the copy engine of its own, below; earlier that day macOS 
 second. The card reached 74 °C at most. The driver also accepts an RTX A4000, which is untested on a Mac.
 Chess, SuperTuxKart, UZDoom and 0 A.D. draw right on it, too ([3D](#3d-unfinished)). UZDoom is slower than on the M4's own GPU.
 
+An RTX 3080 Ti starts the same way, in 1.6 s (2026-12-31, 338bf35 and f492d3d), and passes all checks of `test`:
+
+- Metal has 11,912 MiB of its VRAM. llama.cpp took it to 385 W and 70 °C, so check the dock's power supply.
+- Qwen4 35B (IQ2_XXS) reads a prompt at 999 tokens/s and writes 59.7, with the same two settings as on the RTX A2000.
+- vkQuake runs at 524 fps at 1920x1080 with `--direct`, on an MSI G241 at 144 Hz on its DisplayPort, and Godot's demo at 140 at 1280x720 in a window.
+- With one monitor on HDMI and one on DisplayPort, `--monitor dp` picks the second.
+- It encodes and decodes [video](#video-encoding-and-decoding).
+
 An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware files (2026-12-29, 2a0942b):
 
 - It starts in 1.6 to 1.7 s, passes all 165 checks of `test`, and started again after a `stop`.
@@ -196,7 +204,7 @@ The second display has the monitor's own rate, 60 Hz at least. While another mon
 a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
 at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
-Its DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000 and an RTX A2000 work with `--monitor dp`.
+Its DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000, an RTX A2000 and an RTX 3080 Ti work with `--monitor dp`.
 
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
