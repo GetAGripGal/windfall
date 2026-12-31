@@ -1008,29 +1008,150 @@ read_ahead_loop(nir_function_impl *impl, nir_loop *loop)
    return true;
 }
 
+/* Words that addresses worked out a round early may take */
+#define EARLY_WORDS 16
+
 static bool
-read_ahead_list(nir_function_impl *impl, struct exec_list *list)
+is_outside(nir_src *src, void *part)
+{
+   return !_mesa_set_search(part, nir_def_instr(src->ssa));
+}
+
+/* Copies the instructions of `chain` to the cursor, with `to` for `from`. map: gets the copies */
+static void
+copy_chain(nir_builder *b, struct util_dynarray *chain, nir_def *from, nir_def *to, struct hash_table *map)
+{
+   _mesa_hash_table_insert(map, from, to);
+   util_dynarray_foreach(chain, nir_instr *, instr)
+      nir_builder_instr_insert(b, nir_instr_clone_deep(b->shader, *instr, map));
+}
+
+/* A loop whose rounds start with arithmetic on the counter (Metal's convolutions divide it twice, some 80 cycles) before they
+ * read and wait does the next round's behind its barrier, while it waits for threadgroup memory. The same arithmetic on the
+ * same numbers, and nothing that can fail: for the round that never comes, nobody uses it. */
+static bool
+early_loop(nir_function_impl *impl, nir_loop *loop)
+{
+   nir_block *head = nir_loop_first_block(loop), *tail = nir_loop_last_block(loop);
+   if (nir_loop_has_continue_construct(loop) || nir_block_num_preds(head) != 2 || tail->successors[0] != head)
+      return false;
+   nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(&loop->cf_node));
+
+   nir_instr *wait = NULL;
+   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
+      if (block->cf_node.parent != &loop->cf_node || block == head || wait)
+         continue;
+      nir_foreach_instr(instr, block)
+         if (!wait && instr->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_barrier)
+            wait = instr;
+   }
+   if (!wait)
+      return false;
+
+   nir_phi_instr *counter = NULL;
+   uint64_t by = 0;
+   nir_foreach_phi(phi, head) {
+      nir_instr *from = nir_def_instr(nir_phi_get_src_from_block(phi, tail)->src.ssa);
+      if (from->type != nir_instr_type_alu || phi->def.num_components != 1 || phi->def.bit_size != 32)
+         continue;
+      nir_alu_instr *step = nir_instr_as_alu(from);
+      if (step->op != nir_op_iadd || step->src[0].src.ssa != &phi->def || !nir_src_is_const(step->src[1].src))
+         continue;
+      if (counter) /* which one? */
+         return false;
+      counter = phi;
+      by = nir_alu_src_as_uint(step->src[1]);
+   }
+   if (!counter)
+      return false;
+
+   /* The arithmetic in the first block that takes nothing from the loop but the counter */
+   struct set *part = _mesa_pointer_set_create(NULL);
+   struct util_dynarray chain = UTIL_DYNARRAY_INIT, later = UTIL_DYNARRAY_INIT;
+   _mesa_set_add(part, &counter->instr);
+   nir_foreach_instr(instr, head) {
+      if (instr->type == nir_instr_type_load_const)
+         util_dynarray_append(&chain, instr); /* copied too, it may be of use */
+      if (instr->type != nir_instr_type_alu || nir_foreach_src(instr, is_outside, part))
+         continue; /* nothing of the chain in it */
+      bool own = true;
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+         nir_def *src = alu->src[i].src.ssa;
+         own &= _mesa_set_search(part, nir_def_instr(src)) || (nir_src_is_const(alu->src[i].src) && nir_def_block(src) == head) ||
+                !inside(&nir_def_block(src)->cf_node, &loop->cf_node);
+      }
+      if (own) {
+         _mesa_set_add(part, instr);
+         util_dynarray_append(&chain, instr);
+      }
+   }
+   unsigned words = 0, count = 0;
+   util_dynarray_foreach(&chain, nir_instr *, instr) {
+      if ((*instr)->type == nir_instr_type_load_const)
+         continue;
+      nir_def *def = nir_instr_def(*instr);
+      bool out = false;
+      nir_foreach_use_including_if(use, def)
+         out |= !used_in(part, use);
+      count++;
+      if (out) {
+         struct later l = {.def = def};
+         util_dynarray_append(&later, l);
+         words += def->num_components * MAX2(def->bit_size, 32) / 32;
+      }
+   }
+   const bool good = count >= 12 && words && words <= EARLY_WORDS;
+   if (good) {
+      nir_builder b = nir_builder_at(nir_after_block_before_jump(before));
+      struct hash_table *first = _mesa_pointer_hash_table_create(NULL), *next = _mesa_pointer_hash_table_create(NULL);
+      copy_chain(&b, &chain, &counter->def, nir_phi_get_src_from_block(counter, before)->src.ssa, first);
+      b.cursor = nir_after_instr(wait);
+      copy_chain(&b, &chain, &counter->def, nir_iadd_imm(&b, &counter->def, by), next);
+      util_dynarray_foreach(&later, struct later, l) {
+         l->phi = nir_phi_instr_create(b.shader);
+         nir_def_init(&l->phi->instr, &l->phi->def, l->def->num_components, l->def->bit_size);
+         nir_phi_instr_add_src(l->phi, before, _mesa_hash_table_search(first, l->def)->data);
+         nir_phi_instr_add_src(l->phi, tail, _mesa_hash_table_search(next, l->def)->data);
+         b.cursor = nir_before_block(head);
+         nir_builder_instr_insert(&b, &l->phi->instr);
+         nir_def_rewrite_uses(l->def, &l->phi->def);
+      }
+      _mesa_hash_table_destroy(first, NULL);
+      _mesa_hash_table_destroy(next, NULL);
+   }
+   util_dynarray_fini(&chain);
+   util_dynarray_fini(&later);
+   _mesa_set_destroy(part, NULL);
+   return good;
+}
+
+typedef bool (*loop_pass)(nir_function_impl *impl, nir_loop *loop);
+
+/* Runs the pass on the innermost loops, and on those around them where it did nothing inside */
+static bool
+each_loop(nir_function_impl *impl, struct exec_list *list, loop_pass pass)
 {
    bool progress = false;
    foreach_list_typed_safe(nir_cf_node, node, node, list) {
       if (node->type == nir_cf_node_if) {
-         progress |= read_ahead_list(impl, &nir_cf_node_as_if(node)->then_list);
-         progress |= read_ahead_list(impl, &nir_cf_node_as_if(node)->else_list);
+         progress |= each_loop(impl, &nir_cf_node_as_if(node)->then_list, pass);
+         progress |= each_loop(impl, &nir_cf_node_as_if(node)->else_list, pass);
       } else if (node->type == nir_cf_node_loop) {
          nir_loop *loop = nir_cf_node_as_loop(node);
-         const bool inner = read_ahead_list(impl, &loop->body);
-         progress |= inner || read_ahead_loop(impl, loop);
+         const bool inner = each_loop(impl, &loop->body, pass);
+         progress |= inner || pass(impl, loop);
       }
    }
    return progress;
 }
 
 static bool
-read_ahead(nir_shader *s)
+change_loops(nir_shader *s, loop_pass pass)
 {
    bool progress = false;
    nir_foreach_function_impl(impl, s)
-      progress |= nir_progress(read_ahead_list(impl, &impl->body), impl, nir_metadata_none);
+      progress |= nir_progress(each_loop(impl, &impl->body, pass), impl, nir_metadata_none);
    return progress;
 }
 
@@ -1093,7 +1214,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
    if (paco_gfx() == PACO_SM120) { /* not measured on older cards, which have fewer processors to spread the registers over */
-      NIR_PASS(_, s, read_ahead);
+      NIR_PASS(_, s, change_loops, read_ahead_loop);
+      NIR_PASS(_, s, change_loops, early_loop);
       NIR_PASS(_, s, load_first);
    }
    nir_validate_shader(s, "paco_nak");
