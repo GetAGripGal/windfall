@@ -12,9 +12,38 @@ trap 'rm -rf "$OUT"' EXIT
 FAILED=0
 
 "$BIN/llvm-as" "$HERE/structs.ll" -o "$OUT/structs.air"
-check() { # kernel, bytes of thread memory, a constant that its code must have
+# @constant again, but its loop goes through a switch: 70 cases that go on, and 70 with a block each, which use x.c if x.n isn't 0
+{
+    sed '/^define void @constant/,$d' "$HERE/structs.ll"
+    echo 'define void @cases(ptr addrspace(1) %b, i32 %i) {'
+    sed '1,/^define void @constant/d;/^loop:/,$d' "$HERE/structs.ll"
+    echo 'loop:
+  %r = phi i32 [ 0, %0 ], [ %r1, %next ]
+  %q = add i32 %i, %r
+  switch i32 %q, label %next ['
+    for ((k = 0; k < 70; k++)); do echo "    i32 $k, label %next   i32 $((k + 100)), label %c$k"; done
+    echo '  ]'
+    for ((k = 0; k < 70; k++)); do
+        echo "c$k:
+  %n$k = load i32, ptr %np, align 4
+  %none$k = icmp eq i32 %n$k, 0
+  br i1 %none$k, label %next, label %some$k
+some$k:
+  %m$k = add i32 %n$k, 1
+  store i32 %m$k, ptr %np, align 4
+  %e$k = getelementptr inbounds %s, ptr %x, i64 0, i32 2, i32 %n$k
+  store i32 $k, ptr %e$k, align 4
+  store i32 %q, ptr %x, align 16
+  br label %next"
+    done
+    sed '1,/^define void @constant/d;/^}/q' "$HERE/structs.ll" | sed -n '/^next:/,$p'
+    echo '!air.kernel = !{!1}'
+    sed -n '/^!0 =/p;/^!1 =/s/@split/@cases/p;/^![234] =/p' "$HERE/structs.ll"
+} > "$OUT/cases.ll"
+"$BIN/llvm-as" "$OUT/cases.ll" -o "$OUT/cases.air"
+check() { # kernel, bytes of thread memory, what its code must have, file
     local got
-    "$ROOT/windfall-aco" --gfx 12 --air "$OUT/structs.air" --kernel "$1" --local 64,1,1 --nir -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
+    "$ROOT/windfall-aco" --gfx 12 --air "$OUT/${4:-structs}.air" --kernel "$1" --local 64,1,1 --nir -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
     got="$(sed -n 's/^scratch: \([0-9]*\)$/\1/p' "$OUT/code" | tail -n 1)"
     if [ "${got:-0}" != "$2" ] || ! grep -aqF "$3" "$OUT/code"; then
         echo "$1: FAIL, ${got:-0} bytes of thread memory instead of $2, or no $3"
@@ -28,5 +57,6 @@ check split 808 "@load_scratch"
 check whole 328 "@load_scratch"
 check short 0 "0x00000009"
 check constant 0 "0x00000009"
+check cases 0 "0x00000009" cases
 check pick 808 "@load_scratch"
 exit "$FAILED"

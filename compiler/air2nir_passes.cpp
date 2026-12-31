@@ -857,6 +857,39 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       return !picks.empty();
    }
 
+   /* SCCP takes a phi with more than 64 edges for a value that changes. Where the cases of Cycles' switch over all kinds of
+    * shader nodes meet, there are 128: they come in through blocks of their own, which SimplifyCFG removes later. */
+   static void narrow_joins(Function &f)
+   {
+      SmallVector<BasicBlock *, 8> wide;
+      for (BasicBlock &b : f)
+         if (pred_size(&b) > 64 && !b.isEHPad())
+            wide.push_back(&b);
+      for (BasicBlock *b : wide) {
+         MapVector<BasicBlock *, unsigned> from;
+         for (BasicBlock *p : predecessors(b))
+            from[p]++;
+         SmallVector<BasicBlock *, 64> each;
+         for (auto &[p, edges] : from) {
+            if (edges == 1) {
+               each.push_back(p);
+               continue;
+            }
+            auto *one = BasicBlock::Create(f.getContext(), "", &f, b); /* all cases of a switch that lead here */
+            BranchInst::Create(b, one);
+            p->getTerminator()->replaceSuccessorWith(b, one);
+            for (PHINode &phi : b->phis()) {
+               Value *v = phi.getIncomingValueForBlock(p);
+               phi.removeIncomingValueIf([&](unsigned i) { return phi.getIncomingBlock(i) == p; }, false);
+               phi.addIncoming(v, one);
+            }
+            each.push_back(one);
+         }
+         for (ArrayRef<BasicBlock *> left = each; each.size() > 64 && !left.empty(); left = left.drop_front(std::min<size_t>(left.size(), 32)))
+            SplitBlockPredecessors(b, left.take_front(32), "");
+      }
+   }
+
    PreservedAnalyses run(Function &f, FunctionAnalysisManager &fam)
    {
       if (f.isDeclaration())
@@ -873,6 +906,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          return PreservedAnalyses::all();
       /* Now that they are values, some never change: where Cycles only wants a light's emission, no closure is left to use,
        * and all code that sets one up goes. */
+      narrow_joins(f);
       fam.invalidate(f, PreservedAnalyses::none());
       fam.invalidate(f, SROAPass(SROAOptions::PreserveCFG).run(f, fam));
       SCCPPass().run(f, fam);
