@@ -40,6 +40,30 @@ define void @read(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
   ret void
 }
 
+; o[(6434 - i) * 256 + i], as the compiler gets it: only the constant makes the offset positive
+define void @falling(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %d = sub i32 6434, %i
+  %m = mul i32 %d, 256
+  %s = add i32 %m, %i
+  %n = zext i32 %s to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  %x = load i32, ptr addrspace(1) %p, align 4
+  store i32 %x, ptr addrspace(1) %o, align 4
+  ret void
+}
+
+; o[(6179 + i) * 256 + i]
+define void @rising(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
+  %d = add i32 6179, %i
+  %m = mul i32 %d, 256
+  %s = add i32 %m, %i
+  %n = zext i32 %s to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %o, i64 %n
+  %x = load i32, ptr addrspace(1) %p, align 4
+  store i32 %x, ptr addrspace(1) %o, align 4
+  ret void
+}
+
 ; float4s: neighbours of one address
 define void @vectors(ptr addrspace(2) %args, ptr addrspace(1) %o, i32 %i) {
   %pv = getelementptr inbounds %args, ptr addrspace(2) %args, i64 0, i32 2
@@ -217,7 +241,7 @@ end:
   ret void
 }
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16, !17}
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !15, !16, !17, !18, !19}
 !15 = !{ptr @maybe, !10, !11}
 !0 = !{ptr @store, !10, !11}
 !1 = !{ptr @read, !10, !11}
@@ -235,3 +259,5 @@ end:
 !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 !16 = !{ptr @cases, !10, !11}
 !17 = !{ptr @extras, !10, !11}
+!18 = !{ptr @falling, !10, !11}
+!19 = !{ptr @rising, !10, !11}
