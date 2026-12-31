@@ -163,7 +163,7 @@ static void app_writes(uint8_t *m, int first) {
 
 /* Kinds of textures that apps make: BC1 with mip levels, whose rows are of blocks, a stencil without depth, and views of
  * slices. What is written has to come back, and a texture that can't be made must only refuse what uses it. */
-enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BC7, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200, LAID = 3300 };
+enum { BC1 = 40, STENCIL, SLICES, ONE, SOME, LINES, LINE, BAD, MIPS, Z16, Z32, FOUR, SWAPPED, TWICE, ALPHA, GRAY, BOTH, HALF, BC7, BLOCKS = 140, ETC = 2000, UNPACKED = 3000, WHOLE = 3100, KINDRED = 3200, LAID = 3300, SWAPS = 3400, SWAP_SMP = SWAPS + 2, SWAP_COLOR = SWAPS + 4, SWAP_TEX };
 static int texels(struct side *s, uint32_t type, uint32_t id, uint32_t slice, uint32_t level, uint32_t w, uint32_t rows,
                   uint32_t bytes, uint8_t seed) {
     len = 0;
@@ -2796,6 +2796,70 @@ static int fetched(struct side *s, const uint8_t *air, uint32_t n) {
         if (b[i] != (i & 1 ? 4255 : 1255)) return printf("value %u from a buffer in a local array is %u\n", i, b[i]), 1;
     return 0;
 }
+/* draws of one pass with other textures and samplers than the last one, with the same, and with another shader that has
+ * fewer or more of them: each reads its own */
+static int swaps(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
+    enum { DRAWN = 64, ROUNDS = 8 };
+    static const uint32_t slot[4] = {0, 1, 2, 5};
+    static const float corners[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    unsigned dice = 3; /* the same for both sides */
+    memcpy(s->mem + at[POINTS], corners, sizeof corners);
+    len = 0;
+    for (uint32_t i = 0; i < 2; i++) {
+        struct ma_sampler *f = add(MA_SAMPLER, sizeof *f); /* the nearest texel, and both of them */
+        f->id = SWAP_SMP + i, f->min = f->mag = i, f->aniso = 1, f->normalized = 1, f->lod_max = 1000;
+        struct ma_render_pipe *r = add(MA_RENDER_PIPE, sizeof *r + n[1] + n[63 + i]);
+        r->id = SWAPS + i, r->colors = 1, r->samples = 1;
+        r->color[0] = (struct ma_blend){.format = 115, .mask = 15};
+        code(&r->code, "corner", n[1], i ? "many" : "few", n[63 + i]);
+        memcpy(r + 1, air[1], n[1]);
+        memcpy((uint8_t *)(r + 1) + n[1], air[63 + i], n[63 + i]);
+    }
+    for (uint32_t i = 0; i < 8; i++) {
+        struct ma_texture *t = add(MA_TEXTURE, sizeof *t); /* R16Float, two texels: i + 1 and i + 5 */
+        *t = (struct ma_texture){t->h, SWAP_TEX + i, 25, 2, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0};
+        struct ma_tex_io *w = add(MA_TEX_WRITE, sizeof *w + 8);
+        w->tex = SWAP_TEX + i, w->stride = 4, w->size[0] = 2, w->size[1] = w->size[2] = 1;
+        memcpy(w + 1, (_Float16[2]){(_Float16)(i + 1), (_Float16)(i + 5)}, 4);
+    }
+    struct ma_texture *c = add(MA_TEXTURE, sizeof *c); /* RGBA16Float */
+    *c = (struct ma_texture){c->h, SWAP_COLOR, 115, 2, DRAWN, 1, 1, 1, 1, 1, 5, 0, 0, 0};
+    if (post(s)) return 1;
+    for (uint32_t round = 0; round < ROUNDS; round++) {
+        float want[DRAWN];
+        uint32_t many = 0, tex[4] = {0}, smp[2] = {0};
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, sizeof *p);
+        p->colors = 1, p->color[0].tex = SWAP_COLOR, p->color[0].clear = 1;
+        for (uint32_t i = 0; i < DRAWN; i++) {
+            const int what = i ? rand_r(&dice) % 5 : 4; /* the shader, a texture, a sampler, only a buffer's place, or all */
+            if (what == 0 || what == 4) many = (uint32_t)rand_r(&dice) % 2;
+            for (uint32_t k = 0; k < 4; k++)
+                if (what == 4 || (what == 1 && (uint32_t)rand_r(&dice) % 4 == k)) tex[k] = (uint32_t)rand_r(&dice) % 8;
+            for (uint32_t k = 0; k < 2; k++)
+                if (what == 4 || (what == 2 && (uint32_t)rand_r(&dice) % 2 == k)) smp[k] = (uint32_t)rand_r(&dice) % 2;
+            struct ma_draw *d = add(MA_DRAW, sizeof *d);
+            d->pipe = SWAPS + many, d->prim = 3, d->instances = 1, d->index_type = ~0u, d->count = 3;
+            d->v.buf[0].id = BUF0 + POINTS, d->f.buf[7].id = BUF0 + SMALL, d->f.buf[7].offset = 256 * i;
+            memcpy(d->viewport, (float[6]){(float)i, 0, 1, 1, 0, 1}, sizeof d->viewport);
+            want[i] = 0;
+            for (uint32_t k = 0; k < (many ? 4 : 1); k++) { /* at 0.375 of two texels: a quarter of the second */
+                d->f.tex[slot[k]] = SWAP_TEX + tex[k];
+                want[i] += (float)(k + 1) * (float)(tex[k] + 1 + (smp[k % 2] ? 1 : 0));
+            }
+            for (uint32_t k = 0; k <= many; k++) d->f.smp[k] = SWAP_SMP + smp[k];
+        }
+        add(MA_END, sizeof(struct ma_cmd));
+        struct ma_tex_io *m = add(MA_TEX_READ, sizeof *m);
+        m->tex = SWAP_COLOR, m->stride = DRAWN * 8, m->size[0] = DRAWN, m->size[1] = m->size[2] = 1;
+        if (post(s)) return 1;
+        const _Float16 *t = (const void *)s->data;
+        for (uint32_t i = 0; i < DRAWN; i++)
+            if (fabsf((float)t[4 * i] - want[i]) > 0.05f) return printf("round %u, draw %u: %f, not %f\n", round, i, (float)t[4 * i], want[i]), 1;
+    }
+    return 0;
+}
 static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const uint32_t *n) {
     int rc = 0;
 #define CHECK(f, ...) \
@@ -2871,6 +2935,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(extents, air[57], n[57])
     CHECK(fetched, air[60], n[60])
     CHECK(marks, air, n)
+    CHECK(swaps, air, n)
     if (alone) { /* llvmpipe by itself has the same limit, and its renderer no way around it */
         CHECK(wide, air[55], n[55])
     }
@@ -2880,10 +2945,10 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
 
 int main(int argc, char **argv) {
     if (argc != 5) return fprintf(stderr, "usage: %s GPUD DIR SEED ROUNDS\n", argv[0]), 2;
-    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk", "exact", "left", "fetched", "marked", "pixels"};
-    static uint8_t air[63][65536];
-    uint32_t n[63];
-    for (int i = 0; i < 63; i++) {
+    static const char *const names[] = {"add", "corner", "plain", "member", "answers", "detail", "texel", "bare", "stencil", "staged", "shade", "tint", "ordered", "cubic", "row", "tile", "alias", "product", "gaps", "samples", "cells", "patch", "band", "encode", "herd", "leaf", "spread", "handles", "numbers", "chosen", "twice", "less", "turns", "slots", "far", "chain", "kept", "laps", "moved", "high", "copy", "calls", "halves", "narrow", "narrower", "fade", "fades", "unordered", "pick", "trade", "deep", "punned", "faces", "pairs", "arrays", "wide", "matrices", "walk", "exact", "left", "fetched", "marked", "pixels", "few", "many"};
+    static uint8_t air[65][65536];
+    uint32_t n[65];
+    for (int i = 0; i < 65; i++) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s.air", argv[2], names[i]);
         FILE *f = fopen(path, "rb");
