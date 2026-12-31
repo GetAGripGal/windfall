@@ -1581,6 +1581,11 @@ static int part(void) {
     pending = 1;
     return 0;
 }
+static struct ma_pass pass_of(const struct ma_cmd *c) {
+    struct ma_pass p = {{0}};
+    memcpy(&p, c, MIN2(c->len, sizeof p));
+    return p;
+}
 /* whether the pass is as large as this target: it is as large as its smallest one */
 static int covers(const struct obj *t) {
     for (unsigned i = 0; i <= pass.colors; i++) {
@@ -1628,7 +1633,7 @@ static struct rwa_buffer *cells(void) {
 }
 static int begin_pass(const struct ma_pass *m) {
     if (part()) return -1;
-    pass = *m;
+    pass = pass_of(&m->h);
     further.viewports = further.scissors = 0;
     rates.across = rates.down = 0;
     if (pass_cells) rwa_buffer_destroy(pass_cells), pass_cells = NULL;
@@ -1643,8 +1648,8 @@ static int begin_pass(const struct ma_pass *m) {
         if (lost(pass.color[i].tex)) return bad(NO_TEXTURE);
         if (!t) continue;
         layer[i] = pass.color[i].slice += t->slice;
-        if (copies && t->texels && t->seen != cb_no && pass.color[i].clear && covers(t))
-            t->seen = cb_no, t->known = 0; /* all of it is cleared: what the app has there isn't needed */
+        if (copies && t->texels && t->seen != cb_no && (pass.color[i].clear || (pass.fresh >> i & 1 && t->last && !codes_plain(t->blocks))) && covers(t))
+            t->seen = cb_no, t->known = 0; /* all of it is new: what the app has there isn't needed. Without a clear, what isn't drawn keeps an older frame's texels */
         if (tex_in(t)) return -1;
         if (!pass.color[i].clear && codes_blend_halves(t->blocks) && t->shape.sample_count < 2 && t->shape.type != 7) {
             const unsigned at[2] = {level[i], layer[i]};
@@ -2533,7 +2538,7 @@ static void warm_scan(const uint8_t *in, uint32_t len) {
     for (uint32_t at = 0; at + sizeof(struct ma_cmd) <= len;) {
         const struct ma_cmd *c = (const void *)(in + at);
         if (c->len < sizeof *c || c->len > len - at || c->type == MA_FREE) break;
-        if (c->type == MA_PASS && c->len >= sizeof(struct ma_pass)) ps = *(const struct ma_pass *)c;
+        if (c->type == MA_PASS && c->len >= MA_PASS_LEAST) ps = pass_of(c);
         if (c->type == MA_DRAW && c->len >= MA_DRAW_LEAST && n_jobs < WARM_JOBS) {
             const struct ma_draw *m = (const void *)c;
             struct obj *p = get(m->pipe, K_RENDER);
@@ -3286,7 +3291,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_VIEW] = sizeof(struct ma_view), [MA_SAMPLER] = sizeof(struct ma_sampler), [MA_DEPTH] = sizeof(struct ma_depth),
         [MA_FREE] = sizeof(struct ma_free), [MA_COMPUTE_PIPE] = sizeof(struct ma_compute_pipe),
         [MA_RENDER_PIPE] = sizeof(struct ma_render_pipe), [MA_STITCH] = sizeof(struct ma_stitch),
-        [MA_BEGIN] = sizeof *c, [MA_DISPATCH] = sizeof(struct ma_dispatch), [MA_PASS] = sizeof(struct ma_pass),
+        [MA_BEGIN] = sizeof *c, [MA_DISPATCH] = sizeof(struct ma_dispatch), [MA_PASS] = MA_PASS_LEAST,
         [MA_DRAW] = MA_DRAW_LEAST, [MA_TEX_WRITE] = sizeof(struct ma_tex_io), [MA_TEX_READ] = sizeof(struct ma_tex_io),
         [MA_COPY_BB] = sizeof(struct ma_copy), [MA_COPY_BT] = sizeof(struct ma_copy), [MA_COPY_TB] = sizeof(struct ma_copy),
         [MA_COPY_TT] = sizeof(struct ma_copy), [MA_FILL] = sizeof(struct ma_copy), [MA_MIPS] = sizeof(struct ma_copy), [MA_RESOLVE] = sizeof(struct ma_resolve),

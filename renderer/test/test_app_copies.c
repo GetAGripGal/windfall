@@ -1112,6 +1112,25 @@ static int meshes(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
     }
     return 0;
 }
+/* A pass into the app's own memory without a draw: what the app wrote there stays, unless the pass says that it may hold
+ * anything. Then a copy on the card isn't brought up to date, and keeps the texels of the pass before. */
+static int fresh(struct side *s, int copied) {
+    uint8_t *t = s->mem + at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * (W / 2);
+    for (uint32_t i = 0; i < 5; i++) { /* 0, 2 and 4 clear it to white: both renderers end with the same */
+        len = 0;
+        add(MA_BEGIN, sizeof(struct ma_cmd));
+        struct ma_pass *p = add(MA_PASS, i == 1 ? MA_PASS_LEAST : sizeof *p); /* a plug-in from before that */
+        p->colors = 1, p->color[0].tex = LINEAR, p->color[0].clear = !(i % 2);
+        for (int k = 0; k < 4; k++) p->color[0].color[k] = 1;
+        if (i == 3) p->fresh = 1;
+        add(MA_END, sizeof(struct ma_cmd));
+        if (i % 2) memset(t, 0x55, 4);
+        if (post(s)) return 1;
+        const uint8_t want = i % 2 && !(i == 3 && copied) ? 0x55 : 0xff;
+        if (t[0] != want || t[3] != want) return printf("pass %u leaves %02x, not %02x\n", i, t[0], want), 1;
+    }
+    return 0;
+}
 /* a pass that clears one slice and level of a depth texture leaves the others alone */
 static int layers(struct side *s) {
     len = 0;
@@ -2927,6 +2946,7 @@ static int checks(struct side *s, int i, int alone, uint8_t (*air)[65536], const
     CHECK(results_later, i)
     CHECK(private_draws)
     CHECK(over_private, i)
+    CHECK(fresh, i)
     CHECK(punned, air[51], n[51])
     CHECK(faced, air[52], n[52])
     CHECK(pairs, air[53], n[53])

@@ -249,7 +249,9 @@ struct ma_pass {
     uint32_t colors;
     uint32_t depth_level, depth_slice, width, height; /* width, height: the size of a pass without attachments */
     uint32_t stencil_tex, stencil_level, stencil_slice, layers; /* a stencil texture beside `depth`; `stencil` is the clear value */
+    uint32_t fresh; /* bits: the whole of that color target may hold anything before the pass (MTLLoadActionDontCare) */
 };
+#define MA_PASS_LEAST offsetof(struct ma_pass, fresh) /* what a plug-in from before that sends */
 struct ma_draw {
     struct ma_cmd h;
     uint32_t pipe, depth_state, prim, start, count, instances, base_instance, index_type;

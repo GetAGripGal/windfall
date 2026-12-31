@@ -2284,7 +2284,10 @@ APP_EXECUTE
         m.color[i] = (struct ma_target){t->_id, (uint32_t)app_u(a, "level", 0), (uint32_t)app_u(a, "slice", 0) +
                                         (uint32_t)app_u(a, "depthPlane", 0), [a loadAction] == 2,
                                         {(float)c.red, (float)c.green, (float)c.blue, (float)c.alpha}};
-        if (!rated && (!across || across >= t->_w) && (!down || down >= t->_h) && [a loadAction] != 1 && !app_u(a, "level", 0) && !app_u(a, "slice", 0)) [self replaces:t];
+        if (!rated && (!across || across >= t->_w) && (!down || down >= t->_h) && [a loadAction] != 1 && !app_u(a, "level", 0) && !app_u(a, "slice", 0)) {
+            m.fresh |= (uint32_t)![a loadAction] << i;
+            [self replaces:t];
+        }
         [self keep:t wrote:1];
         if (r) [self resolve:t to:r with:e at:(int)i of:a];
     }
