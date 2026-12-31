@@ -145,7 +145,9 @@ else:
     if len(used) != 1 or not prefs.has_active_device():
         fail(f"Cycles must have one GPU with {wanted!r} in its name. It found {[d.name for d in prefs.devices if d.type != 'CPU']}")
     device = used[0]
-    prefs.kernel_optimization_level = "FULL"
+    # Not Blender's default, FULL: that compiles kernels for each frame's own values again, which took an M4 mini's CPU 20 to 26 s a frame
+    # while the GPU waited. OFF uses the same kernels for all frames.
+    prefs.kernel_optimization_level = os.environ.get("KERNELS", "OFF")
     if what == "card":
         prefs.metalrt = "ON" if os.environ.get("CYCLES_METALRT") == "1" else "OFF"
         device += ", ray tracing hardware " + prefs.metalrt.lower()
