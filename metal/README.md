@@ -78,11 +78,11 @@ the format the cores read, and `compiler/air_rays_nv.cpp` puts the questions to
 the cores into the kernels. It fails with a message for curves, motion and
 intersection queries. `test_rays.sh` checks trees and kernels without a card,
 and `renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns
-it off, `WINDFALL_RAYTRACING=1` turns it on for the RTX 30 series and its
-professional cards, where it hasn't run yet, and `WINDFALL_RAYS_LOG=1` prints what is built. Tested on an
-RTX PRO 6000: 4.2 billion rays a second into a million triangles, and Blender
-4.2's Cycles renders the benchmark scene of `docs/charts` in 2.0 s instead of
-2.6 s (`CYCLES_METALRT=1`, with MetalRT set to on in Blender's preferences).
+it off, and `WINDFALL_RAYS_LOG=1` with `WINDFALL_TRACE=1` prints what is built.
+Tested on an RTX PRO 6000 (4.2 billion rays a second into a million triangles)
+and an RTX 3080 Ti (2.7 billion). Blender 4.2's Cycles renders the benchmark
+scene of `docs/charts` in 2.0 s instead of 2.6 s on the RTX PRO 6000
+(`CYCLES_METALRT=1`, with MetalRT set to on in Blender's preferences).
 
 ## Design notes
 
@@ -138,6 +138,8 @@ RTX PRO 6000: 4.2 billion rays a second into a million triangles, and Blender
 - **Large kernels fetch their code ahead on RDNA4.** Cycles' largest kernel has far more code than a pair of cores can keep in its
   instruction cache, and nearly half of its fetches had to wait. Kernels with more than 32 KB of code now ask for the next 6 lines of
   64 bytes as they go (`mesa/patches/aco-code-prefetch.patch`). `WINDFALL_CODE_PREFETCH=n` asks for another number, 0 for none.
+- **No kernel takes all registers on RDNA4.** The largest ones stop at 240 of 256 vector registers and spill the rest, so that 6 waves
+  fit instead of 5 (`mesa/patches/aco-min-waves.patch`). `WINDFALL_MIN_WAVES=n` asks for another number, 0 for no limit.
 - **Textures are linear on AMD cards** (tiled on Nvidia's, see `nvidia/README.md`). `aco/paco_texture.c` lays a texture out as rows of
   texels, so the copy kernel can fill and read it, and makes the descriptor the
   GPU's image instructions use. The pixel format is in the descriptor, so a

@@ -15,6 +15,8 @@ Do this in the same pull request as any Windfall work that brings a new benchmar
 
 A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red, Nvidia green, Intel blue, built-in gray. A new computer needs a name in `SYSTEMS`. A new benchmark needs a line in `CHARTS`, under its section (Compute, AI / LLM, 3D / Gaming or Video Acceleration), and a column in `table()`.
 
+The "Geometric Mean" chart has no numbers of its own. The page calculates it from the benchmarks in `GEOMEAN`, for each entry that has all of them, relative to the M4 Mac mini's GPU. A card shows up there by itself once its last missing result is in. Each result counts the same, so Llama's four weigh four times as much as Geekbench's one. To add a benchmark to the mean, first check that most cards have it, because every entry without it drops out.
+
 ## Settings
 
 | Benchmark | How to run it |
