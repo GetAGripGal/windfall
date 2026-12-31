@@ -276,6 +276,67 @@ static int speed(void) {
     return hits != SHOTS;
 }
 
+/* many small structures, each in a command buffer of its own, from several threads, as Blender's Cycles does it; then a ray at each */
+static int many(void) {
+    enum { MANY = 200, N = 48 };
+    const uint32_t count = 2 * (N - 1) * (N - 1);
+    NSMutableArray *made = [NSMutableArray array];
+    id<MTLBuffer> x = [dev newBufferWithLength:count * 12 options:MTLResourceStorageModeShared],
+                  r = [dev newBufferWithLength:sizeof(struct ray) options:MTLResourceStorageModeShared],
+                  h = [dev newBufferWithLength:MANY * 256 options:MTLResourceStorageModeShared];
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t q = i / 2 / (N - 1) * N + i / 2 % (N - 1), c[2][3] = {{q, q + 1, q + N}, {q + N, q + 1, q + N + 1}};
+        memcpy((uint32_t *)x.contents + 3 * i, c[i & 1], 12);
+    }
+    __block int bad = 0;
+    const NSTimeInterval from = [NSDate timeIntervalSinceReferenceDate];
+    dispatch_apply(MANY, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+        @autoreleasepool {
+            id<MTLBuffer> v = [dev newBufferWithLength:N * N * 12 options:MTLResourceStorageModeShared];
+            float *at = v.contents;
+            for (uint32_t i = 0; i < N * N; i++) at[3 * i] = i % N, at[3 * i + 1] = i / N, at[3 * i + 2] = (float)k;
+            MTLAccelerationStructureTriangleGeometryDescriptor *t = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            t.vertexBuffer = v, t.vertexStride = 12, t.indexBuffer = x, t.indexType = MTLIndexTypeUInt32, t.triangleCount = count, t.opaque = YES;
+            MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+            d.geometryDescriptors = @[t];
+            const MTLAccelerationStructureSizes z = [dev accelerationStructureSizesWithDescriptor:d];
+            id<MTLAccelerationStructure> a = [dev newAccelerationStructureWithSize:z.accelerationStructureSize];
+            id<MTLCommandBuffer> c = [queue commandBuffer];
+            id<MTLAccelerationStructureCommandEncoder> e = [c accelerationStructureCommandEncoder];
+            [e buildAccelerationStructure:a descriptor:d scratchBuffer:[dev newBufferWithLength:z.buildScratchBufferSize options:MTLResourceStorageModePrivate]
+                      scratchBufferOffset:0];
+            [e endEncoding];
+            const int failed = finish(c, "one of many builds");
+            @synchronized(made) {
+                bad += failed;
+                [made addObject:@[a, @(k)]];
+            }
+        }
+    });
+    printf("many: %u structures of %u triangles built in %.1f ms\n", MANY, count, ([NSDate timeIntervalSinceReferenceDate] - from) * 1e3);
+    *(struct ray *)r.contents = (struct ray){{N / 2 + 0.3f, N / 2 + 0.2f, 1000}, 0, {0, 0, -1}, INFINITY};
+    *(uint32_t *)((uint8_t *)all.contents + AT_SETTINGS) = 0;
+    id<MTLCommandBuffer> c = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
+    [e setComputePipelineState:kernel(@"closest")];
+    [e setBuffer:r offset:0 atIndex:2];
+    [e setBuffer:all offset:AT_SETTINGS atIndex:4];
+    for (NSUInteger i = 0; i < made.count; i++) {
+        [e setAccelerationStructure:made[i][0] atBufferIndex:0];
+        [e setAccelerationStructure:made[i][0] atBufferIndex:1];
+        [e setBuffer:h offset:256 * i atIndex:3];
+        [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    }
+    [e endEncoding];
+    if (finish(c, "a ray at each of many")) return 1;
+    for (NSUInteger i = 0; i < made.count; i++) {
+        const struct hit *g = (const void *)((uint8_t *)h.contents + 256 * i);
+        bad += g->type != 1 || fabsf(g->t - (1000 - [made[i][1] floatValue])) > 0.01f;
+    }
+    if (bad) printf("many: %d wrong\n", bad);
+    return bad != 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 4 && argc != 5) return fprintf(stderr, "usage: %s app_rays.metal SEED ROUNDS [NAME]\n", argv[0]), 2;
@@ -306,7 +367,7 @@ int main(int argc, char **argv) {
             if ((draws || ![name isEqual:@"query"]) && !kernel(name)) return 1;
         id<MTLIntersectionFunctionTable> functions = table();
         if (!functions) return 1;
-        int rc = speed();
+        int rc = speed() | many();
         if (!rounds) return rc;
 
         at_geometry = AT_GEOMETRY;
