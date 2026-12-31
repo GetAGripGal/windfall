@@ -134,7 +134,8 @@ public:
             while (p.size() % 16) p.insert(p.end(), {mmUVD_NO_OP, 0});
         } else {
             if (what == VideoWork::EncodeHevc && !ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // HEVC_ENC_CMD_IB_VM
-            else if (!ib.empty()) p = {2, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB
+            else if (!ib.empty() && g_videoTrial & 32) p = {2, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB
+            else if (!ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB_VM
             p.insert(p.end(), {3, uint32_t(to), uint32_t(to >> 32), fence, 4, 1}); // FENCE, TRAP, END
             p.resize((p.size() + 63) & ~size_t(63)); // 0 is NO_OP
         }
@@ -274,10 +275,9 @@ private:
         return true;
     }
 
-    bool start_vce() const {
-        const uint64_t at = g_.mc(kVceMemory);
+    // All its clocks on, or the first picture never ends (vce_v3_0_set_clockgating_state). After the start, which sets some of them.
+    void vce_clocks_on() const {
         vce([&] {
-            // All its clocks on, or the first picture never ends (vce_v3_0_set_clockgating_state)
             g_.mask(mmVCE_CLOCK_GATING_A, 0xff, 4u << 4); // the delays for on and off
             g_.mask(mmVCE_UENC_CLOCK_GATING, 0xff, 4u << 4);
             g_.mask(mmVCE_RB_ARB_CTRL, 0, 1u << 16); // VCE_CGTT_OVERRIDE while they change
@@ -286,7 +286,13 @@ private:
             g_.mask(mmVCE_UENC_CLOCK_GATING_2, 1u << 16, 2);
             g_.mask(mmVCE_UENC_REG_CLOCK_GATING, 0, 0x37f);
             g_.mask(mmVCE_UENC_DMA_DCLK_CTRL, 0, 0xf);
-            g_.mask(mmVCE_RB_ARB_CTRL, 1u << 16, 0);
+            if (!(g_videoTrial & 64)) g_.mask(mmVCE_RB_ARB_CTRL, 1u << 16, 0);
+        });
+    }
+
+    bool start_vce() const {
+        const uint64_t at = g_.mc(kVceMemory);
+        vce([&] {
             encoder_ring(mmVCE_RB_BASE_LO, ring(VideoWork::EncodeH264));
             encoder_ring(mmVCE_RB_BASE_LO2, kVideoRings + 4 * kVideoRingDwords * 4); // unused
             encoder_ring(mmVCE_RB_BASE_LO3, kVideoRings + 5 * kVideoRingDwords * 4);
@@ -321,8 +327,10 @@ private:
             vce([&] { g_.mask(mmVCE_SOFT_RESET, 1, 0); }), sleep_us(10000);
         }
         vce([&] { g_.mask(mmVCE_STATUS, 1, 0); });
-        if (!ok) printf("  VCE's firmware does not start\n"), report();
-        return ok;
+        if (!ok) return printf("  VCE's firmware does not start\n"), report(), false;
+        vce_clocks_on();
+        report();
+        return true;
     }
 
     void stop() {
@@ -359,6 +367,12 @@ private:
         uint32_t v[5] = {};
         vce([&] { v[0] = g_.rd(mmVCE_STATUS), v[1] = g_.rd(mmVCE_VCPU_CNTL), v[2] = g_.rd(mmVCE_SOFT_RESET), v[3] = g_.rd(mmVCE_RB_BASE_LO + 3), v[4] = g_.rd(mmVCE_RB_BASE_LO + 4); });
         printf("  VCE: status 0x%x, processor 0x%x, reset 0x%x, ring 0x%x of 0x%x\n", v[0], v[1], v[2], v[3], v[4]);
+        // TEMPORARY: its gates, its clock's divider (CG_ECLK_CNTL, STATUS; and UVD's), faults of the memory's page tables
+        uint32_t c[8] = {}, k = 0;
+        vce([&] { for (const uint32_t at : {mmVCE_CLOCK_GATING_A, mmVCE_CLOCK_GATING_B, mmVCE_UENC_CLOCK_GATING, mmVCE_UENC_REG_CLOCK_GATING, mmVCE_UENC_CLOCK_GATING_2, mmVCE_UENC_DMA_DCLK_CTRL, mmVCE_RB_ARB_CTRL, mmVCE_LMI_STATUS}) c[k++] = g_.rd(at); });
+        printf("  VCE: gates 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x, arbiter 0x%x, memory 0x%x\n", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+        printf("  eclk 0x%x 0x%x, dclk 0x%x 0x%x, vclk 0x%x 0x%x; faults 0x%x 0x%x at 0x%x 0x%x, client 0x%x 0x%x\n", smc_rd(g_, 0xc05000ac), smc_rd(g_, 0xc05000b0), smc_rd(g_, 0xc050009c), smc_rd(g_, 0xc05000a0),
+               smc_rd(g_, 0xc05000a4), smc_rd(g_, 0xc05000a8), g_.rd(0x536), g_.rd(0x537), g_.rd(0x53e), g_.rd(0x53f), g_.rd(0x538), g_.rd(0x539)), fflush(stdout);
     }
 
     Gpu g_;

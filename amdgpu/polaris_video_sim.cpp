@@ -61,8 +61,8 @@ struct Card {
         if (x == 0x8005 && !(v & 1)) vce = false;
         if (hang) return;
         if (x == 0x3da5 && uvd && !(reg[0x3da9] & 1u << 16)) decode_ring(v);
-        if (x == 0x3c2a && uvd) encode_ring(0x3c26, v, 0x102);
-        if (x == 0x8064 && vce) encode_ring(0x8060, v, 2);
+        if (x == 0x3c2a && uvd) encode_ring(0x3c26, v);
+        if (x == 0x8064 && vce) encode_ring(0x8060, v);
     }
     void boot_uvd() {
         const uint64_t base = join(reg[0x3c5e], reg[0x3c5f]);
@@ -152,22 +152,22 @@ struct Card {
             for (uint32_t x = 0; x < width; ++x) byte(b[2] + (y < height ? uint64_t(y) * d[24] : d[30] + uint64_t(y - height) * d[24]) + x) = p[y * width + x];
     }
 
-    void encode_ring(uint32_t regs, uint32_t wptr, uint32_t start) {
+    void encode_ring(uint32_t regs, uint32_t wptr) {
         const uint64_t base = join(reg[regs + 1], reg[regs]);
         uint32_t &rptr = reg[regs + 3];
         const auto next = [&] { const uint32_t v = *at(base + rptr * 4); rptr = (rptr + 1) % reg[regs + 2]; return v; };
         while (rptr != wptr) {
             const uint32_t op = next();
-            if (op == start) {
-                if (start == 0x102 && next()) bad("a video command buffer outside VMID 0", op);
+            if (op == 0x102) {
+                if (next()) bad("a video command buffer outside VMID 0", op);
                 const uint32_t lo = next(), hi = next(), n = next();
                 std::vector<uint32_t> ib(n);
                 for (uint32_t i = 0; i < n; ++i) ib[i] = *at(join(hi, lo) + i * 4);
-                start == 2 ? encode_avc(ib) : encode_hevc(ib);
+                regs == 0x8060 ? encode_avc(ib) : encode_hevc(ib);
             } else if (op == 3) {
                 const uint32_t lo = next(), hi = next();
                 *at(join(hi, lo)) = next();
-            } else if (op > 4 || op == 2) return bad("unknown video command", op);
+            } else if (op > 4) return bad("unknown video command", op);
         }
     }
     using Packages = std::map<uint32_t, std::vector<uint32_t>>;
