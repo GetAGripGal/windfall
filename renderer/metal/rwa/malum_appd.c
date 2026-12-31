@@ -3110,10 +3110,33 @@ static int direct_show(struct obj *t, int *back) {
 #ifdef WINDFALL_FRAMES_H
 #include WINDFALL_FRAMES_H
 #endif
+/* a large frame's texels, a few rows at a time: other work gets the card in between, and little host memory is enough */
+static int bring(const struct ma_bring *m) {
+    struct obj *t = get(m->tex, K_TEXTURE);
+    if (!t || !t->texels) return bad("no such texture");
+    const uint32_t h = t->shape.height;
+    if (!t->keep || !t->ahead) return 0; /* they are there */
+    if (m->row >= h || !m->rows || m->rows > h - m->row) return bad("rows outside the texture");
+    const unsigned at[3] = {0, m->row, 0}, size[3] = {t->shape.width, m->rows, 1};
+    const size_t first = (size_t)t->stride * m->row, bytes = (size_t)t->stride * m->rows;
+    arrive(t);
+    t->known = 0; /* until all of them are */
+    if (settle() || rwa_texture_read(t->tex, 0, 0, at, size, t->texels + first, t->stride, why, sizeof why)) return t->keep = t->ahead = 0, -1;
+    if (copies && (t->last || (t->last = malloc((size_t)t->stride * h)))) memcpy(t->last + first, t->texels + first, bytes);
+    if (m->row + m->rows < h) return 0;
+    struct obj *b = get(t->memory, K_BUFFER);
+    t->keep = t->ahead = 0, t->known = t->last != NULL;
+    if (b) linear_old(b);
+    return 0;
+}
 static int show(const struct ma_show *m) {
     struct ma_shown shown = {0, 0, 0};
     struct obj *t = get(m->tex, K_TEXTURE);
-    if (t && t->tex && t->texels) {
+    if (t && m->how == MA_SHOW_HOLD) {
+        const struct obj *b = get(t->memory, K_BUFFER);
+        t->keep = t->tex && t->texels && t->dirty && !t->blocks && t->shape.type == 2 && !(b && b->seen);
+        shown.how = t->keep ? MA_SHOWN_KEEPS : 0;
+    } else if (t && t->tex && t->texels) {
         int gone = 0;
 #ifdef WINDFALL_DIRECT_H
         int back = 0;
@@ -3277,7 +3300,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_MESHES] = sizeof(struct ma_meshes), [MA_VIEWPORTS] = sizeof(struct ma_viewports),
         [MA_RATES] = sizeof(struct ma_rates),
         [MA_FAR_TEXTURE] = sizeof(struct ma_far_texture), [MA_SHOW] = sizeof(struct ma_show),
-        [MA_MAPPED] = sizeof(struct ma_mapped), [MA_BARRIER] = sizeof *c};
+        [MA_MAPPED] = sizeof(struct ma_mapped), [MA_BARRIER] = sizeof *c, [MA_BRING] = sizeof(struct ma_bring)};
     name_no("command ", c->type);
     commands++;
     if (c->type > MA_LAST || !c->type || (size_t)(end - (const uint8_t *)c) < least[c->type]) return bad("a malformed command");
@@ -3291,7 +3314,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
     switch (c->type) { /* these end a pass */
     case MA_BEGIN: case MA_END: case MA_DISPATCH: case MA_TEX_WRITE: case MA_TEX_READ: case MA_COPY_BB: case MA_COPY_BT:
     case MA_COPY_TB: case MA_COPY_TT: case MA_FILL: case MA_MIPS: case MA_RESOLVE: case MA_RAYS_BUILD: case MA_RAYS_COPY:
-    case MA_SHOW: case MA_MAPPED:
+    case MA_SHOW: case MA_MAPPED: case MA_BRING:
         if (part()) return -1;
     }
     switch (c->type) {
@@ -3385,6 +3408,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         return rc;
     }
     case MA_SHOW: return show(v);
+    case MA_BRING: return bring(v);
     case MA_BARRIER: return 0;
     case MA_MAPPED: {
         const struct ma_mapped *m = v;
