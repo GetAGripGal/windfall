@@ -251,6 +251,23 @@ void run_video(const Files &files) {
             f.width = 202, f.height = 134, f.keyInterval = 4, f.hevc = 1;
             windfall::video::Client c(nullptr, 0);
             card.coded = 0;
+            { // as `video-door` asks for it, twice: a sandboxed app's own way in. No other name than that
+                const std::string dir = path + ".home", door = dir + windfall::video::kDoor;
+                mkdir(dir.c_str(), 0700), mkdir((dir + "/tmp").c_str(), 0700);
+                const auto ask = [&](const std::string &name) {
+                    windfall::video::Request q;
+                    q.what = windfall::video::DOOR;
+                    char at[windfall::video::kDoorBytes] = {};
+                    strncpy(at, name.c_str(), sizeof at - 1);
+                    windfall::video::Reply r;
+                    const int fd = windfall::video::connect_to(path.c_str());
+                    const bool there = windfall::video::send_all(fd, &q, sizeof q) && windfall::video::send_all(fd, at, sizeof at) && windfall::video::receive_all(fd, &r, sizeof r) && r.ok;
+                    return close(fd), there;
+                };
+                CHECK(ask(door) && ask(door) && !ask(dir + "/other.sock"));
+                windfall::video::Client boxed(nullptr, 0);
+                CHECK(boxed.open(f, door.c_str()));
+            }
             CHECK(c.open(f, path.c_str()) && c.parameters() == nvidia::video::parameter_sets(f));
             Bytes picture(f.width * f.height * 3 / 2);
             for (size_t i = 0; i < picture.size(); i++) picture[i] = Card::shade(i % f.width, i / f.width, 9);
