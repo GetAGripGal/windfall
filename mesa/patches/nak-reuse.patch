@@ -1,0 +1,257 @@
+NAK: on Blackwell, instructions keep a register that the next one reads too.
+
+The register file reads one register of a bank (even or odd) in a cycle.  A
+multiply-add in a loop ran 2.2 times as fast with its registers kept.  The
+flags for that only are reuse flags with bit 109, which keeps the warp's turn.
+
+WINDFALL_NO_REUSE=1 turns it off, and WINDFALL_REUSE_CYCLES=N sets how many
+cycles later the next reader may come (4).
+
+diff -urN a/src/nouveau/compiler/nak/calc_instr_deps.rs b/src/nouveau/compiler/nak/calc_instr_deps.rs
+--- a/src/nouveau/compiler/nak/calc_instr_deps.rs
++++ b/src/nouveau/compiler/nak/calc_instr_deps.rs
+@@ -1166,6 +1166,7 @@
+                 // running in production.
+                 assert!(self.info.num_static_cycles >= min_num_static_cycles);
+             }
++            self.opt_reuse();
+         }
+     }
+ }
+diff -urN a/src/nouveau/compiler/nak/ir.rs b/src/nouveau/compiler/nak/ir.rs
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -8879,6 +8879,8 @@
+ pub struct InstrDeps {
+     pub delay: u8,
+     pub yld: bool,
++    /// Keep issuing this warp (SM120)
++    pub keep_turn: bool,
+     wr_bar: i8,
+     rd_bar: i8,
+     pub wt_bar_mask: u8,
+@@ -8890,6 +8892,7 @@
+         InstrDeps {
+             delay: 0,
+             yld: false,
++            keep_turn: false,
+             wr_bar: -1,
+             rd_bar: -1,
+             wt_bar_mask: 0,
+@@ -8967,6 +8970,9 @@
+         if self.yld {
+             write!(f, " yld")?;
+         }
++        if self.keep_turn {
++            write!(f, " keep")?;
++        }
+         Ok(())
+     }
+ }
+diff -urN a/src/nouveau/compiler/nak/lib.rs b/src/nouveau/compiler/nak/lib.rs
+--- a/src/nouveau/compiler/nak/lib.rs
++++ b/src/nouveau/compiler/nak/lib.rs
+@@ -26,6 +26,7 @@
+ mod opt_loop_steps;
+ mod opt_out;
+ mod opt_prmt;
++mod opt_reuse;
+ mod opt_uniform_instrs;
+ mod qmd;
+ mod reg_tracker;
+diff -urN a/src/nouveau/compiler/nak/opt_reuse.rs b/src/nouveau/compiler/nak/opt_reuse.rs
+--- a/src/nouveau/compiler/nak/opt_reuse.rs
++++ b/src/nouveau/compiler/nak/opt_reuse.rs
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: MIT
++
++//! The register file reads one register of a bank (even or odd) in a cycle, so
++//! an instruction with three different registers waits for some of them.  Each
++//! of an instruction's three operand slots also keeps the register it read last,
++//! if the instruction asks for that: an instruction soon after it that reads
++//! the same register in the same slot then doesn't read it from the bank again.
++//!
++//! The bits for that are reuse flags only while bit 109 keeps the warp from
++//! giving up its turn, so an instruction gets both or none.  Without bit 109
++//! they mean something else (arXiv 2611.24437).
++
++use crate::ir::*;
++
++use std::env;
++
++/// A register that waits longer than this has probably been replaced by one of
++/// another warp's.
++const MAX_CYCLES: u32 = 4;
++
++type Slots = [Option<RegRef>; 3];
++
++fn src_gpr(src: &Src) -> Option<RegRef> {
++    match &src.src_ref {
++        SrcRef::Reg(reg) if reg.file() == RegFile::GPR && reg.comps() == 1 => {
++            Some(*reg)
++        }
++        _ => None,
++    }
++}
++
++/// The registers in the three slots of an instruction, as encode_alu_base()
++/// puts them there.  None for what isn't plain arithmetic.
++fn slots(op: &Op) -> Option<Slots> {
++    let (a, b, c) = match op {
++        Op::FAdd(op) if matches!(op.srcs[1].src_ref, SrcRef::Reg(_)) => {
++            (&op.srcs[0], Some(&op.srcs[1]), None)
++        }
++        Op::FAdd(op) => (&op.srcs[0], None, None),
++        Op::FFma(op) => (&op.srcs[0], Some(&op.srcs[1]), Some(&op.srcs[2])),
++        Op::FMul(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        Op::FMnMx(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        Op::FSetP(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        Op::IAdd3(op) => (&op.srcs[0], Some(&op.srcs[1]), Some(&op.srcs[2])),
++        Op::IAdd3X(op) => (&op.srcs[0], Some(&op.srcs[1]), Some(&op.srcs[2])),
++        Op::IMad(op) => (&op.srcs[0], Some(&op.srcs[1]), Some(&op.srcs[2])),
++        Op::IMnMx(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        Op::ISetP(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        Op::Lop3(op) => (&op.srcs[0], Some(&op.srcs[1]), Some(&op.srcs[2])),
++        Op::Sel(op) => (&op.srcs[0], Some(&op.srcs[1]), None),
++        _ => return None,
++    };
++    // With something else than a GPR for the third operand, the second one
++    // moves to the third slot.
++    let third_is_gpr = match c.map(|c| &c.src_ref) {
++        None | Some(SrcRef::Zero) => true,
++        Some(SrcRef::Reg(reg)) => reg.file() == RegFile::GPR,
++        _ => false,
++    };
++    Some(if third_is_gpr {
++        [src_gpr(a), b.and_then(src_gpr), c.and_then(src_gpr)]
++    } else {
++        [src_gpr(a), None, b.and_then(src_gpr)]
++    })
++}
++
++fn swap_factors(op: &mut Op) -> bool {
++    match op {
++        Op::FAdd(op) => op.srcs.swap(0, 1),
++        Op::FFma(op) => op.srcs.swap(0, 1),
++        Op::FMul(op) => op.srcs.swap(0, 1),
++        Op::IMad(op) => op.srcs.swap(0, 1),
++        _ => return false,
++    }
++    true
++}
++
++fn matches(a: &Slots, b: &Slots) -> usize {
++    (0..3).filter(|s| a[*s].is_some() && a[*s] == b[*s]).count()
++}
++
++fn writes(instr: &Instr, reg: &RegRef) -> bool {
++    instr.dsts().iter().any(|dst| match dst {
++        Dst::Reg(dst) => {
++            dst.file() == reg.file()
++                && dst.base_idx() < reg.base_idx() + u32::from(reg.comps())
++                && reg.base_idx() < dst.base_idx() + u32::from(dst.comps())
++        }
++        _ => false,
++    })
++}
++
++/// Whether the instruction that reads slot `s` next, before anything replaces
++/// what it keeps, wants the register that instrs[ip] had there.  Gives its place.
++fn next_reader(
++    instrs: &[Instr],
++    ip: usize,
++    s: usize,
++    max_cycles: u32,
++) -> Option<usize> {
++    let reg = slots(&instrs[ip].op)?[s]?;
++    let mut cycles = 0;
++    for i in ip..instrs.len() {
++        let instr = &instrs[i];
++        if i > ip {
++            if instr.deps.wt_bar_mask != 0 {
++                return None; // it may lose its turn here
++            }
++            let read = slots(&instr.op)?[s];
++            if read == Some(reg) {
++                return Some(i);
++            }
++            if read.is_some_and(|r| r.base_idx() % 2 == reg.base_idx() % 2) {
++                return None;
++            }
++        }
++        if writes(instr, &reg) {
++            return None;
++        }
++        cycles += u32::from(instr.deps.delay);
++        if cycles > max_cycles {
++            return None;
++        }
++    }
++    None
++}
++
++fn opt_reuse_block(instrs: &mut [Instr], max_cycles: u32) {
++    // a * b as b * a, where one of them is then in the slot that had it
++    for ip in 1..instrs.len() {
++        let Some(before) = slots(&instrs[ip - 1].op) else {
++            continue;
++        };
++        let Some(now) = slots(&instrs[ip].op) else {
++            continue;
++        };
++        if now[0].is_none() || now[1].is_none() {
++            continue;
++        }
++        let swapped = [now[1], now[0], now[2]];
++        if matches(&before, &swapped) > matches(&before, &now) {
++            swap_factors(&mut instrs[ip].op);
++        }
++    }
++
++    for ip in 0..instrs.len() {
++        // one that may not run may not read either
++        if !instrs[ip].pred.is_true() {
++            continue;
++        }
++        for s in 0..3 {
++            if let Some(reader) = next_reader(instrs, ip, s, max_cycles) {
++                instrs[ip].deps.add_reuse(s.try_into().unwrap());
++                for i in &mut instrs[ip..reader] {
++                    i.deps.keep_turn = true;
++                }
++            }
++        }
++    }
++}
++
++impl Shader<'_> {
++    /// Last of all, because it depends on what follows what, and how soon
++    pub fn opt_reuse(&mut self) {
++        // WINDFALL_NO_REUSE=1 and WINDFALL_REUSE_CYCLES=N: for comparing
++        if self.sm.sm() < 120 || env::var_os("WINDFALL_NO_REUSE").is_some() {
++            return;
++        }
++        let max_cycles = env::var("WINDFALL_REUSE_CYCLES")
++            .ok()
++            .and_then(|n| n.parse().ok())
++            .unwrap_or(MAX_CYCLES);
++        for f in &mut self.functions {
++            for b in &mut f.blocks {
++                opt_reuse_block(&mut b.instrs, max_cycles);
++            }
++        }
++    }
++}
+diff -urN a/src/nouveau/compiler/nak/sm70_encode.rs b/src/nouveau/compiler/nak/sm70_encode.rs
+--- a/src/nouveau/compiler/nak/sm70_encode.rs
++++ b/src/nouveau/compiler/nak/sm70_encode.rs
+@@ -328,6 +328,9 @@
+         if self.sm < 120 {
+             self.set_bit(109, deps.yld);
+             self.set_field(122..126, deps.reuse_mask);
++        } else if deps.keep_turn {
++            self.set_bit(109, true);
++            self.set_field(122..126, deps.reuse_mask);
+         }
+     }
+ }

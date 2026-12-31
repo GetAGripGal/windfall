@@ -20,15 +20,25 @@
   body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
          font: 15px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; }
   main { max-width: 1100px; margin: 0 auto; }
-  h1 { font-size: 32px; font-weight: 600; margin: 0 0 6px; }
+  h1 { font-size: 42px; font-weight: 600; line-height: 1.15; margin: 12px 0 6px; }
   h2 { font-size: 19px; font-weight: 600; margin: 0 0 10px; }
   h3 { font-size: 23px; font-weight: 600; margin: 0 0 18px; padding-bottom: 6px; border-bottom: 1px solid var(--grid); }
   .section { font-size: 26px; margin: 28px 0 6px; }
   a { color: inherit; }
-  .intro { font-size: 17px; margin: 0 0 6px; }
+  .intro { font-size: 19px; margin: 0 0 26px; }
   .intro a { color: var(--link); font-weight: 600; }
-  .lede { color: var(--muted); margin: 0 0 18px; }
-  .contents { margin: 20px 0 32px; padding: 0 24px; background: var(--panel); border-radius: 12px; }
+  .start { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 0 0 44px; padding: 0; list-style: none; }
+  .start a { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; overflow: hidden; text-decoration: none;
+             border: 1px solid var(--grid); border-radius: 12px; }
+  .start a:hover { border-color: var(--link); }
+  .start a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .start svg { display: block; width: 100%; height: 132px; box-sizing: border-box; padding: 16px; background: var(--panel);
+               fill: none; stroke: var(--fg); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .start div { padding: 14px 18px 18px; }
+  .start b { display: block; font-size: 20px; font-weight: 600; }
+  .start a:hover b { color: var(--link); }
+  .start span { color: var(--muted); }
+  .contents { margin: 14px 0 24px; padding: 0 24px; background: var(--panel); border-radius: 12px; }
   .contents summary { padding: 16px 0; font-size: 19px; font-weight: 600; cursor: pointer; }
   .contents ul { margin: 0; padding: 0; list-style: none; }
   #toc { columns: 2 330px; column-gap: 40px; padding-bottom: 8px; }
@@ -74,16 +84,29 @@
   .sources { color: var(--muted); font-size: 13px; padding-left: 18px; }
   .sources b { color: var(--fg); }
   /* On a phone, the system goes below the card, so that the pinned column leaves room to scroll. */
-  @media (max-width: 640px) { td:first-child span { display: block; } body { padding: 16px; } .contents { padding: 0 16px; } .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
+  @media (max-width: 640px) { td:first-child span { display: block; } body { padding: 16px; } .contents { padding: 0 16px; }
+    .start { grid-template-columns: 1fr; gap: 10px; margin-bottom: 32px; } .start a { flex-direction: row; align-items: stretch; }
+    .start svg { flex: none; width: 116px; height: auto; min-height: 84px; padding: 10px; } .start div { align-self: center; padding: 12px 14px; }
+    .rows { grid-template-columns: 105px 1fr; padding-right: 90px; } .label { padding-right: 9px; font-size: 14px; } }
 </style>
 </head>
 <body>
 <main>
 <h1>Windfall</h1>
 <p class="intro"><a href="https://github.com/geerlingguy/windfall">Windfall</a> is a modern Metal AMD/Nvidia driver for macOS on Arm.</p>
-<nav aria-label="Contents"><details class="contents" open><summary>Contents</summary><ul id="toc"></ul></details></nav>
+<ul class="start">
+  <li><a href="https://github.com/geerlingguy/windfall#compatibility">
+    <svg viewBox="0 0 200 100" aria-hidden="true"><defs><g id="fan"><circle r="111"/><path id="blade" d="M-59-117C-83-185-100-250-101-302Q-100-323-80-340C-23-388 57-402 149-356 182-339 183-310 157-285 97-226 52-165 37-126A131 131 0 0 0-59-117z"/><use href="#blade" transform="rotate(90)"/><use href="#blade" transform="rotate(180)"/><use href="#blade" transform="rotate(270)"/></g></defs><path d="M11 12h9v78" style="stroke-width:4"/><g stroke="none"><path d="M24 20H86a4 4 0 0 1 4 4V41A11 11 0 1 1 90 57V74a4 4 0 0 1-4 4H80v9H36V78H24z" style="fill:var(--amd)"/><path d="M116 20H176a6 6 0 0 1 6 6V72a6 6 0 0 1-6 6H116a4 4 0 0 1-4-4V57A11 11 0 1 0 112 41V24a4 4 0 0 1 4-4z" style="fill:var(--nvidia)"/><circle cx="56" cy="49" r="21" style="fill:var(--panel)"/><use href="#fan" transform="translate(56 49) scale(.048)" style="fill:var(--amd)"/><circle cx="154" cy="49" r="21" style="fill:var(--panel)"/><use href="#fan" transform="translate(154 49) scale(.048)" style="fill:var(--nvidia)"/></g></svg>
+    <div><b>Compatibility</b><span>Which cards are supported?</span></div></a></li>
+  <li><a href="#benchmarks">
+    <svg viewBox="0 0 200 100" aria-hidden="true"><path d="M22 8v84"/><g stroke="none"><path d="M23 13h155v14H23z" style="fill:var(--nvidia)"/><path d="M23 33h118v14H23z" style="fill:var(--amd)"/><path d="M23 53h84v14H23z" style="fill:var(--builtin)"/><path d="M23 73h46v14H23z" style="fill:var(--builtin)"/></g></svg>
+    <div><b>Benchmarks</b><span>eGPUs compared to Apple Silicon</span></div></a></li>
+  <li><a href="https://github.com/geerlingguy/windfall#install">
+    <svg viewBox="0 0 200 100" aria-hidden="true"><path d="M92 8h16v32h16L100 66 76 40h16z" style="fill:var(--link);stroke:var(--link);stroke-width:5"/><path d="M58 64v23h84V64" style="stroke:var(--link);stroke-width:11"/></svg>
+    <div><b>Install</b><span>Run your GPU on macOS on Arm</span></div></a></li>
+</ul>
 <h2 class="section" id="benchmarks">Benchmarks</h2>
-<p class="lede">These charts compare graphics cards running on Windfall in different computers. Grey bars are each computer's built-in CPU or GPU, without a card.</p>
+<nav aria-label="Contents"><details class="contents" open><summary>Contents</summary><ul id="toc"></ul></details></nav>
 <div class="toolbar">
   <label>Sort <select id="sort"><option value="value">Fastest first</option><option value="card">By card</option><option value="system">By system</option></select></label>
   <label>Show <select id="show"><option value="fastest">Fastest result per card</option><option value="all">All results</option></select></label>
@@ -94,7 +117,7 @@
 <h2 id="results">All results</h2>
 <div class="scroll"><table id="table"></table></div>
 <p class="note">Llama, Qwen4 and Qwen3-Next: prompt processing / text generation, in tokens per second. Empty: not measured. Qwen4 results with * are being rechecked, because a driver bug may have fed the model wrong weights (<a href="https://github.com/geerlingguy/windfall/issues/382">issue 382</a>).</p>
-<h2 id="where-from" style="margin-top:36px">Where the numbers come from</h2>
+<h2 id="test-details" style="margin-top:36px">Test details</h2>
 <ul class="sources" id="sources"></ul>
 </main>
 <script>
@@ -241,10 +264,10 @@
       godot: 16, vkquake: [119, '120 fps limit'], blender: [5447, '1.4 s, older settings'],
       h264_enc: 86.4, hevc_enc: 93.2, h264_dec: 125.3, hevc_dec: 170.4,
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench on 2026-12-31 (bc79b7a) with the clocks held high (262,208 on 2026-12-28), llama-bench (-t 8) with them on automatic and, for Qwen4, GGML_METAL_BF16=1. Llama 3.1 70B Q4_K_M: 439.9 and 29.5 tokens/s, at the card\'s 300 W limit. Video with Windfall PR 315 (0afa55f), ffmpeg 8.0.4 and the clocks held high; the card itself could decode about 210 (H.264) and 418 (HEVC) pictures a second. In Godot the card is about 20% busy: one Altra core is much slower than one of the M4. Blender on 2026-12-31 (PR 455, 423d748) with the clocks held high and rays traced by the RT cores, 3773 without them; its first start took 69 s, with compiling.' },
-    { card: 'RTX PRO 6000 Max-Q', system: 'm4mini', geekbench: 325257, gb: 563593,
+    { card: 'RTX PRO 6000 Max-Q', system: 'm4mini', geekbench: 326614, gb: 563649,
       llama3b_pp: 8164, llama3b_tg: 327.5, llama1b_pp: 20297, llama1b_tg: 416.7,
-      qwen4iq2_pp: 2258, qwen4iq2_tg: 81.9, godot: 136, vkquake: [269, 'in a window'], blender: [7920, '0.97 s'],
-      source: 'Blackwell, 96 GB, 2026-12-29, in a USB4 dock, Windfall 2a0942b, with its clocks held high. Geekbench on 2026-12-31 (5f58291), 314,685 on 2026-12-29. Blender on 2026-12-31 with all registers for its largest kernels (PR 460, before it with 32: 6270) and rays traced by the RT cores; its first start took 28 s, with compiling. Qwen4 is the second run: the first read the prompt at 1592 tokens/s. Llama 3.1 70B Q4_K_M: 436.8 and 29.4 tokens/s, at the card\'s 300 W limit.' },
+      qwen4iq2_pp: 2258, qwen4iq2_tg: 81.9, godot: 136, vkquake: [269, 'in a window'], blender: [8059, '0.95 s'],
+      source: 'Blackwell, 96 GB, 2026-12-29, in a USB4 dock, Windfall 2a0942b, with its clocks held high. Geekbench on 2026-12-31 (PR 457 and 463), 325,257 without them and 314,685 on 2026-12-29. Blender on 2026-12-31 with all registers for its largest kernels (PR 460) and register reuse (PR 457; 7920 without it) and rays traced by the RT cores; its first start took 28 s, with compiling. Qwen4 is the second run: the first read the prompt at 1592 tokens/s. Llama 3.1 70B Q4_K_M: 436.8 and 29.4 tokens/s, at the card\'s 300 W limit.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
@@ -336,6 +359,13 @@
       source: '40-core GPU, 64 GB, 2026-12-30, stock macOS 26.7.3 with two displays, llama.cpp 3e09b63 and ffmpeg 9.1, with mac-bench.sh. Another Geekbench run scored 218,732. Blender with its defaults for Apple GPUs; mac-bench.sh later the same day gave 3530.5 (2.2 s).' },
     { card: 'Built-in CPU', system: 'm4max', blender: [345, '22.2 s'],
       source: '16 cores, 12 of them performance cores, 2026-12-30, macOS 26.7.3, with mac-bench.sh.' },
+    { card: 'Built-in GPU', system: 'm4promini', geekbench: 115481, gb: 563663,
+      llama3b_pp: 1094.18, llama3b_tg: 93.95, llama1b_pp: 3187.85, llama1b_tg: 151.42,
+      qwen4iq2_pp: 702.52, qwen4iq2_tg: 53.93, qwen4q4_pp: [655.00, 'all on the GPU'], qwen4q4_tg: [46.91, 'all on the GPU'],
+      h264_enc: 62.3, hevc_enc: 58.6, h264_dec: 140.3, hevc_dec: 143.1, blender: [2128, '3.6 s'],
+      source: '20-core GPU, 48 GB, 2026-12-30, stock macOS 27.2.1, llama.cpp 3e09b63 and ffmpeg 9.1, with mac-bench.sh. Other Geekbench runs scored 113,713 and 106,253. Geekbench\'s averages are 115,522 for the 20-core GPU and 102,350 for the 16-core one. Blender with its defaults for Apple GPUs.' },
+    { card: 'Built-in CPU', system: 'm4promini', blender: [303, '25.3 s'],
+      source: '14 cores, 10 of them performance cores, 2026-12-30, macOS 27.2.1, with mac-bench.sh.' },
     // For reference, not runs with Windfall: averages of the results people uploaded to Geekbench, and llama-bench runs from github.com/geerlingguy/ai-benchmarks.
     { card: 'Built-in GPU', system: 'm3ultra', geekbench: [247422, 'average'], smaller: 224474,
       llama3b_pp: 3334.43, llama3b_tg: 154.60,
@@ -347,8 +377,6 @@
       source: 'Average from the same page, which doesn\'t say whether the 48-core or 64-core GPU. Llama with the 64-core GPU, 128 GB, macOS 14.8.3, llama.cpp e9fd8dc (ai-benchmarks issue 48).' },
     { card: 'Built-in GPU', system: 'm5promini', geekbench: [137471, 'average'], smaller: 126421,
       source: '20-core GPU, average from the same page. The 16-core GPU averages 126,421.' },
-    { card: 'Built-in GPU', system: 'm4promini', geekbench: [115522, 'average'], smaller: 102350,
-      source: '20-core GPU, average from the same page. The 16-core GPU averages 102,350.' },
     { card: 'Built-in GPU', system: 'm6mini', geekbench: [89177, 'average'],
       source: '12-core GPU, average from the same page.' },
     { card: 'Built-in GPU', system: 'm2promini', geekbench: [82723, 'average'], smaller: 74202,
@@ -649,7 +677,7 @@
     li.appendChild(a); li.appendChild(document.createTextNode('.')); list.appendChild(li);
   }
 
-  // The contents list: the sections with their charts, then the h2 headings after them.
+  // The contents list: the sections with their charts.
   function contents() {
     var list = document.getElementById('toc'), inner;
     var add = function (to, id, name) {
@@ -662,7 +690,6 @@
       else if (charts.some(function (c) { return c.m === m; })) add(inner, chartId(m), m.title);
     });
     document.querySelectorAll('h2').forEach(function (h) {
-      if (h.id !== 'benchmarks') add(list, h.id, h.textContent);
       anchor(h, h.id);
     });
   }
