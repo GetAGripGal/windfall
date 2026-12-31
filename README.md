@@ -317,7 +317,7 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
-| RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 7920 | 1.0 s |
+| RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 8059 | 1.0 s |
 | M5 Ultra Mac Studio's GPU, 80 cores | 7013 | 1.1 s |
 | RTX PRO 6000 Blackwell Max-Q, Ampere Altra, with older settings | 5447 | 1.4 s |
 | RX 9070 XT, M4 Mac mini | 4818 | 1.6 s |

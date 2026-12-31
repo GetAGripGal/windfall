@@ -186,6 +186,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
       - name: Threads that add to one counter
         run: LLVM_CONFIG=llvm-config-21 aco/test/counters.sh
+      - name: Registers that instructions keep for the next one (Nvidia)
+        run: LLVM_CONFIG=llvm-config-21 aco/test/reuse.sh
       - name: Buffer addresses from argument buffers
         run: LLVM_CONFIG=llvm-config-21 aco/test/addresses.sh
       - name: Textures from argument buffers
