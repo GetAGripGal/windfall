@@ -313,14 +313,14 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Blender
 
-Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30 and 31. The cards get the settings that Cycles keeps for Apple's GPUs, and need one changed place in a copy of its kernel source; the script does both. Two cards ran before it did that, and would be faster now.
+Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30 and 31. The cards get the settings that Cycles keeps for Apple's GPUs, and need one changed place in a copy of its kernel source; the script does both. Two cards ran before it did that, and would be faster now. The RTX PRO 6000 and the Macs' GPUs trace rays with their ray tracing hardware; without it, the RTX PRO 6000 takes 2.6 s.
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
 | M5 Ultra Mac Studio's GPU, 80 cores | 7013 | 1.1 s |
 | M4 Max Mac Studio's GPU, 40 cores | 3919 | 2.0 s |
+| RTX PRO 6000 Blackwell Max-Q, Ampere Altra | 3844 | 2.0 s |
 | RX 9070 XT, M4 Mac mini | 3635 | 2.1 s |
-| RTX PRO 6000 Blackwell Max-Q, Ampere Altra | 2928 | 2.6 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
 | RTX 3080 Ti, Raspberry Pi 5 | 983 | 7.8 s |
