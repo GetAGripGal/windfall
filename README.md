@@ -394,7 +394,7 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
 | M5 Ultra Mac Studio's CPU, 36 cores | 964 | 8.0 s |
-| RX 580, Raspberry Pi 5 | 349 | 22.0 s |
+| RX 580, Raspberry Pi 5 | 379 | 20.3 s |
 | M4 Max Mac Studio's CPU, 16 cores | 345 | 22.2 s |
 | M4 Pro Mac mini's CPU, 14 cores | 303 | 25.3 s |
 | RTX A4000, Ampere Altra, with older settings | 280 | 27.4 s |
@@ -402,6 +402,13 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | RTX 3060, Raspberry Pi 5, with older settings | 190 | 40.4 s |
 | M4 Mac mini's CPU | 183 | 42.0 s |
 | Raspberry Pi 5's CPU | 33.9 | 226.5 s |
+
+As a longer run for the faster GPUs, Blender also renders 70 frames of a shot from ["Sprite Fright"](https://studio.blender.org/films/sprite-fright/) by the Blender Studio ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)) at 2048x858 with 16 samples, changed to work in Blender 4.2 ([how to run it](docs/charts/README.md#settings)).
+
+| | Frames per hour | Whole shot |
+|---|---:|---:|
+| RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 366.8 | 11:26 min |
+| M4 Mac mini's own GPU | 90.9 | 46:10 min |
 
 ### Apple silicon Macs
 
