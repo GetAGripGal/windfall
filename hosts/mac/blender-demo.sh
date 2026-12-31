@@ -6,7 +6,7 @@
 #   blender-demo.sh mac       the same scene on the Mac's own GPU, to compare
 #   blender-demo.sh setup     only downloads Blender (308 MB) and makes the copy; the others do that too if needed
 # DIR: where all of it goes (~/windfall-test/blender-demo). WINDFALL: the package's folder (~/windfall-test/windfall-mac).
-# SAMPLES: for F12 (1024). CHECK=1 renders one picture by itself, saves it with one of the window in DIR and quits.
+# F12 renders, with the time in large letters. SAMPLES: how many (1024). CHECK=1 renders one picture by itself, saves it with one of the window in DIR and quits.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 DIR=${DIR:-$HOME/windfall-test/blender-demo} WINDFALL=${WINDFALL:-$HOME/windfall-test/windfall-mac}
