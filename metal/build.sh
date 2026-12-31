@@ -120,7 +120,7 @@ xcrun clang "${COMMON[@]}" -fno-objc-arc "${OBJC_FLAGS[@]}" -I"$OUT" -I"$PROJECT
     -c "$HERE/device.m" -o "$OUT/device.o"
 # One path per line, and Pectin checkouts have no spaces (bash 3.2: no mapfile).
 MESA_LIBS=($(cat "$ACOBUILD/mesa.libs"))
-LLVM_LIBS=($("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
+LLVM_LIBS=($("$LLVM_CONFIG" --link-static --libs core bitreader asmparser linker ipo instcombine scalaropts transformutils analysis target))
 # _MTLDevice is Metal's private device base class: not in the SDK's stubs,
 # so it is looked up when the bundle loads into a process that has Metal.
 # Only the device class is exported. Metal loads PectinMetal into the same

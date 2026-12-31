@@ -405,7 +405,10 @@ flags=""
 for f in ${FLAGS[@]+"${FLAGS[@]}"}; do flags+="'$f', "; done
 [ -z "$NVIDIA" ] || ARGS+=", '-DPIPE_MAX_SAMPLERS=128'" # textures of a shader with Zink
 CACHE="" # Meson finds ccache by itself only without a cross file
-if [ "$mode" != zig ] && command -v ccache > /dev/null; then CACHE="'ccache', "; fi
+if [ "$mode" = zig ]; then # ccache can't tell what the scripts in bin are, and they are new each time
+    export CCACHE_COMPILERTYPE=clang CCACHE_COMPILERCHECK="string:zig $("$ZIG" version) $(cat "$CC")"
+fi
+if command -v ccache > /dev/null; then CACHE="'ccache', "; fi
 cat > "$ROOT/cross.ini" <<EOF
 [binaries]
 c = [$CACHE'$CC']

@@ -89,7 +89,8 @@ enum {
     MA_SHOW,    /* the app presents this texture: struct ma_show; the reply is struct ma_shown */
     MA_MAPPED,  /* struct ma_mapped */
     MA_BARRIER, /* a barrier in a pass: the next draws see what the earlier ones wrote */
-    MA_LAST = MA_BARRIER,
+    MA_BRING,   /* struct ma_bring */
+    MA_LAST = MA_BRING,
 };
 
 /* IDs are the app's, unique over all kinds, never 0 */
@@ -101,9 +102,12 @@ struct ma_mapped { struct ma_cmd h; uint32_t id, mapped; };
 /* Sent before MA_END, only by an app that asks for it (WINDFALL_DIRECT), or while ma_ctl.frames is set. With MA_SHOW_KEEP, for an app that presents after
  * the command buffer that draws, the texels of the next frames stay on the card until their own MA_SHOW: MA_SHOWN_KEEPS in
  * the reply. MA_SHOW_BACK only brings them back. */
-enum { MA_SHOW_NOW, MA_SHOW_KEEP, MA_SHOW_BACK }; /* how */
+enum { MA_SHOW_NOW, MA_SHOW_KEEP, MA_SHOW_BACK, MA_SHOW_HOLD }; /* how. MA_SHOW_HOLD shows nothing: this command buffer's texels
+ * stay on the card until MA_BRING, if the reply is MA_SHOWN_KEEPS */
 enum { MA_SHOWN = 1 /* on the card's monitor or its way to the desktop from VRAM, and the app's memory has older texels */, MA_SHOWN_KEEPS = 2 };
 struct ma_show { struct ma_cmd h; uint32_t tex, how; };
+/* these rows of a held texture to the app's memory; with the last ones it isn't held any more */
+struct ma_bring { struct ma_cmd h; uint32_t tex, row, rows; };
 struct ma_shown { uint32_t how, pitch; uint64_t at; }; /* at: the frame for the desktop (malum_frame.h), or 0 */
 struct ma_texture {
     struct ma_cmd h;

@@ -1129,10 +1129,12 @@ static void ts_batch_start(void) {
     gTs.at = gSlotArena[gSlot] + kArenaBytes - kTsMax * 8u;
     ts_emit(vram_mc(gTs.at));
 }
+#include "counters_amd.h"
 static void ts_batch_done(void) {
     if (!ts_mode() || !gTs.n) return;
     uint64_t t[kTsMax];
     vram_read_begin();
+    count_done();
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
         if (t[i + 1] >= t[i]) {
@@ -1237,12 +1239,13 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
 /* Room for one dispatch with arenaBytes of tables and data (each piece
  * rounded to 256 bytes), and dwords of commands. */
 static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
+    if (count_mode()) dwords += kCountDwords;
     if (!gBatch.n && !gBatch.arena) {
         slot_ready(); /* a fresh batch: its slot's last submission must be done */
         log_read(gSlot);
         log_clock(0);
     }
-    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
+    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u) - (count_mode() ? kCountMax * kCountBytes : 0u)) return 1;
     return batch_flush();
 }
 static int batch_reserve(uint64_t arenaBytes) { return batch_reserve_commands(arenaBytes, 96); }
@@ -1434,19 +1437,26 @@ static uint32_t nvidia_pairs(void) {
             if (kCards[i].device == ids[0]) return kCards[i].pairs;
     return gPol.blackwell ? 96 : 42;
 }
+/* AMD: what the hardware gives a wave that needs this much. An odd number of its units, as Mesa has it */
+static uint32_t scratch_wave_bytes(uint32_t bytes) {
+    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of WAVESIZE */
+    return ((bytes + unit - 1) & ~(unit - 1)) | unit;
+}
+/* The most waves with scratch memory, of a shader engine from GFX11 on, of the card before */
+static uint32_t scratch_most_waves(void) { return gPol.gfx12 || gPol.gfx11 ? 512 : 2048; }
+/* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
+ * Before GFX11 all of them share the waves. */
+static uint32_t scratch_engines(void) { return gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1; }
 /* Room for kernels that need waveBytes per wave. Not under gpuLock. */
 static int scratch_reserve(uint32_t waveBytes) {
-    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = gPol.gfx12 || gPol.gfx11 ? 512 : 2048;
-    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of the hardware's WAVESIZE */
+    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = scratch_most_waves();
     static const uint64_t kBudget = 256u << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
     /* The hardware goes further. Blender's kernels need up to 743 KiB: 975 MiB of VRAM on an RTX 3060. */
     if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
-    /* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
-     * Before GFX11 all of them share the waves. */
-    const uint32_t kEngines = gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1;
+    const uint32_t kEngines = scratch_engines();
     if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
-    else waveBytes = ((waveBytes + unit - 1) & ~(unit - 1)) | unit; /* an odd number of the hardware's units, as Mesa has it */
+    else waveBytes = scratch_wave_bytes(waveBytes);
     uint64_t waves = kBudget / kEngines / waveBytes;
     waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves & ~(uint64_t)31;
     if (gPol.nvidia) waves = 96;
@@ -1537,8 +1547,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (first) ts_batch_start();
     const int fullSync = full_sync();
     static uint64_t scratchSet; /* the scratch memory this batch's registers name */
+    static uint32_t scratchCut; /* and what they give each wave of it */
     if (first) scratchSet = 0;
-    const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
+    static int cutEach = -1; /* WINDFALL_SCRATCH_CUT=0: always what the largest kernel needs, 1: not on RDNA4 only */
+    if (cutEach < 0) cutEach = getenv("WINDFALL_SCRATCH_CUT") ? atoi(getenv("WINDFALL_SCRATCH_CUT")) : gPol.gfx12;
+    const uint32_t cut = !h->scratch_bytes_per_wave ? 0 : cutEach ? scratch_wave_bytes(h->scratch_bytes_per_wave) : gScratch.waveBytes;
+    const int newScratch = cut && (scratchSet != gScratch.offset + 1 || cut > scratchCut || (cut < scratchCut && !gDispatchConcurrent));
     const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode() && /* GPU timestamps need one at a time */
                         !newScratch; /* and nothing may use the old scratch memory when the registers change */
     /* debug: WINDFALL_CONCURRENT_SKIP bits for an overlapping dispatch:
@@ -1580,21 +1594,27 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
     if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
+    /* The memory is cut for what this kernel needs: with one size for all, a kernel with little scratch would run in no more
+     * waves than the largest one. Kernels that overlap keep the size (newScratch). */
     if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
-        const uint64_t base = vram_mc(gScratch.offset);
+        const uint64_t base = vram_mc(gScratch.offset), fit = gScratch.bytes / scratch_engines() / cut;
+        const uint32_t waves = cut == gScratch.waveBytes ? gScratch.waves : (uint32_t)MIN(fit, scratch_most_waves()) & ~31u;
         const uint32_t at[2] = {(uint32_t)(base >> 8), (uint32_t)(base >> 40)};
         const int later = gPol.gfx11 || gPol.gfx12;
         if (later) ib_sh_regs(mmCOMPUTE_DISPATCH_SCRATCH_BASE_LO, at, 2);
-        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){gScratch.waves | gScratch.waveBytes >> (later ? 8 : 10) << 12}, 1);
+        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){waves | cut >> (later ? 8 : 10) << 12}, 1);
         scratchSet = gScratch.offset + 1;
+        scratchCut = cut;
     }
-    if (h->user_sgprs > PACO_USER_SGPRS) {
+    if ((h->user_sgprs & ~PACO_WAVE32) > PACO_USER_SGPRS) {
         /* what ACO expects (hw_init_scratch, load_scratch_resource): the start of a buffer descriptor with
          * SWIZZLE_ENABLE. On GFX10 it adds 0xffff0000 to the upper half, for Linux's addresses; 0x10000 undoes that. */
         const uint64_t base = vram_mc(gScratch.offset);
         user[PACO_USER_SGPRS] = (uint32_t)base;
         user[PACO_USER_SGPRS + 1] = ((uint32_t)(base >> 32) + (gPol.gfx10 ? 0x10000u : 0)) | 1u << 31;
     }
+    const int counted = count_this();
+    if (counted) count_start();
     const uint32_t partsY = group_parts(groups[1]), partsZ = group_parts(groups[2]);
     for (uint32_t part = 0; part < partsY * partsZ; ++part) {
         const uint32_t at[3] = {0, part % partsY, part / partsY}, parts[3] = {1, partsY, partsZ};
@@ -1608,14 +1628,15 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         user[8] = at[1] * PACO_GFX12_MAX_GROUPS;
         user[9] = at[2] * PACO_GFX12_MAX_GROUPS;
         ib_sh_regs(mmCOMPUTE_START_X, start, 6);
-        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs);
+        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs & ~PACO_WAVE32);
         ib_emit(pm4_compute(PM4_DISPATCH_DIRECT, 3));
         for (int i = 0; i < 3; ++i) ib_emit(n[i]);
         /* COMPUTE_SHADER_EN, PARTIAL_TG_EN, FORCE_START_AT_000 */
         ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
-                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
+                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u) | (h->user_sgprs & PACO_WAVE32 ? (uint32_t)WF10_CS_W32_EN : 0u));
     }
     gpu_ts_after_dispatch(groups);
+    if (counted) count_stop();
     return tableMc;
 }
 
@@ -2794,13 +2815,13 @@ static BOOL host_range_writable(const void *p, uint64_t n) {
 
 /* preferHigh: GPU-only VRAM above the aperture first (private buffers, big
  * or read-only host-backed ones), else the aperture first. */
-static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+static WindfallBuffer *new_buffer_of(Class kind, id device, NSUInteger length, NSUInteger options, int preferHigh) {
     if (!length || !gPol.ready) return nil;
     const uint64_t alloc = ((uint64_t)length + kAlign - 1) & ~(uint64_t)(kAlign - 1);
     uint64_t offset = 0;
     int high = 0;
     if (!heap_alloc_any(alloc, preferHigh, &offset, &high)) return nil;
-    WindfallBuffer *b = [[WindfallBuffer alloc] init];
+    WindfallBuffer *b = [[kind alloc] init];
     b->_device = [device retain];
     b->_length = length;
     b->_allocLength = alloc;
@@ -2819,6 +2840,9 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     managed_init(b);
     b->_unread = b->_host && !b->_managed && unread_on();
     return b;
+}
+static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+    return new_buffer_of([WindfallBuffer class], device, length, options, preferHigh);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3349,8 +3373,9 @@ WF_FORWARDING("MTLHeap", "MTLAllocation")
 /* ------------------------------------------------------------------------- */
 /* Command queue, command buffer, blit encoder                               */
 /* ------------------------------------------------------------------------- */
-typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync } WfOpKind;
+typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync, OpRays } WfOpKind;
 struct WfDispatch;
+struct WfRays;
 typedef struct {
     WfOpKind kind;
     WindfallBuffer *dst, *src; /* retained */
@@ -3359,8 +3384,16 @@ typedef struct {
     struct paco_plane_side dstSide, srcSide; /* OpCopyPlane, also with rows and length */
     uint8_t value;
     struct WfDispatch *dispatch; /* OpDispatch: owned */
+    struct WfRays *rays; /* OpRays: owned; with dst where it writes a size (ray_tracing.h) */
 } WfOp;
 static void free_dispatch(struct WfDispatch *d);
+static void free_rays(struct WfRays *r);
+static void rays_mark_op(const WfOp *op);
+static void rays_prepare_op(const WfOp *op);
+static int rays_record_op(const WfOp *op);
+static BOOL rays_supported(void);
+static BOOL rays_only(const WfOp *ops, uint32_t count);
+static void rays_ahead(const WfOp *ops, uint32_t count);
 
 @class WindfallCommandBuffer;
 @interface WindfallCommandQueue : NSObject {
@@ -3373,6 +3406,7 @@ static void free_dispatch(struct WfDispatch *d);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    uint64_t _otherSeq; /* the last one that may do more than build acceleration structures */
     uint32_t _pendingFence; /* its last commit that didn't count as completed at once (late_add); under gpuLock */
     /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
     pthread_mutex_t _handlerLock;
@@ -4039,11 +4073,117 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     if (800 / sgprs < waves) waves = 800 / sgprs;
     if (waves > 10) waves = 10;
     NSUInteger max = (NSUInteger)waves * 4 * 64;
+    if (v->h.user_sgprs & PACO_WAVE32) {
+        /* RDNA: 2 SIMDs per CU, at most 16 waves each, 1024 VGPRs for waves of 32 (Navi 48: 1536, given out in 24) */
+        const uint32_t step = gPol.gfx12 ? 24 : 16, file = gPol.gfx12 ? 1536 : 1024;
+        const uint32_t fit = file / ((vgprs + step - 1) / step * step);
+        max = (NSUInteger)(fit > 16 ? 16 : fit) * 2 * 32;
+    }
     if (max > 1024) max = 1024;
     if (descMax && descMax < max) max = descMax;
     p->_maxThreads = max;
     p->_lds = v->h.lds_bytes;
     return p;
+}
+
+/* A binary archive holds no code, only which pipelines were added to it: the code itself is in the kernel cache
+ * (aco/paco_cache.h). Enough for programs that keep an archive for each pipeline and ask for a failure when it isn't in there
+ * (Blender). */
+#define WF_ARCHIVE_MAGIC 0x6c616e7261666c77ull
+enum { kFailOnArchiveMiss = 4 }; /* MTLPipelineOptionFailOnBinaryArchiveMiss */
+static NSError *archive_error(NSInteger code, NSString *what) {
+    return [NSError errorWithDomain:@"MTLBinaryArchiveDomain" code:code userInfo:@{NSLocalizedDescriptionKey : what}];
+}
+/* 0: the kernel has no AIR */
+static uint64_t archive_key(id fn) {
+    id bc = fn && [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
+    const char *name = fn ? [[fn name] UTF8String] : NULL;
+    if (![bc length] || !name) return 0;
+    const uint64_t k = hash_bytes([bc bytes], [bc length]) * 0x100000001b3ull ^ hash_bytes(name, strlen(name));
+    return k ? k : 1;
+}
+@interface WindfallBinaryArchive : NSObject {
+@public
+    id _device;
+    NSString *_label;
+    NSMutableData *_keys;
+    os_unfair_lock _lock;
+}
+@end
+@implementation WindfallBinaryArchive
+- (void)dealloc {
+    [_keys release];
+    [_label release];
+    [_device release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    if (!strcmp(protocol_getName(p), "MTLBinaryArchive")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (id)device { return _device; }
+- (NSString *)label { return _label; }
+- (void)setLabel:(NSString *)label {
+    if (label == _label) return;
+    [_label release];
+    _label = [label copy];
+}
+- (BOOL)holds:(uint64_t)key {
+    BOOL found = NO;
+    os_unfair_lock_lock(&_lock);
+    const uint64_t *k = [_keys bytes];
+    for (NSUInteger i = 0; !found && i < [_keys length] / 8; ++i) found = k[i] == key;
+    os_unfair_lock_unlock(&_lock);
+    return found;
+}
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)desc error:(NSError **)err {
+    const uint64_t key = archive_key([desc computeFunction]);
+    if (!key) {
+        if (err) *err = archive_error(3, @"the compute function has no AIR");
+        return NO;
+    }
+    if (![self holds:key]) {
+        os_unfair_lock_lock(&_lock);
+        [_keys appendBytes:&key length:8];
+        os_unfair_lock_unlock(&_lock);
+    }
+    return YES;
+}
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)err {
+    const uint64_t magic = WF_ARCHIVE_MAGIC;
+    NSMutableData *file = [NSMutableData dataWithBytes:&magic length:8];
+    os_unfair_lock_lock(&_lock);
+    [file appendData:_keys];
+    os_unfair_lock_unlock(&_lock);
+    if ([file length] > 8 && [file writeToURL:url atomically:YES]) return YES;
+    if (err) *err = archive_error([file length] > 8 ? 1 : 3, [file length] > 8 ? @"the archive can't be written there" : @"nothing was added to the archive");
+    return NO;
+}
+/* Another program's archive or library (Apple's frameworks bring some) adds nothing. NO: no such file, or something else */
+- (BOOL)read:(NSURL *)url {
+    NSData *file = [NSData dataWithContentsOfURL:url];
+    const NSUInteger n = [file length];
+    uint64_t magic = 0;
+    if (n < 8) return NO;
+    memcpy(&magic, [file bytes], 8);
+    if (magic == WF_ARCHIVE_MAGIC) {
+        [_keys appendBytes:(const uint8_t *)[file bytes] + 8 length:(n - 8) & ~7ul];
+        return YES;
+    }
+    const uint32_t kind = (uint32_t)magic;
+    return !memcmp(&magic, "MTLB", 4) || kind == 0xbebafecau || kind == 0xbfbafecau || kind == 0xfeedfacfu || kind == 0xcbfebabeu;
+}
+WF_FORWARDING("MTLBinaryArchive")
+@end
+/* False when a program wants a failure for a pipeline that none of its archives has */
+static BOOL archived(MTLComputePipelineDescriptor *desc, NSUInteger options, NSError **err) {
+    NSArray *all = options & kFailOnArchiveMiss ? [desc binaryArchives] : nil;
+    if (![all count]) return YES;
+    const uint64_t key = archive_key([desc computeFunction]);
+    for (id a in all)
+        if (key && [a isKindOfClass:[WindfallBinaryArchive class]] && [(WindfallBinaryArchive *)a holds:key]) return YES;
+    if (err) *err = archive_error(4, @"the pipeline is in none of the binary archives");
+    return NO;
 }
 
 /* A dispatch as encoded: the pipeline variant, grid, and what each Metal
@@ -4627,6 +4767,10 @@ WF_FORWARDING("MTLIndirectCommandBuffer", "MTLResource")
 static void mark_reads(const WfOp *op) {
     const uint64_t gen = gPol.commitGen;
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_mark_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         if (op->dispatch->args) op->dispatch->args->_readGen = gen;
         EACH_SLOT(s, op->dispatch->slots)
@@ -4641,6 +4785,10 @@ static void mark_reads(const WfOp *op) {
 }
 static void prepare_op(const WfOp *op) {
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_prepare_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         prepare_dispatch(op);
         return;
@@ -4652,6 +4800,7 @@ static void prepare_op(const WfOp *op) {
 /* Adds one operation to the batch. Holds gpuLock. */
 static int record_op(const WfOp *op) {
     if (op->kind == OpDispatch) return record_dispatch(op);
+    if (op->kind == OpRays) return rays_record_op(op);
     if (op->kind == OpSync) return 1; /* finish_op */
     if (op->kind == OpFill) {
         const uint64_t at = op->dst->_offset + op->dstOffset;
@@ -4688,7 +4837,7 @@ static void finish_op(const WfOp *op) {
         managed_read_back(op->dst);
         return;
     }
-    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : "(blit copy)";
+    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : op->kind == OpRays ? "(acceleration structure)" : "(blit copy)";
     if (op->kind == OpDispatch) {
         EACH_SLOT(s, op->dispatch->slots) [op->dispatch->buf[s] finishCommit];
         EACH_USED(i, op->dispatch) [op->dispatch->used->_item[i].buf finishCommit];
@@ -4729,6 +4878,8 @@ static void print_op(uint32_t i, const WfOp *op) {
                 op->kind == OpCopy ? 1 : op->rows);
     } else if (op->kind == OpSync) {
         fprintf(stderr, "[WindfallMetal]  op %u synchronize VRAM 0x%llx\n", i, (unsigned long long)op->dst->_offset);
+    } else if (op->kind == OpRays) {
+        fprintf(stderr, "[WindfallMetal]  op %u acceleration structure\n", i);
     } else {
         const struct WfDispatch *d = op->dispatch;
         fprintf(stderr, "[WindfallMetal]  op %u %s grid %ux%ux%u local %ux%ux%u\n", i, d->pso->_name, d->groups[0],
@@ -4939,11 +5090,18 @@ static int op_needs_finish(const WfOp *op) {
 }
 
 /* the command buffer's turn on its queue: wait for every one enqueued before it */
-static void queue_take_seq(WindfallCommandBuffer *cb) {
+/* `final`: it's being committed, nothing is added to it anymore. Returns whether it, and those before it that aren't done, only
+ * build acceleration structures. */
+static BOOL queue_take_seq(WindfallCommandBuffer *cb, BOOL final) {
     WindfallCommandQueue *q = cb->_queue;
     pthread_mutex_lock(&q->_orderLock);
-    if (!cb->_seq) cb->_seq = ++q->_lastSeq;
+    if (!cb->_seq) {
+        cb->_seq = ++q->_lastSeq;
+        if (!final || !rays_only(cb->_ops, cb->_opCount)) q->_otherSeq = cb->_seq;
+    }
+    const BOOL only = q->_otherSeq <= q->_doneSeq;
     pthread_mutex_unlock(&q->_orderLock);
+    return only;
 }
 static void queue_wait_turn(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
@@ -5121,6 +5279,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         [_ops[i].dst release];
         [_ops[i].src release];
         free_dispatch(_ops[i].dispatch);
+        free_rays(_ops[i].rays);
     }
     free(_ops);
     [_completedHandlers release];
@@ -5237,7 +5396,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
 }
 - (void)enqueue {
     if (_status != MTLCommandBufferStatusNotEnqueued) return;
-    queue_take_seq(self);
+    queue_take_seq(self, NO);
     _status = MTLCommandBufferStatusEnqueued;
 }
 /* Shared events, by the CPU: signaled once the card is done with the whole command buffer, and waited for before any of it.
@@ -5283,9 +5442,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
  * (deferred below): then its fence and the thread for its handlers complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
-    queue_take_seq(self);
+    const BOOL ahead = queue_take_seq(self, YES);
     _status = MTLCommandBufferStatusCommitted;
     [self retain];
+    if (ahead && !_encodeFailed && ![_waits count]) rays_ahead(_ops, _opCount);
     queue_wait_turn(self);
     [self waitForEvents];
     _status = MTLCommandBufferStatusScheduled;
@@ -5327,6 +5487,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
             prof_add(_ops[i].kind == OpDispatch ? _ops[i].dispatch->pso->_name
                      : _ops[i].kind == OpFill   ? "(blit fill)"
                      : _ops[i].kind == OpSync   ? "(synchronize)"
+                     : _ops[i].kind == OpRays   ? "(acceleration structure)"
                                                 : "(blit copy)",
                      now_s() - p0);
         }
@@ -5622,7 +5783,7 @@ static int wf_for_this_process(void) {
 - (BOOL)supportsFamily:(MTLGPUFamily)family { return family == MTLGPUFamilyCommon1; }
 - (BOOL)supportsFeatureSet:(NSUInteger)fs { (void)fs; return NO; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1; }
-- (BOOL)supportsRaytracing { return NO; }
+- (BOOL)supportsRaytracing { return rays_supported(); }
 - (BOOL)supportsFunctionPointers { return NO; }
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supports32BitFloatFiltering { return YES; }
@@ -5666,8 +5827,8 @@ static int wf_for_this_process(void) {
 }
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)desc options:(MTLPipelineOption)opts
                                  reflection:(id *)refl error:(NSError **)err {
-    (void)opts;
     if (refl) *refl = nil;
+    if (!archived(desc, opts, err)) return nil;
     WindfallComputePipeline *p = new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
                                                       [desc maxTotalThreadsPerThreadgroup], err);
     if (p) p->_commands = [desc supportIndirectCommandBuffers];
@@ -5696,6 +5857,18 @@ static int wf_for_this_process(void) {
     id p = [self newComputePipelineStateWithDescriptor:desc options:opts reflection:NULL error:&err];
     call_block3((id)handler, p, nil, err);
     [p release];
+}
+- (id)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)desc error:(NSError **)err {
+    WindfallBinaryArchive *a = [[WindfallBinaryArchive alloc] init];
+    a->_device = [self retain];
+    a->_keys = [[NSMutableData alloc] init];
+    a->_lock = OS_UNFAIR_LOCK_INIT;
+    if ([desc url] && ![a read:[desc url]]) {
+        if (err) *err = archive_error(1, @"there is no binary archive in this file");
+        [a release];
+        return nil;
+    }
+    return a;
 }
 - (id)newCommandQueue {
     WindfallCommandQueue *q = [[WindfallCommandQueue alloc] init];
@@ -5874,3 +6047,5 @@ static int is_private(NSUInteger options) {
  * raising. */
 WF_FORWARDING("MTLDevice", "MTLDeviceSPI")
 @end
+
+#include "ray_tracing.h"

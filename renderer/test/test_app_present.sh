@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 sed -n '/^static void app_until/,/^}/p' ../metal/MalumAppMetal.m > "$out/execute.inc"
 sed -n '/^static void app_handler/,/^- (void)__waitUntilCompletedAsync/p' ../metal/MalumAppMetal.m >> "$out/execute.inc"
 sed -n '/^- (void)schedule {/,/^- (void)enqueue/p' ../metal/MalumAppMetal.m | sed '$d' >> "$out/execute.inc"
-sed -n '/^static int app_direct/,/^static void app_hook_present/p' ../metal/MalumAppMetal.m | sed '$d; /^- (MalumAppTexture \*)toShow/,/^}/d' > "$out/direct.inc"
+sed -n '/^static int app_direct/,/^static void app_hook_present/p' ../metal/MalumAppMetal.m | sed '$d; /^- (MalumAppTexture \*)toShow/,/^}/d; /^- (MalumAppTexture \*)toHold/,/^}/d; /^- (void)bring/,/^}/d' > "$out/direct.inc"
 sed -n '/^static void app_hook_present/,/^}/p' ../metal/MalumAppMetal.m >> "$out/direct.inc"
 clang -Wall -fobjc-runtime=gcc -fblocks -I"$out" -isystem "$(gcc -print-file-name=include)" test_app_present.m -o "$out/t" \
   -L"$(dirname "$(gcc -print-file-name=libobjc.so)")" -lobjc -lpthread

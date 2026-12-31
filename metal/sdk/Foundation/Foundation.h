@@ -98,11 +98,26 @@ void NSLog(NSString *fmt, ...);
 @end
 extern NSString *const NSLocalizedDescriptionKey;
 
+@interface NSURL : NSObject
++ (instancetype)fileURLWithPath:(NSString *)path;
+@end
+@interface NSFileManager : NSObject
++ (instancetype)defaultManager;
+- (BOOL)removeItemAtURL:(NSURL *)url error:(NSError **)error;
+@end
+NSString *NSTemporaryDirectory(void);
 @interface NSData : NSObject
 - (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)n freeWhenDone:(BOOL)b;
 - (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)n;
 - (const void *)bytes;
 - (NSUInteger)length;
++ (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)n;
++ (instancetype)dataWithContentsOfURL:(NSURL *)url;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically;
+@end
+@interface NSMutableData : NSData
+- (void)appendBytes:(const void *)bytes length:(NSUInteger)n;
+- (void)appendData:(NSData *)data;
 @end
 
 typedef struct {
@@ -123,6 +138,11 @@ typedef struct {
 - (T)objectAtIndex:(NSUInteger)i;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
 @property (readonly) T lastObject;
+- (NSUInteger)indexOfObjectIdenticalTo:(T)obj;
+@end
+#define NSNotFound ((NSUInteger)LONG_MAX)
+@interface NSNull : NSObject
++ (NSNull *)null;
 @end
 @interface NSMutableArray<T> : NSArray<T>
 - (instancetype)initWithCapacity:(NSUInteger)n;

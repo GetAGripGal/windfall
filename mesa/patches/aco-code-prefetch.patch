@@ -1,0 +1,164 @@
+ACO: ask for the code ahead of a wave on GFX12 (s_prefetch_inst_pc_rel), for kernels that do not fit into the
+instruction cache. Off unless aco_compiler_options::code_prefetch is set.
+
+diff -ruN a/src/amd/compiler/aco_interface.cpp b/src/amd/compiler/aco_interface.cpp
+--- a/src/amd/compiler/aco_interface.cpp
++++ b/src/amd/compiler/aco_interface.cpp
+@@ -174,6 +174,9 @@
+    if (program->gfx_level >= GFX11)
+       combine_delay_alu(program.get());
+ 
++   if (program->gfx_level >= GFX12 && options->code_prefetch)
++      prefetch_code(program.get(), options->code_prefetch);
++
+    if (program->collect_statistics || (debug_flags & DEBUG_PERF_INFO))
+       collect_preasm_stats(program.get());
+ 
+diff -ruN a/src/amd/compiler/aco_ir.h b/src/amd/compiler/aco_ir.h
+--- a/src/amd/compiler/aco_ir.h
++++ b/src/amd/compiler/aco_ir.h
+@@ -2502,6 +2502,7 @@
+ void insert_waitcnt(Program* program);
+ void insert_delay_alu(Program* program);
+ void combine_delay_alu(Program* program);
++void prefetch_code(Program* program, unsigned window);
+ void insert_NOPs(Program* program);
+ void form_hard_clauses(Program* program);
+ void emit_program(Program* program, std::vector<uint32_t>& code,
+diff -ruN a/src/amd/compiler/aco_prefetch_code.cpp b/src/amd/compiler/aco_prefetch_code.cpp
+--- a/src/amd/compiler/aco_prefetch_code.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/amd/compiler/aco_prefetch_code.cpp
+@@ -0,0 +1,111 @@
++/*
++ * Copyright 2026 the Windfall authors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "aco_builder.h"
++#include "aco_ir.h"
++
++#include <vector>
++
++namespace aco {
++namespace {
++
++/* About the size in the final code. */
++unsigned
++code_bytes(const Instruction* instr)
++{
++   unsigned bytes = 8;
++   if (instr->isPseudo())
++      return 0;
++   if (instr->isMIMG() || instr->isMUBUF() || instr->isMTBUF() || instr->isFlatLike())
++      return 12;
++   if (instr->isSMEM() || instr->isDS() || instr->isVOPD() || instr->isVOP3() || instr->isVOP3P() || instr->isSDWA() ||
++       instr->isDPP())
++      bytes = 8;
++   else if (instr->isSALU() || instr->isVOP1() || instr->isVOP2() || instr->isVOPC())
++      bytes = 4;
++   for (const Operand& op : instr->operands) {
++      if (op.isLiteral())
++         return bytes + 4;
++   }
++   return bytes;
++}
++
++} /* end namespace */
++
++/* The code of a large kernel doesn't fit into the instruction cache of a pair of cores, and the waves there are in different
++ * places of it, so that a wave waits for each line of straight code in turn. This asks for the lines ahead: where a jump
++ * leads to code that nothing asked for, twice "window" lines of 64 bytes, and after each "window" lines the ones after the next. */
++void
++prefetch_code(Program* program, unsigned window)
++{
++   assert(program->gfx_level >= GFX12);
++   const unsigned window_bytes = window * 64;
++   unsigned total = 0;
++   for (const Block& block : program->blocks) {
++      for (const aco_ptr<Instruction>& instr : block.instructions)
++         total += code_bytes(instr.get());
++   }
++   if (total <= 32 * 1024)
++      return; /* it fits */
++
++   /* Up to where the code was asked for at the end of each block. */
++   std::vector<int> ends(program->blocks.size());
++   std::vector<int> starts(program->blocks.size());
++   int at = 0;
++   for (Block& block : program->blocks) {
++      starts[block.index] = at;
++      for (const aco_ptr<Instruction>& instr : block.instructions)
++         at += code_bytes(instr.get());
++   }
++
++   int ahead = 0; /* the bytes asked for from here on */
++   bool first = true;
++   at = 0;
++   for (Block& block : program->blocks) {
++      /* A jump to here can come over more code than was asked for, or from the end of a loop that doesn't fit. */
++      for (unsigned pred : block.linear_preds) {
++         if (pred < block.index)
++            ahead = MIN2(ahead, ends[pred] - at);
++         else if (starts[pred] - at > 16 * 1024)
++            ahead = 0;
++      }
++
++      std::vector<aco_ptr<Instruction>> instructions;
++      instructions.reserve(block.instructions.size() + 8);
++      Builder bld(program, &instructions);
++      unsigned clause = 0;
++      bool delay = false;
++      for (aco_ptr<Instruction>& instr : block.instructions) {
++         if (first && !instr->isPseudo()) {
++            bld.sopk(aco_opcode::s_setreg_imm32_b32, Operand::literal32(1), (24 << 6) | 1); /* MODE.SCALAR_PREFETCH_EN */
++            first = false;
++         }
++         if (!clause && !delay && ahead < (int)window_bytes && instr->opcode != aco_opcode::s_clause &&
++             instr->opcode != aco_opcode::s_delay_alu && !instr->isBranch()) {
++            const unsigned from = ahead <= 0 ? 0 : (unsigned)ahead;
++            const unsigned lines = ahead <= 0 ? MIN2(2 * window, 32) : window;
++            Instruction* p = create_instruction(aco_opcode::s_prefetch_inst_pc_rel, Format::SMEM, 3, 0);
++            p->operands[0] = Operand(PhysReg{0}, s2);
++            p->operands[1] = Operand::c32(from);
++            p->operands[2] = Operand(PhysReg{lines - 1}, s1); /* the field is a number here */
++            instructions.emplace_back(p);
++            ahead = from + lines * 64 - 8;
++         }
++         if (clause)
++            clause--;
++         delay = instr->opcode == aco_opcode::s_delay_alu;
++         if (instr->opcode == aco_opcode::s_clause)
++            clause = (instr->salu().imm & 0x3f) + 1;
++         ahead -= code_bytes(instr.get());
++         at += code_bytes(instr.get());
++         instructions.emplace_back(std::move(instr));
++      }
++      block.instructions = std::move(instructions);
++      ends[block.index] = at + ahead;
++   }
++}
++
++} // namespace aco
+diff -ruN a/src/amd/compiler/aco_shader_info.h b/src/amd/compiler/aco_shader_info.h
+--- a/src/amd/compiler/aco_shader_info.h
++++ b/src/amd/compiler/aco_shader_info.h
+@@ -160,6 +160,7 @@
+    enum radeon_family family;
+    enum amd_gfx_level gfx_level;
+    uint32_t address32_hi;
++   uint8_t code_prefetch; /* GFX12: ask for this many lines of code ahead, 0: none */
+ };
+ 
+ enum aco_statistic {
+diff -ruN a/src/amd/compiler/meson.build b/src/amd/compiler/meson.build
+--- a/src/amd/compiler/meson.build
++++ b/src/amd/compiler/meson.build
+@@ -68,6 +68,7 @@
+   'aco_optimizer_postRA.cpp',
+   'aco_opt_value_numbering.cpp',
+   'aco_print_asm.cpp',
++  'aco_prefetch_code.cpp',
+   'aco_print_ir.cpp',
+   'aco_reindex_ssa.cpp',
+   'aco_repair_ssa.cpp',
