@@ -41,7 +41,7 @@ BLENDER_SUM=241dbfa6dac2c3b5e15bb1c132e0fcf16f7bf6e5bf3959440b6c8052b7b26d08
 GODOT=https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_macos.arm64.zip
 GODOT_SUM=dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a
 GODOT_DEMO=a82f15448e9b015440d3bbdf5e10801b260c4e9f # of github.com/godotengine/tps-demo
-# vkQuake 1.38.0 and LibreQuake 0.09-beta, behind the charts' other results. Another build or game data isn't comparable.
+# Our own patched build of vkQuake 1.38.0 and LibreQuake 0.09-beta, behind the charts' other results. Another build or game data isn't comparable.
 QUAKE_SUMS='f0fd47be1007474c1fd4e4e1c5fc8c5d2691af112e69ed699f792fc9a0a6f534  vkquake
 08018cb7fc66908881dbae75fbf691125d3f3524fcfddc5c579e8e8877d46382  id1/pak0.pak
 0123a39fe034a93cc69ff033f1f707a49d1f64c91833368d38d9a0c70892fe54  id1/pak1.pak
