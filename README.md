@@ -313,7 +313,7 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Blender
 
-Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
+Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30. The cards get the settings that Cycles keeps for Apple's GPUs, and need one changed place in a copy of its kernel source; the script does both.
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
