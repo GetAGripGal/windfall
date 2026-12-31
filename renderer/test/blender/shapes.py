@@ -233,8 +233,9 @@ for make in SCENES:
         apart = numpy.abs(pixels(picture) - pixels(other)) * 255
         bad = float((apart > 32).mean()) * 100
         ok = apart.mean() < 0.5 and bad < 0.1
+        whose = "the other GPU" if like else "the CPU"
         wrong += not ok
-        text = f", {apart.mean():.3f} of 255 from {"the other GPU" if like else "the CPU"}'s, {bad:.3f}% of the values by more than 32: {'PASS' if ok else 'FAIL'}"
+        text = f", {apart.mean():.3f} of 255 from {whose}'s, {bad:.3f}% of the values by more than 32: {'PASS' if ok else 'FAIL'}"
     print(f"[shapes] {make.__name__}: {took:.2f} s{text}", flush=True)
 time.sleep(2)  # Blender can abort when it quits right after a render on a card
 sys.exit(1 if wrong else 0)
