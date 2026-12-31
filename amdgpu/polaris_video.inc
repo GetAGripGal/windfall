@@ -60,6 +60,8 @@ enum : uint32_t {
     mmVCE_CLOCK_GATING_B = 0x80bf,
     mmVCE_UENC_CLOCK_GATING = 0x81ef,
     mmVCE_UENC_REG_CLOCK_GATING = 0x81f0,
+    mmVCE_UENC_CLOCK_GATING_2 = 0x8210,
+    mmVCE_UENC_DMA_DCLK_CTRL = 0x8390,
     mmVCE_SYS_INT_EN = 0x8540,
     mmVCE_LMI_CTRL2 = 0x859d,
     mmVCE_LMI_CTRL = 0x85a6,
@@ -68,7 +70,7 @@ enum : uint32_t {
     mmVCE_LMI_CACHE_CTRL = 0x85bd,
     mmVCE_LMI_VCPU_CACHE_40BIT_BAR0 = 0x8616, // then BAR1, BAR2
 };
-constexpr uint32_t UVD_STALL_ARB_UMC = 1u << 8, UVD_VCPU_SOFT_RESET = 1u << 3, UVD_VCPU_CLK_EN = 1u << 9, SOFT_RESET_UVD = 1u << 18;
+constexpr uint32_t UVD_STALL_ARB_UMC = 1u << 8, UVD_VCPU_SOFT_RESET = 1u << 3, UVD_VCPU_CLK_EN = 1u << 9, SOFT_RESET_UVD = 1u << 18, SOFT_RESET_VCE0 = 1u << 24;
 constexpr uint32_t VCE_ALL_PIPE = 0x07; // GRBM_GFX_INDEX for VCE's registers
 
 // The desktop's pictures begin at 16 MiB, and nothing else uses what is before them
@@ -252,7 +254,16 @@ private:
     bool start_vce() const {
         const uint64_t at = g_.mc(kVceMemory);
         vce([&] {
-            g_.mask(mmVCE_RB_ARB_CTRL, 0, 1u << 16); // VCE_CGTT_OVERRIDE
+            // All its clocks on, or the first picture never ends (vce_v3_0_set_clockgating_state)
+            g_.mask(mmVCE_CLOCK_GATING_A, 0xff, 4u << 4); // the delays for on and off
+            g_.mask(mmVCE_UENC_CLOCK_GATING, 0xff, 4u << 4);
+            g_.mask(mmVCE_RB_ARB_CTRL, 0, 1u << 16); // VCE_CGTT_OVERRIDE while they change
+            g_.mask(mmVCE_CLOCK_GATING_B, 0xef0000, 0x1ff);
+            g_.mask(mmVCE_UENC_CLOCK_GATING, 0xffc00000, 0x3ff000);
+            g_.mask(mmVCE_UENC_CLOCK_GATING_2, 1u << 16, 2);
+            g_.mask(mmVCE_UENC_REG_CLOCK_GATING, 0, 0x37f);
+            g_.mask(mmVCE_UENC_DMA_DCLK_CTRL, 0, 0xf);
+            g_.mask(mmVCE_RB_ARB_CTRL, 1u << 16, 0);
             encoder_ring(mmVCE_RB_BASE_LO, ring(VideoWork::EncodeH264));
             encoder_ring(mmVCE_RB_BASE_LO2, kVideoRings + 4 * kVideoRingDwords * 4); // unused
             encoder_ring(mmVCE_RB_BASE_LO3, kVideoRings + 5 * kVideoRingDwords * 4);
@@ -311,6 +322,10 @@ private:
                 g_.mask(mmVCE_SOFT_RESET, 0, 1);
                 g_.wr(mmVCE_STATUS, 0);
             });
+        if (encoder && (stuck_ || !started_)) { // it may have stopped in the middle of a picture
+            g_.mask(mmSRBM_SOFT_RESET, 0, SOFT_RESET_VCE0), (void)g_.rd(mmSRBM_SOFT_RESET), sleep_us(50);
+            g_.mask(mmSRBM_SOFT_RESET, SOFT_RESET_VCE0, 0), (void)g_.rd(mmSRBM_SOFT_RESET), sleep_us(50);
+        }
         if (started_) clocks(false);
         started_ = false;
     }
