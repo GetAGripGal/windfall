@@ -606,6 +606,18 @@ read_tables(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* The last of a warp's running threads, which NAK has no instruction for. nir_opt_uniform_atomics asks for it when threads add
+ * different amounts. */
+static bool
+lower_last_invocation(nir_builder *b, nir_intrinsic_instr *i, UNUSED void *data)
+{
+   if (i->intrinsic != nir_intrinsic_last_invocation)
+      return false;
+   b->cursor = nir_before_instr(&i->instr);
+   nir_def_replace(&i->def, nir_ufind_msb(b, nir_ballot(b, 1, 32, nir_imm_true(b))));
+   return true;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
@@ -642,8 +654,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    if (!getenv("WINDFALL_NO_WARP_ATOMICS")) {
       bool atomics = false;
       NIR_PASS(atomics, s, nir_opt_uniform_atomics, false);
-      if (atomics)
+      if (atomics) {
+         NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_last_invocation, nir_metadata_control_flow, NULL);
          nak_optimize_nir(s, g_nak);
+      }
    }
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,

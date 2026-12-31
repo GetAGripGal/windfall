@@ -20,5 +20,12 @@ for gfx in sm86 sm120; do
     else
         echo "count ($gfx): FAIL"; echo "$code"; FAILED=1
     fi
+    # threads that add different amounts: still one add for the warp
+    code="$("$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/counters.air" --kernel amounts --local 64,1,1 --disasm -o "$OUT/k.paco" 2>&1 | tr -d '\0')" || true
+    if [ "$(grep -c 'atom.add' <<< "$code")" = 1 ] && grep -q 'shfl' <<< "$code"; then
+        echo "amounts ($gfx): PASS"
+    else
+        echo "amounts ($gfx): FAIL"; echo "$code"; FAILED=1
+    fi
 done
 exit "$FAILED"
