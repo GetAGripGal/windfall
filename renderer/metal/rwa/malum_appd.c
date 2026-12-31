@@ -339,6 +339,7 @@ static void arrive(struct obj *o) {
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
 #endif
+static void look_forget(const struct obj *o);
 static void forget(struct obj *o) {
     if (!o) return;
     arrive(o);
@@ -356,6 +357,7 @@ static void forget(struct obj *o) {
 #endif
     forget(o->run[0]);
     forget(o->run[1]);
+    look_forget(o);
     if (o->buf) rwa_buffer_destroy(o->buf);
     if (o->tex) rwa_texture_destroy(o->tex);
     if (o->smp) rwa_sampler_destroy(o->smp);
@@ -418,9 +420,53 @@ static int in_already(const struct obj *o) {
 }
 static int linear_out(struct obj *b);
 static uint64_t in_from(const struct obj *o) { return in_already(o) ? o->from : o->size; }
+/* Large buffers that the last command buffers used from their start: the renderer's other threads compare them while this one
+ * begins with the next command buffer. A game has a few for each of the frames on their way, and takes turns with them, so
+ * those that it used the longest ago come first. */
+#define LOOK_LEAST (128u << 10)
+#define LOOK_MOST (12u << 20) /* bytes for one command buffer */
+#define LOOK_BACK 16          /* command buffers */
+static struct used { struct obj *o; unsigned in; } used[12];
+static uint32_t look_commits; /* what the app had committed when that began */
+static void look_used(struct obj *o) {
+    struct used *u = &used[0];
+    for (unsigned i = 0; i < 12; i++) {
+        if (used[i].o == o) {
+            u = &used[i];
+            break;
+        }
+        if (!used[i].o || (u->o && used[i].in < u->in)) u = &used[i];
+    }
+    *u = (struct used){o, cb_no};
+}
+static void look_off(void) {
+    for (unsigned i = 0; i < 12; i++)
+        if (used[i].o) rwa_buffer_look_off(used[i].o->buf);
+}
+static void look_forget(const struct obj *o) {
+    for (unsigned i = 0; i < 12; i++)
+        if (used[i].o == o) used[i].o = NULL;
+}
+static void look_ahead(void) {
+    if (!copies) return;
+    look_off();
+    look_commits = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE);
+    size_t bytes = 0;
+    for (unsigned n = 0, tried = 0; n < 12; n++) {
+        unsigned next = 12;
+        for (unsigned i = 0; i < 12; i++)
+            if (used[i].o && !(tried >> i & 1) && cb_no - used[i].in <= LOOK_BACK && (next == 12 || used[i].in < used[next].in)) next = i;
+        if (next == 12) break;
+        tried |= 1u << next;
+        const struct obj *o = used[next].o;
+        if (o->dirty || o->drawn_over || o->hidden || in_already(o) || bytes + o->size > LOOK_MOST) continue;
+        rwa_buffer_look(o->buf);
+        bytes += o->size;
+    }
+}
 /* before the first of its bytes are compared */
 static void covering(struct obj *o) {
-    if (!in_already(o)) o->covers = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
+    if (!in_already(o)) o->covers = rwa_buffer_looked(o->buf) ? look_commits : __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
 }
 static int buf_in(struct obj *o, uint64_t offset) {
     arrive(o);
@@ -429,6 +475,7 @@ static int buf_in(struct obj *o, uint64_t offset) {
     uint64_t to = in_from(o);
     if (offset >= to) return 0;
     covering(o);
+    if (to == o->size && to - offset >= LOOK_LEAST) look_used(o);
     o->looked += to - offset, o->looked_as = reading;
     if (rwa_buffer_in(o->buf, offset, to, why, sizeof why)) return -1;
     if (to == o->size) o->in++;
@@ -508,11 +555,12 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
 }
 static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
-static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
+static void buf_changed(struct obj *o) { linear_old(o), rwa_buffer_look_off(o->buf), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
 static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
     linear_old(o);
     if (!copies) return 0;
+    rwa_buffer_look_off(o->buf);
     pending = 1;
     return (o->hidden && !o->carded ? rwa_buffer_in_changed : rwa_buffer_in_part)(o->buf, offset, offset + n, why, sizeof why);
 }
@@ -1581,6 +1629,11 @@ static int part(void) {
     pending = 1;
     return 0;
 }
+static struct ma_pass pass_of(const struct ma_cmd *c) {
+    struct ma_pass p = {{0}};
+    memcpy(&p, c, MIN2(c->len, sizeof p));
+    return p;
+}
 /* whether the pass is as large as this target: it is as large as its smallest one */
 static int covers(const struct obj *t) {
     for (unsigned i = 0; i <= pass.colors; i++) {
@@ -1628,7 +1681,7 @@ static struct rwa_buffer *cells(void) {
 }
 static int begin_pass(const struct ma_pass *m) {
     if (part()) return -1;
-    pass = *m;
+    pass = pass_of(&m->h);
     further.viewports = further.scissors = 0;
     rates.across = rates.down = 0;
     if (pass_cells) rwa_buffer_destroy(pass_cells), pass_cells = NULL;
@@ -1643,8 +1696,8 @@ static int begin_pass(const struct ma_pass *m) {
         if (lost(pass.color[i].tex)) return bad(NO_TEXTURE);
         if (!t) continue;
         layer[i] = pass.color[i].slice += t->slice;
-        if (copies && t->texels && t->seen != cb_no && pass.color[i].clear && covers(t))
-            t->seen = cb_no, t->known = 0; /* all of it is cleared: what the app has there isn't needed */
+        if (copies && t->texels && t->seen != cb_no && (pass.color[i].clear || (pass.fresh >> i & 1 && t->last && !codes_plain(t->blocks))) && covers(t))
+            t->seen = cb_no, t->known = 0; /* all of it is new: what the app has there isn't needed. Without a clear, what isn't drawn keeps an older frame's texels */
         if (tex_in(t)) return -1;
         if (!pass.color[i].clear && codes_blend_halves(t->blocks) && t->shape.sample_count < 2 && t->shape.type != 7) {
             const unsigned at[2] = {level[i], layer[i]};
@@ -2533,7 +2586,7 @@ static void warm_scan(const uint8_t *in, uint32_t len) {
     for (uint32_t at = 0; at + sizeof(struct ma_cmd) <= len;) {
         const struct ma_cmd *c = (const void *)(in + at);
         if (c->len < sizeof *c || c->len > len - at || c->type == MA_FREE) break;
-        if (c->type == MA_PASS && c->len >= sizeof(struct ma_pass)) ps = *(const struct ma_pass *)c;
+        if (c->type == MA_PASS && c->len >= MA_PASS_LEAST) ps = pass_of(c);
         if (c->type == MA_DRAW && c->len >= MA_DRAW_LEAST && n_jobs < WARM_JOBS) {
             const struct ma_draw *m = (const void *)c;
             struct obj *p = get(m->pipe, K_RENDER);
@@ -3286,7 +3339,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         [MA_VIEW] = sizeof(struct ma_view), [MA_SAMPLER] = sizeof(struct ma_sampler), [MA_DEPTH] = sizeof(struct ma_depth),
         [MA_FREE] = sizeof(struct ma_free), [MA_COMPUTE_PIPE] = sizeof(struct ma_compute_pipe),
         [MA_RENDER_PIPE] = sizeof(struct ma_render_pipe), [MA_STITCH] = sizeof(struct ma_stitch),
-        [MA_BEGIN] = sizeof *c, [MA_DISPATCH] = sizeof(struct ma_dispatch), [MA_PASS] = sizeof(struct ma_pass),
+        [MA_BEGIN] = sizeof *c, [MA_DISPATCH] = sizeof(struct ma_dispatch), [MA_PASS] = MA_PASS_LEAST,
         [MA_DRAW] = MA_DRAW_LEAST, [MA_TEX_WRITE] = sizeof(struct ma_tex_io), [MA_TEX_READ] = sizeof(struct ma_tex_io),
         [MA_COPY_BB] = sizeof(struct ma_copy), [MA_COPY_BT] = sizeof(struct ma_copy), [MA_COPY_TB] = sizeof(struct ma_copy),
         [MA_COPY_TT] = sizeof(struct ma_copy), [MA_FILL] = sizeof(struct ma_copy), [MA_MIPS] = sizeof(struct ma_copy), [MA_RESOLVE] = sizeof(struct ma_resolve),
@@ -3384,6 +3437,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         if (all && m->waited) waits++;
         late_may = all && m->later, late_why = all ? m->why : 0;
         cb_no++, lent.n = declared.n = 0;
+        look_ahead();
         return count_end();
     }
     case MA_TILE_PIPE: return tile_pipe(v, end);
@@ -3555,6 +3609,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
             at += (c->len + 7) & ~7u;
             cmds++;
         }
+        look_off(); /* the app may write them again */
         warm_end();
         if (now_ms() - began > 200 && slow++ < 200)
             /* little processor time means a wait; work queued earlier counts for the command that waits for it */

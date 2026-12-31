@@ -1,0 +1,277 @@
+Buffers that the next commands will probably use are compared by helper threads before those commands need them.
+--- a/air_metal.h
++++ b/air_metal.h
+@@ -146,6 +146,11 @@
+  */
+ struct rwa_buffer *rwa_buffer_copied(struct rwa_device *device, void *memory, size_t size, char *why, size_t why_size);
+ int rwa_buffer_in(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
++/* Begins to look for what rwa_buffer_in would send, on other threads. The caller's memory may change from here on only where
++ * rwa_buffer_look_off follows, before the next rwa_buffer_in, or with the calls below. */
++void rwa_buffer_look(struct rwa_buffer *buffer);
++bool rwa_buffer_looked(const struct rwa_buffer *buffer); /* and it wasn't called off since */
++void rwa_buffer_look_off(struct rwa_buffer *buffer);
+ /* right after the caller wrote these bytes itself, in order with the card's work: only they are sent, uncompared */
+ uint64_t rwa_buffer_sent(const struct rwa_buffer *buffer);
+ int rwa_buffer_in_part(struct rwa_buffer *buffer, size_t from, size_t to, char *why, size_t why_size);
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -314,6 +314,7 @@
+    bool copied;
+    uint8_t *last;
+    size_t valid;
++   struct look *look;            /* rwa_buffer_look */
+    struct pipe_resource *back;   /* what the card wrote, on its way to the caller (rwa_buffer_out_begin) */
+    struct pipe_resource *seen;   /* a large one's `last`, on the card: it finds the pages it changed itself */
+    struct pipe_resource *pages;  /* ... which they are, a word each, on its way too: `seen` has them already */
+@@ -3473,86 +3474,147 @@
+    return to_card(buffer->device, buffer->res, buffer->seen, buffer->last + from, &from, to) || not_sent(buffer, from, to);
+ }
+ 
+-/* Which pages of a large buffer differ from `last`, found by three threads: games keep all they draw in buffers of many
+- * megabytes, and comparing those took one thread longer than drawing */
++/* Which pages of a buffer differ from `last`, one byte each, found with the help of two threads: games keep all they draw in
++ * buffers of many megabytes, and comparing those took one thread longer than drawing. A search for a buffer that the next
++ * commands will probably use begins before them (rwa_buffer_look) */
+ #define RWA_PAGE 4096
+-#define RWA_LOOK_BYTES (256u << 10) /* a thread's part at a time */
++#define RWA_LOOK_BYTES (128u << 10) /* a thread's part at a time */
+ #define RWA_LOOK_HELPERS 2
+-#define RWA_LOOK_LEAST (4u << 20) /* for less, the app needs the other cores more */
+-static struct {
+-   pthread_mutex_t one, lock; /* one search at a time; the fields below */
+-   pthread_cond_t begun, done;
+-   int started, helpers;
++#define RWA_LOOK_LEAST (4u << 20) /* for less, waking them at once takes too long, and the app needs the other cores more */
++#define RWA_LOOKS 16
++struct look {
++   const struct rwa_buffer *of; /* NULL: a free one */
+    const uint8_t *now, *last;
+    uint8_t *differs;
+-   size_t bytes;
+-   size_t next;               /* atomic */
+-   unsigned round, busy;
+-} look = { .one = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER,
+-           .done = PTHREAD_COND_INITIALIZER };
++   size_t bytes, next;          /* next: the first that no thread took */
++   unsigned busy;               /* threads at work on it */
++};
++static struct {
++   pthread_mutex_t lock;        /* for all of these */
++   pthread_cond_t begun, done;
++   int started;
++   struct look all[RWA_LOOKS];
++} looks = { .lock = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER };
++
++/* faster than the Mac's memcmp for bytes that are the same, as most are */
++static bool
++same_bytes(const uint8_t *a, const uint8_t *b, size_t n)
++{
++   for (; n >= 512; n -= 512, a += 512, b += 512) {
++      uint64_t x[64], y[64], d = 0;
++      memcpy(x, a, sizeof x);
++      memcpy(y, b, sizeof y);
++      for (unsigned i = 0; i < 64; i++)
++         d |= x[i] ^ y[i];
++      if (d)
++         return false;
++   }
++   return !memcmp(a, b, n);
++}
+ 
+-static void
+-look_for_changes(void)
++/* one part of it, if any is left; with the lock, which it lets go of meanwhile */
++static bool
++look_at_part(struct look *l)
+ {
+-   size_t at;
+-   while ((at = __atomic_fetch_add(&look.next, RWA_LOOK_BYTES, __ATOMIC_RELAXED)) < look.bytes)
+-      for (size_t end = MIN2(at + RWA_LOOK_BYTES, look.bytes); at < end; at += RWA_PAGE)
+-         look.differs[at / RWA_PAGE] = memcmp(look.now + at, look.last + at, MIN2(end - at, RWA_PAGE)) != 0;
++   if (!l->of || l->next >= l->bytes)
++      return false;
++   size_t at = l->next;
++   const size_t end = l->next = MIN2(at + RWA_LOOK_BYTES, l->bytes);
++   l->busy++;
++   pthread_mutex_unlock(&looks.lock);
++   for (; at < end; at += RWA_PAGE)
++      l->differs[at / RWA_PAGE] = !same_bytes(l->now + at, l->last + at, MIN2(end - at, RWA_PAGE));
++   pthread_mutex_lock(&looks.lock);
++   if (!--l->busy)
++      pthread_cond_broadcast(&looks.done);
++   return true;
+ }
+ 
+ static void *
+ look_helper(void *unused)
+ {
+-   unsigned round = 0;
+-   pthread_mutex_lock(&look.lock);
++   pthread_mutex_lock(&looks.lock);
+    for (;;) {
+-      while (look.round == round)
+-         pthread_cond_wait(&look.begun, &look.lock);
+-      round = look.round;
+-      pthread_mutex_unlock(&look.lock);
+-      look_for_changes();
+-      pthread_mutex_lock(&look.lock);
+-      if (!--look.busy)
+-         pthread_cond_signal(&look.done);
++      bool any = false;
++      for (unsigned i = 0; i < RWA_LOOKS && !any; i++)
++         any = look_at_part(&looks.all[i]);
++      if (!any)
++         pthread_cond_wait(&looks.begun, &looks.lock);
+    }
+    return NULL;
+ }
+ 
+-/* one byte a page, from `from`, which starts one; NULL without memory */
+-static uint8_t *
+-changed_pages(const struct rwa_buffer *buffer, size_t from, size_t to)
++static struct look *
++look_begin(const struct rwa_buffer *buffer, size_t from, size_t to)
+ {
+    uint8_t *differs = malloc((to - from) / RWA_PAGE + 1);
+-   if (!differs)
+-      return NULL;
+-   pthread_mutex_lock(&look.one);
+-   pthread_mutex_lock(&look.lock);
+-   if (!look.started) {
+-      look.started = 1;
+-      for (int i = 0; i < RWA_LOOK_HELPERS; i++) {
++   struct look *l = NULL;
++   pthread_mutex_lock(&looks.lock);
++   for (unsigned i = 0; differs && i < RWA_LOOKS && !l; i++)
++      if (!looks.all[i].of)
++         l = &looks.all[i];
++   if (l) {
++      *l = (struct look){ .of = buffer, .now = (const uint8_t *)buffer->map + from, .last = buffer->last + from,
++                          .differs = differs, .bytes = to - from };
++      for (; looks.started < RWA_LOOK_HELPERS; looks.started++) {
+          pthread_t t;
+          if (pthread_create(&t, NULL, look_helper, NULL))
+             break;
+          pthread_detach(t);
+-         look.helpers++;
+       }
++      pthread_cond_broadcast(&looks.begun);
+    }
+-   look.now = (const uint8_t *)buffer->map + from;
+-   look.last = buffer->last + from;
+-   look.differs = differs;
+-   look.bytes = to - from;
+-   look.next = 0;
+-   look.busy = look.helpers;
+-   look.round++;
+-   pthread_cond_broadcast(&look.begun);
+-   pthread_mutex_unlock(&look.lock);
+-   look_for_changes();
+-   pthread_mutex_lock(&look.lock);
+-   while (look.busy)
+-      pthread_cond_wait(&look.done, &look.lock);
+-   pthread_mutex_unlock(&look.lock);
+-   pthread_mutex_unlock(&look.one);
+-   return differs;
++   pthread_mutex_unlock(&looks.lock);
++   if (!l)
++      free(differs);
++   return l;
++}
++
++/* all of it, this thread too */
++static void
++look_finish(struct look *l)
++{
++   pthread_mutex_lock(&looks.lock);
++   while (look_at_part(l))
++      ;
++   while (l->busy)
++      pthread_cond_wait(&looks.done, &looks.lock);
++   pthread_mutex_unlock(&looks.lock);
++}
++
++static void
++look_end(struct look *l)
++{
++   pthread_mutex_lock(&looks.lock);
++   l->next = l->bytes;
++   while (l->busy)
++      pthread_cond_wait(&looks.done, &looks.lock);
++   free(l->differs);
++   l->differs = NULL;
++   l->of = NULL;
++   pthread_mutex_unlock(&looks.lock);
++}
++
++void
++rwa_buffer_look(struct rwa_buffer *buffer)
++{
++   if (buffer->copied && buffer->res && !buffer->valid && !buffer->look)
++      buffer->look = look_begin(buffer, 0, buffer->size);
++}
++
++bool
++rwa_buffer_looked(const struct rwa_buffer *buffer)
++{
++   return buffer->look != NULL;
++}
++
++void
++rwa_buffer_look_off(struct rwa_buffer *buffer)
++{
++   if (!buffer || !buffer->look)
++      return;
++   look_end(buffer->look);
++   buffer->look = NULL;
+ }
+ 
+ int
+@@ -3591,13 +3653,17 @@
+       }
+    }
+    const uint8_t *now = buffer->map;
+-   const size_t first = from;
+-   uint8_t *differs = ok && from < to && to - from > RWA_LOOK_LEAST ? changed_pages(buffer, from, to) : NULL;
++   const size_t first = buffer->look ? 0 : from;
++   struct look *look = !ok || from >= to ? NULL : buffer->look ? buffer->look
++                       : to - from > RWA_LOOK_LEAST ? look_begin(buffer, from, to) : NULL;
++   if (look)
++      look_finish(look);
++   const uint8_t *differs = look ? look->differs : NULL;
+    while (ok && from < to) {
+       size_t end = from;
+       while (end < to) {
+          const size_t n = MIN2(to - end, page);
+-         if (differs ? !differs[(end - first) / page] : !memcmp(now + end, buffer->last + end, n))
++         if (differs ? !differs[(end - first) / page] : same_bytes(now + end, buffer->last + end, n))
+             break;
+          end += n;
+       }
+@@ -3605,7 +3671,8 @@
+          ok = copied_upload(buffer, from, end);
+       from = end + page;
+    }
+-   free(differs);
++   if (look && look != buffer->look)
++      look_end(look);
+    if (!ok)
+       say(why, why_size, "no memory to send a buffer of %zu bytes to the GPU", buffer->size);
+    return ok ? 0 : -1;
+@@ -3647,7 +3714,7 @@
+       bool differs = false;
+       for (end = from; end < to; differs = true) {
+          const size_t next = MIN2((end / RWA_PAGE + 1) * RWA_PAGE, to);
+-         const bool same = !memcmp(now + end, buffer->last + end, next - end);
++         const bool same = same_bytes(now + end, buffer->last + end, next - end);
+          if (same && !differs)
+             end = next;
+          if (same)
+@@ -4063,6 +4130,7 @@
+    argbuf_scrub(buffer->device, buffer, NULL, NULL);
+    argbuf_forget_all(buffer);
+    rwa_buffer_name(buffer, 0);
++   rwa_buffer_look_off(buffer);
+    if (buffer->xfer)
+       pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
+    let_go(buffer->device, &buffer->res);
