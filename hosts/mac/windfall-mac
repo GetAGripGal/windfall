@@ -15,7 +15,7 @@
 #   ./windfall-mac run PROGRAM     a program with the card in its list of Metal devices (metal_devices.m: not every one)
 #   ./windfall-mac draw PROGRAM    the same with a device that also draws (3D, unfinished). draw --direct PROGRAM: while
 #                                  `windfall-amdgpu desktop` runs, frames of its size go straight to the card's monitor
-#   ./windfall-mac video PROGRAM   a program, such as ffmpeg or HandBrake, whose VideoToolbox encodes and decodes on an RX 9070 XT or PRO W7700
+#   ./windfall-mac video PROGRAM   a program, such as ffmpeg or HandBrake, whose VideoToolbox encodes and decodes on an RX 9070 XT, a PRO W7700 or an Nvidia card
 #   ./windfall-mac list on|off     the card in the list of Metal devices of apps while it runs, for computing, however they are started. Not in macOS's own
 #   ./windfall-mac old-displays  lists the displays that macOS remembers. --forget: removes the disconnected ones that `desktop` made
 #   ./windfall-mac status
@@ -107,7 +107,7 @@ start_once() {
         return
     fi
     : >"$NVIDIA_LOG" # as in `start`
-    nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "$@" >"$NVIDIA_LOG" 2>&1 </dev/null &
+    WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "$@" >"$NVIDIA_LOG" 2>&1 </dev/null &
     tool=$!
     for _ in $(seq 120); do
         if grep -q "^the card is the kernel's" "$NVIDIA_LOG"; then cat "$NVIDIA_LOG"; return; fi
@@ -296,8 +296,10 @@ draw)
     ;;
 video)
     [ $# -ge 2 ] || die "usage: $0 video PROGRAM [ARGUMENTS], for example: $0 video ffmpeg -i in.mp4 -c:v hevc_videotoolbox out.mp4"
-    ! nvidia_card || die "Video on an Nvidia card is not set up on a Mac yet"
-    if ! video_service >/dev/null; then # one for all programs, until the card is stopped
+    if nvidia_card; then # `serve` has it
+        nvidia_tool >/dev/null || die "The card isn't running: $0 start"
+        [ -S "$VIDEO_SOCKET" ] || { grep 'no video' "$NVIDIA_LOG" >&2 || true; die "The card's video encoder and decoder aren't there"; }
+    elif ! video_service >/dev/null; then # one for all programs, until the card is stopped
         "$HERE/windfall-amdgpu" gfx-ready || die "The card isn't running: $0 start VBIOS"
         rm -f "$VIDEO_SOCKET"
         WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" nohup "$HERE/windfall-amdgpu" --fw "$HERE/firmware" video >"$VIDEO_LOG" 2>&1 </dev/null &

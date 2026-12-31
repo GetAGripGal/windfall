@@ -8,6 +8,7 @@
 #include <deque>
 #include <fcntl.h>
 #include <poll.h>
+#include <string_view>
 #include <mutex>
 #include <sys/mman.h>
 
@@ -51,33 +52,66 @@ uint64_t now_us() {
     return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
 }
 
+int listen_at(const char *path) { // -1: errno says why
+    sockaddr_un a;
+    const int fd = wire::address_of(path, a) ? socket(AF_UNIX, SOCK_STREAM, 0) : (errno = ENAMETOOLONG, -1);
+    if (fd < 0) return -1;
+    unlink(path);
+    if (!bind(fd, reinterpret_cast<const sockaddr *>(&a), sizeof a) && !chmod(path, 0666) && !::listen(fd, 16)) return fd;
+    const int error = errno;
+    close(fd);
+    return errno = error, -1;
+}
+bool same_user(int fd) {
+#ifdef __APPLE__
+    uid_t user;
+    gid_t group;
+    return !getpeereid(fd, &user, &group) && user == geteuid();
+#else
+    return fd >= 0; // the simulator
+#endif
+}
+
 } // namespace
 
-VideoService::VideoService(VideoEngines &engines, const VideoMemory &memory, const char *path) : engines_(engines), memory_(memory), path_(path) {
-    sockaddr_un a;
-    listener_ = wire::address_of(path, a) ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
-    unlink(path);
-    if (listener_ < 0 || bind(listener_, reinterpret_cast<const sockaddr *>(&a), sizeof a) || chmod(path, 0666) || ::listen(listener_, 16)) {
-        const std::string error = strerror(errno);
-        if (listener_ >= 0) close(listener_);
-        fail("the video service at %s: %s", path, error.c_str());
-    }
+VideoService::VideoService(VideoEngines &engines, const VideoMemory &memory, const char *path) : engines_(engines), memory_(memory) {
+    if (!open_door(path)) fail("the video service at %s: %s", path, strerror(errno));
     thread_ = std::thread([this] { listen(); });
 }
 VideoService::~VideoService() {
     quit_ = true;
     thread_.join();
-    unlink(path_.c_str()), close(listener_);
     for (Peer &p : peers_) {
         if (!p.done) shutdown(p.fd, SHUT_RDWR);
         p.thread.join(), close(p.fd);
     }
+    for (const Door &d : doors_) unlink(d.path.c_str()), close(d.fd); // no thread is left that could open more
+}
+
+bool VideoService::open_door(const std::string &path) {
+    const std::lock_guard lock(doorMutex_);
+    for (const Door &d : doors_)
+        if (d.path == path) {
+            const int fd = wire::connect_to(path.c_str()); // still there?
+            if (fd >= 0) return close(fd), true;
+        }
+    const int fd = doors_.size() < 32 ? listen_at(path.c_str()) : (errno = EMFILE, -1);
+    if (fd >= 0) doors_.push_back({path, fd});
+    return fd >= 0;
 }
 
 void VideoService::listen() {
+    std::vector<pollfd> polled;
     while (!quit_) {
-        pollfd p{listener_, POLLIN, 0};
-        const int fd = poll(&p, 1, 200) > 0 ? accept(listener_, nullptr, nullptr) : -1;
+        polled.clear();
+        {
+            const std::lock_guard lock(doorMutex_);
+            for (const Door &d : doors_) polled.push_back({d.fd, POLLIN, 0});
+        }
+        int fd = -1;
+        if (poll(polled.data(), nfds_t(polled.size()), 200) > 0)
+            for (const pollfd &p : polled)
+                if (p.revents & POLLIN && (fd = accept(p.fd, nullptr, nullptr)) >= 0) break;
         peers_.remove_if([](Peer &peer) { return peer.done && (peer.thread.join(), close(peer.fd), true); });
         if (fd < 0) continue;
         if (peers_.size() >= 16) {
@@ -100,6 +134,13 @@ void VideoService::listen() {
 void VideoService::stream(int fd) {
     wire::Request q;
     if (!wire::receive_all(fd, &q, sizeof q) || q.version != wire::kVersion) return;
+    char door[wire::kDoorBytes];
+    if (q.what == wire::DOOR && same_user(fd) && wire::receive_all(fd, door, sizeof door)) { // `windfall-amdgpu video-door`
+        door[sizeof door - 1] = 0;
+        wire::Reply r;
+        r.ok = std::string_view(door).ends_with(wire::kDoor) && open_door(door); // it replaces a file of that name, and no other
+        wire::send_all(fd, &r, sizeof r);
+    }
     if (q.what == wire::OPEN && vcn::usable(q.format)) encode(fd, q.format);
     if (q.what == wire::OPEN_DECODER && vcn::usable(q.coded)) decode(fd, q.coded);
     fflush(stdout);
