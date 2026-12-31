@@ -323,8 +323,8 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | RTX PRO 6000 Blackwell Max-Q, Ampere Altra | 2928 | 2.6 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
+| RTX 3080 Ti, Raspberry Pi 5 | 983 | 7.8 s |
 | M5 Ultra Mac Studio's CPU, 36 cores | 964 | 8.0 s |
-| RTX 3080 Ti, Raspberry Pi 5 | 423 | 18.2 s |
 | M4 Max Mac Studio's CPU, 16 cores | 325 | 23.6 s |
 | RTX A4000, Ampere Altra, with older settings | 280 | 27.4 s |
 | RTX 3060, Raspberry Pi 5, with older settings | 190 | 40.4 s |
