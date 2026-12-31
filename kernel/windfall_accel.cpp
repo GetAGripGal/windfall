@@ -447,6 +447,7 @@ void begin_channels(Accel *a) {
 }
 #endif
 
+constexpr uint32_t kNaviCaps = WF_CAP_GFX10 | WF_CAP_GFX10_1 | WF_CAP_GFX11 | WF_CAP_GFX12;
 IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     const uint64_t dwords = in[1];
     uint64_t ringBytes = dwords * 4;
@@ -459,8 +460,9 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     }
     if (nv) ringBytes = WF_NV_PUSH + WF_NV_RING_ENTRIES * WF_NV_PUSH_SLOT;
 #endif
-    const bool gfx10 = inputs >= 14 && in[8] >= 10 && in[8] <= 12;
-    const uint32_t newer = !gfx10 ? 0u : in[8] == 11 ? WF_CAP_GFX11 : in[8] == 12 ? WF_CAP_GFX12 : 0u;
+    const bool gfx10 = inputs >= 14 && ((in[8] >= 10 && in[8] <= 12) || in[8] == WF_HANDOFF_GFX10_1);
+    const uint32_t newer = !gfx10 ? 0u : in[8] == 11 ? WF_CAP_GFX11 : in[8] == 12 ? WF_CAP_GFX12 :
+                           in[8] == WF_HANDOFF_GFX10_1 ? WF_CAP_GFX10_1 : 0u;
     if (gfx10) {
         for (unsigned i = 9; i <= 12; ++i)
             if (in[i] >= 0xffff) return kIOReturnBadArgument; // 256 KiB: the smallest register BAR of these cards
@@ -512,7 +514,7 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     a->hostTaken = nv ? in[11] : 0;
     a->stopped = false;
     if (nv) { // the firmware set up everything else
-        a->caps &= ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12);
+        a->caps &= ~kNaviCaps;
         if (in[8] == WF_NV_CARD_BLACKWELL) a->caps |= WF_CAP_NVIDIA_BLACKWELL;
         a->ringMask = WF_NV_RING_ENTRIES - 1;
         a->doorbell = uint32_t(in[10]);
@@ -531,7 +533,7 @@ IOReturn handoff(Accel *a, const uint64_t *in, uint32_t inputs) {
     a->dcnPipe = a->dcnRate = 0;
     a->dcnHeld = false;
 #endif
-    a->caps = (a->caps & ~(WF_CAP_GFX10 | WF_CAP_GFX11 | WF_CAP_GFX12)) | (gfx10 ? WF_CAP_GFX10 : 0u) | newer;
+    a->caps = (a->caps & ~kNaviCaps) | (gfx10 ? WF_CAP_GFX10 : 0u) | newer;
     a->rptrReg = gfx10 ? uint32_t(in[9]) : kRb0Rptr;
     a->wptrReg = gfx10 ? uint32_t(in[10]) : kRb0Wptr;
     a->hdpFlushReg = gfx10 ? uint32_t(in[11]) : kHdpFlush;
@@ -918,6 +920,9 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         if (one || !host::scanout_view(a->hostCtx, v)) return kIOReturnNotReady;
 #endif
         out[0] = v.phys ? host::bus_addr(v.phys) : 0, out[1] = v.width | uint64_t(v.height) << 32, out[2] = v.pitch, out[3] = v.flip;
+#if WF_HOST_CAPS & WF_CAP_DISPLAYS
+        if (one && host::display_off(a->hostCtx, uint32_t(in[1]))) out[3] |= WF_SCANOUT_OFF;
+#endif
         if (args->scalarOutputCount >= 7) { // and the hardware cursor
             out[4] = v.cursor ? host::bus_addr(v.cursor) : 0;
             out[5] = uint32_t(v.cursor_x) | uint64_t(uint32_t(v.cursor_y)) << 32;
@@ -1172,7 +1177,7 @@ constexpr uint8_t kName[][2] = { // revision, device index << 5 | suffix index
     {0xc7, 77}, {0xcf, 78}, {0xd7, 78}, {0xe0, 79}, {0xe1, 80}, {0xe3, 67}, {0xe7, 75}, {0xeb, 74}, {0xef, 76},
     {0xf7, 81}, {0xff, 79}, {0xe7, 114}, {0xef, 115}};
 void model_name(char *out, uint16_t device, uint8_t revision) {
-    const char *suffix = device == 0x73df && revision == 0xc1 ? "RX 6700 XT" : device == 0x7470 ? "PRO W7700"
+    const char *suffix = device == 0x73df && revision == 0xc1 ? "RX 6700 XT" : device == 0x7470 ? "PRO W7700" : device == 0x7341 ? "Pro W5500"
                        : device == 0x7550 && revision == 0xc0 ? "RX 9070 XT" : device == 0x7550 && revision == 0xc3 ? "RX 9070" : kSuffix[9];
     for (const auto &n : kName)
         if (n[0] == revision && device == kDevice[n[1] >> 5]) suffix = kSuffix[n[1] & 0x1f];
@@ -1240,16 +1245,17 @@ constexpr uint32_t kCursorSide = 128u; // the largest cursor; always the whole s
 // CRTC0's surface: the address latches at the next vertical blank (GRPH_FLIP_CONTROL's H_RETRACE_EN is 0).
 constexpr uint32_t kGrphPrimarySurfaceAddress = 0x1a04, kGrphPrimarySurfaceAddressHigh = 0x1a07;
 
-// The Navi cards' display engines, pipe 0 (dcn_3_0_0_offset.h, dcn_3_2_0_offset.h and dcn_4_1_0_offset.h, and _sh_mask.h:
+// The Navi cards' display engines, pipe 0 (dcn_2_0_0_offset.h, dcn_3_0_0_offset.h, dcn_3_2_0_offset.h and dcn_4_1_0_offset.h, and _sh_mask.h:
 // AMD, MIT; segment 2 of the DMU block in the card's IP discovery table). The next pipe's registers are a stride further.
 constexpr uint32_t kDcn = 0x34c0, kHubpStride = 0xdc, kCnvcStride = 0x16b, kOtgStride = 0x80;
-constexpr uint32_t kHubpSurface = kDcn + 0x060a, kHubpSurfaceHigh = kDcn + 0x060b, kCnvcCurControl = kDcn + 0x0cf1,
-                   kOtgHTotal = kDcn + 0x1b2a, kOtgVTotal = kDcn + 0x1b2f;
-struct Dcn { uint32_t pipes, viewport, cursorSettings, cursor, timer, otgControl; };
-constexpr Dcn kDcn30 = {5, kDcn + 0x05ea, kDcn + 0x065c, kDcn + 0x0678, kDcn + 0x051f, kDcn + 0x1b41},
-              kDcn32 = {4, kDcn + 0x05ea, kDcn + 0x065b, kDcn + 0x0678, kDcn + 0x0525, kDcn + 0x1b41},
-              kDcn41 = {4, kDcn + 0x05eb, kDcn + 0x0653, kDcn + 0x0679, kDcn + 0x0527, kDcn + 0x1b43};
-const Dcn &dcn(const Accel *a) { return a->caps & WF_CAP_GFX12 ? kDcn41 : a->caps & WF_CAP_GFX11 ? kDcn32 : kDcn30; }
+constexpr uint32_t kHubpSurface = kDcn + 0x060a, kHubpSurfaceHigh = kDcn + 0x060b, kOtgHTotal = kDcn + 0x1b2a, kOtgVTotal = kDcn + 0x1b2f;
+struct Dcn { uint32_t pipes, viewport, cursorSettings, cursor, timer, otgControl, blend; };
+constexpr Dcn kDcn20 = {5, kDcn + 0x05ea, kDcn + 0x065e, kDcn + 0x0678, kDcn + 0x051f, kDcn + 0x1b41, kDcn + 0x0ce0},
+              kDcn30 = {5, kDcn + 0x05ea, kDcn + 0x065c, kDcn + 0x0678, kDcn + 0x051f, kDcn + 0x1b41, kDcn + 0x0cf1},
+              kDcn32 = {4, kDcn + 0x05ea, kDcn + 0x065b, kDcn + 0x0678, kDcn + 0x0525, kDcn + 0x1b41, kDcn + 0x0cf1},
+              kDcn41 = {4, kDcn + 0x05eb, kDcn + 0x0653, kDcn + 0x0679, kDcn + 0x0527, kDcn + 0x1b43, kDcn + 0x0cf1};
+const Dcn &dcn(const Accel *a) { return a->caps & WF_CAP_GFX12 ? kDcn41 : a->caps & WF_CAP_GFX11 ? kDcn32 :
+                                                      a->caps & WF_CAP_GFX10_1 ? kDcn20 : kDcn30; }
 enum { kCurControl10, kCurSurface10, kCurSurfaceHigh10, kCurSize10, kCurPosition10, kCurHotSpot10, kCurDst10 = 7 }; // from Dcn::cursor on
 constexpr uint32_t kRecoutStart41 = kDcn + 0x0d1e, kRecoutSize41 = kDcn + 0x0d1f; // where the scaler puts the picture
 constexpr uint32_t kOtgCurrentMasterEn = 1u << 16;
@@ -1335,7 +1341,7 @@ void hw_cursor(void *ctx, const uint8_t *px, uint32_t stride, uint32_t w, uint32
 #endif
     if (!a || !a->ready || nvidia(a) || (a->gfx10 ? !dcn_ready(a) : !(rd(a, kGrphEnable) & 1u))) return; // nothing scanned out
     const uint32_t hub = a->gfx10 ? (a->dcnPipe - 1u) * kHubpStride : 0u;
-    const uint32_t cnvc = a->gfx10 ? kCnvcCurControl + (a->dcnPipe - 1u) * kCnvcStride : 0u;
+    const uint32_t cnvc = a->gfx10 ? dcn(a).blend + (a->dcnPipe - 1u) * kCnvcStride : 0u;
     const Dcn &d = dcn(a);
     const uint32_t cur = d.cursor + hub;
     uint32_t on = kHubpCurOn | (a->caps & (WF_CAP_GFX11 | WF_CAP_GFX12) ? kHubpCurReqMode32 : 0u);

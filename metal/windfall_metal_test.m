@@ -985,6 +985,35 @@ static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Binary archives as Blender uses them: one for each pipeline, in a file, which the next start asks for */
+static void archive_checks(id<MTLDevice> dev) {
+    printf("Binary archives:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:@"kernel void one(device int *b [[buffer(0)]]) { b[0] = 1; }\n"
+                                                    "kernel void two(device int *b [[buffer(0)]]) { b[0] = 2; }\n" options:nil error:&err];
+    MTLComputePipelineDescriptor *one = [MTLComputePipelineDescriptor new], *two = [MTLComputePipelineDescriptor new];
+    one.computeFunction = [lib newFunctionWithName:@"one"];
+    two.computeFunction = [lib newFunctionWithName:@"two"];
+    NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"windfall-test-archive.bin"]];
+    [[NSFileManager defaultManager] removeItemAtURL:file error:NULL];
+    MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+    id<MTLBinaryArchive> made = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    const BOOL empty = [made serializeToURL:file error:&err];
+    const BOOL saved = [made addComputePipelineFunctionsWithDescriptor:one error:&err] && [made serializeToURL:file error:&err];
+    check(made && !empty && saved, @"an archive with one pipeline is saved, an empty one isn't");
+    desc.url = file;
+    id<MTLBinaryArchive> loaded = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    one.binaryArchives = two.binaryArchives = loaded ? @[ loaded ] : @[];
+    const MTLPipelineOption miss = (MTLPipelineOption)4; /* MTLPipelineOptionFailOnBinaryArchiveMiss */
+    id<MTLComputePipelineState> in = [dev newComputePipelineStateWithDescriptor:one options:miss reflection:NULL error:&err];
+    err = nil;
+    id<MTLComputePipelineState> out = [dev newComputePipelineStateWithDescriptor:two options:miss reflection:NULL error:&err];
+    check(loaded && in && !out && err, @"loaded again, it has that pipeline and not another one");
+    [[NSFileManager defaultManager] removeItemAtURL:file error:NULL];
+    err = nil;
+    check(![dev newBinaryArchiveWithDescriptor:desc error:&err] && err, @"a file that isn't there is an error");
+}
+
 /* More than 65536 threadgroups in y or z: GFX12 counts them in 16 bits. Every thread writes its own word once. */
 static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -1122,6 +1151,40 @@ static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         check(ran && !wrong, [NSString stringWithFormat:@"%s in a buffer (%u of %u wrong)%s", kind == 3 ? "another SIMD-group's writes" : names[kind],
                               wrong, n, p ? "" : err.description.UTF8String]);
     }
+}
+
+/* Threads that count in one place, as Cycles fills its queues: a warp may add once for all of its threads, but every thread
+ * still gets a number of its own. In a loop, and with other amounts than 1. */
+static void counter_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void fill(device atomic_uint *n [[buffer(0)]], device atomic_uint *seen [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    if ((i * 2654435761u) >> 30 == 0u) return;\n"
+        "    for (uint k = 0; k <= i % 5u; ++k) {\n"
+        "        const uint at = atomic_fetch_add_explicit(&n[k & 1u], 1u + (i & 1u), memory_order_relaxed);\n"
+        "        for (uint j = 0; j <= (i & 1u); ++j) atomic_fetch_add_explicit(&seen[(k & 1u) * 262144u + at + j], 1u, memory_order_relaxed); } }\n";
+    printf("Threads that count in one place:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"fill"] error:&err] : nil;
+    const uint32_t threads = 40000;
+    id<MTLBuffer> n = [dev newBufferWithLength:8 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> seen = [dev newBufferWithLength:2 * 262144 * 4 options:MTLResourceStorageModeShared];
+    uint32_t *c = n.contents, *s = seen.contents, want[2] = {0, 0}, wrong = 0;
+    memset(c, 0, 8);
+    memset(s, 0, 2 * 262144 * 4);
+    for (uint32_t i = 0; i < threads; ++i)
+        for (uint32_t k = 0; (i * 2654435761u) >> 30 && k <= i % 5; ++k) want[k & 1] += 1 + (i & 1);
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:n offset:0 atIndex:0];
+        [e setBuffer:seen offset:0 atIndex:1];
+        [e dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    for (uint32_t k = 0; k < 2; ++k)
+        for (uint32_t i = 0; i < 262144; ++i) wrong += s[k * 262144 + i] != (i < want[k]);
+    check(ran && c[0] == want[0] && c[1] == want[1] && !wrong,
+          [NSString stringWithFormat:@"counted %u and %u of %u and %u, %u numbers wrong%s%s", c[0], c[1], want[0], want[1], wrong,
+                                     err ? ": " : "", err ? err.description.UTF8String : ""]);
 }
 
 /* Private arrays, most of them too large for registers, with the whole GPU busy. */
@@ -2649,8 +2712,10 @@ int main(int argc, char **argv) {
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);
             linked_function_checks(dev, q);
+            archive_checks(dev);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
+            counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);
             funnel_shift_checks(dev, q);
             narrow_load_checks(dev, q);

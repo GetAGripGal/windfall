@@ -4,6 +4,8 @@
 // packets; it can't tell whether real hardware agrees. The firmware files are made up.
 // Usage: gfx11_sim DIR   (DIR receives the firmware files)
 #include "dp_sim.hpp"
+#include "desktop.hpp"
+#include "displays.hpp"
 #include "gfx11.hpp"
 #include "stock_mac.hpp"
 #include "modes.hpp"
@@ -13,6 +15,7 @@
 #include "../video/client.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <csignal>
 #include <cstdio>
@@ -20,6 +23,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -294,8 +298,10 @@ struct Card {
         if (!powered && ((r >= kBlocks[GC].base[0] && r < 0x3200) || (r >= kBlocks[GC].base[1] && r < 0x10000)))
             bad("a graphics register before the graphics engine runs", r);
     }
+    std::map<uint32_t, unsigned> flushes; // ACK registers of TLB flushes under way, and how often each was read
     uint32_t rd(uint32_t r) {
         check_gfx(r), video.check(r);
+        if (const auto f = flushes.find(r); f != flushes.end()) return f->second++ ? 3 : 1; // VMID 1 is done later
         if (r == 1) { // MM_DATA
             const uint64_t off = uint64_t(reg[6]) << 31 | (reg[0] & 0x7fffffff);
             if (!(reg[0] >> 31)) bad("MM_INDEX without its VRAM bit", reg[0]);
@@ -309,13 +315,16 @@ struct Card {
     }
     void wr(uint32_t r, uint32_t v) {
         check_gfx(r);
+        for (const auto &[ack, looks] : flushes)
+            if (looks < 2) bad("goes on before both VMIDs' TLB flush is done", ack);
+        flushes.clear();
         const uint32_t before = std::exchange(reg[r], v);
         display_engine(r, v);
         video.write(r, before, v);
         const uint32_t gcEng = regGCVM_INVALIDATE_ENG1_REQ - regGCVM_INVALIDATE_ENG0_REQ;
         const uint32_t mmEng = regMMVM_INVALIDATE_ENG1_REQ - regMMVM_INVALIDATE_ENG0_REQ;
-        if (r == REG(GC, GCVM_INVALIDATE_ENG0_REQ) + 17 * gcEng) reg[REG(GC, GCVM_INVALIDATE_ENG0_ACK) + 17 * gcEng] = 1;
-        if (r == REG(MMHUB, MMVM_INVALIDATE_ENG0_REQ) + 17 * mmEng) reg[REG(MMHUB, MMVM_INVALIDATE_ENG0_ACK) + 17 * mmEng] = 1;
+        if (r == REG(GC, GCVM_INVALIDATE_ENG0_REQ) + 17 * gcEng) flushes[REG(GC, GCVM_INVALIDATE_ENG0_ACK) + 17 * gcEng] = 0;
+        if (r == REG(MMHUB, MMVM_INVALIDATE_ENG0_REQ) + 17 * mmEng) flushes[REG(MMHUB, MMVM_INVALIDATE_ENG0_ACK) + 17 * mmEng] = 0;
         if (r == REG(MP0, MP0_SMN_C2PMSG_35)) bootloader(v);
         if (r == REG(MP0, MP0_SMN_C2PMSG_64)) reg[r] = 0x80000000;
         if (r == REG(MP0, MP0_SMN_C2PMSG_67)) psp_ring(v);
@@ -614,6 +623,8 @@ int main(int argc, char **argv) {
         put_connectors(vbios);
         check("a monitor on a DisplayPort adapter", check_display(card, bus, argv[1], vbios) && !card.problems);
         check("a DisplayPort monitor", check_displayport(card, bus, argv[1], vbios) && !card.problems);
+        check("several monitors", check_heads(card, bus, argv[1], vbios) && !card.problems);
+        check("the desktop on several monitors", check_desktop(card, bus, argv[1], vbios) && !card.problems);
         check("the video encoder", check_video(card, bus, argv[1]) && !card.problems);
         check("the video service", check_video_server(card, bus, argv[1]) && !card.problems);
     }

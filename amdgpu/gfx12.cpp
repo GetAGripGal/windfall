@@ -21,15 +21,18 @@
  */
 #include "dp_link.hpp"
 #include "gfx12.hpp"
+#include "card.hpp" // displays/
 #include "modes.hpp"
 #include "soc15.hpp"
 #include "windfall_abi.h"
 #include "windfall_gfx10_pm4.h" // GFX12 kept these packets
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <utility>
 
 #include "asic_reg/dcn/dcn_4_1_0_offset.h" // DCN 4.0.1
 #include "asic_reg/gc/gc_12_0_0_offset.h" // 12.0.1 has no file of its own
@@ -864,13 +867,13 @@ bool display_message(const Gpu &g, const char *what, uint32_t msg, uint32_t arg,
     return ok;
 }
 // Asks for display clocks of `mhz` and the voltage they need (dcn401_update_clocks).
-bool display_power(const Gpu &g, uint32_t mhz) {
+bool display_power(const Gpu &g, uint32_t mhz, bool several) {
     constexpr uint32_t kSetHardMinByFreq = 9, kReturnHardMinStatus = 0x15, kSetAlwaysWaitDmcubResp = 0x16;
     if (!g.psp_runs()) return printf("The SMU does not run: run gfx-init first\n"), false;
     uint32_t got = 0;
     if (!display_message(g, "display firmware", kSetAlwaysWaitDmcubResp, 0, got)) return false;
     const struct { const char *name; uint32_t clk, mhz; } clocks[] = {
-        {"fetch clock", PPCLK_DCFCLK, mhz > 170 ? 600u : 199u}, {"pipe clock", PPCLK_DPPCLK, mhz}, {"display clock", PPCLK_DISPCLK, mhz}};
+        {"fetch clock", PPCLK_DCFCLK, mhz > 170 || several ? 600u : 199u}, {"pipe clock", PPCLK_DPPCLK, mhz}, {"display clock", PPCLK_DISPCLK, mhz}};
     for (const auto &c : clocks) {
         if (!display_message(g, c.name, kSetHardMinByFreq, c.clk << 16 | c.mhz, got)) return false;
         got /= 1000; // the reply is in kHz
@@ -883,8 +886,21 @@ bool display_power(const Gpu &g, uint32_t mhz) {
     return true;
 }
 
+// Several monitors share the buffer, and at large modes it is empty before the memory has changed its clock: then the clock
+// has to stay at its highest, through the display driver's mailbox so that memory_floor() goes on.
+bool hold_memory(const Gpu &g, bool on) {
+    const uint32_t clk = uint32_t(PPCLK_UCLK) << 16;
+    uint32_t mhz = 0, got = 0;
+    if (!smu_call(g, "a memory clock", on ? PPSMC_MSG_GetMaxDpmFreq : PPSMC_MSG_GetMinDpmFreq, clk, &mhz) ||
+        !display_message(g, "memory clock", 9, clk | (mhz & 0xffff), got)) return false; // SetHardMinByFreq
+    printf("  the display holds the memory clock at %u MHz or more\n", mhz & 0xffff);
+    if (on) sleep_us(20000); // until it is there
+    return true;
+}
+
 #define DCN32 1 // what it shares with Navi 32's
 #define DCN41 1
+#define DCN20 0
 #define OFFSET(name) reg##name
 #include "navi_display.inc"
 #define VCN5 1
@@ -1645,6 +1661,7 @@ int gfx12_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbi
 bool gfx12_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
 uint32_t gfx12_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) { return monitor_id(bus, vbios); }
 const ScreenCalls kGfx12ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
+std::unique_ptr<displays::Heads> gfx12_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill) { return open_heads(bus, fwDir, vbios, std::move(fill)); }
 void gfx12_flush(const Bus &bus) { Gpu(bus).flush(); }
 int gfx12_display_status(const Bus &bus) { return display_status(bus); }
 int gfx12_display_edid(const Bus &bus, const Gfx10Vbios &vbios) { return display_edid(bus, vbios); }

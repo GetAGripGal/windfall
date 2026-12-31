@@ -26,7 +26,7 @@
  *   3 HANDOFF   root: in[0] ring offset, [1] ring dwords, [2] wptr,
  *               [3] fence offset, [4] last sequence, [5] VRAM MC base,
  *               [6] client area offset, [7] its bytes. For a GFX10 card (Navi
- *               22) also [8] 10, [9] CP_RB0_RPTR, [10] CP_RB0_WPTR (its _HI
+ *               22) also [8] 10 (WF_HANDOFF_GFX10_1 for Navi 14), [9] CP_RB0_RPTR, [10] CP_RB0_WPTR (its _HI
  *               follows), [11] the HDP flush and [12] the HDP invalidate
  *               register, as dword offsets, [13] VRAM MiB, and with compute
  *               queues [14] their offset, [15] WF_QUEUES(). For an Nvidia
@@ -68,7 +68,8 @@
  *               the client does too). With WF_CAP_DISPLAYS one more input
  *               for TARGET and FLIP is a display's number, and TARGET has
  *               out[4] the IOSurface swapped in last. WF_SCANOUT_VIEW with in[1] a display's
- *               number (WF_CAP_DISPLAYS): out as without inputs, for that one;
+ *               number (WF_CAP_DISPLAYS): out as without inputs, for that one, and
+ *               out[3] with WF_SCANOUT_OFF while macOS has turned it off;
  *               NotReady while macOS doesn't have it
  *  12 DISPLAY   (WF_CAP_DISPLAY) root: the card's display, for the host's.
  *               in[0] WF_DISPLAY_MODES with a wf_display as the structure
@@ -173,6 +174,7 @@ enum { WF_RESET_STOP = 1, WF_RESET_BUS = 2, WF_RESET_RESTORE = 3, WF_RESET_REPLU
 enum { WF_TURNS_ON = 1, WF_TURNS_OFF = 2 };
 enum { WF_SCANOUT_TARGET = 1, WF_SCANOUT_FLIP = 2, WF_SCANOUT_RELEASE = 3, WF_SCANOUT_VIEW = 4 };
 enum { WF_DISPLAY_MODES = 1, WF_DISPLAY_WANTED = 2, WF_DISPLAY_HOLD = 3, WF_DISPLAY_SHOWN = 4, WF_DISPLAY_GONE = 5, WF_DISPLAY_COUNT = 6 };
+#define WF_SCANOUT_OFF (1ull << 32)    /* the monitor should get no signal */
 #define WF_DISPLAYS 4u                 /* that a host with WF_CAP_DISPLAYS can have: as many as a card has heads */
 
 #include <stdint.h>
@@ -211,11 +213,14 @@ struct wf_display {
 #define WF_CAP_COPY_CHANNELS (1u << 19) /* with WF_CAP_CHANNELS: WF_PUSH_COPY */
 #define WF_CAP_RESET (1u << 20)        /* RESET, and INFO out[9] */
 #define WF_EXIT_REPLUGGED 75           /* a tool's exit status after REPLUG: worth another start once the card is back */
+#define WF_CAP_GFX10_1 (1u << 21)      /* with WF_CAP_GFX10: a GFX10.1 card (RDNA1), whose shaders and display engine differ */
 #define WF_CAP_DISPLAYS (1u << 22)     /* with WF_CAP_SCANOUT and DISPLAY: the host has a display for each of several monitors on the card */
 #define WF_GLYPH_SIDE 128u             /* SCREEN */
 #define WF_PUSH_MAX 128u               /* entries in one PUSH */
 #define WF_PUSH_COPY 1u                /* PUSH in[0], WAIT in[2] */
 /* 1 << 16 was MCLK_HIGH (pin the memory clock): kernels up to Dec 2026 may still set it, and nothing reads it */
+
+#define WF_HANDOFF_GFX10_1 101u /* HANDOFF in[8] */
 
 /* ALLOC in[1] */
 #define WF_ALLOC_HIGH 1u /* VRAM above the CPU aperture, GPU-only */

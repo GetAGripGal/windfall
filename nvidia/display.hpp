@@ -58,6 +58,7 @@ public:
     bool pointer(bool on, int32_t x, int32_t y, uint32_t head = 0); // its top left corner, in the picture's pixels. False: not now
     void hide(uint32_t head = 0);
     bool sound(uint32_t head = 0) const { return head_[head].soundDisplay; } // the monitor plays sound, and the card's HD Audio function knows of it
+    void standby(const Output &o); // after hide()
     bool lost(const Output &output); // a DisplayPort monitor is there, but receives no link: it was off, or away. show() brings it back
     DpLink link(uint32_t head = 0) const { return head_[head].link; } // DisplayPort's, while a picture is on; otherwise 0 lanes
     uint32_t line(uint32_t head = 0); // the line that the head is sending now: it changes while a picture is on

@@ -31,14 +31,16 @@
 #define PACO_VERSION 5u
 #define PACO_GFX8 8u    /* Polaris: gfx803 */
 #define PACO_GFX10 10u  /* Navi 22: gfx1031, wave64 */
+#define PACO_GFX10_1 101u /* Navi 14: gfx1012, wave64. RDNA1 lacks some of RDNA2's instructions and has hazards of its own */
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
-#define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
+#define PACO_GFX12 12u  /* Navi 48: gfx1201, wave32 or 64 (PACO_WAVE32) */
 #define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
 #define PACO_SM120 120u /* Nvidia GB20x (Blackwell), shader model 12.0 */
 #define PACO_USER_SGPRS 10u
 /* GFX8 and 10, kernels that need scratch memory only (paco_header.user_sgprs says so): behind those, two more with its
  * address, as the start of a buffer descriptor */
 #define PACO_SCRATCH_SGPRS 2u
+#define PACO_WAVE32 (1u << 31) /* in paco_header.user_sgprs: waves of 32 lanes instead of 64 (GFX10 on; CS_W32_EN) */
 #define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u
@@ -80,8 +82,13 @@ struct paco_header {
    uint32_t texture_mask;   /* Metal texture slots the kernel uses */
    uint32_t texture_write_mask; /* ... of those, the ones it stores to */
    uint32_t sampler_mask;   /* Metal sampler slots the kernel uses (constexpr samplers are in the code) */
-   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120 */
+   uint32_t gfx;            /* PACO_GFX8, PACO_GFX10, PACO_GFX10_1, PACO_GFX11, PACO_GFX12, PACO_SM86 or PACO_SM120 */
 };
+
+/* As windfall-aco --gfx takes it. */
+static inline const char *paco_gfx_name(uint32_t gfx) {
+   return gfx == PACO_GFX12 ? "12" : gfx == PACO_GFX11 ? "11" : gfx == PACO_GFX10_1 ? "10.1" : gfx == PACO_GFX10 ? "10" : gfx == PACO_GFX8 ? "8" : gfx == PACO_SM86 ? "sm86" : gfx == PACO_SM120 ? "sm120" : "?";
+}
 
 /* The binding table holds only what the kernel uses, since the CPU writes it over PCIe for every
  * dispatch: buffer entries up to the highest slot used, then a descriptor for each texture slot

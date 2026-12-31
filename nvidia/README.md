@@ -127,10 +127,11 @@ in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchm
 | `../include/windfall_nvidia.h` | The card's commands, and what the tool hands to the kernel |
 | `../amdgpu/paco_nvidia.h` | How a Metal kernel is launched: a grid may take several launches |
 | `display.cpp`, `display.hpp` | Monitors and a picture on the card's own outputs |
-| `screen.cpp`, `screen.hpp` | The macOS desktop on them |
-| `mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
-| `screens.cpp`, `screens.hpp` | Several monitors, each with a display of the host's |
-| `host_monitors.cpp`, `host_monitors.hpp` | The way back: frames that the card drew, for monitors on the host's own ports |
+| `displays.hpp`, `../displays/card.hpp` | The card's part of the next four, which AMD's cards share |
+| `../displays/screen.cpp`, `screen.hpp` | The macOS desktop on them |
+| `../displays/mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
+| `../displays/screens.cpp`, `screens.hpp` | Several monitors, each with a display of the host's |
+| `../displays/host_monitors.cpp`, `host_monitors.hpp` | The way back: frames that the card drew, for monitors on the host's own ports |
 | `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
 | `nvdec.hpp`, `nvenc.hpp`, `nvenc_controls.hpp`, `video_abi.hpp` | What the video decoder and encoder are told |
@@ -341,7 +342,7 @@ name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a 
 another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
 
 Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: the Pi 5 with a Pectin that has it) and `--monitor any`:
-`screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
+`../displays/screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
 arranges or mirrors them. A new monitor gets the first free display. An unplugged one takes its display along after about two seconds,
 which leaves time to move the cable to another port; the last one's display stays and waits. All displays share one pool of buffers,
 four of 32 MiB for each display, and the renderer never draws into one that a monitor shows (`wf_desktop_pick`).
@@ -351,7 +352,7 @@ four of 32 MiB for each display, and the renderer never draws into one that a mo
   the monitor's preferred size. If the card stops drawing, they go black.
 - **The Pi's own GPU draws it**: the card's monitors borrow the displays of the Pi's two HDMI ports, at one resolution each, and the card copies their pictures.
 - **Monitors on the Pi's own ports** while the card draws the desktop: the card's copy engine writes each finished frame into the hidden one of
-  Pectin's two buffers for that port (`host_monitors.cpp`), and Pectin shows it.
+  Pectin's two buffers for that port (`../displays/host_monitors.cpp`), and Pectin shows it.
 
 On December 29, 2026, an RTX 3060 in a Pi 5 drove a JetKVM on HDMI at 1920x1080, 60 Hz, and an MSI G241 on DisplayPort at 1920x1080, 144 Hz, with a desktop
 on each. Changing the MSI to 60 Hz and back left the other picture alone. A day later an EDID emulator on another DisplayPort and a monitor on the Pi's own

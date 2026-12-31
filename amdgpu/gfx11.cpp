@@ -18,15 +18,18 @@
  */
 #include "dp_link.hpp"
 #include "gfx11.hpp"
+#include "card.hpp" // displays/
 #include "modes.hpp"
 #include "soc15.hpp"
 #include "vcn_encode.hpp"
 #include "windfall_gfx10_pm4.h" // GFX11 kept these packets
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <utility>
 
 #include "asic_reg/dcn/dcn_3_2_0_offset.h"
 #include "asic_reg/gc/gc_11_0_3_offset.h" // the hub's registers are not where gc_11_0_0 has them
@@ -501,7 +504,7 @@ bool load_firmware(const char *dir, Firmware &fw) {
         }                                                                                                          \
     } while (0)
 
-// gmc_v11_0_flush_gpu_tlb for VMIDs 0 and 1 on engine 17, without the semaphore (power gating is off).
+// gmc_v11_0_flush_gpu_tlb for VMIDs 0 and 1 on engine 17, without the semaphore (power gating is off). Each has its ACK.
 #define FLUSH_HUB(g, IP, P, ok)                                                                                    \
     do {                                                                                                           \
         const uint32_t eng = 17 * (reg##P##VM_INVALIDATE_ENG1_REQ - reg##P##VM_INVALIDATE_ENG0_REQ);               \
@@ -512,7 +515,7 @@ bool load_firmware(const char *dir, Firmware &fw) {
                              FIELD(P##VM_INVALIDATE_ENG0_REQ, INVALIDATE_L2_PDE2, 1) |                             \
                              FIELD(P##VM_INVALIDATE_ENG0_REQ, INVALIDATE_L1_PTES, 1);                              \
         (g).wr(REG(IP, P##VM_INVALIDATE_ENG0_REQ) + eng, req);                                                     \
-        ok = wait_reg(g, REG(IP, P##VM_INVALIDATE_ENG0_ACK) + eng, 1, 1, 100);                                     \
+        ok = wait_reg(g, REG(IP, P##VM_INVALIDATE_ENG0_ACK) + eng, 3, 3, 100);                                     \
     } while (0)
 
 bool start_mmhub(Gpu &g) {
@@ -845,7 +848,7 @@ bool display_message(const Gpu &g, const char *what, uint32_t msg, uint32_t arg,
 }
 // Asks for display clocks of `mhz` and the voltage they need (dcn32_update_clocks). Linux has the display fetch its
 // frames at 199 MHz for 1920x1080; 600 leaves room for the largest modes.
-bool display_power(const Gpu &g, uint32_t mhz) {
+bool display_power(const Gpu &g, uint32_t mhz, bool several) {
     constexpr uint32_t kSetHardMinByFreq = 9, kNumOfDisplays = 0xe, kSetAlwaysWaitDmcubResp = 0x14, kReturnHardMinStatus = 0x15;
     if (!g.psp_runs()) return printf("The SMU does not run: run gfx-init first\n"), false;
     uint32_t got = 0;
@@ -853,7 +856,7 @@ bool display_power(const Gpu &g, uint32_t mhz) {
     if (!display_message(g, "display firmware", kSetAlwaysWaitDmcubResp, 0, got) ||
         !display_message(g, "number of displays", kNumOfDisplays, 0, got)) return false;
     const struct { const char *name; uint32_t clk, mhz; } clocks[] = {
-        {"fetch clock", PPCLK_DCFCLK, mhz > 170 ? 600u : 199u}, {"pipe clock", PPCLK_DPPCLK, mhz}, {"display clock", PPCLK_DISPCLK, mhz}};
+        {"fetch clock", PPCLK_DCFCLK, mhz > 170 || several ? 600u : 199u}, {"pipe clock", PPCLK_DPPCLK, mhz}, {"display clock", PPCLK_DISPCLK, mhz}};
     for (const auto &c : clocks) {
         if (!display_message(g, c.name, kSetHardMinByFreq, c.clk << 16 | c.mhz, got)) return false;
         got /= 1000; // the reply is in kHz
@@ -865,7 +868,20 @@ bool display_power(const Gpu &g, uint32_t mhz) {
     return true;
 }
 
+// Several monitors share the buffer, and at large modes it is empty before the memory has changed its clock: then the clock
+// has to stay at its highest, through the display driver's mailbox so that memory_floor() goes on.
+bool hold_memory(const Gpu &g, bool on) {
+    const uint32_t clk = uint32_t(PPCLK_UCLK) << 16;
+    uint32_t mhz = 0, got = 0;
+    if (!smu_call(g, "a memory clock", on ? PPSMC_MSG_GetMaxDpmFreq : PPSMC_MSG_GetMinDpmFreq, clk, &mhz) ||
+        !display_message(g, "memory clock", 9, clk | (mhz & 0xffff), got)) return false; // SetHardMinByFreq
+    printf("  the display holds the memory clock at %u MHz or more\n", mhz & 0xffff);
+    if (on) sleep_us(20000); // until it is there
+    return true;
+}
+
 #define DCN32 1
+#define DCN20 0
 #define DCN41 0
 #define OFFSET(name) reg##name
 #include "navi_display.inc"
@@ -1414,6 +1430,7 @@ int gfx11_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display
 bool gfx11_sound_connected(const Bus &bus, bool &dp) { return sound_connected(bus, dp); }
 bool gfx11_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
 uint32_t gfx11_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) { return monitor_id(bus, vbios); }
+std::unique_ptr<displays::Heads> gfx11_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill) { return open_heads(bus, fwDir, vbios, std::move(fill)); }
 void gfx11_flush(const Bus &bus) { Gpu(bus).flush(); }
 const ScreenCalls kGfx11ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
 int gfx11_display_watch(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const DisplayHost &host, unsigned rounds) {

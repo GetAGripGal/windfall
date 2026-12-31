@@ -10,6 +10,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <functional>
+#include <sched.h>
 #include <string>
 #include <sys/file.h>
 #include <unistd.h>
@@ -17,10 +18,25 @@
 
 namespace windfall::amdgpu {
 
+#ifdef WINDFALL_SIM_CLOCK // ci/gfx*_sim.sh: the simulated cards answer at once, so nobody has to sit out the pauses
+inline thread_local uint64_t simSleptUs = 0; // what this thread believes it slept
+inline void sleep_us(long us) { simSleptUs += uint64_t(us), sched_yield(); }
+inline uint64_t now_ms() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000 + (uint64_t(t.tv_nsec) / 1000 + simSleptUs) / 1000;
+}
+#else
 inline void sleep_us(long us) {
     const timespec ts{us / 1000000, us % 1000000 * 1000};
     nanosleep(&ts, nullptr);
 }
+inline uint64_t now_ms() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000 + uint64_t(t.tv_nsec) / 1000000;
+}
+#endif
 inline void barrier() {
 #ifdef __aarch64__
     __asm__ volatile("dsb sy" ::: "memory");
@@ -29,12 +45,10 @@ inline void barrier() {
 #endif
 }
 inline bool wait_for(const std::function<bool()> &done, int ms) {
-    timespec t0, t;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const uint64_t start = now_ms();
     for (;;) {
         if (done()) return true;
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 > ms) return done();
+        if (now_ms() - start > uint64_t(ms)) return done();
         sleep_us(50);
     }
 }
@@ -134,7 +148,7 @@ inline bool fill_client_table(const Card &g, uint64_t table, uint64_t tableEnd, 
 
 // One "name value..." line per fact, for radeonsi's ac_windfall_drm.c. gc: the discovery table's gc_info_v1_0 from gc_num_se on.
 inline void write_card_head(FILE *f, const Card &g, unsigned major, unsigned minor, unsigned rev, uint32_t chipRev,
-                            uint32_t gbAddrConfig, const uint32_t (&gc)[17]) {
+                            uint32_t gbAddrConfig, const uint32_t *gc) {
     fprintf(f, "# written by windfall-amdgpu: what the card, its VBIOS and its firmware files say\n");
     fprintf(f, "gc_version %u %u %u\n", major, minor, rev);
     fprintf(f, "device 0x%x 0x%x %u\n", g.bus.deviceId, g.bus.revision, chipRev);
@@ -180,12 +194,12 @@ inline bool load_file(const std::string &path, std::vector<uint8_t> &out) {
     return true;
 }
 // The clocks, and each firmware file's ucode_version and feature version; closes f.
-inline bool write_card_tail(FILE *f, const Gfx10Vbios &vbios, const std::string &firmware) {
+inline bool write_card_tail(FILE *f, const Gfx10Vbios &vbios, const std::string &firmware, const char *suffix = ".bin") {
     fprintf(f, "clocks_10khz %u %u %u\n", vbios.refClock, vbios.engineClock, vbios.memoryClock);
     bool ok = true;
     for (const char *name : {"pfp", "me", "mec"}) {
         std::vector<uint8_t> raw;
-        ok = ok && load_file(firmware + name + ".bin", raw);
+        ok = ok && load_file(firmware + name + suffix, raw);
         const Bytes b{raw};
         fprintf(f, "fw_%s %u %u\n", name, b.u32(16), b.u32(32));
     }

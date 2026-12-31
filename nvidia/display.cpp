@@ -290,6 +290,9 @@ void Display::end_link(Head &h) {
     train(o, 0, {h.link.rate ? h.link.rate : kDpRates[0], 0});
     h.link = {}, h.linkDisplay = 0;
 }
+void Display::standby(const Output &o) { // left alone, a monitor may keep waking to look for a picture. start_link() wakes it
+    if (o.display_port()) dp_write(aux(o.id), 0x600, uint8_t(2));
+}
 bool Display::lost(const Output &o) {
     bool answered = false;
     return o.display_port() && !dp_link_ok(aux(o.id), answered) && answered;

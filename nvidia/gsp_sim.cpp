@@ -10,13 +10,10 @@
 #include "compute.hpp"
 #include "dp_sim.hpp"
 #include "mac_buffers.hpp"
+#include "displays.hpp"
 #include "mac_screen.hpp"
-#include "mirror.hpp"
-#include "screen.hpp"
-#include "screens.hpp"
 #include "sensors.hpp"
 #include "gsp.hpp"
-#include "host_monitors.hpp"
 #include "paco_nvidia.h"
 #include "shaders/collatz.hpp"
 #include "shaders/collatz_blackwell.hpp"
@@ -42,6 +39,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // macOS's side for kext_bus.hpp: a kernel with a card whose registers are plain memory
@@ -495,7 +494,8 @@ public:
         return 0;
     }
     void wr32(uint32_t r, uint32_t v) override {
-        tick(1);
+        if (r >= 0x700000 && r < 0x800000) time++; // clearing VRAM is most of what the driver writes: the firmware looks later
+        else tick(1);
         if (Falcon *f = falcon(r)) return falcon_write(*f, r - f->base, v);
         if (r >= 0x9000 && r < 0x9100) { other[r] = v; return; } // the sequencer's
         if (r == (gb ? 0x10fd40 : 0x1700)) { window = uint64_t(v) << 16; return; }
@@ -1639,8 +1639,8 @@ public:
 
     Fault fault;
     const Files &files_;
-    std::map<uint64_t, Bytes> vramPages;
-    std::set<uint64_t> tables;             // pages that hold page tables
+    std::unordered_map<uint64_t, Bytes> vramPages;
+    std::unordered_set<uint64_t> tables;             // pages that hold page tables
     std::map<uint64_t, uint32_t> contexts; // pages of context buffers, and their numbers
     std::map<std::pair<uint32_t, uint32_t>, Object> objects;
     std::map<uint32_t, Channel> channels;
@@ -1813,7 +1813,8 @@ void run_screen(const char *name, Fault fault, const Files &files, Screen::Port 
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
-        Screen screen(compute, display);
+        Heads heads(display);
+        Screen screen(heads, show_area(compute, false));
         display.start();
         const uint64_t window = 0x90000000, base = uint64_t(screen.vram_mib()) << 20, step = uint64_t(Screen::kBufferMiB) << 20;
         const auto handoff = compute.share(window, card.windowMemory.size(), 3 * M);
@@ -2010,22 +2011,24 @@ void run_screens(const char *name, const Files &files, bool events) {
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
         std::vector<std::unique_ptr<Mirror>> mirrors;
-        Screens screens(compute, display, 2, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
+        Heads heads(display);
+        Screens screens(heads, show_area(compute, true), 2, [&](uint32_t i, const Screen &s) { return mirrors[i]->screen_host(s); });
         display.start();
         for (uint32_t i = 0; i < 2; i++) {
             Mirror::Host host;
+            Channel channel;
             host.look = [&, i](Mirror::View &v) { return v = mac[i].view, mac[i].there; };
             host.drawn = [&](uint32_t surface) {
                 Mirror::Drawn d{renders};
                 if (renders) d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
                 return d;
             };
-            host.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
-            host.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
+            channel.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
+            channel.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
             host.modes = [&, i](const wf_display &d) { CHECK(windfall::edid_block_ok(d.edid)); mac[i].offered++, mac[i].there = true; };
             host.holds = [&, i](uint32_t slots) { frames.shown[i] = slots; };
             host.gone = [&, i] { mac[i].gone++, mac[i].there = false; };
-            mirrors.push_back(std::make_unique<Mirror>(compute, card, host));
+            mirrors.push_back(std::make_unique<Mirror>(std::make_unique<Copier>(compute, card, channel), host));
         }
         const uint64_t base = uint64_t(screens.vram_mib()) << 20;
         compute.share(0x90000000, card.windowMemory.size(), 3 * M);
@@ -2070,6 +2073,23 @@ void run_screens(const char *name, const Files &files, bool events) {
         ticks(4);
         CHECK(card.pictureAt == card.second.pictureAt);
         draws(1, "both again");
+
+        // macOS turns the displays off, each by itself, and draws on. A monitor that goes silent in standby isn't unplugged
+        mac[1].view.off = true;
+        ticks(4);
+        CHECK(!card.second.picture && card.picture && !card.dp.on && card.dp.dpcd[0x600] == 2 && screens.lit() == 3);
+        draws(0, "the other one is off");
+        mac[0].view.off = true;
+        card.dp.plugged = false, card.tell(0, 0x200), poll();
+        ticks(soon);
+        CHECK(!card.picture && !card.second.picture && screens.lit() == 3 && !mac[0].gone && !mac[1].gone);
+        mac[0].view.off = mac[1].view.off = false;
+        ticks(3000);
+        CHECK(card.picture && screens.lit() == 3 && !mac[1].gone);
+        card.dp.plugged = true, card.tell(0x200, 0), poll();
+        ticks(soon);
+        CHECK(card.second.picture && card.dp.receives() && !mac[1].gone && mac[0].offered == 1 && mac[1].offered == 1);
+        draws(0, "on again"), draws(1, "on again");
 
         const auto hdmi = [&](bool in) { card.hdmiPlugged = in, card.tell(in ? 0x100 : 0, in ? 0 : 0x100), poll(); };
         const auto dp = [&](bool in) { card.dp.plugged = in; if (!in) card.dp.forget(); card.tell(in ? 0x200 : 0, in ? 0 : 0x200), poll(); };
@@ -2152,22 +2172,24 @@ void run_rates(const Files &files) {
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
         std::unique_ptr<Mirror> mirror;
-        Screens screens(compute, display, 1, [&](uint32_t, const Screen &s) { return mirror->screen_host(s); });
+        Heads heads(display);
+        Screens screens(heads, show_area(compute, true), 1, [&](uint32_t, const Screen &s) { return mirror->screen_host(s); });
         display.start();
         Mirror::Host host;
+        Channel channel;
         host.look = [&](Mirror::View &v) { return v = view, v.width != 0; };
         host.drawn = [&](uint32_t surface) {
             Mirror::Drawn d{true};
             d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
             return d;
         };
-        host.push = [](uint64_t) -> uint64_t { bad("a copy, of a picture that there isn't"); return 0; };
-        host.done = [](uint64_t) { return true; };
+        channel.push = [](uint64_t) -> uint64_t { bad("a copy, of a picture that there isn't"); return 0; };
+        channel.done = [](uint64_t) { return true; };
         host.modes = [&](const wf_display &d) { offered = d, view.width = d.modes[0].hdisplay, view.height = d.modes[0].vdisplay, view.rate = uint32_t(d.modes[0].clock * 1000000ull / (d.modes[0].htotal * d.modes[0].vtotal)); };
         host.holds = [&](uint32_t slots) { frames.shown[0] = slots; };
         host.gone = [&] { view = {}; };
         host.own = true;
-        mirror = std::make_unique<Mirror>(compute, card, host);
+        mirror = std::make_unique<Mirror>(std::make_unique<Copier>(compute, card, channel), host);
         compute.share(0x90000000, card.windowMemory.size(), 3 * M);
         const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screens.tick(); };
         const auto draw = [&](uint32_t buffer, uint32_t surface) { wf_desktop_begin(&frames, buffer, 1), wf_desktop_done(&frames, buffer, surface, 1280, 720), view.surface = surface; };
@@ -2261,6 +2283,7 @@ void run_host_monitors(const Files &files) {
         pictures = compute.show_area(WF_DESKTOP_BUFFERS * kStep, 4096, true).pictures;
         const auto place = [&](uint32_t i, uint32_t index) { return (i * 2 + index) * 4 * M; };
         HostMonitors::Host host;
+        Channel channel;
         host.target = [&](uint32_t i, HostMonitors::Target &t) {
             if (!port[i].plugged) return HostMonitors::Answer::NoMonitor;
             const uint32_t back = port[i].front ^ 1;
@@ -2272,15 +2295,17 @@ void run_host_monitors(const Files &files) {
             if (std::exchange(port[i].refuses, false)) return false;
             return port[i].front = index, port[i].flips++, true;
         };
-        host.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
-        host.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
+        channel.push = [&](uint64_t entry) { pushed.push_back(entry); return uint64_t(++pushes); };
+        channel.done = [&](uint64_t n) { return n <= pushes - pushed.size(); };
         host.drawn = [&](uint32_t surface) {
             Mirror::Drawn d{true};
             d.slot = wf_desktop_find(&frames, surface, &d.width, &d.height);
             return d;
         };
         host.holds = [&](uint32_t i, uint32_t slots) { frames.shown[WF_DISPLAYS + i] = slots; };
-        HostMonitors monitors(compute, card, 2, host);
+        std::vector<std::unique_ptr<windfall::displays::Copier>> copiers;
+        for (int i = 0; i < 2; i++) copiers.push_back(std::make_unique<Copier>(compute, card, channel, true));
+        HostMonitors monitors(std::move(copiers), host);
         compute.share(0x90000000, card.windowMemory.size(), 3 * M);
         card.pieces[kBus] = {ram.data(), ram.size()};
         const auto draw = [&](uint32_t i, uint32_t surface, uint32_t seed) {
@@ -2368,11 +2393,12 @@ void run_mirror(const Files &files) {
         copied++;
     };
     Mirror::Host host;
+    Channel channel;
     host.look = [&](Mirror::View &v) { return v = view, true; };
     std::function<Mirror::Drawn(uint32_t)> host_drawn;
     host.drawn = [&](uint32_t surface) { return host_drawn ? host_drawn(surface) : Mirror::Drawn{}; };
-    host.push = [&](uint64_t entry) { CHECK(!waiting); waiting = entry; return uint64_t(++pushes); };
-    host.done = [&](uint64_t n) { CHECK(n == pushes); return !waiting; };
+    channel.push = [&](uint64_t entry) { CHECK(!waiting); waiting = entry; return uint64_t(++pushes); };
+    channel.done = [&](uint64_t n) { CHECK(n == pushes); return !waiting; };
     host.modes = [&](const wf_display &d) {
         offered++;
         windfall::Mode m{};
@@ -2383,9 +2409,10 @@ void run_mirror(const Files &files) {
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
-        Screen screen(compute, display, Screen::kBufferMiB, true);
+        Heads heads(display);
+        Screen screen(heads, show_area(compute, true));
         display.start();
-        Mirror mirror(compute, card, host);
+        Mirror mirror(std::make_unique<Copier>(compute, card, channel), host);
         const uint64_t base = uint64_t(screen.vram_mib()) << 20, step = screen.buffer_bytes(), glyph = screen.glyph();
         const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);
         // The pictures are where the CPU doesn't look, and not the clients' either; the pointer's is in front of the clients' memory
@@ -2546,7 +2573,8 @@ void run_mac_screen(const Files &files) {
         Compute compute(card, gsp, gsp.static_info());
         compute.start(WF_NV_MAX_CHANNELS);
         Display display(compute);
-        Screen screen(compute, display, 16);
+        Heads heads(display);
+        Screen screen(heads, show_area(compute, false), 16);
         display.start();
         const uint64_t base = uint64_t(screen.vram_mib()) << 20;
         const auto handoff = compute.share(0x90000000, card.windowMemory.size(), 3 * M);

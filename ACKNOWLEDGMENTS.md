@@ -6,12 +6,18 @@
   `amdgpu/gfx10.cpp` follows the start sequence of amdgpu's Navi 22 code (PSP, memory hubs, GFX10, MIT) and includes its
   register, PSP and packet headers, downloaded the same way.
   `amdgpu/navi_video.inc` follows its VCN 4.0 and 5.0 code the same way.
+- **Alex Ballas** contributed the Navi 14 (Radeon Pro W5500) start, kernels and power management ([#115](https://github.com/geerlingguy/windfall/pull/115)).
 - **libdrm** `amdgpu.ids` (MIT): marketing names by PCI ID and revision.
 - **nouveau** (Linux, `drivers/gpu/drm/nouveau`, MIT) and Nvidia's headers in it (MIT, copyright (c) NVIDIA CORPORATION):
   `nvidia/gsp.cpp` follows its start sequence for the GSP firmware, and `nvidia/gsp_abi.hpp` has the layouts.
   `nvidia/compute.cpp` follows its channels, contexts and page tables, with the layouts in `nvidia/rm_abi.hpp`.
 - **NAK**, Mesa's shader compiler for Nvidia cards (MIT): it compiled `nvidia/shaders/collatz.hpp`, and the launch description in
   `nvidia/compute.cpp` has the same contents as Mesa's.
+- **SexOS** (github.com/Xaebia/sexos, GPL-2.0-or-later or MIT, used under MIT): `crates/sex-satin/src/rays.rs` worked out the
+  format of the trees that Nvidia's ray tracing cores read, on an RTX 3070. `metal/rays.h` writes that format with its own builder.
+- **Mesa merge requests [45929](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45929) and
+  [43624](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43624)** (MIT): the instructions for Nvidia's ray tracing cores in
+  NAK. `mesa/patches/nak-ray-tracing.patch` follows them.
 - **tinygrad** (MIT): its user-space driver showed that this works without a kernel driver, and served as a second source.
   `nvidia/compute.cpp` opens the video decoder's channel the way it does, and `nvidia/nvdec.hpp` has its extra buffer for Blackwell.
 - **open-gpu-doc** (github.com/NVIDIA/open-gpu-doc, MIT, copyright (c) NVIDIA CORPORATION): the video engines' structures and methods,

@@ -1810,8 +1810,13 @@ static void ahead_open(void);
 static int scanout_of[2] = {-1, -1}, scanout_last_fb = -1;
 #endif
 static unsigned scanout_mib, scanout_step = 8, scanout_w[sizeof scanout / sizeof *scanout], scanout_h[sizeof scanout / sizeof *scanout]; /* the sizes follow the display's mode */
-#if TARGET_ALTRA && defined(WINDFALL_NVK)
+static int scanout_only; /* MALUM_GPU_SCANOUT_ONLY=1: no copy for WindowServer, so VGA stops changing */
+#ifdef DESK_FRAMES
+#define DESK_DISPLAYS /* several monitors on the card, each with a display of macOS's */
 #include "windfall_desktop.h"
+#ifndef WINDFALL_NVK
+unsigned ac_windfall_frame_at(uint64_t offset, uint64_t bytes); /* ac_windfall_drm.c */
+#endif
 _Static_assert(WF_DESKTOP_BUFFERS <= sizeof scanout / sizeof *scanout, "room for every buffer");
 static struct wf_desktop *desktop_file; /* MALUM_GPU_DESKTOP=FILE: where the buffers are, and whose frames are in them */
 static void desktop_open(void) {
@@ -1819,12 +1824,39 @@ static void desktop_open(void) {
     const int fd = path ? open(path, O_RDWR | O_NOFOLLOW) : -1;
     struct stat st;
     if (fd < 0) return;
-    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)sizeof *desktop_file
+    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_size >= (off_t)sizeof *desktop_file
                   ? mmap(NULL, sizeof *desktop_file, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     close(fd);
     if (m == MAP_FAILED) return;
     desktop_file = m;
     if (desktop_file->magic != WF_DESKTOP_MAGIC || desktop_file->version != WF_DESKTOP_VERSION) munmap(m, sizeof *desktop_file), desktop_file = NULL;
+    if (!desktop_file) return;
+    scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
+}
+static uint32_t desktop_behind[32]; /* WindowServer's framebuffers (surfaces) that lack pixels which a monitor got */
+static int desktop_lacks(uint32_t surface, int now) { /* now: from this frame on. Returns whether it did */
+    static unsigned next;
+    unsigned at = 0;
+    while (at < 32 && desktop_behind[at] != surface) at++;
+    if (now && at == 32) desktop_behind[next++ % 32] = surface;
+    if (!now && at < 32) desktop_behind[at] = 0;
+    return at < 32;
+}
+/* before each frame: the program that has the monitors may have ended, and its buffers with it */
+static void desktop_look(void) {
+    static unsigned n;
+    char why[300] = "";
+    if (desktop_file) {
+        const int32_t server = desktop_file->server;
+        if (__atomic_load_n(&desktop_file->magic, __ATOMIC_SEQ_CST) == WF_DESKTOP_MAGIC && server > 0 && (!kill(server, 0) || errno != ESRCH)) return;
+        if (rwa_finish(dev, why, sizeof why)) printf("scanout finish: %s\n", why);
+        for (unsigned i = 0; i < sizeof scanout / sizeof *scanout; i++)
+            if (scanout[i]) rwa_texture_destroy(scanout[i]), scanout[i] = NULL;
+        munmap(desktop_file, sizeof *desktop_file);
+        desktop_file = NULL, scanout_mib = 0, scanout_only = 0, n = 0;
+        printf("scanout: the card's monitors are gone\n");
+    }
+    if (n++ % 32 == 0) desktop_open(); /* with a monitor on the host's own port the desktop is there first */
 }
 #endif
 #ifdef DESK_AHEAD
@@ -1866,7 +1898,6 @@ static void ahead_writes(unsigned s) {
     if (now_ms() - from >= 50 && (++late < 5 || late % 1000 == 0)) printf("the monitor still reads buffer %u, for %llu frames so far\n", s, late);
 }
 #endif
-static int scanout_only; /* MALUM_GPU_SCANOUT_ONLY=1: no copy for WindowServer, so VGA stops changing */
 
 /* Per present, in ms: since the last one, the draws' wait, the scanout blit, the copy to the CPU. Averages are
  * printed with the "present #" line, for docs/METRICS.md. */
@@ -1888,16 +1919,9 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, uint32_t surface, unsig
         if (v && strtoul(v, NULL, 0)) scanout_step = (unsigned)strtoul(v, NULL, 0);
         v = getenv("MALUM_GPU_SCANOUT_ONLY");
         scanout_only = scanout_mib && v && v[0] == '1';
-#ifdef WINDFALL_NVK
-        desktop_open();
-        if (desktop_file) scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
-#endif
     }
-#ifdef WINDFALL_NVK
-    else if (!desktop_file && (tried = tried % 32 + 1) == 32) { /* with a monitor on the host's own port the desktop is there first */
-        desktop_open();
-        if (desktop_file) scanout_mib = desktop_file->vram_mib, scanout_step = desktop_file->step_mib, scanout_only = 1;
-    }
+#ifdef DESK_DISPLAYS
+    if (fb && !(scanout_mib && !desktop_file)) desktop_look(); /* MALUM_GPU_SCANOUT has its own buffers */
 #endif
     (void)surface;
     if (!scanout_mib || !fb || fb > 2) return 0; /* only WindowServer's display framebuffers */
@@ -1906,7 +1930,7 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, uint32_t surface, unsig
     fb--;
     int full = 0;
     unsigned slot;
-#ifdef WINDFALL_NVK
+#ifdef DESK_DISPLAYS
     if (desktop_file) { /* a framebuffer of any display; fb only says that it is one */
         static uint64_t filled[WF_DESKTOP_BUFFERS], frames;
         slot = wf_desktop_pick(desktop_file, surface, filled);
@@ -1947,10 +1971,13 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, uint32_t surface, unsig
                                        .sample_count = 1,
                                        .usage = 1 | 4};
         const unsigned mib = scanout_mib + scanout_step * slot;
+#if defined(DESK_DISPLAYS) && !defined(WINDFALL_NVK)
+        if (desktop_file) ac_windfall_frame_at((uint64_t)mib << 20, (uint64_t)pitch * e->h); /* another process's memory */
+#endif
         scanout[slot] = rwa_texture_from_surface(dev, &sh, (int)mib, 0, pitch, why, sizeof why);
         if (!scanout[slot]) {
             printf("scanout at VRAM +%u MiB: %s\n", mib, why);
-            scanout_mib = 0;
+            scanout_mib = 0, scanout_only = 0;
             return 0;
         }
         scanout_w[slot] = e->w, scanout_h[slot] = e->h;
@@ -1964,7 +1991,7 @@ static unsigned scanout_copy(struct tex *e, unsigned fb, uint32_t surface, unsig
 #endif
     x = y = 0, w = e->w, h = e->h;
     unsigned o[3] = {x, y, 0}, sz[3] = {w, h, 1};
-#ifdef WINDFALL_NVK
+#ifdef DESK_DISPLAYS
     if (desktop_file) wf_desktop_begin(desktop_file, slot, getpid());
 #endif
     if (rwa_texture_copy(e->t, 0, 0, o, sz, scanout[slot], 0, 0, o, why, sizeof why)) {
@@ -2128,10 +2155,13 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     double t2 = now_ms();
     const unsigned shown = m->dw ? 0 : scanout_copy(e, m->slot, m->surface, x, y, w, h);
     rep->slot = shown;
-#ifdef WINDFALL_NVK
+#ifdef DESK_DISPLAYS
     if (desktop_file) rep->slot = 0; /* the file says whose frame it is, not a tag on the framebuffer */
 #endif
     int to_cpu = m->dw || !scanout_only; /* else WindowServer keeps its old pixels: the screen is the card's */
+#ifdef DESK_DISPLAYS
+    if (!m->dw && m->slot && m->surface && desktop_lacks(m->surface, !to_cpu) && to_cpu) x = y = 0, w = e->w, h = e->h;
+#endif
 #ifdef DESK_DIRECT
     static uint32_t behind[8]; /* WindowServer's framebuffers (surfaces) that lack pixels which the monitor got */
     static double back_at;
@@ -2188,7 +2218,7 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep, int *sh
     if (shown && !why[0]) ahead_done(shown);
     *shown_ahead = shown && ahead.file && !to_cpu && !why[0];
 #endif
-#ifdef WINDFALL_NVK
+#ifdef DESK_DISPLAYS
     if (shown && desktop_file) wf_desktop_done(desktop_file, shown - 1, m->surface, e->w, e->h);
 #endif
     double t3 = now_ms();
