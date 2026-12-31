@@ -403,6 +403,13 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | M4 Mac mini's CPU | 183 | 42.0 s |
 | Raspberry Pi 5's CPU | 33.9 | 226.5 s |
 
+As a longer run for the faster GPUs, Blender also renders 70 frames of a shot from ["Sprite Fright"](https://studio.blender.org/films/sprite-fright/) by the Blender Studio ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)) at 2048x858 with 16 samples, changed to work in Blender 4.2 ([how to run it](docs/charts/README.md#settings)).
+
+| | Frames per hour | Whole shot |
+|---|---:|---:|
+| RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 366.8 | 11:26 min |
+| M4 Mac mini's own GPU | 90.9 | 46:10 min |
+
 ### Apple silicon Macs
 
 macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives the Mac Metal compute on it ([how to install it](#apple-silicon-mac-thunderbolt-or-usb4-dock)). Tested on an M4 Mac mini.
