@@ -129,15 +129,58 @@ paco_nak_lower_simd(nir_shader *s)
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
 }
 
+/* Whether the warps of a threadgroup can run on different processors (paco_nv_spreads): they are whole, and neither wait for
+ * each other nor share threadgroup memory. */
+static bool
+cannot_spread(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   const char *name = nir_intrinsic_infos[in->intrinsic].name;
+   if (in->intrinsic == nir_intrinsic_barrier
+          ? nir_intrinsic_execution_scope(in) > SCOPE_SUBGROUP || nir_intrinsic_memory_scope(in) > SCOPE_SUBGROUP
+          : strstr(name, "shared") != NULL)
+      *(bool *)data = true;
+   return false;
+}
+
+static unsigned
+spread_warps(nir_shader *s)
+{
+   const unsigned threads = s->info.workgroup_size[0] * s->info.workgroup_size[1] * s->info.workgroup_size[2];
+   bool no = threads <= 32 || threads % 32 || s->info.shared_size || s->info.derivative_group != DERIVATIVE_GROUP_NONE;
+   nir_shader_intrinsics_pass(s, cannot_spread, nir_metadata_all, &no);
+   return no ? 0 : threads / 32;
+}
+
+/* The threadgroup and the thread's place in it, from what the card counts. data: spread_warps */
 static bool
 add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
-   (void)data;
-   if (in->intrinsic != nir_intrinsic_load_workgroup_id)
+   const unsigned warps = *(const unsigned *)data;
+   const bool local = in->intrinsic == nir_intrinsic_load_local_invocation_id;
+   if (in->intrinsic != nir_intrinsic_load_workgroup_id && !(local && warps))
       return false;
    b->cursor = nir_after_instr(&in->instr);
+   nir_def *spread = warps ? nir_ine_imm(b, paco_nak_argument(b, 1, 32, nir_imm_int(b, offsetof(struct paco_nv_args, spread))), 0) : NULL;
+   if (local) {
+      const uint16_t *size = b->shader->info.workgroup_size;
+      nir_def *warp = nir_umod_imm(b, nir_channel(b, nir_load_workgroup_id(b), 0), warps);
+      nir_def *index = nir_ior(b, nir_ishl_imm(b, warp, 5), nir_load_subgroup_invocation(b)), *id[3];
+      nir_def *row = nir_udiv_imm(b, index, size[0]);
+      id[0] = nir_umod_imm(b, index, size[0]);
+      id[1] = nir_umod_imm(b, row, size[1]);
+      id[2] = nir_udiv_imm(b, row, size[1]);
+      for (unsigned i = 0; i < 3; i++)
+         id[i] = nir_bcsel(b, spread, nir_u2uN(b, id[i], in->def.bit_size), nir_channel(b, &in->def, i));
+      nir_def *all = nir_vec3(b, id[0], id[1], id[2]);
+      nir_def_rewrite_uses_after(&in->def, all);
+      return true;
+   }
    nir_def *first = paco_nak_argument(b, 3, 32, nir_imm_int(b, offsetof(struct paco_nv_args, first)));
-   nir_def *id = nir_iadd(b, &in->def, nir_u2uN(b, nir_trim_vector(b, first, in->def.num_components), in->def.bit_size));
+   nir_def *at = &in->def;
+   if (warps)
+      at = nir_vector_insert_imm(b, at, nir_bcsel(b, spread, nir_udiv_imm(b, nir_channel(b, at, 0), warps), nir_channel(b, at, 0)), 0);
+   nir_def *id = nir_iadd(b, at, nir_u2uN(b, nir_trim_vector(b, first, in->def.num_components), in->def.bit_size));
    nir_def_rewrite_uses_after(&in->def, id);
    return true;
 }
@@ -642,7 +685,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
-   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
+   unsigned warps = spread_warps(s);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &warps);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    struct small_integers small = {.range = _mesa_pointer_hash_table_create(NULL)};
    NIR_PASS(_, s, nir_shader_alu_pass, convert_small_integers, nir_metadata_control_flow, &small);
@@ -699,6 +743,7 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    h->rsrc1 = bin->info.num_control_barriers;
    h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
+   h->user_sgprs = h->rsrc1 || h->lds_bytes ? 0 : warps;
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
    out->code = malloc(bin->code_size + tables);
    if (out->code) {

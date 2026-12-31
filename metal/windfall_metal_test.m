@@ -1065,6 +1065,55 @@ static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Few threadgroups of several SIMD-groups, which an Nvidia card may take apart (paco_nvidia.h, paco_nv_spreads): every thread
+ * still knows its place. The one with a barrier can't be taken apart. */
+static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "#define PLACE uint3 at [[thread_position_in_grid]], uint3 n [[threads_per_grid]], uint3 g [[threadgroup_position_in_grid]],\\\n"
+        "    uint3 l [[thread_position_in_threadgroup]], uint i [[thread_index_in_threadgroup]], uint3 t [[threads_per_threadgroup]],\\\n"
+        "    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]\n"
+        "static void put(device uint4 *b, uint sum, uint3 at, uint3 n, uint3 g, uint3 l, uint i, uint3 t, uint s, uint lane) {\n"
+        "    b[at.x + n.x * (at.y + n.y * at.z)] = uint4(g.x | g.y << 10 | g.z << 20, l.x | l.y << 10 | l.z << 20,\n"
+        "        i | t.x << 11 | t.y << 22, s | lane << 8 | sum << 16); }\n"
+        "kernel void apart(device uint4 *b [[buffer(0)]], PLACE) { put(b, simd_sum(i & 63), at, n, g, l, i, t, s, lane); }\n"
+        "kernel void whole(device uint4 *b [[buffer(0)]], threadgroup uint *m [[threadgroup(0)]], PLACE) {\n"
+        "    m[i] = i; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    put(b, simd_sum(m[t.x * t.y * t.z - 1 - i] & 63), at, n, g, l, i, t, s, lane); }\n";
+    printf("Few threadgroups:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    const MTLSize grid[] = {{40, 160, 1}, {40, 160, 1}, {130, 7, 3}, {60, 90, 5}, {96, 5, 2}, {4096, 64, 1}};
+    const MTLSize local[] = {{8, 32, 1}, {8, 32, 1}, {64, 1, 1}, {16, 8, 4}, {48, 2, 1}, {8, 8, 1}};
+    for (int k = 0; k < 6; ++k) {
+        NSString *const name = k == 1 ? @"whole" : @"apart";
+        id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err] : nil;
+        const uint32_t X = (uint32_t)grid[k].width, Y = (uint32_t)grid[k].height, Z = (uint32_t)grid[k].depth, n = X * Y * Z;
+        const uint32_t lx = (uint32_t)local[k].width, ly = (uint32_t)local[k].height, lz = (uint32_t)local[k].depth;
+        id<MTLBuffer> b = [dev newBufferWithLength:n * 16ul options:MTLResourceStorageModeShared];
+        memset(b.contents, 0xff, n * 16ul);
+        const MTLSize size = grid[k], tg = local[k];
+        const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:b offset:0 atIndex:0];
+            if (k == 1) [e setThreadgroupMemoryLength:1024 atIndex:0];
+            [e dispatchThreads:size threadsPerThreadgroup:tg];
+        });
+        uint32_t wrong = 0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const uint32_t *v = (const uint32_t *)b.contents + 4 * j, x = j % X, y = j / X % Y, z = j / X / Y;
+            const uint32_t gx = x / lx, gy = y / ly, gz = z / lz, px = x % lx, py = y % ly, pz = z % lz;
+            const uint32_t tx = MIN(X - gx * lx, lx), ty = MIN(Y - gy * ly, ly), tz = MIN(Z - gz * lz, lz);
+            const uint32_t i = px + tx * (py + ty * pz), all = tx * ty * tz;
+            uint32_t sum = 0; /* over the SIMD-group; the other kernel reads the threadgroup backwards */
+            for (uint32_t w = i & ~31u; w < all && w < (i & ~31u) + 32; ++w) sum += (k == 1 ? all - 1 - w : w) & 63;
+            wrong += v[0] != (gx | gy << 10 | gz << 20) || v[1] != (px | py << 10 | pz << 20) ||
+                     v[2] != (i | tx << 11 | ty << 22) || v[3] != (i / 32 | (i & 31) << 8 | sum << 16);
+        }
+        check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u, %@ (%u of %u wrong)%s", X, Y, Z, lx, ly, lz,
+                                                        name, wrong, n, p ? "" : err.description.UTF8String]);
+    }
+}
+
 /* llvm.fshl and llvm.fshr: rotations and shifts across two words */
 static void funnel_shift_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2731,6 +2780,7 @@ int main(int argc, char **argv) {
             linked_function_checks(dev, q);
             archive_checks(dev);
             many_groups_checks(dev, q);
+            few_groups_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

@@ -1410,11 +1410,25 @@ static int full_sync(void) {
     if (on < 0) on = getenv("WINDFALL_FULLSYNC") != NULL;
     return on;
 }
+static uint32_t nvidia_pairs(void);
+/* paco_nv_spreads: for launches that would leave processors with nothing to do, or with one threadgroup more than others.
+ * WINDFALL_SPREAD: another limit; 0: never */
+static uint32_t spread_limit(void) {
+    static uint32_t limit = UINT32_MAX;
+    uint32_t v = __atomic_load_n(&limit, __ATOMIC_RELAXED);
+    if (v == UINT32_MAX) {
+        const char *e = getenv("WINDFALL_SPREAD");
+        v = e ? (uint32_t)atoi(e) : 4u * nvidia_pairs(); /* two for each processor */
+        __atomic_store_n(&limit, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32_t groups[3], const uint32_t partial[3]) {
     struct paco_nv_grid g;
     memcpy(g.groups, groups, sizeof g.groups);
     memcpy(g.partial, partial, sizeof g.partial);
     memcpy(g.local, h->local, sizeof g.local);
+    g.spread = spread_limit();
     return g;
 }
 /* How many parts a dispatch goes in: GFX12 counts threadgroups in y and z in 16 bits. */
@@ -2539,6 +2553,75 @@ static void managed_upload(WindfallBuffer *b, BOOL fresh) {
         }
     }
     free(ranges);
+}
+/* What synchronizeResource: asks for, copied to host memory in the submission of the kernels that made it, in pieces: the CPU
+ * takes each one while the card sends the next. Without it, the card does nothing from the last kernel's end until the CPU has
+ * seen that end and submitted the copy, and again while the CPU takes the copy. */
+enum { kBackMost = 16, kBackPiece = 512u << 10 };
+static struct {
+    WindfallBuffer *b;
+    uint64_t start, end, at; /* of the buffer; in host memory */
+    uint32_t seq;            /* the first piece's marker */
+} gBack[kBackMost];
+static uint32_t gBackCount;
+static BOOL back_on(void) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_BACK") || atoi(getenv("WINDFALL_BACK")); /* 0: off (A/B) */
+    return on && gPol.nvidia && gHost.cpu && !nv_check_on(); /* not tried on an AMD card */
+}
+static BOOL back_marker(uint32_t seq) {
+    const uint32_t *m = (const uint32_t *)(uintptr_t)(gHost.cpu + gHost.bytes);
+    sys_dcache_flush(m, sizeof *m);
+    return (int32_t)(__atomic_load_n(m, __ATOMIC_ACQUIRE) - seq) >= 0;
+}
+/* Adds the copy of b to the batch, if there is room in host memory and nothing speaks against it. NO: the usual way, later. */
+static BOOL back_add(WindfallBuffer *b) {
+    const uint64_t start = b->_gpuStart & ~7ull, end = MIN((b->_gpuEnd + 7) & ~7ull, b->_hostBytes);
+    if (b->_gpuEnd <= b->_gpuStart || end <= start || b->_dirtyCount || b->_managedNew || gBackCount == kBackMost) return NO;
+    for (uint32_t i = 0; i < gBackCount; ++i)
+        if (gBack[i].b == b) return NO;
+    uint64_t at = (gRingHead + 255) & ~255ull; /* the ring's part may not be read yet */
+    if (gBackCount) at = (gBack[gBackCount - 1].at + (gBack[gBackCount - 1].end - gBack[gBackCount - 1].start) + 255) & ~255ull;
+    if (at + ((end - start + 7) & ~7ull) > gHost.bytes) return NO;
+    const uint32_t seq = gHostSeq + 1;
+    for (uint64_t done = 0; done < end - start; done += kBackPiece) {
+        const uint64_t n = MIN((uint64_t)kBackPiece, end - start - done), src = b->_offset + start + done;
+        if (!batch_copy_mc(gHost.mc + at + done, gHost.mc + gHost.bytes, vram_mc(src), vram_mc(src + ((n + 7) & ~7ull)), n)) return NO;
+        if (!batch_reserve(0)) return NO;
+        host_marker_emit(++gHostSeq);
+    }
+    gBack[gBackCount].b = b;
+    gBack[gBackCount].seq = seq;
+    gBack[gBackCount].start = start;
+    gBack[gBackCount].end = end;
+    gBack[gBackCount++].at = at;
+    return YES;
+}
+/* The submission with the copies was made: takes them as they come. What fails is read back the usual way. */
+static void back_take(uint32_t fence) {
+    BOOL ok = YES, over = NO;
+    for (uint32_t i = 0; i < gBackCount && ok; ++i) {
+        WindfallBuffer *const b = gBack[i].b;
+        const uint64_t start = gBack[i].start, bytes = gBack[i].end - start;
+        uint32_t seq = gBack[i].seq;
+        for (uint64_t done = 0; done < bytes && ok; done += kBackPiece, ++seq) {
+            double limit = now_s() + 5.0;
+            for (uint32_t spins = 1; ok && !back_marker(seq); ++spins) {
+                __asm__ volatile("yield");
+                if (spins & 4095 || now_s() < limit) continue;
+                ok = !over && gpu_wait(fence); /* long kernels before it, or the card stopped */
+                over = YES;
+                limit = now_s() + 2.0;
+            }
+            if (ok) host_read(b->_host + start + done, gBack[i].at + done, MIN((uint64_t)kBackPiece, bytes - done));
+        }
+        if (!ok) break;
+        b->_gpuStart = b->_gpuEnd = 0;
+        gStats.hostDown += bytes;
+        gStats.managedBack += bytes;
+        note_copy("back, managed, with its kernels", b->_length, bytes);
+    }
+    gBackCount = 0;
 }
 /* The host copy gets what the GPU wrote. Holds gpuLock. */
 static void managed_read_back(WindfallBuffer *b) {
@@ -5608,7 +5691,17 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
+        gBackCount = 0;
+        if (back_on() && !profile && !watchOps && !ts_mode()) {
+            for (uint32_t i = 0; i < _opCount; ++i)
+                if (_ops[i].kind == OpSync) back_add(_ops[i].dst);
+        }
+        if (gBackCount) {
+            const uint32_t fence = batch_flush_async(&ok);
+            if (ok) back_take(fence ? fence : gSubmitted);
+            gBackCount = 0;
+        }
+        ok = ok && batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;
