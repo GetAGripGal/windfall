@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Host test of a loop with more values than registers, after aco/build.sh. Each round goes one of 16 ways, which changes
-# its own 19 of 300 values. The others must stay where they are in memory, without copies. Nvidia only. No GPU needed.
+# Host test of a loop with more values than registers, after aco/build.sh. Each round goes one of 16 ways, which uses 24 of
+# 300 values and changes 12. The others should stay where they are in memory. Nvidia only. No GPU needed.
 # Usage: LLVM_CONFIG=llvm-config-21 aco/test/loops.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -14,6 +14,8 @@ FAILED=0
 {
     grep '^target' "$HERE/atomics.ll"
     python3 -I - <<'PY'
+import random
+random.seed(1)
 N, WAYS = 300, 16
 print("define void @rounds(ptr addrspace(1) %b, i32 %i) {\nentry:\n  %w = mul i32 %i, 1024")
 for k in range(N):
@@ -29,10 +31,13 @@ print("  switch i32 %way, label %done [" + " ".join(f"i32 {w}, label %w{w}" for 
 new = {}
 for w in range(WAYS):
     print(f"w{w}:")
-    # its own share of the values
-    for k in range(w, N, WAYS):
-        print(f"  %w{w}d{k} = add i32 %v{k}, %n")
-        new[w, k] = f"%w{w}d{k}"
+    last = f"%v{w % 4}"
+    for j in range(24):
+        print(f"  %w{w}m{j} = {random.choice(['mul', 'xor', 'add'])} i32 {last}, %v{random.randrange(N)}")
+        last = f"%w{w}m{j}"
+    for j, k in enumerate(random.sample(range(N), 12)):
+        print(f"  %w{w}d{j} = xor i32 %w{w}m{2 * j}, {j * 77 + 1}")
+        new[w, k] = f"%w{w}d{j}"
     print("  br label %next")
 print("next:")
 for k in range(N):
@@ -54,10 +59,10 @@ LL
 "$BIN/llvm-as" "$OUT/loops.ll" -o "$OUT/loops.air"
 for gfx in sm86 sm120; do
     "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/loops.air" --kernel rounds --local 64,1,1 --disasm -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
-    # The kernel is there three times, for different numbers of threads at once. Each has 300 stores before the loop and
-    # 300 loads after it, and 19 of both on each way through it. With what else needs its register, that's about 2300.
+    # The kernel is there three times, for different numbers of threads at once. All three together took 5230 when loops
+    # started each round with as many values in registers as fit, and take 4400 now.
     num=$(tr -d '\0' < "$OUT/code" | grep -aEc '(ld|st)\.local' || true)
-    if [ "$num" -ge 1800 ] && [ "$num" -le 7500 ]; then
+    if [ "$num" -ge 3000 ] && [ "$num" -le 4800 ]; then
         echo "rounds ($gfx): PASS, $num accesses of thread memory"
     else
         echo "rounds ($gfx): FAIL, $num accesses of thread memory"
