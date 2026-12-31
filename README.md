@@ -339,7 +339,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
 
-10. <sub>[Results](#blender). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies.</sub>
+10. <sub>[Results](#blender). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.</sub>
 
 11. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.</sub>
 
