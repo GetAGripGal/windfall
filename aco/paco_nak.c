@@ -637,6 +637,14 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    _mesa_hash_table_destroy(small.range, NULL);
    NIR_PASS(_, s, nir_shader_alu_pass, share_exponents, nir_metadata_control_flow, &small);
    nak_optimize_nir(s, g_nak);
+   /* Threads that add to one counter do it once for their whole warp (Cycles counts the paths in its queues so). NAK's own
+    * passes turn the subgroup operations this makes into instructions. */
+   if (!getenv("WINDFALL_NO_WARP_ATOMICS")) {
+      bool atomics = false;
+      NIR_PASS(atomics, s, nir_opt_uniform_atomics, false);
+      if (atomics)
+         nak_optimize_nir(s, g_nak);
+   }
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){.modes = nir_var_mem_global, .callback = merge_loads});
