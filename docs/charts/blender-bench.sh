@@ -11,7 +11,7 @@
 #
 # BLENDER: the program (/Applications/Blender.app/Contents/MacOS/Blender). WRAP: what loads Windfall into Blender on a stock Mac,
 # such as "path/to/windfall-mac run". FULL_NAME: the card's whole name, if it isn't "Radeon NAME" or "NVIDIA NAME".
-# RAYS: 1 traces rays with the card's ray tracing hardware, 0 without. Without it set, RTX cards do.
+# RAYS: 1 traces rays with the card's ray tracing hardware, 0 without. Without it set, RTX cards and the RX 9000 series do.
 #
 # Cycles keeps its fastest settings for Apple's GPUs: kernels compiled for the scene's own values, more paths at once and
 # sorting in parts. A card gets the same ones here, by a name with "Apple" in it. It needs a Windfall with
@@ -62,7 +62,7 @@ mode=$what
 if [ "$what" = card ]; then
   kernel_source
   case $name in RTX* | GTX*) vendor=NVIDIA ;; *) vendor=Radeon ;; esac
-  case $name in RTX*) RAYS=${RAYS:-1} ;; *) RAYS=${RAYS:-0} ;; esac
+  case $name in RTX* | 'RX 90'*) RAYS=${RAYS:-1} ;; *) RAYS=${RAYS:-0} ;; esac
   # shellcheck disable=SC2086 # WRAP is a command with its arguments
   blender env "WINDFALL_NAME=Apple (${FULL_NAME:-$vendor $name})" "CYCLES_METALRT=$RAYS" "WINDFALL_RAYTRACING=$RAYS" CYCLES_METAL_ADAPTIVE_COMPILE=1 \
     "CYCLES_KERNEL_PATH=$dir/kernel-source" $WRAP "$BLENDER"
