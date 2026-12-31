@@ -85,8 +85,8 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     </tr>
     <tr align="center">
       <td align="left">Changing resolution in macOS</td>
-      <td>➖</td>
-      <td>➖</td>
+      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -99,8 +99,8 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     </tr>
     <tr align="center">
       <td align="left">Multi-display <sup>7</sup></td>
-      <td>➖</td>
-      <td>➖</td>
+      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -243,7 +243,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     <tr align="center">
       <td align="left">Blender's Cycles <sup>10</sup></td>
       <td>Untested</td>
-      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -325,7 +325,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 2. <sub>On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.</sub>
 
-3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
+3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
 
 4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.</sub>
 
@@ -333,7 +333,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 6. <sub>On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.</sub>
 
-7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti ran two on the card and one on the Pi's own port. So did the Radeon Pro W5500; other AMD Navi cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
+7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
 
 8. <sub>The Radeon Pro W5500 starts at its slow boot clocks, because its power controller stops with the card's own settings. With the lowest voltage raised to 900 mV by hand it ran at 1,800 MHz on the Ampere Altra, where it has run only Metal compute so far ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).</sub>
 
