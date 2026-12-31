@@ -1216,7 +1216,7 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "kernel void medium(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<256>(i); }\n"
         "kernel void large(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<700>(i); }\n"
         "kernel void huge(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) { b[i] = walk<2560>(i); }\n"
-        "struct record { uint w[20]; };\n" /* read and written several words at a time, at another place by each thread */
+        "struct record { uint w[20]; };\n" /* each thread at another place */
         "kernel void records(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
         "    record a[64];\n"
         "    for (uint k = 0; k < 64; ++k) for (uint w = 0; w < 20; ++w) a[k].w[w] = (i + 3 * k) * (w + 1);\n"

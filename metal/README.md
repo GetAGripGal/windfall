@@ -158,9 +158,6 @@ Blender's preferences. The benchmark scene of `docs/charts`:
   kernel's loops name nearly all elements instead of calculating an index, as unrolled matrix loops do. The compiler merges
   neighboring accesses to those in scratch memory, which is cut to fit each kernel, so that one with small arrays gets more waves.
 - **Counters on RDNA4 and Polaris:** threads that add to one shared counter do it once per wave instead of once per thread.
-- **Scratch memory on Polaris** has 4 bytes of a thread in one piece, so a private array is read one word at a time.
-  `WINDFALL_WIDE_SCRATCH=1` makes the pieces 16 bytes, and up to four words are read at once
-  (`mesa/patches/aco-wide-scratch.patch`). Off by default.
 - **Counters:** `WINDFALL_COUNTERS=KERNEL:N,N,...` with `WINDFALL_PROFILE=gpu` counts what the cores do in one kernel, on RDNA4 and
   Polaris (`metal/counters_amd.h`).
 - No other AMD card has run these. `WINDFALL_WAVE=32`, `WINDFALL_PASSES=3` and `WINDFALL_SCRATCH_CUT=1` turn them on for RDNA1 to 3;
