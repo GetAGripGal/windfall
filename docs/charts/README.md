@@ -15,6 +15,8 @@ Do this in the same pull request as any Windfall work that brings a new benchmar
 
 A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red, Nvidia green, Intel blue, built-in gray. A new computer needs a name in `SYSTEMS`. A new benchmark needs a line in `CHARTS`, under its section (Compute, AI / LLM, 3D / Gaming or Video Acceleration), and a column in `table()`.
 
+The "Geometric Mean" chart has no numbers of its own. The page calculates it from the benchmarks in `GEOMEAN`, for each entry that has all of them, relative to the M4 Mac mini's GPU. A card shows up there by itself once its last missing result is in. Each result counts the same, so Llama's four weigh four times as much as Geekbench's one. To add a benchmark to the mean, first check that most cards have it, because every entry without it drops out.
+
 ## Settings
 
 | Benchmark | How to run it |
@@ -22,10 +24,11 @@ A new card also needs its vendor in `CARDS`, which sets the bar's color: AMD red
 | Geekbench 7 Metal | Memory clock held high (`windfall-amdgpu clocks --mclk-level max`, or `--clocks max` on Nvidia); the best run counts |
 | Llama 3.2 3B and 1B | `llama-bench -ngl 99 -p 512 -n 128` with 3B Instruct Q4_K_M and 1B Q8_0, and the fastest of [Windfall's prompt kernels](../../metal/llama.cpp) for the card. On the Ampere Altra add `-t 8`: the default there is a thread per CPU, and with 128 CPUs generation is about 30% slower |
 | Qwen4 35B A3B | UD-IQ2_XXS if the whole model fits on the card, or UD-Q4_K_M with `-ncmoe 33 -nopo 1 -t 24`. They are separate charts, because the models differ |
-| Qwen3-Next 80B A3B | UD-IQ3_XXS on the card and the Mac's own GPU together ([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)). The system is `m4both` |
+| Qwen3-Next 80B A3B | UD-IQ3_XXS on the card and the Mac's own GPU together ([Multi-GPU acceleration](../../metal/llama.cpp#multi-gpu-acceleration)), where the system is `m4both`, or on the card alone if it has the memory (over 33 GB) |
 | Godot | The third-person shooter demo in a 1280x720 window, without vsync |
 | vkQuake | 1920x1080, full screen, without vsync |
 | Blender | [`blender-bench.sh`](blender-bench.sh) with Blender 4.2.0 (`card DIR NAME`, `apple DIR` or `cpu DIR`): [our own scene](../../renderer/test/blender/scene.py), 1920x1080, 128 samples, without denoising, adaptive sampling or Cycles' light tree, which cards don't have. It fails if the card didn't render, or if its picture isn't the CPU's |
+| Blender film shot | `ANIMATION=1 blender-bench.sh card DIR NAME` (or `apple DIR`), a long run for the faster GPUs: 70 frames of a shot from ["Sprite Fright"](https://studio.blender.org/films/sprite-fright/) by the Blender Studio (CC-BY 4.0), 2048x858, 16 samples. On an Nvidia card it needs [PR 480](https://github.com/geerlingguy/windfall/pull/480). Try it with `FRAMES=101-103` first. Kernels aren't compiled for the scene's own values, because Blender would do that again for each frame, on the CPU. It downloads the shot (254 MB) and repairs its characters for Blender 4.2; subdivision is off, and some moss, grass and leaves are missing, because Blender 4.2 dropped the geometry nodes that make them. The last line but one shows whether the computer got slower during the run. Enter it as `blender_film: [frames per hour, 'minutes min']` |
 | 4K H.264 and HEVC | [`video-bench.sh`](video-bench.sh), with its two clips from Big Buck Bunny, which `video-bench.sh fetch DIR` downloads from [this release](https://github.com/geerlingguy/windfall/releases/tag/video-clips-1). With a card, set `WRAP="windfall video"`. The charts show the CPUs' `medium` presets |
 
 For a stock Mac's own GPU, [`mac-bench.sh`](mac-bench.sh) runs all of these except the games over SSH. It keeps everything in one folder.

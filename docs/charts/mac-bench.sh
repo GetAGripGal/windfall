@@ -8,22 +8,23 @@
 #   mac-bench.sh report           print the results. Geekbench's claim links are left out: they are in results/claim-links.txt
 #   mac-bench.sh leftovers        list what to delete afterwards: the folder, and what macOS kept elsewhere for the tests
 #
-# Steps, in this order without any: charts geekbench video blender ai. Only by name: big.
+# Steps, in this order without any: charts geekbench video blender ai. Only by name: animation, big.
 #   charts     llama-bench as in the charts: Llama 3.2 3B and 1B, Qwen4 35B A3B in both sizes (about 60 GB of downloads)
-#   geekbench  Geekbench 7: Metal twice, CPU once. The free version uploads each result to browser.geekbench.com
+#   geekbench  Geekbench 7: Metal twice, CPU once. Each result is uploaded to browser.geekbench.com
 #   video      4K H.264 and HEVC with VideoToolbox (video-bench.sh)
 #   blender    our own scene with Blender 4.2.0's Cycles, on all CPU cores and on the GPU (blender-bench.sh)
+#   animation  a long render: 70 frames of the film "Sprite Fright" on the GPU (blender-bench.sh with ANIMATION=1)
 #   ai         the standard models of github.com/geerlingguy/ai-benchmarks, up to gpt-oss 120B (about 160 GB)
 #   big        its larger ones, 142 to 404 GB each, where memory and disk allow
 #
 # The script deletes nothing. A model that would leave less than SPARE GB (100) of the disk free is skipped.
-# DIR: another folder. REST: seconds between tests (60).
+# DIR: another folder. REST: seconds between tests (60). WINDFALL: where the other scripts come from, to try a branch.
 set -uo pipefail
 
 DIR=${DIR:-$HOME/mac-bench} REST=${REST:-60} SPARE=${SPARE:-100}
 REAL_HOME=$HOME
 MARK="$DIR/.mac-bench" OUT="$DIR/results" LOG="$DIR/run.log"
-WINDFALL=https://raw.githubusercontent.com/geerlingguy/windfall/master
+WINDFALL=${WINDFALL:-https://raw.githubusercontent.com/geerlingguy/windfall/master}
 
 LLAMA=b13537 # commit 3e09b6332, the one behind the charts' other llama.cpp results
 LLAMA_SUM=1883b09f7d04f2236755a9659fba69641abf4ae68a5bdb84e2cf00ef054dd383
@@ -184,7 +185,8 @@ geekbench() {
     [ -e "done/$name" ] && { echo "$name: done before"; continue; }
     say "$name"; sleep "$REST"
     case $run in cpu) kind="--cpu" ;; *) kind="--gpu Metal" ;; esac
-    watched "$name" "$tool" $kind >"tmp/$name.log" || { cat "$OUT/$name.failed.txt"; continue; }
+    # Geekbench Pro asks whether to upload the result, and without an answer it asks forever, which fills the disk.
+    watched "$name" "$tool" $kind <<<Y >"tmp/$name.log" || { cat "$OUT/$name.failed.txt"; continue; }
     # A claim link lets anyone take the result into their account, so it stays out of the log and the report.
     grep -Eo 'https://[^ ]*claim[^ ]*' "$OUT/$name.txt" | sed "s|^|$name: |" >>"$OUT/claim-links.txt"
     sed -i '' '/claim/d' "$OUT/$name.txt"
@@ -220,14 +222,19 @@ blender_app() {
   [ $ok = 1 ] && mv tmp/Blender.app .
 }
 
-blender() {
-  local file what name
-  blender_app || { skipped blender "couldn't get Blender 4.2.0."; return 1; }
+blender_files() {
+  local file
+  blender_app || { skipped "$1" "couldn't get Blender 4.2.0."; return 1; }
   # blender-bench.sh finds its scene from its place in the repository.
-  for file in docs/charts/blender-bench.sh docs/charts/blender-bench.py renderer/test/blender/scene.py; do
+  for file in docs/charts/blender-bench.sh docs/charts/blender-bench.py docs/charts/blender-animation.py renderer/test/blender/scene.py; do
     mkdir -p "windfall/${file%/*}"
-    get "$WINDFALL/$file" "windfall/$file" || { skipped blender "couldn't get $file."; return 1; }
+    get "$WINDFALL/$file" "windfall/$file" || { skipped "$1" "couldn't get $file."; return 1; }
   done
+}
+
+blender() {
+  local what name
+  blender_files blender || return
   # The CPU goes first: its picture is what the GPU's is compared with.
   for what in cpu apple; do
     name=blender-$what
@@ -236,6 +243,15 @@ blender() {
     BLENDER="$DIR/Blender.app/Contents/MacOS/Blender" watched "$name" bash windfall/docs/charts/blender-bench.sh "$what" "$OUT/blender" &&
       touch "done/$name"
   done
+}
+
+animation() {
+  local name=blender-animation
+  blender_files "$name" || return
+  [ ! -e "done/$name" ] || { echo "$name: done before"; return; }
+  say "$name"; sleep "$REST"
+  ANIMATION=1 BLENDER="$DIR/Blender.app/Contents/MacOS/Blender" watched "$name" bash windfall/docs/charts/blender-bench.sh apple "$OUT/blender" &&
+    touch "done/$name"
 }
 
 # The options of github.com/geerlingguy/ai-benchmarks
@@ -301,7 +317,7 @@ start)
   prepare
   ! running || die "Already running. See it with: bash $0 follow"
   [ $# -gt 0 ] || set -- charts geekbench video blender ai
-  for step in "$@"; do case $step in charts | geekbench | video | blender | ai | big) ;; *) die "No such step: $step" ;; esac; done
+  for step in "$@"; do case $step in charts | geekbench | video | blender | animation | ai | big) ;; *) die "No such step: $step" ;; esac; done
   touch "$LOG"
   # In a process group of its own, so that Ctrl-C doesn't reach it and "stop" ends all of it. caffeinate keeps the Mac awake until then.
   set -m

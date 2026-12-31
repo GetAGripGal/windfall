@@ -33,13 +33,16 @@
 #define PACO_GFX10 10u  /* Navi 22: gfx1031, wave64 */
 #define PACO_GFX10_1 101u /* Navi 14: gfx1012, wave64. RDNA1 lacks some of RDNA2's instructions and has hazards of its own */
 #define PACO_GFX11 11u  /* Navi 32: gfx1101, wave64 */
-#define PACO_GFX12 12u  /* Navi 48: gfx1201, wave64 */
+#define PACO_GFX12 12u  /* Navi 48: gfx1201, wave32 or 64 (PACO_WAVE32) */
 #define PACO_SM86 86u   /* Nvidia GA10x, shader model 8.6 */
 #define PACO_SM120 120u /* Nvidia GB20x (Blackwell), shader model 12.0 */
 #define PACO_USER_SGPRS 10u
 /* GFX8 and 10, kernels that need scratch memory only (paco_header.user_sgprs says so): behind those, two more with its
  * address, as the start of a buffer descriptor */
 #define PACO_SCRATCH_SGPRS 2u
+/* In paco_header.user_sgprs, beside how many warps of 32 threads a threadgroup can be taken apart into: 16 threads a warp are fine too */
+#define PACO_NV_HALVES (1u << 30)
+#define PACO_WAVE32 (1u << 31) /* in paco_header.user_sgprs: waves of 32 lanes instead of 64 (GFX10 on; CS_W32_EN) */
 #define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u
@@ -53,7 +56,8 @@
 struct paco_nv_args {
    uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
    uint32_t grid[3], zero1;   /* and in threads */
-   uint32_t first[3], zero2;  /* this launch's first threadgroup */
+   uint32_t first[3];         /* this launch's first threadgroup */
+   uint32_t spread;           /* not 0: each warp was launched as a threadgroup of its own, that many for a real one (paco_header.user_sgprs) */
    uint64_t code_end;         /* the kernel's constant tables are the last bytes of its code */
    uint32_t zero3[2];
 };
@@ -71,7 +75,7 @@ struct paco_header {
    uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2; Nvidia: slots whose table entry has a paco_nv_constants in place of the size */
    uint32_t code_dw;
    uint32_t local[3];       /* threadgroup size the kernel was compiled for */
-   uint32_t user_sgprs;
+   uint32_t user_sgprs;     /* Nvidia: not 0: the warps of a threadgroup, which can run on different processors */
    uint32_t buffer_mask;    /* Metal buffer slots the kernel uses */
    uint32_t lds_bytes;
    uint32_t scratch_bytes_per_wave; /* Nvidia: per warp of 32 threads */

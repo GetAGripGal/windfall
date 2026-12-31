@@ -41,7 +41,7 @@ fi
 hash=$(sha256 "$ARCHIVE" | cut -d' ' -f1)
 test "$hash" = 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025 || { echo "Unexpected Mesa 26.3.3 archive" >&2; exit 1; }
 # linux-u64.patch only matters on Linux hosts (it is guarded by __linux__).
-patches=("$DEPS"/patches/{render,register-pressure,byte-dot,amd-compiler,linux-u64,lds-reads,loop-entries,nak-compiler,nak-unordered,nak-weak-loads,nak-scoreboards,nak-uniform-bases,nak-loop-exits,nak-loop-steps,nak-int-pipes,nak-group-barriers,nak-ready-times,nak-guarded-loads,nak-load-loops,nak-load-fences,nak-lea-high,nak-full-scoreboards,nak-live-sets,nak-next-uses,aco-spill-pairs,nir-many-phis,aco-merge-nodes,nak-spill-less}.patch)
+patches=("$DEPS"/patches/{render,register-pressure,byte-dot,amd-compiler,linux-u64,lds-reads,loop-entries,nak-compiler,nak-unordered,nak-weak-loads,nak-scoreboards,nak-uniform-bases,nak-loop-exits,nak-loop-steps,nak-int-pipes,nak-group-barriers,nak-ready-times,nak-guarded-loads,nak-load-loops,nak-load-fences,nak-lea-high,nak-full-scoreboards,nak-live-sets,nak-next-uses,aco-spill-pairs,nir-many-phis,aco-merge-nodes,aco-code-prefetch,aco-min-waves,nak-spill-less,nak-ray-tracing,nak-phi-copies,nak-loop-spills,nak-more-registers,nak-reuse,nak-near-loads}.patch)
 revision=$(cat "${patches[@]}" | sha256 | cut -d' ' -f1)
 if [[ ! -f "$MESA/.revision" || "$(cat "$MESA/.revision")" != "$revision" ]]; then
     tmp=$(mktemp -d "$ROOT/.mesa.XXXXXX")
@@ -156,6 +156,8 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
 "$CC" "${CFLAGS[@]}" -I"$LLVM_INC" -c "$PROJECT/compiler/air2nir.c" -o "$OBJ/air2nir.o"
 "$CXX" "${ARCH[@]}" -O2 -g -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -I"$LLVM_INC" \
     -c "$PROJECT/compiler/air2nir_passes.cpp" -o "$OBJ/air2nir_passes.o"
+"$CXX" "${ARCH[@]}" -O2 -g -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -I"$LLVM_INC" -I"$PROJECT/include" \
+    -c "$PROJECT/compiler/air_rays_nv.cpp" -o "$OBJ/air_rays_nv.o"
 "$CC" "${CFLAGS[@]}" -c "$MESA/src/amd/common/amdgpu_devices.c" -o "$OBJ/amdgpu_devices.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_compile.c" -o "$OBJ/paco_compile.o"
 "$CC" "${CFLAGS[@]}" -c "$HERE/paco_nak.c" -o "$OBJ/paco_nak.o"
@@ -169,13 +171,13 @@ CFLAGS=("${ARCH[@]}" -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-missing-f
 rm -f "$ROOT/libpaco.a"
 "$(command -v xcrun >/dev/null && xcrun -f ar || echo ar)" rcs "$ROOT/libpaco.a" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
-    "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o"
+    "$OBJ/air2nir_passes.o" "$OBJ/air_rays_nv.o" "$OBJ/amdgpu_devices.o"
 printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$ROOT/mesa.libs"
 # NAK and NIR call each other, which only GNU ld needs to be told.
 GROUP=("${LIBS[@]/#/$BUILD/}")
 [ "$(uname)" = Darwin ] || GROUP=(-Wl,--start-group "${GROUP[@]}" -Wl,--end-group)
 "$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
-    "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
+    "$OBJ/air2nir_passes.o" "$OBJ/air_rays_nv.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
     -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
 echo "built $ROOT/windfall-aco"

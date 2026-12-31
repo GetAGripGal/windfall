@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <utility>
 #include <vector>
@@ -150,8 +151,8 @@ inline void put_vui_start(Bits &b, const Format &f) {
     b.u(0, 1); // chroma_loc_info
 }
 
-// The parameter sets, each with a start code (Annex B).
-inline std::vector<uint8_t> headers(const Format &f) {
+// The parameter sets, each with a start code (Annex B). older: as the firmware of UVD and VCE (polaris_codec.hpp) writes its slices
+inline std::vector<uint8_t> headers(const Format &f, bool older = false) {
     std::vector<uint8_t> out;
     const Layout l(f);
     const uint32_t cropX = (l.width - f.width) / 2, cropY = (l.height - f.height) / 2;
@@ -161,7 +162,7 @@ inline std::vector<uint8_t> headers(const Format &f) {
         s.u(f.profile == 66 ? 0xc0 : f.profile == 77 ? 0x40 : 0, 8); // constraint_set0 and 1
         s.u(h264_level(f), 8), s.ue(0);
         if (f.profile == 100) s.ue(1), s.ue(0), s.ue(0), s.u(0, 2); // 4:2:0, 8 bits
-        s.ue(kFrameNumBits - 4), s.ue(0), s.ue(kPocBits - 4);
+        s.ue((older ? 7 : kFrameNumBits) - 4), s.ue(0), s.ue(kPocBits - 4);
         s.ue(1), s.u(0, 1); // one reference picture
         s.ue(l.width / 16 - 1), s.ue(l.height / 16 - 1), s.u(1, 1), s.u(1, 1);
         s.u(cropX || cropY, 1);
@@ -199,7 +200,7 @@ inline std::vector<uint8_t> headers(const Format &f) {
     s.ue(0), s.ue(0), s.ue(kPocBits - 4);
     pictures(s);
     s.ue(0), s.ue(3), s.ue(0), s.ue(3), s.ue(4), s.ue(4); // blocks of 8 to 64, transforms of 4 to 32, as Mesa has them
-    s.u(0, 1), s.u(1, 1), s.u(1, 1), s.u(0, 1);           // no scaling lists; AMP; SAO; no PCM
+    s.u(0, 1), s.u(1, 1), s.u(!older, 1), s.u(0, 1);      // no scaling lists; AMP; SAO; no PCM
     s.ue(1), s.ue(1), s.ue(0), s.ue(0), s.u(1, 1);        // one reference picture set: the picture before
     s.u(0, 1), s.u(0, 1), s.u(0, 1);                      // no long-term pictures, temporal vectors or strong smoothing
     s.u(1, 1), put_vui_start(s, f);
@@ -211,11 +212,13 @@ inline std::vector<uint8_t> headers(const Format &f) {
     Bits p;
     p.u(0x4401, 16), p.ue(0), p.ue(0);
     p.u(1, 1); // dependent_slice_segments_enabled: the firmware's slice headers have it so
-    p.u(0, 1), p.u(0, 3), p.u(0, 1), p.u(0, 1), p.ue(0), p.ue(0), p.se(0), p.u(0, 1), p.u(0, 1);
+    p.u(0, 1), p.u(0, 3), p.u(0, 1), p.u(older, 1), p.ue(0), p.ue(0), p.se(0), p.u(0, 1), p.u(0, 1); // older: cabac_init_present
     p.u(f.bitrate != 0, 1); // cu_qp_delta_enabled: the rate control needs it
     if (f.bitrate) p.ue(0);
     p.se(0), p.se(0), p.u(0, 1), p.u(0, 2), p.u(0, 1), p.u(0, 1), p.u(0, 1); // no offsets, weights, bypass, tiles, wavefronts
-    p.u(1, 1), p.u(0, 1), p.u(0, 1), p.u(0, 1), p.ue(0), p.u(0, 1), p.u(0, 1); // loop filter across slices
+    p.u(!older, 1), p.u(older, 1); // loop filter across slices; deblocking_filter_control, which leaves the filter on
+    if (older) p.u(0, 2), p.se(0), p.se(0);
+    p.u(0, 1), p.u(0, 1), p.ue(0), p.u(0, 1), p.u(0, 1);
     p.trailing(), put_nal(out, p, 2);
     return out;
 }
@@ -231,12 +234,13 @@ public:
     // generation: of VCN. firmwareInterface: the minor version; Mesa knows them up to these
     Encoder(const Format &f, uint32_t firmwareInterface, uint32_t generation = 4)
         : f_(f), l_(f), five_(generation >= 5), minor_(std::min(firmwareInterface, five_ ? 10u : 15u)) {}
+    virtual ~Encoder() = default;
     const Layout &layout() const { return l_; }
     const Format &format() const { return f_; }
     bool next_is_key() const { return !frames_ || force_ || (f_.keyInterval && sinceKey_ >= f_.keyInterval); }
     void force_key() { force_ = true; }
 
-    std::vector<uint32_t> begin(const Buffers &b) {
+    virtual std::vector<uint32_t> begin(const Buffers &b) {
         start(b, 0);
         op(kInitialize);
         std::vector<uint32_t> init = {f_.hevc ? 0u : 1u, l_.width, l_.height, l_.width - f_.width, l_.height - f_.height};
@@ -257,7 +261,7 @@ public:
         return finish();
     }
 
-    std::vector<uint32_t> frame(const Buffers &b) {
+    virtual std::vector<uint32_t> frame(const Buffers &b) {
         const bool key = next_is_key();
         if (key) sinceKey_ = 0, force_ = false, idr_ += frames_ != 0;
         const uint32_t recon = sinceKey_ & 1, poc = sinceKey_ * (f_.hevc ? 1 : 2);
@@ -303,13 +307,18 @@ public:
         return finish();
     }
 
-    std::vector<uint32_t> end(const Buffers &b) {
+    virtual std::vector<uint32_t> end(const Buffers &b) {
         start(b, 0);
         op(kClose);
         return finish();
     }
+    // The bytes of a frame from what the block writes into the feedback buffer, which was zeros; 0: it failed.
+    using Feedback = std::function<uint32_t(unsigned dword)>;
+    virtual uint32_t coded_bytes(const Feedback &dword) const { return dword(1) ? dword(6) - dword(8) : 0; }
+    // The stream's own parameter sets, or none: a program has those of headers(f)
+    virtual std::vector<uint8_t> parameters() const { return {}; }
 
-private:
+protected:
     static constexpr uint32_t kInitialize = 0x01000001, kClose = 0x01000002, kEncode = 0x01000003, kInitRc = 0x01000004,
                               kInitRcVbv = 0x01000005, kPreset = 0x01000006;
     static uint32_t hi(uint64_t v) { return uint32_t(v >> 32); }
@@ -381,13 +390,14 @@ private:
     // A slice header with gaps that the firmware fills in: bits to copy, and what goes between them.
     struct Template {
         std::vector<uint32_t> words, steps;
+        uint32_t copies = 1; // the step that does
         void copy(const Bits &b) { // Mesa has steps of 0 bits too
             for (size_t i = 0; i < b.bytes().size(); i += 4) {
                 uint32_t w = 0;
                 for (size_t k = 0; k < 4; ++k) w = w << 8 | (i + k < b.bytes().size() ? b.bytes()[i + k] : 0);
                 words.push_back(w);
             }
-            steps.insert(steps.end(), {1, b.count()});
+            steps.insert(steps.end(), {copies, b.count()});
         }
         void gap(uint32_t what) { steps.insert(steps.end(), {what, 0}); }
         std::vector<uint32_t> payload() {
@@ -441,9 +451,6 @@ private:
     uint32_t taskId_ = 0, frames_ = 0, sinceKey_ = 0, idr_ = 0;
     bool force_ = false;
 };
-
-// The bytes of a frame from what the encoder writes into the feedback buffer; 0: it failed.
-template <class Read> uint32_t coded_bytes(const Read &dword) { return dword(1) ? dword(6) - dword(8) : 0; }
 
 // Where the NAL units of a stream with start codes are: offset and size of each, without its start code.
 inline std::vector<std::pair<size_t, size_t>> nal_units(const uint8_t *p, size_t bytes) {

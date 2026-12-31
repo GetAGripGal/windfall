@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "pm/windfall_pm.h"
+#include "video_block.hpp"
 
 struct windfall_pm_host;
 
@@ -82,5 +83,8 @@ int gfx_init(const Bus &bus, const char *fwDir, const char *chip, bool direct, H
 // Runs a PACO kernel's checks through the kernel's ring as an ordinary
 // client (bus.submit set). Returns 0 when all pass.
 int gfx_client_run_kernel(const Bus &bus, const char *path, const char *check);
+
+// The video encoders and the decoder of a started card (polaris_video.inc). Empty if they don't start.
+std::unique_ptr<VideoBlock> gfx8_video(const Bus &bus, const char *fwDir);
 
 } // namespace windfall::amdgpu

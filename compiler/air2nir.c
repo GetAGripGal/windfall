@@ -2,6 +2,7 @@
  * See air2nir.h for scope. Uses only the LLVM-C API (Homebrew LLVM 23 reads
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
+#include "air_rays_nv.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -297,7 +298,9 @@ static bool g_image_loads; /* see mf_air_image_loads */
 static bool g_global_size; /* see mf_air_global_size */
 static bool g_barrier_flags; /* see mf_air_barrier_flags */
 static bool g_constant_tables; /* see mf_air_constant_tables */
+static mf_air_rays_fn g_rays; /* see mf_air_ray_tracing */
 static uint32_t g_private_words = UINT32_MAX; /* see mf_air_private_words */
+static uint32_t g_private_named_words;
 static _Thread_local bool t_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
 /* bfloat, or a vector of it: no GPU arithmetic here works on it, so its values are their 16 bits, an integer (see
@@ -1015,6 +1018,14 @@ compute_builtin(struct ctx *c, const char *kind, LLVMTypeRef ty)
    return NULL;
 }
 
+/* acceleration structures and tables of functions are buffers to a kernel: include/rays_nvidia.h */
+static bool
+is_rays_kind(const char *kind)
+{
+   return !strcmp(kind, "air.instance_acceleration_structure") || !strcmp(kind, "air.primitive_acceleration_structure") ||
+          !strcmp(kind, "air.intersection_function_table");
+}
+
 static void
 bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md)
 {
@@ -1097,10 +1108,10 @@ bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md)
          c->info->vertex_input_mask |= 1u << loc;
          c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
          new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
-      } else if (!strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer")) {
+      } else if (!strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer") || (g_rays && is_rays_kind(kind))) {
          /* (indirect: an argument buffer, whose struct holds pointers) */
          int as = md_find(ops, n, "air.address_space");
-         const int64_t space = as >= 0 ? md_int(ops[as + 1], 0) : -1;
+         const int64_t space = as >= 0 ? md_int(ops[as + 1], 0) : is_rays_kind(kind) ? 1 : -1;
          /* constant buffers (addrspace 2) become UBOs; device buffers (addrspace 1)
           * become SSBOs in compute kernels (read+write) or UBOs in graphics stages;
           * threadgroup buffers (addrspace 3) map to compute shared memory. */
@@ -5034,6 +5045,73 @@ emit_builtin_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned n
    return true;
 }
 
+/* One question to Nvidia's ray tracing cores (air_rays_nv.cpp): seven vec4 for their slots 0x00, 0x04, 0x05, 0x08, 0x10, 0x18
+ * and 0x19, and whether the walk starts, with the root in the fifth, or goes on. The answer: what to go on with, three vec4 for
+ * the fifth to seventh, then slots 0x32 and 0x30. */
+static void
+ray_session(struct ctx *c, LLVMValueRef inst)
+{
+   nir_builder *b = &c->b;
+   nir_def *s[8];
+   for (unsigned i = 0; i < 8; i++)
+      if (!(s[i] = getd(c, LLVMGetOperand(inst, i))))
+         return;
+   nir_def *yes = nir_imm_true(b), *on = nir_inot(b, s[7]);
+   nir_def *when[8] = { yes, yes, yes, yes, on, on, on, s[7] };
+   nir_def *a = nir_ttu_op_bundle_nv(b, s[0], s[1], s[2], s[3], s[4], s[5], s[6], nir_vec(b, when, 8));
+   static const uint8_t from[5] = { 0, 1, 2, 3, 5 };
+   struct aval *r = new_val(c, inst, AV_AGG);
+   for (unsigned i = 0; i < 5; i++) {
+      /* the cores give the second half first */
+      nir_def *x = nir_unpack_64_2x32(b, nir_channel(b, a, 2 * from[i] + 1)), *y = nir_unpack_64_2x32(b, nir_channel(b, a, 2 * from[i]));
+      r->m[i] = nir_vec4(b, nir_channel(b, x, 0), nir_channel(b, x, 1), nir_channel(b, y, 0), nir_channel(b, y, 1));
+   }
+   r->nm = 5;
+}
+
+/* The same for RDNA4's ray accelerators: air_rays_nv.h */
+static bool
+ray_node(struct ctx *c, LLVMValueRef inst, const char *name)
+{
+   nir_builder *b = &c->b;
+   if (!strcmp(name, MF_AIR_RAY_STACK_START)) { /* the back end knows where it is */
+      new_val(c, inst, AV_VALUE)->def = nir_load_ray_tracing_stack_base_lvp(b);
+      return true;
+   }
+   const bool node = !strcmp(name, MF_AIR_RAY_NODE);
+   if (!node && strcmp(name, MF_AIR_RAY_STACK))
+      return false;
+   nir_def *s[4];
+   for (unsigned i = 0; i < 4; i++)
+      if (!(s[i] = getd(c, LLVMGetOperand(inst, i))))
+         return true;
+   if (!node) {
+      nir_def *n[8];
+      for (unsigned i = 0; i < 8; i++)
+         n[i] = nir_channel(b, s[2 + i / 4], i % 4);
+      nir_def *r = nir_bvh_stack_rtn_amd(b, 32, s[0], s[1], nir_vec(b, n, 8), .stack_size = MF_AIR_RAY_STACK_ENTRIES);
+      new_val(c, inst, AV_VALUE)->def = nir_vec4(b, nir_channel(b, r, 0), nir_channel(b, r, 1), nir_imm_int(b, 0), nir_imm_int(b, 0));
+      return true;
+   }
+   /* RADV's create_bvh_descriptor: all of memory; children sorted by the middle of the ray's way through them, or the largest first */
+   nir_def *desc = nir_imm_ivec4(b, 0, (int)(1u << (52 - 32) | 1u << (54 - 32) | 1u << (63 - 32)), (int)0xffffffff,
+                                 (int)(((1u << 10) - 1) | 1u << (115 - 96) | 1u << (117 - 96) | 1u << (118 - 96) | 1u << (119 - 96) |
+                                       1u << (120 - 96) | 1u << 31));
+   nir_def *r = nir_bvh8_intersect_ray_amd(b, 32, desc, nir_trim_vector(b, s[0], 2), nir_channel(b, s[0], 2), nir_channel(b, s[0], 3),
+                                           nir_trim_vector(b, s[1], 3), nir_trim_vector(b, s[2], 3), s[3]);
+   struct aval *to = new_val(c, inst, AV_AGG);
+   static const uint8_t from[5] = { 0, 4, 8, 10, 13 };
+   nir_def *zero = nir_imm_int(b, 0);
+   for (unsigned i = 0; i < 5; i++) {
+      nir_def *w[4];
+      for (unsigned k = 0; k < 4; k++)
+         w[k] = k < (i < 2 ? 4u : i == 2 ? 2u : 3u) ? nir_channel(b, r, from[i] + k) : zero;
+      to->m[i] = nir_vec(b, w, 4);
+   }
+   to->nm = 5;
+   return true;
+}
+
 static void
 emit_call(struct ctx *c, LLVMValueRef inst)
 {
@@ -5042,6 +5120,12 @@ emit_call(struct ctx *c, LLVMValueRef inst)
    size_t len;
    const char *name = LLVMGetValueName2(callee, &len);
    const unsigned nargs = LLVMGetNumArgOperands(inst);
+   if (!strcmp(name, MF_AIR_RAY_SESSION)) {
+      ray_session(c, inst);
+      return;
+   }
+   if (starts(name, "air2nir.ray_") && ray_node(c, inst, name))
+      return;
    if (starts(name, "air.sample_") && !strstr(name, "_grad")) {
       bool is_cmp = starts(name, "air.sample_compare_");
       int dim = parse_tex_dim_suffix(name + (is_cmp ? 19 : 11));
@@ -7317,6 +7401,12 @@ mf_air_matrix_unroll_enabled(void)
 }
 
 void
+mf_air_ray_tracing(mf_air_rays_fn lower)
+{
+   g_rays = lower;
+}
+
+void
 mf_air_keep_subgroup_ops(bool keep)
 {
    g_keep_subgroup_ops = keep;
@@ -7365,6 +7455,48 @@ void
 mf_air_private_words(uint32_t most)
 {
    g_private_words = most;
+}
+
+void
+mf_air_private_named_words(uint32_t most)
+{
+   g_private_named_words = most;
+}
+
+/* Private arrays of up to g_private_named_words, with at least four accesses at a fixed place for each one with a run-time index.
+ * Only those in loops count: filling an array takes many too, but only once. */
+static void
+find_named_arrays(nir_shader *s, struct set *found)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_foreach_function_temp_variable(var, impl) {
+      if (!glsl_type_is_array(var->type) || glsl_get_aoa_size(var->type) > g_private_named_words)
+         continue;
+      unsigned fixed = 0, calculated = 0;
+      nir_foreach_block(block, impl) {
+         bool in_loop = false;
+         for (nir_cf_node *n = block->cf_node.parent; n && !in_loop; n = n->parent)
+            in_loop = n->type == nir_cf_node_loop;
+         if (!in_loop)
+            continue;
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic != nir_intrinsic_load_deref && in->intrinsic != nir_intrinsic_store_deref)
+               continue;
+            nir_deref_instr *deref = nir_src_as_deref(in->src[0]);
+            if (nir_deref_instr_get_variable(deref) != var)
+               continue;
+            if (nir_deref_instr_has_indirect(deref))
+               calculated++;
+            else
+               fixed++;
+         }
+      }
+      if (fixed && fixed >= 4 * calculated)
+         _mesa_set_add(found, var);
+   }
 }
 
 struct nir_shader *
@@ -7681,6 +7813,8 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
          snprintf(err, err_size, "linking visible functions failed");
       goto out_mod;
    }
+   if (g_rays && !g_rays(c.mod, bitcode, size, linked, linked_count, err, err_size)) /* calls the intersection functions among them */
+      goto out_mod;
    fn = LLVMGetNamedFunction(c.mod, name);
 
    declare_wave_matmul(c.mod, lctx);
@@ -7821,6 +7955,17 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
          nir_foreach_function_temp_variable(var, nir_shader_get_entrypoint(c.b.shader))
             if (var->name && !strcmp(var->name, "ctab"))
                _mesa_set_add(tables, var);
+         if (g_private_named_words) {
+            /* LLVM moves the places out of a loop, to a block that is skipped if the loop runs zero times: rebuilding
+             * the control flow made them phis of a constant and nothing. */
+            bool again = true;
+            for (unsigned round = 0; round < 8 && again; round++) {
+               again = false;
+               NIR_PASS(again, c.b.shader, nir_opt_remove_phis);
+               NIR_PASS(_, c.b.shader, nir_opt_constant_folding);
+            }
+            find_named_arrays(c.b.shader, tables);
+         }
          NIR_PASS(_, c.b.shader, nir_lower_indirect_var_derefs_to_if_else_trees, tables);
          _mesa_set_destroy(tables, NULL);
       }

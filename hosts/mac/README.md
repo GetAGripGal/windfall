@@ -3,7 +3,7 @@
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
 Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580, an RX 460 and an RTX 3060 since 2026-12-28,
-an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. [Sleep and restarts](#sleep-restarts-and-the-docks-power) are handled, but untested on a card. Pectin and Malum have Windfall's driver in their own kernel;
+an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. [Sleep and restarts](#sleep-restarts-and-the-docks-power) are handled, but long sleeps don't work yet. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
@@ -98,7 +98,11 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 
 - It starts in 1.6 to 1.7 s, passes all 165 checks of `test`, and started again after a `stop`.
 - Metal has 97,254 MiB of its VRAM. The Mac's CPU reaches 254 MiB of that, as macOS maps 256 MiB of the card.
-- For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`.
+- For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`, and `WINDFALL_CHAIN=1` for 2 to 4% more ([only there](../../metal/README.md) for now).
+  Without them Llama 3.2 3B Q4_K_M writes 298 tokens/s instead of 328 (2026-12-31; 352 since PR 485).
+- Qwen3-Next 80B A3B UD-IQ3_XXS (33.1 GB) runs in the card's memory with `GGML_METAL_BF16=1` as well: 1695 tokens/s for a prompt of 512,
+  1627 for one of 2048, and it writes 110.5. Without `GGML_METAL_BF16=1` it writes 14.8. Measured with `WINDFALL_EARLY=0`, which
+  gives Llama 3.2 3B less than 1%.
 - Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
 - 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
 - A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
@@ -141,12 +145,15 @@ If `start` fails twice, switch the dock's power off and on.
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
 frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 does the same with a passive HDMI adapter; a DisplayPort
-monitor is untested. The RX 6700 XT can't do this on a Mac yet. In Terminal on the Mac's desktop, not over SSH:
+monitor is untested. The code for an RX 6700 XT, RX 580 and RX 460 is there, but has only run against simulated cards on this path; on the Pi
+their monitors work. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
 WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
 WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
+
+An RX 580 or 460 needs no `WINDFALL_ROM`. Its modes stop at 340 MHz (2560x1440 at 60 Hz, 3840x2160 at 30 Hz).
 
 An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59 to 60 since `desktop` asks macOS for pictures at twice the
 monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor is set when the card starts:
@@ -282,10 +289,11 @@ of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
 pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
-On Nvidia cards before Blackwell, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
+On Nvidia cards, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
 one (windfall #317). It needs a driver extension of the same version or newer; with an older one, and when `windfall-mac start` finds no such engine
 that works, the copy takes its turn with the drawing, as before. `WINDFALL_COPY_CHANNEL=0` before the program chooses that way,
-to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. Other cards are untested.
+to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. On an RTX PRO 6000 Blackwell,
+1920x1080 pictures that are drawn off screen come back at 405 a second instead of 342. Other cards are untested.
 
 ## Files
 

@@ -11,7 +11,7 @@
 
 #define WF_HOST_CAPS                                                                                              \
     (WF_CAP_HOST_WINDOW | WF_CAP_COHERENT | WF_CAP_IDS | WF_CAP_MIRROR | WF_CAP_CURSOR_FLIP | WF_CAP_DISPLAY |   \
-     WF_CAP_VGA | WF_CAP_TURNS)
+     WF_CAP_VGA | WF_CAP_TURNS | WF_CAP_SCANOUT | WF_CAP_SCANOUT_FLIP | WF_CAP_DISPLAYS)
 #define WF_HOST_IOGPU 0
 #define WF_HOST_PROGRAM_AGP 1
 #define WF_HOST_LATE_POST 1
@@ -25,6 +25,22 @@ bool mirror(uint64_t phys, uint32_t width, uint32_t height, uint32_t pitch, void
 void modes(const wf_display &d) noexcept;
 uint32_t wanted(uint32_t &index, uint32_t &w, uint32_t &h) noexcept;
 void shown() noexcept;
+// iomfb_pi5.cpp: a display for each of several monitors on the card, which draws them all (windfall_host.hpp's display_*).
+#ifndef ALTRA_DISPLAY_VIEW // graphics_altra.cpp has it from both
+#define ALTRA_DISPLAY_VIEW
+struct View {
+    uint64_t phys;
+    uint32_t width, height, pitch, flip;
+    uint64_t cursor;
+    int32_t cursor_x, cursor_y;
+    uint32_t cursor_w, cursor_h, cursor_pitch;
+    uint64_t swap;
+};
+#endif
+uint32_t displays() noexcept;
+bool view(uint32_t display, View &v) noexcept;
+bool off(uint32_t display) noexcept;
+void monitor(uint32_t display, const wf_display *d) noexcept;
 // graphics_altra.cpp: the VGA shows this frame of the host window from now on (windfall_host.hpp's vga_frame).
 bool vga_frame(uint64_t window, uint64_t bytes, uint64_t offset, uint32_t w, uint32_t h, uint32_t pitch, uint32_t fence,
                void *ctx, uint64_t &held) noexcept;
@@ -49,6 +65,19 @@ inline bool mirror(uint64_t phys, uint32_t w, uint32_t h, uint32_t pitch, void (
 }
 inline void display_modes(const void *, const wf_display &d) { altra::display::modes(d); }
 inline uint32_t display_wanted(uint32_t &index, uint32_t &w, uint32_t &h) { return altra::display::wanted(index, w, h); }
+// No display has a picture in RAM for the card to read or write: the renderer draws in VRAM.
+using ScanoutView = altra::display::View;
+inline bool scanout_view(const void *, ScanoutView &) { return false; }
+inline IOReturn scanout_target(const void *, uintptr_t, ScanoutView &) { return kIOReturnNotReady; }
+inline bool scanout_flip(const void *, uintptr_t, uint32_t) { return false; }
+inline void scanout_release(const void *, uintptr_t) {}
+inline uint32_t displays(const void *) { return altra::display::displays(); }
+inline uint32_t displays_in_ram(const void *) { return 0; }
+inline IOReturn display_target(const void *, uint32_t, uintptr_t, ScanoutView &) { return kIOReturnNotReady; }
+inline bool display_flip(const void *, uint32_t, uintptr_t, uint32_t) { return false; }
+inline bool display_view(const void *, uint32_t display, ScanoutView &v) { return altra::display::view(display, v); }
+inline bool display_off(const void *, uint32_t display) { return altra::display::off(display); }
+inline void display_monitor(const void *, uint32_t display, const wf_display *d) { altra::display::monitor(display, d); }
 inline uint64_t now_us() {
     uint64_t t = 0, ns = 0;
     kpi_clock_get_uptime(&t);

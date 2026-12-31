@@ -96,7 +96,7 @@ public:
             paco_nv_block(block.data(), address(at), i, &k.h, k.address, &g, table.data(), tableBytes);
             write(at, block.data(), size);
             uint32_t launch[WF_NV_LAUNCH_DWORDS];
-            commands_.insert(commands_.end(), launch, launch + wf_nv_launch(launch, address(at)));
+            commands_.insert(commands_.end(), launch, launch + wf_nv_launch(k.h.gfx, launch, address(at)));
         }
     }
     void texture_tables(uint64_t headers, uint32_t headerCount, uint64_t samplers, uint32_t samplerCount) { // from the next submission on
@@ -203,14 +203,14 @@ void fill(Client &c, const Kernel &k, uint64_t to, uint64_t end, uint32_t length
     const uint32_t params[4] = {uint32_t(to & 3), length, value * 0x01010101u, 0};
     const uint32_t threads = (uint32_t(to & 3) + length + 3) / 4;
     const Binding b = c.bytes(params, sizeof params);
-    c.dispatch(k, {{to & ~3ull, end - (to & ~3ull)}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], 1, 1}, {}, {}});
+    c.dispatch(k, {{to & ~3ull, end - (to & ~3ull)}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], 1, 1}, {}, {}, 0});
 }
 void copy(Client &c, const Kernel &k, uint64_t to, uint64_t toEnd, uint32_t toPitch, uint64_t from, uint64_t fromEnd, uint32_t fromPitch, uint32_t length, uint32_t rows) {
     const uint32_t lead = rows > 1 && toPitch & 3 ? 3 : uint32_t(to & 3), threads = (lead + length + 3) / 4;
     const uint32_t params[8] = {uint32_t(to & 3), uint32_t(from & 3), length, rows, toPitch, fromPitch, threads, 0};
     const Binding b = c.bytes(params, sizeof params);
     c.dispatch(k, {{to & ~3ull, toEnd - (to & ~3ull)}, {from & ~3ull, fromEnd - (from & ~3ull)}, b},
-               {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}});
+               {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}, 0});
 }
 void compare(const char *what, const void *got, const std::vector<uint8_t> &want) {
     const auto *g = static_cast<const uint8_t *>(got);
@@ -228,7 +228,7 @@ void copy_plane(Client &c, const Kernel &k, const Side &to, const Side &from, ui
     const uint32_t threads = (3 + length + 3) / 4;
     const uint32_t params[12] = {length, rows, threads, 0, to.x, to.y, to.tiling, to.pitch, from.x, from.y, from.tiling, from.pitch};
     const Binding b = c.bytes(params, sizeof params);
-    c.dispatch(k, {{to.address, to.end - to.address}, {from.address, from.end - from.address}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}});
+    c.dispatch(k, {{to.address, to.end - to.address}, {from.address, from.end - from.address}, b}, {{(threads + k.h.local[0] - 1) / k.h.local[0], rows, 1}, {}, {}, 0});
 }
 // Where a byte of a plane is (aco/paco_texture.h, paco_plane_offset)
 uint32_t plane_offset(const metal::Plane &p, uint32_t x, uint32_t y) {
@@ -267,7 +267,7 @@ void texture_entry(std::vector<uint32_t> &table, uint32_t place) {
     table.insert(table.end(), metal::kTextureEntry, metal::kTextureEntry + 8);
     table[table.size() - 8] += place;
 }
-const paco_nv_grid kTexelGrid{{(kWidth + 7) / 8, (kHeight + 7) / 8, 1}, {kWidth % 8, kHeight % 8, 0}, {}};
+const paco_nv_grid kTexelGrid{{(kWidth + 7) / 8, (kHeight + 7) / 8, 1}, {kWidth % 8, kHeight % 8, 0}, {}, 0};
 
 // Rows of texels go into a tiled texture, through the card's texture units into a second one, and back.
 void textures(Client &c, const Kernel &plane, const Kernel &readWrite, const Kernel &sample, const Compute::Buffer &host) {

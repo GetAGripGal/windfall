@@ -11,13 +11,24 @@
 #
 # BLENDER: the program (/Applications/Blender.app/Contents/MacOS/Blender). WRAP: what loads Windfall into Blender on a stock Mac,
 # such as "path/to/windfall-mac run". FULL_NAME: the card's whole name, if it isn't "Radeon NAME" or "NVIDIA NAME".
+# RAYS: 1 traces rays with the card's ray tracing hardware, 0 without. Without it set, RTX cards and the RX 9000 series do.
 #
-# Cycles only takes a card with "AMD" in its name, and needs two changed lines in a copy of its own kernel source, which this
-# makes in DIR/kernel-source. Blender itself stays as it is.
+# ANIMATION=1 renders a whole shot instead, for a long run: 70 frames of the film "Sprite Fright" at 2048x858 with 16 samples.
+# The first time it downloads the shot (254 MB, 900 MB on the disk) to DIR/shot. FRAMES: part of it, such as 101-103, to try it out.
+# "Sprite Fright" is by the Blender Studio, CC-BY 4.0: https://studio.blender.org/films/sprite-fright/
+#
+# Cycles keeps its fastest settings for Apple's GPUs: kernels compiled for the scene's own values, more paths at once and
+# sorting in parts. A card gets the same ones here, by a name with "Apple" in it. It needs a Windfall with
+# binary archives (PR 438), and one changed place in a copy of Cycles' kernel source, which this makes in DIR/kernel-source.
+# Blender itself stays as it is.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-BLENDER=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} RUNS=${RUNS:-3} WRAP=${WRAP:-}
+BLENDER=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} RUNS=${RUNS:-3} WRAP=${WRAP:-} ANIMATION=${ANIMATION:-}
+SHOT=sprite_fright_030_0020_A.zip
+# blender.org can ask for a browser. The second is a mirror that blender.org lists (NLUUG, Netherlands); the checksum is for both.
+SHOT_FROM="https://download.blender.org/demo https://ftp.nluug.nl/pub/graphics/blender/demo"
+SHOT_SUM=21ee25dfffc76030770b644de5fe897559aead064b384fba77166b71a9337791
 what=${1:-} dir=${2:-} name=${3:-}
 case $what in
 cpu | apple) [ $# -eq 2 ] || what= ;;
@@ -36,24 +47,52 @@ kernel_source() {
   from=$(dirname "$BLENDER")/../Resources/4.2/scripts/addons_core/cycles/source
   [ -d "$from" ] || { echo "No Cycles source in $from. Is BLENDER 4.2's program inside its app?" >&2; exit 1; }
   rm -rf "$to"; cp -R "$from" "$to"; chmod -R u+w "$to"
-  # On an Arm Mac, Blender's CPU side packs a path's state, but its kernels do so only for a card called Apple.
-  perl -pi -e 's/^(#if \(defined\(__APPLE__\) && TARGET_CPU_ARM64\) \|\| defined\(__KERNEL_METAL_APPLE__\))$/$1 || defined(__KERNEL_METAL_AMD__)/' "$to/kernel/types.h"
   # With kernels compiled for just this scene, the Principled BSDF reads a parameter less than was written.
   perl -0pi -e 's/#ifdef __SUBSURFACE__\n(      uint4 data_subsurf = read_node\(kg, &offset\);\n)#endif\n/$1/' "$to/kernel/svm/closure.h"
   changed=$({ diff -rq "$from" "$to" || true; } | wc -l | tr -d ' ')
-  [ "$changed" = 2 ] || { echo "$changed files changed instead of 2: is this Blender 4.2.0?" >&2; exit 1; }
+  [ "$changed" = 1 ] || { echo "$changed files changed instead of 1: is this Blender 4.2.0?" >&2; exit 1; }
+}
+
+# Downloads the shot and makes Blender 4.2's changes to it, once.
+fetch_shot() {
+  local zip="$dir/shot.zip" to="$dir/shot" from
+  [ ! -e "$to/ready" ] || return 0
+  for from in $SHOT_FROM; do
+    [ ! -s "$zip" ] || break
+    echo "Downloading the shot from $from"
+    # A connection that breaks off goes on where it was.
+    for _ in 1 2 3 4 5; do
+      if curl -fL -C - -sS -o "$zip.part" "$from/$SHOT"; then mv "$zip.part" "$zip"; break; fi
+      [ -s "$zip.part" ] || break
+      sleep 3
+    done
+  done
+  [ -s "$zip" ] || { echo "No download worked. Open ${SHOT_FROM%% *}/$SHOT in a browser, save it as $zip and start again." >&2; exit 1; }
+  [ "$(shasum -a 256 "$zip" | cut -d' ' -f1)" = "$SHOT_SUM" ] || { echo "$zip has the wrong checksum. Delete it and start again." >&2; exit 1; }
+  rm -rf "$to"; mkdir "$to"; unzip -q "$zip" -d "$to"
+  mode=repair
+  file=("$to/030_0020_A/lib/char/sprite/sprite.blend"); blender "$BLENDER"
+  file=("$to/030_0020_A/lib/char/snail/snail.blend"); blender "$BLENDER"
+  mode=settings file=("$to/030_0020_A/030_0020_A.lighting.blend"); blender "$BLENDER"
+  touch "$to/ready"
 }
 
 # Everything Blender writes goes to DIR/log-MODE.txt, and the results to the screen too.
 blender() {
   local log="$dir/log-$mode.txt" status=0
   # Cycles looks for --warm-up among the arguments: with it, the first start waits for the kernels made for an Apple GPU.
-  "$@" -b --factory-startup --python-exit-code 1 --python "$here/blender-bench.py" -- "$dir" "$mode" "$RUNS" "$name" --warm-up 2>&1 |
+  "$@" -b --factory-startup ${file[0]+"${file[@]}"} --python-exit-code 1 --python "$here/$script" -- "$dir" "$mode" "$RUNS" "$name" --warm-up 2>&1 |
     tee "$log" | { grep --line-buffered '^\[bench\]' || true; } || status=$?
   [ $status = 0 ] || { tail -15 "$log"; echo "Blender ended with $status. All of its output: $log" >&2; exit $status; }
 }
 
-if [ "$what" != cpu ] && [ ! -s "$dir/cpu.png" ]; then
+script=blender-bench.py picture=cpu.png file=()
+if [ -n "$ANIMATION" ]; then
+  script=blender-animation.py picture=cpu-animation.png
+  fetch_shot
+  file=("$dir/shot/030_0020_A/030_0020_A.lighting.blend")
+fi
+if [ "$what" != cpu ] && [ ! -s "$dir/$picture" ]; then
   echo "Rendering the CPU's picture to compare with."
   mode=picture; blender "$BLENDER"
 fi
@@ -61,8 +100,9 @@ mode=$what
 if [ "$what" = card ]; then
   kernel_source
   case $name in RTX* | GTX*) vendor=NVIDIA ;; *) vendor=Radeon ;; esac
+  case $name in RTX* | 'RX 90'*) RAYS=${RAYS:-1} ;; *) RAYS=${RAYS:-0} ;; esac
   # shellcheck disable=SC2086 # WRAP is a command with its arguments
-  blender env "WINDFALL_NAME=AMD (${FULL_NAME:-$vendor $name})" CYCLES_METALRT=0 CYCLES_METAL_ADAPTIVE_COMPILE=1 \
+  blender env "WINDFALL_NAME=Apple (${FULL_NAME:-$vendor $name})" "CYCLES_METALRT=$RAYS" "WINDFALL_RAYTRACING=$RAYS" CYCLES_METAL_ADAPTIVE_COMPILE=1 \
     "CYCLES_KERNEL_PATH=$dir/kernel-source" $WRAP "$BLENDER"
 else
   blender "$BLENDER"

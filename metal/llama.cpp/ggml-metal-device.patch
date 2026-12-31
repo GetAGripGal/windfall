@@ -1,19 +1,20 @@
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index 587ff56..9f58b37 100644
+index f64b4f23..03d434bd 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
-@@ -58,6 +58,9 @@ set(METALLIB_KERNEL_SOURCES
+@@ -56,6 +56,10 @@ set(METALLIB_KERNEL_SOURCES
      kernels/mul_mv.metal
      kernels/mul_mv_mma.metal
      kernels/mul_mm.metal
 +    kernels/mul_mm_gcn.metal
 +    kernels/mul_mm_wmma.metal
++    kernels/fa_gcn.metal
 +    kernels/nvidia.metal
      kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b350677..00b0f82 100644
+index b3506772..00b0f82e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -424,6 +424,11 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
@@ -51,7 +52,7 @@ index b350677..00b0f82 100644
  
              return GGML_STATUS_SUCCESS;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index e5d2a85..6c18873 100644
+index 23dc505a..1661a14c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -6,6 +6,7 @@
@@ -62,7 +63,7 @@ index e5d2a85..6c18873 100644
  #include <cassert>
  #include <memory>
  #include <string>
-@@ -174,7 +175,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_get_rows(ggml_me
+@@ -189,7 +190,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_get_rows(ggml_me
      return res;
  }
  
@@ -90,7 +91,7 @@ index e5d2a85..6c18873 100644
      char base[256];
      char name[256];
  
-@@ -193,6 +213,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_me
+@@ -208,6 +228,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_me
      return res;
  }
  
@@ -101,7 +102,7 @@ index e5d2a85..6c18873 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag(ggml_metal_library_t lib, const ggml_tensor * op) {
      char base[256];
      char name[256];
-@@ -987,6 +1011,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -1002,6 +1026,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -156,7 +157,7 @@ index e5d2a85..6c18873 100644
      const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
  
      constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-@@ -1067,7 +1139,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -1082,7 +1154,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      return res;
  }
  
@@ -165,7 +166,7 @@ index e5d2a85..6c18873 100644
      GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
      GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
  
-@@ -1293,6 +1365,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1313,6 +1385,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      const int16_t r2 = (int16_t) (ne12 / ne02);
      const int16_t r3 = (int16_t) (ne13 / ne03);
  
@@ -183,7 +184,7 @@ index e5d2a85..6c18873 100644
      snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
  
-@@ -1319,6 +1402,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1339,6 +1422,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
      return res;
  }
  
@@ -200,20 +201,20 @@ index e5d2a85..6c18873 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
      char base[256];
      char name[256];
-@@ -2048,6 +2141,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+@@ -2073,6 +2166,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
              dk,
              dv);
  
 +    // 2 simdgroups only with GGML_METAL_MUL_MM_WMMA=1 (ggml_metal_op_flash_attn_ext): the kernel in mul_mm_wmma.metal;
-+    // 1 only with GGML_METAL_NVIDIA=1: the one in nvidia.metal
-+    if (nsg <= 2) {
-+        snprintf(base, 256, "kernel_flash_attn_ext_%s_%s_dk%d_dv%d", nsg == 1 ? "windfall" : "wmma", type, dk, dv);
++    // 1 only with GGML_METAL_NVIDIA=1: the one in nvidia.metal; 3 only with GGML_METAL_MUL_MM_GCN=1: the one in fa_gcn.metal
++    if (nsg <= 3) {
++        snprintf(base, 256, "kernel_flash_attn_ext_%s_%s_dk%d_dv%d", nsg == 1 ? "windfall" : nsg == 2 ? "wmma" : "gcn", type, dk, dv);
 +    }
 +
      snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
              base,
              has_mask,
-@@ -2126,7 +2225,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2151,7 +2250,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      return res;
  }
  
@@ -222,7 +223,7 @@ index e5d2a85..6c18873 100644
          ggml_metal_library_t lib,
          const ggml_tensor * op,
          bool    has_mask,
-@@ -2165,6 +2264,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2190,6 +2289,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
              dv,
              qne_suffix);
  
@@ -234,7 +235,7 @@ index e5d2a85..6c18873 100644
      snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
              base,
              has_mask,
-@@ -2203,6 +2307,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2228,6 +2332,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      return res;
  }
  
@@ -264,7 +265,7 @@ index e5d2a85..6c18873 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(
          ggml_metal_library_t lib,
          const ggml_tensor * op,
-@@ -2233,7 +2360,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+@@ -2258,7 +2385,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
      GGML_UNUSED(op);
  }
  
@@ -273,7 +274,7 @@ index e5d2a85..6c18873 100644
      char base[256];
      char name[256];
  
-@@ -2280,6 +2407,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
+@@ -2305,6 +2432,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin(ggml_metal_l
      return res;
  }
  
@@ -287,7 +288,7 @@ index e5d2a85..6c18873 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_metal_library_t lib, ggml_op op) {
      char base[256];
      char name[256];
-@@ -2434,6 +2568,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
+@@ -2459,6 +2593,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
      return res;
  }
  
@@ -308,10 +309,10 @@ index e5d2a85..6c18873 100644
      assert(op->op == GGML_OP_NORM || op->op == GGML_OP_RMS_NORM);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index f7a6afa..9c7fb8f 100644
+index f48867d0..228a1a21 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -162,6 +162,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one
+@@ -163,6 +163,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2_norm           (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_group_norm        (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm              (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t n_fuse, enum ggml_type add_type);
@@ -319,7 +320,7 @@ index f7a6afa..9c7fb8f 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm_scale        (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope              (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col            (ggml_metal_library_t lib, const struct ggml_tensor * op);
-@@ -317,6 +318,10 @@ struct ggml_metal_device_props {
+@@ -318,6 +319,10 @@ struct ggml_metal_device_props {
      bool use_residency_sets;
      bool use_shared_buffers;
  
@@ -331,20 +332,21 @@ index f7a6afa..9c7fb8f 100644
      int gpu_family;
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 33cc74e..0d2b7c0 100644
+index b2fc841f..8a359bd3 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -134,6 +134,9 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+@@ -134,6 +134,10 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
      X(MUL_MV,          mul_mv)         \
      X(MUL_MV_MMA,      mul_mv_mma)     \
      X(MUL_MM,          mul_mm)         \
 +    X(MUL_MM_GCN,      mul_mm_gcn)     \
 +    X(MUL_MM_WMMA,     mul_mm_wmma)    \
++    X(FA_GCN,          fa_gcn)         \
 +    X(NVIDIA,          nvidia)         \
      X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-@@ -461,12 +464,25 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -461,12 +465,28 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
  
      // shared MTLCompileOptions preprocessor macros (matches the build-time defines)
      NSMutableDictionary * prep = [NSMutableDictionary dictionary];
@@ -358,6 +360,9 @@ index 33cc74e..0d2b7c0 100644
 +    if (is_card && getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN")) == 2) {
 +        [prep setObject:@"256" forKey:@"MUL_MM_GCN_BM"]; // ggml_metal_library_get_pipeline_mul_mm knows it too
 +    }
++    if (is_card && getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN"))) {
++        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_GCN"]; // without it, fa_gcn.metal is empty
++    }
 +    if (is_card && getenv("GGML_METAL_MUL_MM_WMMA") != NULL && atoi(getenv("GGML_METAL_MUL_MM_WMMA"))) {
 +        [prep setObject:@"1" forKey:@"GGML_METAL_MUL_MM_WMMA"]; // without it, mul_mm_wmma.metal is empty
 +    }
@@ -370,7 +375,7 @@ index 33cc74e..0d2b7c0 100644
  #if GGML_METAL_EMBED_LIBRARY
      [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
  #endif
-@@ -1150,6 +1166,38 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1150,6 +1170,38 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
          if (dev->mtl_device == nil) {
              dev->mtl_device = MTLCreateSystemDefaultDevice();
  
@@ -409,7 +414,7 @@ index 33cc74e..0d2b7c0 100644
              if (dev->mtl_device) {
                  dev->mtl_queue = [dev->mtl_device newCommandQueue];
                  if (dev->mtl_queue == nil) {
-@@ -1160,19 +1208,31 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1160,19 +1212,31 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
  
                  dev->props.device = device;
  
@@ -445,7 +450,7 @@ index 33cc74e..0d2b7c0 100644
                  if (getenv("GGML_METAL_BF16_DISABLE") != NULL) {
                      dev->props.has_bfloat = false;
                  }
-@@ -1281,7 +1341,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1281,7 +1345,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
  
                  dev->props.use_residency_sets = true;
  #if defined(GGML_METAL_HAS_RESIDENCY_SETS)
@@ -454,7 +459,7 @@ index 33cc74e..0d2b7c0 100644
  #endif
  
                  dev->props.use_shared_buffers = dev->props.has_unified_memory;
-@@ -1289,10 +1349,10 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1289,10 +1353,10 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  // In case of eGPU, shared memory may be preferable.
                  dev->props.use_shared_buffers |= [dev->mtl_device location] == MTLDeviceLocationExternal;
  #endif
@@ -467,7 +472,7 @@ index 33cc74e..0d2b7c0 100644
                      dev->props.use_shared_buffers = true;
                  }
  
-@@ -2762,6 +2822,11 @@ bool ggml_metal_buffer_cpy_tensor(ggml_metal_buffer_t buf_dst, const struct ggml
+@@ -2767,6 +2831,11 @@ bool ggml_metal_buffer_cpy_tensor(ggml_metal_buffer_t buf_dst, const struct ggml
          return true;
      }
  
@@ -479,7 +484,7 @@ index 33cc74e..0d2b7c0 100644
      // for private buffers, we need to use Metal blit commands
      @autoreleasepool {
          struct ggml_metal_buffer_id bid_src = ggml_metal_buffer_get_id(buf_src, src);
-@@ -2827,7 +2892,7 @@ bool ggml_metal_buffer_cpy_tensor_n(ggml_metal_buffer_t buf_dst, const struct gg
+@@ -2832,7 +2901,7 @@ bool ggml_metal_buffer_cpy_tensor_n(ggml_metal_buffer_t buf_dst, const struct gg
              bid_srcs[i] = ggml_metal_buffer_get_id(buf_src, srcs[i]);
              bid_dsts[i] = ggml_metal_buffer_get_id(buf_dst_i, dsts[i]);
  
@@ -489,7 +494,7 @@ index 33cc74e..0d2b7c0 100644
                  free(bid_dsts);
                  return false;
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index d66b8b6..c58ea4f 100644
+index d66b8b62..c58ea4f4 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 @@ -843,6 +843,64 @@ static bool ggml_metal_fusion_check_mul_mat_add(
@@ -594,7 +599,7 @@ index d66b8b6..c58ea4f 100644
          const ggml_metal_fusion * best = nullptr;
          int best_raw = 0;
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
-index 5d994c2..ca6b799 100644
+index 5d994c24..ca6b7995 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.h
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
 @@ -42,6 +42,7 @@ typedef enum ggml_metal_fusion_id {
@@ -606,10 +611,10 @@ index 5d994c2..ca6b799 100644
  } ggml_metal_fusion_id;
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 6d50985..0f816bc 100644
+index 5ee89f42..8f8bc625 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4099,7 +4099,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4118,7 +4118,20 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
      } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
          // 8x8 simdgroup kernel
@@ -621,11 +626,17 @@ index 6d50985..0f816bc 100644
 +        const bool wmma = props_dev->is_card && (use_wmma || use_nvidia) && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
 +            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && ne00 >= 64 && ne00 <= 128 && ne00 % 16 == 0;
 +
-+        const int nqptg = wmma ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
++        // GGML_METAL_MUL_MM_GCN=1: kernels/fa_gcn.metal has one for heads of 64 and 128. GGML_METAL_FA_GCN=0: not that one
++        static const bool use_gcn = getenv("GGML_METAL_MUL_MM_GCN") != NULL && atoi(getenv("GGML_METAL_MUL_MM_GCN")) &&
++            (getenv("GGML_METAL_FA_GCN") == NULL || atoi(getenv("GGML_METAL_FA_GCN")));
++        const bool gcn = props_dev->is_card && use_gcn && !wmma && kv_type == GGML_TYPE_F16 && !has_sinks && !has_bias && !has_scap &&
++            ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0 && ne00 == ne20 && (ne00 == 64 || ne00 == 128);
++
++        const int nqptg = wmma || gcn ? 32 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
          const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
  
          GGML_ASSERT(nqptg <= 32);
-@@ -4195,14 +4202,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4214,14 +4227,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          };
  
          // simdgroups per threadgroup (a.k.a. warps)
@@ -634,16 +645,25 @@ index 6d50985..0f816bc 100644
  
          // the quantized KV scratch can exceed the threadgroup limit for large heads
 -        if (fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
-+        if (!wmma && fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
++        if (!wmma && !gcn && fa_smem(nsg) > props_dev->max_theadgroup_memory_size) {
              nsg = 4;
          }
  
 -        const size_t smem = fa_smem(nsg);
-+        const size_t smem = wmma ? (32*ne00 + 32*ncpsg)*sizeof(ggml_fp16_t) : fa_smem(nsg);
++        const size_t smem = wmma ? (32*ne00 + 32*ncpsg)*sizeof(ggml_fp16_t) : gcn ? 16 : fa_smem(nsg); // fa_gcn.metal's is its own
  
          const int32_t ns10 = nb11_attn/nb10_attn;
          const int32_t ns20 = nb21_attn/nb20_attn;
-@@ -4413,8 +4420,19 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4261,7 +4274,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.logit_softcap =*/ logit_softcap,
+         };
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, kv_type, ns10, ns20);
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, gcn ? 3 : nsg, kv_type, ns10, ns20);
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -4432,8 +4445,19 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
              }
          }
  
@@ -664,7 +684,7 @@ index 6d50985..0f816bc 100644
              cfg   = ggml_metal_tuning::fa_vec_baseline_cfg((int) ne00, (int) ne20);
              nqptg = cfg.Q;  // = 1
          }
-@@ -4471,7 +4489,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4490,7 +4514,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
          ggml_metal_encoder_set_buffer  (enc, use_sparse ? bid_idx : (has_rows ? ggml_metal_get_buffer_id(kv_rows) : bid_src0), 8);
  
@@ -673,7 +693,7 @@ index 6d50985..0f816bc 100644
  
          GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
  
-@@ -4523,6 +4541,42 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4542,6 +4566,42 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
      return 1;
  }
  
@@ -716,7 +736,7 @@ index 6d50985..0f816bc 100644
  int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
      int n_fuse = 1;
      const ggml_metal_fusion * fusion = nullptr;
-@@ -4545,6 +4599,11 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+@@ -4564,6 +4624,11 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
              ctx->count_fusions(fusion);
              return ggml_metal_op_moe_reduce(ctx, idx);
          }
@@ -729,7 +749,7 @@ index 6d50985..0f816bc 100644
  
      ggml_tensor * op = ctx->node(idx);
 diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.cpp b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
-index 0fe5027..8ef34ab 100644
+index 0fe50277..8ef34ab9 100644
 --- a/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 @@ -1,5 +1,6 @@
@@ -776,7 +796,7 @@ index 0fe5027..8ef34ab 100644
 +
  }  // namespace ggml_metal_tuning
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index bcd70c7..7368aaf 100644
+index bcd70c7..55ca056 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -9,6 +9,8 @@
@@ -788,7 +808,37 @@ index bcd70c7..7368aaf 100644
  #include <mutex>
  #include <string>
  
-@@ -775,7 +777,8 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
+@@ -346,10 +348,19 @@ static size_t ggml_backend_metal_buffer_type_shared_get_alignment(ggml_backend_b
+     GGML_UNUSED(buft);
+ }
+ 
++// weights go to a card in blocks of up to 4 GiB: kernels that reach further need 64-bit offsets, which are slower there.
++// A larger tensor still gets a block of its own
++static size_t ggml_backend_metal_block_size(ggml_metal_device_t dev) {
++    const ggml_metal_device_props * props = ggml_metal_device_get_props(dev);
++    const size_t most = (size_t) 4 << 30;
++
++    return props->is_card && props->max_buffer_size > most ? most : props->max_buffer_size;
++}
++
+ static size_t ggml_backend_metal_buffer_type_shared_get_max_size(ggml_backend_buffer_type_t buft) {
+     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)buft->device->context;
+ 
+-    return ggml_metal_device_get_props(ctx_dev)->max_buffer_size;
++    return ggml_backend_metal_block_size(ctx_dev);
+ }
+ 
+ static size_t ggml_backend_metal_buffer_type_shared_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+@@ -427,7 +438,7 @@ static size_t ggml_backend_metal_buffer_type_private_get_alignment(ggml_backend_
+ static size_t ggml_backend_metal_buffer_type_private_get_max_size(ggml_backend_buffer_type_t buft) {
+     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)buft->device->context;
+ 
+-    return ggml_metal_device_get_props(ctx_dev)->max_buffer_size;
++    return ggml_backend_metal_block_size(ctx_dev);
+ }
+ 
+ static size_t ggml_backend_metal_buffer_type_private_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+@@ -775,7 +786,8 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
      props->caps = {
          /* .async                 = */ true,
          /* .host_buffer           = */ false,
@@ -798,7 +848,7 @@ index bcd70c7..7368aaf 100644
          /* .events                = */ true,
          /* .mmap_support          = */ true,
          /* .fast_async_host_input = */ false,
-@@ -1100,6 +1103,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
+@@ -1100,6 +1112,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
          const char * env = getenv("GGML_METAL_DEVICES");
          if (env) {
              g_devices = atoi(env);
@@ -808,7 +858,7 @@ index bcd70c7..7368aaf 100644
  
          static std::vector<ggml_backend_device_ptr> devs;
 diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
-index a617981..abccaf7 100644
+index 5a2efc6a..1a80d7e4 100644
 --- a/ggml/src/ggml-metal/kernels/dequantize.h
 +++ b/ggml/src/ggml-metal/kernels/dequantize.h
 @@ -238,7 +238,9 @@ void dequantize_q5_0(device const block_q5_0 * xb, short il, thread type4x4 & re
@@ -833,7 +883,7 @@ index a617981..abccaf7 100644
      const int x_mv = (il/4) ? 4 : 0;
  
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 700e775..984cc56 100644
+index 9f938fd5..dbb6cc69 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
 @@ -131,7 +131,9 @@ inline float block_q_n_dot_y(device const block_q5_0 * qb_curr, float sumy, thre
@@ -848,7 +898,7 @@ index 700e775..984cc56 100644
      for (int i = 0; i < 8; i+=2) {
          acc[0] += yl[i + 0] * ((qs[i / 2] & 0x000F) | ((qh >> (i+0+il        ) << 4 ) & 0x00010));
 diff --git a/ggml/src/ggml-metal/kernels/norm.metal b/ggml/src/ggml-metal/kernels/norm.metal
-index 8f525b8..8ec0010 100644
+index 8f525b85..8ec00105 100644
 --- a/ggml/src/ggml-metal/kernels/norm.metal
 +++ b/ggml/src/ggml-metal/kernels/norm.metal
 @@ -173,6 +173,68 @@ kernel void kernel_rms_norm_fuse_impl(

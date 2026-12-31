@@ -8,7 +8,7 @@
  * uses, plus the analyses those passes query. Equivalent pipeline string:
  *
  *   globalopt,always-inline,cgscc(inline),
- *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
+ *   function(SplitIndexedStructs,sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
  *
  * dse: a store that nothing reads, e.g. of a texture into a struct whose other
  * fields are written in a loop (so SROA keeps it in private memory), would
@@ -53,6 +53,10 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/IR/PatternMatch.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/MathExtras.h"
@@ -63,6 +67,7 @@
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
+#include "llvm/Transforms/Scalar/SCCP.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -419,6 +424,487 @@ struct WidenOddIntegers : PassInfoMixin<WidenOddIntegers> {
    }
 };
 
+/* A struct with an array that is indexed at run time stays in thread memory as a whole, as SROA doesn't take such an alloca
+ * apart: Cycles' ShaderData ends with its 64 closures, so its position, normals, flags and counts, which every step reads,
+ * would be loads and stores too. An index into an array stays inside that array (outside is undefined in Metal), so the
+ * array gets an alloca of its own, and so does each part that is only reached at constant offsets. SROA turns those into
+ * values. An alloca with a use that isn't understood stays whole.
+ *
+ * In a big struct, what a loop writes stays in memory with the array: as values, these would live through the whole loop, and
+ * Cycles' largest kernel has no registers left for them (Blender on the RTX 3080 Ti: 7.28 s, and 6.93 with this). */
+struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
+   struct Span { uint64_t lo, hi; };
+   struct Ptr {
+      bool exact;
+      int64_t off;  /* exact: the byte it points to */
+      Span in;      /* else: the array it stays in */
+      bool operator==(const Ptr &o) const { return exact == o.exact && (exact ? off == o.off : in.lo == o.in.lo && in.hi == o.in.hi); }
+   };
+
+   /* From the first to the last array in a type whose elements take `stride` bytes (0: any array). It isn't looked for
+    * inside of an array's elements: such a one counts for the outer array. */
+   static void arrays_in(const DataLayout &dl, Type *t, uint64_t base, uint64_t stride, Span &out)
+   {
+      if (auto *st = dyn_cast<StructType>(t)) {
+         const StructLayout *l = dl.getStructLayout(st);
+         for (unsigned i = 0; i < st->getNumElements(); i++)
+            arrays_in(dl, st->getElementType(i), base + l->getElementOffset(i).getFixedValue(), stride, out);
+         return;
+      }
+      if (!isa<ArrayType>(t))
+         return;
+      for (Type *in = t; auto *a = dyn_cast<ArrayType>(in); in = a->getElementType()) {
+         const uint64_t each = dl.getTypeAllocSize(a->getElementType()).getFixedValue();
+         if (stride && each != stride && !isa<StructType>(a->getElementType()))
+            continue;
+         const uint64_t end = base + dl.getTypeAllocSize(t).getFixedValue();
+         out = out.hi ? Span{std::min(out.lo, base), std::max(out.hi, end)} : Span{base, end};
+         return;
+      }
+   }
+
+   struct Split {
+      AllocaInst *a;
+      const DataLayout &dl;
+      Span whole;
+      MapVector<Value *, Ptr> at;
+      SmallVector<Value *, 32> work;
+      SmallVector<std::pair<Use *, Span>, 32> uses; /* exact pointers and the bytes that each use of one reaches */
+      SmallVector<Span, 32> spans;
+      SmallVector<Instruction *, 8> marks, fills;
+      bool indexed = false;
+
+      Split(AllocaInst *a, uint64_t size) : a(a), dl(a->getDataLayout()), whole{0, size} {}
+
+      /* Where arithmetic on a pointer to this byte can lead, if only its steps are known. LLVM may have moved a constant
+       * from the index into the byte, so it needn't be in the array that is meant: all with such steps count. */
+      Span around(int64_t off, uint64_t stride = 0)
+      {
+         Span s = {0, 0};
+         arrays_in(dl, a->getAllocatedType(), 0, stride, s);
+         return (int64_t)s.lo <= off && off < (int64_t)s.hi ? s : whole;
+      }
+      /* An array that begins where the alloca ends: Cycles uses ShaderData without its closures in a smaller alloca. Nothing
+       * can reach it, or the kernel would write over something else, so its pointers need not point anywhere. */
+      Span beyond() { return {whole.hi, whole.hi + 1}; }
+      bool is_beyond(const Span &s) { return s.lo >= whole.hi; }
+      Span reach(const Ptr &p) { return !p.exact ? p.in : p.off >= (int64_t)whole.hi ? beyond() : around(p.off); }
+      Span both(Span x, Span y)
+      {
+         if (is_beyond(x) || is_beyond(y))
+            return is_beyond(x) ? y : x;
+         return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)};
+      }
+
+      void note(Value *v, Ptr p)
+      {
+         auto it = at.find(v);
+         if (it == at.end()) {
+            at.insert({v, p});
+         } else {
+            if (it->second == p)
+               return;
+            const Ptr n = {false, 0, both(reach(it->second), reach(p))};
+            if (it->second == n)
+               return;
+            it->second = n;
+         }
+         work.push_back(v);
+      }
+
+      /* What a run-time index counts: gep's own stride, times a factor of the index */
+      static uint64_t stride_of(Value *index, uint64_t scale)
+      {
+         using namespace PatternMatch;
+         const APInt *c;
+         while (match(index, m_ZExtOrSExt(m_Value(index))))
+            ;
+         if (match(index, m_Mul(m_Value(), m_APInt(c))) && c->isStrictlyPositive())
+            return scale * c->getLimitedValue(1u << 20);
+         if (match(index, m_Shl(m_Value(), m_APInt(c))))
+            return scale << c->getLimitedValue(20);
+         return scale;
+      }
+
+      bool step(GetElementPtrInst *g, const Ptr &from)
+      {
+         if (!from.exact) {
+            note(g, from);
+            return true;
+         }
+         int64_t off = from.off;
+         Type *outer = nullptr; /* what the index picks from; none for the first one, which only steps */
+         for (auto it = gep_type_begin(g), end = gep_type_end(g); it != end; outer = it.getIndexedType(), ++it) {
+            Value *index = it.getOperand();
+            if (index->getType()->isVectorTy())
+               return false;
+            if (StructType *st = it.getStructTypeOrNull()) {
+               off += (int64_t)dl.getStructLayout(st)->getElementOffset((unsigned)cast<ConstantInt>(index)->getZExtValue()).getFixedValue();
+               continue;
+            }
+            const uint64_t scale = it.getSequentialElementStride(dl).getFixedValue();
+            if (auto *c = dyn_cast<ConstantInt>(index)) {
+               off += c->getSExtValue() * (int64_t)scale;
+               continue;
+            }
+            indexed = true;
+            Span in = whole;
+            if (outer && off >= (int64_t)whole.hi)
+               in = beyond();
+            else if (outer && off >= 0) /* a[i] itself */
+               in = {(uint64_t)off, std::min(whole.hi, (uint64_t)off + dl.getTypeAllocSize(outer).getFixedValue())};
+            else if (!outer)
+               in = around(off, stride_of(index, scale));
+            note(g, {false, 0, in});
+            return true;
+         }
+         note(g, {true, off, {}});
+         return true;
+      }
+
+      /* A function of Metal's library with a second result: as large as the first */
+      static CallInst *two_results(User *u)
+      {
+         auto *c = dyn_cast<CallInst>(u);
+         Function *f = c ? c->getCalledFunction() : nullptr;
+         return f && f->isDeclaration() && f->getName().starts_with("air.") && f->getReturnType()->isFPOrFPVectorTy() ? c : nullptr;
+      }
+      static bool plain(User *u)
+      {
+         if (isa<ICmpInst>(u))
+            return true; /* collect() looks at what it is compared with */
+         if (auto *c = dyn_cast<IntrinsicInst>(u))
+            return c->isLifetimeStartOrEnd() || isa<MemIntrinsic>(c);
+         if (auto *l = dyn_cast<LoadInst>(u))
+            return l->isSimple();
+         if (auto *s = dyn_cast<StoreInst>(u))
+            return s->isSimple();
+         return two_results(u);
+      }
+
+      bool walk()
+      {
+         note(a, {true, 0, {}});
+         while (!work.empty()) {
+            Value *v = work.pop_back_val();
+            const Ptr p = at[v];
+            for (User *u : v->users()) {
+               if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
+                  if (!step(g, p))
+                     return false;
+               } else if (isa<BitCastInst>(u)) {
+                  note(u, p); /* from when pointers had types */
+               } else if (isa<PHINode, SelectInst>(u)) {
+                  note(u, {false, 0, reach(p)}); /* its other values aren't this pointer */
+               } else if (!plain(u)) {
+                  return false;
+               }
+            }
+         }
+         return true;
+      }
+
+      /* the bytes of each use, now that every pointer's place is known */
+      bool collect()
+      {
+         for (auto &[v, p] : at) {
+            if (!p.exact && !is_beyond(p.in))
+               spans.push_back(p.in);
+            for (Use &use : v->uses()) {
+               auto *u = cast<Instruction>(use.getUser());
+               if (auto *c = dyn_cast<IntrinsicInst>(u); c && c->isLifetimeStartOrEnd()) {
+                  marks.push_back(c);
+                  continue;
+               }
+               if (auto *i = dyn_cast<ICmpInst>(u)) {
+                  Value *other = i->getOperand(1 - use.getOperandNo());
+                  Span s = {0, 0};
+                  if (at.count(other)) { /* both must stay in one alloca */
+                     const Ptr &q = at[other];
+                     if (p.exact && q.exact)
+                        return false;
+                     s = both(p.exact ? q.in : p.in, q.exact ? p.in : q.in);
+                     if (!is_beyond(s))
+                        spans.push_back(s);
+                  } else if (!isa<ConstantPointerNull>(other)) {
+                     return false;
+                  }
+                  if (p.exact)
+                     uses.push_back({&use, s});
+                  continue;
+               }
+               if (!p.exact)
+                  continue; /* stays in its array */
+               int64_t bytes = 0;
+               Span s;
+               if (auto *m = dyn_cast<MemIntrinsic>(u)) {
+                  auto *t = dyn_cast<MemTransferInst>(m);
+                  auto *len = dyn_cast<ConstantInt>(m->getLength());
+                  if (!len || m->isVolatile() || p.off < 0 || p.off + len->getZExtValue() > whole.hi ||
+                      (t && at.count(t->getRawDest()) && at.count(t->getRawSource())))
+                     return false;
+                  fills.push_back(m); /* cut where the parts are */
+                  continue;
+               } else if (auto *l = dyn_cast<LoadInst>(u)) {
+                  bytes = dl.getTypeStoreSize(l->getType()).getFixedValue();
+               } else if (auto *st = dyn_cast<StoreInst>(u)) {
+                  bytes = use.getOperandNo() ? dl.getTypeStoreSize(st->getValueOperand()->getType()).getFixedValue() : 0;
+               } else if (isa<GetElementPtrInst, BitCastInst>(u) && at[u].exact) {
+                  continue;
+               } else if (auto *c = two_results(u)) {
+                  bytes = dl.getTypeStoreSize(c->getType()).getFixedValue();
+               }
+               if (!bytes)
+                  s = isa<StoreInst>(u) ? reach(p) : at[u].in;
+               else if (p.off >= (int64_t)whole.hi)
+                  s = beyond();
+               else if (p.off < 0)
+                  return false;
+               else
+                  s = {(uint64_t)p.off, (uint64_t)(p.off + bytes)};
+               if (!is_beyond(s) && s.hi > whole.hi)
+                  return false;
+               uses.push_back({&use, s});
+               if (s.hi > s.lo && !is_beyond(s))
+                  spans.push_back(s);
+            }
+         }
+         return true;
+      }
+
+      struct Part { Span s; uint64_t from; AllocaInst *a; }; /* its bytes, and those of `a` begin at `from` */
+
+      /* the arrays, and the parts that a loop writes */
+      void stay(ArrayRef<Part> parts, SmallVectorImpl<bool> &stays)
+      {
+         DominatorTree dt(*a->getFunction());
+         LoopInfo loops(dt);
+         const auto keep = [&](uint64_t lo, uint64_t hi) {
+            for (unsigned i = 0; i < parts.size(); i++)
+               stays[i] = stays[i] || (parts[i].s.lo < hi && lo < parts[i].s.hi);
+         };
+         for (auto &[v, p] : at)
+            if (!p.exact && !is_beyond(p.in))
+               keep(p.in.lo, p.in.hi);
+         for (auto &[use, s] : uses) {
+            auto *u = cast<Instruction>(use->getUser());
+            if (loops.getLoopFor(u->getParent()) && !isa<LoadInst>(u) && !is_beyond(s))
+               keep(s.lo, s.hi);
+         }
+         for (Instruction *i : fills) {
+            auto *m = cast<MemIntrinsic>(i);
+            if (!loops.getLoopFor(i->getParent()) || !at.count(m->getRawDest()))
+               continue;
+            const uint64_t off = (uint64_t)at[m->getRawDest()].off;
+            keep(off, off + cast<ConstantInt>(m->getLength())->getZExtValue());
+         }
+      }
+
+      bool run()
+      {
+         if (!walk() || !indexed || !collect() || spans.empty())
+            return false;
+         for (Span &s : spans) /* thread memory is kept in words */
+            s = {s.lo & ~(uint64_t)3, std::min(alignTo(s.hi, 4), whole.hi)};
+         llvm::sort(spans, [](const Span &x, const Span &y) { return x.lo < y.lo; });
+         SmallVector<Part, 32> parts;
+         for (const Span &s : spans) {
+            if (parts.empty() || s.lo >= parts.back().s.hi)
+               parts.push_back({s, 0, nullptr});
+            else
+               parts.back().s.hi = std::max(parts.back().s.hi, s.hi);
+         }
+         bool cut = parts.size() > 1;
+         for (auto &[use, s] : uses)
+            cut |= is_beyond(s);
+         if (!cut)
+            return false;
+         SmallVector<bool, 32> stays(parts.size(), false);
+         AllocaInst *shared = nullptr;
+         IRBuilder<> top(a);
+         if (whole.hi > 1024) {
+            stay(parts, stays);
+            shared = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), whole.hi), a->getAddressSpace());
+            shared->setAlignment(a->getAlign());
+         }
+         for (Part &p : parts) {
+            if (stays[&p - parts.begin()]) {
+               p.a = shared;
+               continue;
+            }
+            p.from = alignDown(p.s.lo, a->getAlign().value()); /* so that every address keeps its alignment */
+            p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
+            p.a->setAlignment(a->getAlign());
+         }
+         const auto pointer = [&](Instruction *before, int64_t off, uint64_t inside) -> Value * {
+            const Part *p = &parts[0];
+            for (const Part &q : parts)
+               if (q.s.lo <= inside)
+                  p = &q;
+            IRBuilder<> b(before);
+            return b.CreateConstGEP1_64(b.getInt8Ty(), p->a, (uint64_t)(off - (int64_t)p->from));
+         };
+         for (auto &[use, s] : uses) {
+            auto *u = cast<Instruction>(use->getUser());
+            if (isa<ICmpInst>(u) && s.hi == 0) {
+               use->set(parts[0].a); /* compared with null, which it isn't wherever it points */
+               continue;
+            }
+            if (!at.count(use->get()))
+               continue; /* set with the phi's other edge from the block */
+            const int64_t off = at[use->get()].off;
+            auto *phi = dyn_cast<PHINode>(u);
+            Instruction *before = phi ? phi->getIncomingBlock(*use)->getTerminator() : u;
+            Value *n = is_beyond(s) ? PoisonValue::get(a->getType()) : pointer(before, off, s.lo);
+            if (phi) { /* the same value for each edge from one block */
+               BasicBlock *from = phi->getIncomingBlock(*use);
+               Value *old = use->get();
+               for (unsigned k = 0; k < phi->getNumIncomingValues(); k++)
+                  if (phi->getIncomingBlock(k) == from && phi->getIncomingValue(k) == old)
+                     phi->setIncomingValue(k, n);
+               continue;
+            }
+            use->set(n);
+         }
+         for (Instruction *i : fills) {
+            auto *m = cast<MemIntrinsic>(i);
+            auto *t = dyn_cast<MemTransferInst>(i);
+            const bool source = t && at.count(t->getRawSource());
+            const uint64_t off = (uint64_t)at[source ? t->getRawSource() : m->getRawDest()].off, n = cast<ConstantInt>(m->getLength())->getZExtValue();
+            IRBuilder<> b(i);
+            for (const Part &p : parts) {
+               const uint64_t lo = std::max(p.s.lo, off), hi = std::min(p.s.hi, off + n);
+               if (lo >= hi)
+                  continue;
+               Value *mine = b.CreateConstGEP1_64(b.getInt8Ty(), p.a, lo - p.from);
+               const Align own = commonAlignment(a->getAlign(), lo);
+               if (!t) {
+                  b.CreateMemSet(mine, cast<MemSetInst>(i)->getValue(), hi - lo, own);
+                  continue;
+               }
+               Value *other = b.CreateConstGEP1_64(b.getInt8Ty(), source ? t->getRawDest() : t->getRawSource(), lo - off);
+               const Align theirs = commonAlignment((source ? t->getDestAlign() : t->getSourceAlign()).valueOrOne(), lo - off);
+               if (source)
+                  b.CreateMemCpy(other, theirs, mine, own, hi - lo);
+               else
+                  b.CreateMemCpy(mine, own, other, theirs, hi - lo);
+            }
+            i->eraseFromParent();
+         }
+         for (Instruction *i : marks)
+            i->eraseFromParent();
+         /* the exact pointers are left, each used by others of them only */
+         SmallVector<Instruction *, 32> dead;
+         for (auto &[v, p] : at)
+            if (p.exact)
+               dead.push_back(cast<Instruction>(v));
+         for (Instruction *i : dead)
+            i->dropAllReferences();
+         for (Instruction *i : dead)
+            i->eraseFromParent();
+         return true;
+      }
+   };
+
+   /* `c ? s.normal : s.array[i].normal` picks one of two pointers, which would keep the field and the array together. If it
+    * is only loaded from, each side loads for itself. That needs a branch: an index may only be good on its own side. */
+   static bool split_picks(Function &f)
+   {
+      SmallVector<SelectInst *, 8> picks;
+      for (Instruction &i : instructions(f)) {
+         auto *s = dyn_cast<SelectInst>(&i);
+         if (!s || !s->getType()->isPointerTy() || s->use_empty())
+            continue;
+         const DataLayout &dl = f.getDataLayout();
+         APInt x(dl.getIndexTypeSizeInBits(s->getType()), 0), y = x;
+         Value *t = s->getTrueValue()->stripAndAccumulateConstantOffsets(dl, x, true);
+         Value *e = s->getFalseValue()->stripAndAccumulateConstantOffsets(dl, y, true);
+         auto *a = dyn_cast<AllocaInst>(getUnderlyingObject(t));
+         if (!a || !isa<StructType>(a->getAllocatedType()) || getUnderlyingObject(e) != a || (t == a) == (e == a))
+            continue; /* one side at a constant place, the other not */
+         if (all_of(s->users(), [](User *u) { auto *l = dyn_cast<LoadInst>(u); return l && l->isSimple(); }))
+            picks.push_back(s);
+      }
+      for (SelectInst *s : picks) {
+         for (User *u : make_early_inc_range(s->users())) {
+            auto *l = cast<LoadInst>(u);
+            IRBuilder<> b(l);
+            Instruction *yes, *no;
+            SplitBlockAndInsertIfThenElse(b.CreateFreeze(s->getCondition()), l->getIterator(), &yes, &no);
+            auto *phi = PHINode::Create(l->getType(), 2, "", l->getParent()->begin());
+            for (Instruction *end : {yes, no}) {
+               Instruction *mine = l->clone();
+               mine->setOperand(0, end == yes ? s->getTrueValue() : s->getFalseValue());
+               mine->insertBefore(end->getIterator());
+               phi->addIncoming(mine, end->getParent());
+            }
+            l->replaceAllUsesWith(phi);
+            l->eraseFromParent();
+         }
+         s->eraseFromParent();
+      }
+      return !picks.empty();
+   }
+
+   /* SCCP takes a phi with more than 64 edges for a value that changes. Where the cases of Cycles' switch over all kinds of
+    * shader nodes meet, there are 128: they come in through blocks of their own, which SimplifyCFG removes later. */
+   static void narrow_joins(Function &f)
+   {
+      SmallVector<BasicBlock *, 8> wide;
+      for (BasicBlock &b : f)
+         if (pred_size(&b) > 64 && !b.isEHPad())
+            wide.push_back(&b);
+      for (BasicBlock *b : wide) {
+         MapVector<BasicBlock *, unsigned> from;
+         for (BasicBlock *p : predecessors(b))
+            from[p]++;
+         SmallVector<BasicBlock *, 64> each;
+         for (auto &[p, edges] : from) {
+            if (edges == 1) {
+               each.push_back(p);
+               continue;
+            }
+            auto *one = BasicBlock::Create(f.getContext(), "", &f, b); /* all cases of a switch that lead here */
+            BranchInst::Create(b, one);
+            p->getTerminator()->replaceSuccessorWith(b, one);
+            for (PHINode &phi : b->phis()) {
+               Value *v = phi.getIncomingValueForBlock(p);
+               phi.removeIncomingValueIf([&](unsigned i) { return phi.getIncomingBlock(i) == p; }, false);
+               phi.addIncoming(v, one);
+            }
+            each.push_back(one);
+         }
+         for (ArrayRef<BasicBlock *> left = each; each.size() > 64 && !left.empty(); left = left.drop_front(std::min<size_t>(left.size(), 32)))
+            SplitBlockPredecessors(b, left.take_front(32), "");
+      }
+   }
+
+   PreservedAnalyses run(Function &f, FunctionAnalysisManager &fam)
+   {
+      if (f.isDeclaration())
+         return PreservedAnalyses::all();
+      if (getenv("MFCS_NO_SPLIT"))
+         return PreservedAnalyses::all();
+      bool changed = split_picks(f);
+      SmallVector<AllocaInst *, 32> all;
+      for (Instruction &i : f.getEntryBlock())
+         if (auto *a = dyn_cast<AllocaInst>(&i))
+            if (isa<StructType>(a->getAllocatedType()) && a->isStaticAlloca() && !a->isArrayAllocation())
+               all.push_back(a);
+      for (AllocaInst *a : all)
+         changed |= Split(a, a->getDataLayout().getTypeAllocSize(a->getAllocatedType()).getFixedValue()).run();
+      if (!changed)
+         return PreservedAnalyses::all();
+      /* Now that they are values, some never change: where Cycles only wants a light's emission, no closure is left to use,
+       * and all code that sets one up goes. */
+      narrow_joins(f);
+      fam.invalidate(f, PreservedAnalyses::none());
+      fam.invalidate(f, SROAPass(SROAOptions::PreserveCFG).run(f, fam));
+      SCCPPass().run(f, fam);
+      return PreservedAnalyses::none();
+   }
+};
+
 extern "C" int mf_air_matrix_unroll_enabled(void);
 
 extern "C" int
@@ -487,6 +973,7 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
    cgam.registerPass([&] { return FunctionAnalysisManagerCGSCCProxy(); });
 
    FunctionPassManager fpm;
+   fpm.addPass(SplitIndexedStructs());
    fpm.addPass(SROAPass(SROAOptions::PreserveCFG));
    fpm.addPass(EarlyCSEPass(/*UseMemorySSA=*/false));
    fpm.addPass(InstCombinePass());   /* VerifyFixpoint is off by default */

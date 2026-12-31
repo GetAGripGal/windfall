@@ -4,11 +4,12 @@
 name: Mac extension
 on:
   pull_request:
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md']
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'displays/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md', '!renderer/test/**', '!nvidia/*_sim.*']
   push:
     branches: [master]
     tags: ['v[0-9]*'] # whatever has changed: paths don't count for tags
-    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md']
+    paths: ['hosts/mac/**', 'include/**', 'nvidia/**', 'displays/**', 'renderer/**', 'radeonsi/**', 'kernel/windfall_channels.hpp', '.github/workflows/mac-dext.yml', '!**.md', '!renderer/test/**', '!nvidia/*_sim.*']
   workflow_dispatch:
 # A pull request's new push stops the checks of the one before it. On master a run finishes, and of the merges that came in
 # meanwhile only the newest is checked. A tag has a group of its own, so nothing stops a release. See also closed.yml.
@@ -21,8 +22,15 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      mac: ${{ steps.mac.outputs.mac }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: mac # does a pull request change the package's own files?
+        if: github.event_name == 'pull_request'
+        run: if git diff --name-only --no-renames HEAD^1 | grep -E '^(hosts/mac/|\.github/workflows/mac-dext\.yml)' | grep -qv '\.md$'; then echo mac=true >>"$GITHUB_OUTPUT"; fi
       - run: shellcheck -S error hosts/mac/windfall-mac hosts/mac/*.sh
       - name: The driver's logic against a made-up card, and the keeper's against a made-up Mac
         run: hosts/mac/test.sh
@@ -56,7 +64,8 @@ jobs:
           name: windfall-extension
           path: build/mac/Windfall.app
   package:
-    needs: [test, extension] # the long job, so only once the quick ones pass
+    needs: [test, extension] # the long job, so only once the quick ones pass. A draft gets it if it changes hosts/mac, others once they are ready for review
+    if: github.event_name != 'pull_request' || (needs.test.outputs.mac == 'true' && github.event.action != 'ready_for_review') || (needs.test.outputs.mac != 'true' && !github.event.pull_request.draft)
     runs-on: macos-26
     timeout-minutes: 40
     steps:

@@ -29,9 +29,11 @@
 #include "paco_compile.h"
 
 #include "air2nir.h"
+#include "air_rays_nv.h"
 #include "paco_nak.h"
 #include "paco_texture.h"
 
+#include "ac_descriptors.h"
 #include "ac_gpu_info.h"
 #include "ac_nir.h"
 #include "ac_shader_args.h"
@@ -937,6 +939,7 @@ lower_descriptor_query(nir_builder *b, nir_instr *instr, void *data)
 struct simd32_state {
    unsigned wg; /* threads per threadgroup */
 };
+static _Thread_local unsigned t_wave = 64; /* lanes per wave: 32 makes each SIMD-group a wave of its own (GFX10 on) */
 
 static nir_def *
 lane64(nir_builder *b)
@@ -948,6 +951,8 @@ lane64(nir_builder *b)
 static nir_def *
 ballot32(nir_builder *b, nir_def *cond)
 {
+   if (t_wave == 32)
+      return nir_ballot(b, 1, 32, cond);
    nir_def *all = nir_ballot(b, 1, 64, cond);
    return nir_u2u32(b, nir_ushr(b, all, nir_iand_imm(b, lane64(b), 32)));
 }
@@ -962,7 +967,9 @@ first_lane32(nir_builder *b)
 static nir_def *
 shuffle32(nir_builder *b, nir_def *v, nir_def *lane)
 {
-   nir_def *src = nir_ior(b, nir_iand_imm(b, lane64(b), 32), nir_iand_imm(b, lane, 31));
+   nir_def *src = nir_iand_imm(b, lane, 31);
+   if (t_wave == 64)
+      src = nir_ior(b, src, nir_iand_imm(b, lane64(b), 32));
    return nir_shuffle(b, v, src);
 }
 
@@ -1072,13 +1079,15 @@ lower_simd32(nir_builder *b, nir_intrinsic_instr *in, void *data)
       break;
    case nir_intrinsic_reduce: {
       const unsigned cl = nir_intrinsic_cluster_size(in);
-      if (cl && cl <= 32)
+      if (t_wave == 32 || (cl && cl <= 32))
          return false;
       nir_intrinsic_set_cluster_size(in, 32);
       return true;
    }
    case nir_intrinsic_inclusive_scan:
    case nir_intrinsic_exclusive_scan: {
+      if (t_wave == 32) /* the wave's own scan, over its active lanes */
+         return false;
       nir_def *c[NIR_MAX_VEC_COMPONENTS];
       for (unsigned i = 0; i < in->def.num_components; i++)
          c[i] = scan32(b, nir_channel(b, in->src[0].ssa, i), nir_intrinsic_reduction_op(in),
@@ -1134,6 +1143,21 @@ lower_simd32(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * memory from MF_AIR_TG_PARAM_OFF + 4n of MF_AIR_IB_PARAM_UBO. They are laid
  * out after the kernel's own threadgroup memory at the lengths this variant
  * is compiled for, so the offsets are constants. */
+/* This thread's stack for ds_bvh_stack_push8_pop1_rtn, as RADV has it (radv_build_bvh_stack_rtn_addr): 32 threads' entries lie
+ * between each other. The place in words, from bit 15 on; the bits below it say how full it is. */
+static bool
+place_ray_stacks(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_ray_tracing_stack_base_lvp)
+      return false;
+   const uint32_t *at = data;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *id = nir_load_local_invocation_index(b);
+   nir_def *word = nir_iadd(b, nir_iand_imm(b, id, 31), nir_imul_imm(b, nir_ushr_imm(b, id, 5), 32 * MF_AIR_RAY_STACK_ENTRIES));
+   nir_def_replace(&in->def, nir_ishl_imm(b, nir_iadd_imm(b, word, *at / 4), 15));
+   return true;
+}
+
 struct tg_place {
    uint32_t off[MF_AIR_MAX_TG_BUFFERS];
    unsigned left;
@@ -1184,6 +1208,83 @@ paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, 
                                         data);
 }
 
+/*
+ * Private arrays are made of 32-bit words, so an access at byte offset x + 4 arrives as (x + 4) & ~3, in which neither the
+ * vectorizer nor ACO sees the constant. This takes the constants out: (x & ~3) + 4, without the mask where x is known to
+ * be a multiple of 4.
+ */
+static nir_def *
+word_offset(nir_builder *b, nir_def *x, struct hash_table *lsb, int32_t *add)
+{
+   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(x, 0));
+   while (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd) {
+      nir_scalar l = nir_scalar_chase_alu_src(s, 0), r = nir_scalar_chase_alu_src(s, 1);
+      if (nir_scalar_is_const(l)) {
+         nir_scalar t = l;
+         l = r;
+         r = t;
+      }
+      if (!nir_scalar_is_const(r) || nir_scalar_as_uint(r) & 3)
+         break;
+      *add += (int32_t)nir_scalar_as_uint(r);
+      s = nir_scalar_chase_movs(l);
+   }
+   nir_def *rest = nir_mov_scalar(b, s);
+   if (nir_scalar_is_const(s) || nir_def_num_lsb_zero(lsb, s) >= 2)
+      return rest;
+   return nir_iand_imm(b, rest, ~3u);
+}
+
+static bool
+scratch_offsets(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_scratch && in->intrinsic != nir_intrinsic_store_scratch)
+      return false;
+   nir_src *src = nir_get_io_offset_src(in);
+   if (nir_src_is_const(*src))
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   int32_t add = 0;
+   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(src->ssa, 0));
+   for (bool more = true; more;) {
+      more = false;
+      if (!nir_scalar_is_alu(s))
+         break;
+      const nir_op op = nir_scalar_alu_op(s);
+      if (op != nir_op_iadd && op != nir_op_iand && op != nir_op_ishl)
+         break;
+      nir_scalar l = nir_scalar_chase_alu_src(s, 0), r = nir_scalar_chase_alu_src(s, 1);
+      if (op != nir_op_ishl && nir_scalar_is_const(l)) {
+         nir_scalar t = l;
+         l = r;
+         r = t;
+      }
+      if (!nir_scalar_is_const(r))
+         break;
+      const uint32_t v = nir_scalar_as_uint(r);
+      if (op == nir_op_iadd && !(v & 3)) {
+         add += (int32_t)v;
+      } else if (op == nir_op_iand && v == ~3u) {
+         /* the mask comes back in word_offset, where it is needed */
+      } else if (op == nir_op_ishl && v == 2 && nir_scalar_is_alu(l) && nir_scalar_alu_op(l) == nir_op_ushr &&
+                 nir_scalar_is_const(nir_scalar_chase_alu_src(l, 1)) &&
+                 nir_scalar_as_uint(nir_scalar_chase_alu_src(l, 1)) == 2) {
+         l = nir_scalar_chase_alu_src(l, 0);
+      } else {
+         break;
+      }
+      s = l;
+      more = true;
+   }
+   nir_def *rest = word_offset(b, nir_mov_scalar(b, s), data, &add);
+   nir_def *off = add ? nir_iadd_imm(b, rest, add) : rest;
+   /* GFX12 adds the instruction's offset as a signed number to one that may be negative, so ACO may always use it */
+   if (add > 0 && g_info.gfx_level >= GFX12 && nir_def_is_alu(off))
+      nir_def_as_alu(off)->no_unsigned_wrap = true;
+   nir_src_rewrite(src, off);
+   return true;
+}
+
 static bool
 assume_dword_aligned(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
@@ -1194,6 +1295,36 @@ assume_dword_aligned(nir_builder *b, nir_intrinsic_instr *intr, void *data)
        (nir_intrinsic_access(intr) & ACCESS_SMEM_AMD))
       return false;
    nir_intrinsic_set_align(intr, 4, 0);
+   return true;
+}
+
+/* GFX8's FLAT instructions have no room for a constant, so each load at x, x + 16, ... of a buffer needs a 64-bit addition of
+ * its own, and they wait for threadgroup memory too. Buffer instructions add a 32-bit register and 12 bits themselves. This
+ * takes them where the address is a scalar one, as a binding's is, plus a 32-bit offset. The size is left at 4 GiB. */
+static bool
+use_buffer_loads(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   (void)data;
+   if (intr->intrinsic != nir_intrinsic_load_global_amd || nir_intrinsic_access(intr) & ACCESS_SMEM_AMD)
+      return false;
+   nir_scalar at = nir_scalar_chase_movs(nir_get_scalar(intr->src[0].ssa, 0));
+   if (!nir_def_is_intrinsic(at.def))
+      return false;
+   nir_intrinsic_instr *from = nir_def_as_intrinsic(at.def);
+   if (from->intrinsic != nir_intrinsic_load_global_amd || !(nir_intrinsic_access(from) & ACCESS_SMEM_AMD))
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   uint32_t raw[4];
+   ac_build_raw_buffer_descriptor(g_info.gfx_level, false, 0, UINT32_MAX, raw);
+   nir_def *address = nir_mov_scalar(b, at);
+   nir_def *desc = nir_vec4(b, nir_unpack_64_2x32_split_x(b, address), nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, address), 0xffff),
+                            nir_imm_int(b, raw[2]), nir_imm_int(b, raw[3]));
+   nir_def *zero = nir_imm_int(b, 0);
+   nir_def *res = nir_load_buffer_amd(b, intr->def.num_components, intr->def.bit_size, desc, intr->src[1].ssa, zero, zero,
+                                      .base = nir_intrinsic_base(intr), .memory_modes = nir_var_mem_ssbo,
+                                      .access = nir_intrinsic_access(intr), .align_mul = nir_intrinsic_align_mul(intr),
+                                      .align_offset = nir_intrinsic_align_offset(intr));
+   nir_def_replace(&intr->def, res);
    return true;
 }
 
@@ -1312,7 +1443,7 @@ aco_done(void **priv, const aco_callback_params *p)
    h->scratch_bytes_per_wave = cfg->scratch_bytes_per_wave;
    h->lds_bytes = cfg->lds_size; /* ACO spills into threadgroup memory that is left */
    /* COMPUTE_PGM_RSRC1/2 (radv_postprocess_binary_config) */
-   h->rsrc1 = ((cfg->num_vgprs - 1) / 4) | (cfg->float_mode & 0xff) << 12;
+   h->rsrc1 = ((cfg->num_vgprs - 1) / (t_wave == 32 ? 8 : 4)) | (cfg->float_mode & 0xff) << 12;
    if (g_info.gfx_level < GFX12)
       h->rsrc1 |= 1u << 21; /* DX10_CLAMP; another field on GFX12 */
    if (h->gfx >= PACO_GFX10) /* fixed SGPR count; CU mode (WGP_MODE 0) */
@@ -1321,7 +1452,7 @@ aco_done(void **priv, const aco_callback_params *p)
       h->rsrc1 |= ((cfg->num_sgprs - 1) / 8) << 6;
    /* counted in 512 bytes, allocated in 1024 from GFX10.3 on (ac_shader_encode_lds_size) */
    const uint32_t lds_granules = g_info.gfx_level >= GFX10_3 ? (h->lds_bytes + 1023) / 1024 * 2 : (h->lds_bytes + 511) / 512;
-   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | h->user_sgprs << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
+   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | (h->user_sgprs & ~PACO_WAVE32) << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
               2u << 11 /* TIDIG_COMP_CNT: x, y, z */ | lds_granules << 15;
    k->code = malloc(p->code_dw * 4u);
    if (k->code)
@@ -1352,10 +1483,13 @@ paco_init_locked(char *err, size_t errlen)
    mf_air_global_size(true);        /* lower_grid_size */
    mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
    mf_air_constant_tables(true);         /* they go behind the code */
+   mf_air_ray_tracing(is_nvidia() ? mf_air_rays : g_info.gfx_level >= GFX12 ? mf_air_rays_amd : NULL);
    /* Larger arrays go to scratch memory: paco_nak.c, pick_arrays. With 128 words as RDNA4's limit, Blender's shade_background
-    * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
-    * run yet keep in registers what they did before. */
-   mf_air_private_words(is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
+    * had five times the code and took 72 s to compile instead of 6, and was no faster. WINDFALL_PRIVATE_WORDS=n: another
+    * limit; cards before RDNA4 had 1024 until scratch memory had run on an RX 580 and a Radeon Pro W5500. */
+   const char *words = getenv("WINDFALL_PRIVATE_WORDS");
+   mf_air_private_words(words && atoi(words) > 0 ? (unsigned)atoi(words) : is_nvidia() ? 8 : 32);
+   mf_air_private_named_words(is_nvidia() ? 0 : 128);
    ready = true;
    return true;
 }
@@ -1433,10 +1567,11 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
 {
    if (!paco_init(err, errlen))
       return false;
-   const uint32_t aligned = out->aligned, constants = out->constants;
+   const uint32_t aligned = out->aligned, constants = out->constants, wave = out->wave;
    const bool wide = out->wide;
    memset(out, 0, sizeof(*out));
    out->constants = constants;
+   out->wave = wave;
    out->wide = wide;
    mf_air_wide_offsets(wide);
    struct mf_air_varyings varyings;
@@ -1605,6 +1740,84 @@ pick_arrays(struct util_dynarray *vars, void *data)
       (*v)->data.pass_flags = true;
 }
 
+static unsigned
+setting(const char *name, unsigned otherwise)
+{
+   const char *e = getenv(name);
+   return e ? strtoul(e, NULL, 0) : otherwise;
+}
+
+/* On by default where they have run: RDNA4 and Polaris, where PASS_ATOMICS makes Blender 5% faster on an RX 580.
+ * WINDFALL_PASSES=bits for another choice. */
+enum {
+   PASS_SCRATCH = 1, /* merge neighboring accesses to private arrays in scratch memory */
+   PASS_ATOMICS = 2, /* one atomic operation per wave where all its threads go to the same address */
+};
+static unsigned
+pick_passes(void)
+{
+   return is_nvidia() ? 0 : setting("WINDFALL_PASSES", g_info.gfx_level >= GFX12 || g_info.gfx_level == GFX8 ? PASS_SCRATCH | PASS_ATOMICS : 0);
+}
+
+/* Lanes per wave. Metal's SIMD-groups have 32, and with 32 lanes fewer wait for others that took another way.
+ * WINDFALL_WAVE=64 for comparisons, 32 to try it on RDNA1 to 3. Kernels with matrix instructions are written for 64. */
+static unsigned
+pick_wave(nir_shader *s, unsigned asked)
+{
+   if (is_nvidia() || g_info.gfx_level < GFX10 || (asked ? asked : setting("WINDFALL_WAVE", g_info.gfx_level >= GFX12 ? 32 : 64)) != 32)
+      return 64;
+   nir_foreach_function_impl(impl, s) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block)
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_cmat_muladd_amd)
+               return 64;
+      }
+   }
+   return 32;
+}
+
+/* WINDFALL_STATS=1: what a kernel is made of, to find out which ones want waves of 32. By how many loops it is in: 0, 1, 2 or more. */
+struct stats {
+   unsigned alu[3], apart[3], half[3], tex[3], buffer[3], group[3], scratch[3], atomic[3], ifs[3], loops, loops_apart;
+};
+static void
+count(struct exec_list *list, unsigned depth, struct stats *st)
+{
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      const unsigned d = MIN2(depth, 2);
+      if (node->type == nir_cf_node_if) {
+         nir_if *i = nir_cf_node_as_if(node);
+         st->ifs[d] += nir_src_is_divergent(&i->condition);
+         count(&i->then_list, depth, st);
+         count(&i->else_list, depth, st);
+      } else if (node->type == nir_cf_node_loop) {
+         nir_loop *l = nir_cf_node_as_loop(node);
+         st->loops++;
+         st->loops_apart += nir_loop_is_divergent(l);
+         count(&l->body, depth + 1, st);
+      } else if (node->type == nir_cf_node_block) {
+         nir_foreach_instr(instr, nir_cf_node_as_block(node)) {
+            if (instr->type == nir_instr_type_alu) {
+               nir_def *def = &nir_instr_as_alu(instr)->def;
+               st->alu[d]++;
+               st->apart[d] += def->divergent;
+               st->half[d] += def->bit_size == 16;
+            } else if (instr->type == nir_instr_type_tex) {
+               st->tex[d]++;
+            } else if (instr->type == nir_instr_type_intrinsic) {
+               const char *name = nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+               if (strstr(name, "atomic")) st->atomic[d]++;
+               else if (strstr(name, "image")) st->tex[d]++;
+               else if (strstr(name, "global") || strstr(name, "smem")) st->buffer[d]++;
+               else if (strstr(name, "shared")) st->group[d]++;
+               else if (strstr(name, "scratch")) st->scratch[d]++;
+            }
+         }
+      }
+   }
+}
+
 static bool
 compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const uint32_t *tg_len,
             const struct mf_air_info *airp, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
@@ -1616,10 +1829,11 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    s->info.workgroup_size[2] = local[2];
    s->info.workgroup_size_variable = false;
 
+   t_wave = pick_wave(s, out->wave);
    bool scratch = false;
    if (!is_nvidia()) {
       NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
-      out->private_bytes = align(align(s->scratch_size, 4) * 64, g_info.gfx_level >= GFX11 ? 256 : 1024);
+      out->private_bytes = align(align(s->scratch_size, 4) * t_wave, g_info.gfx_level >= GFX11 ? 256 : 1024);
       scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
    }
 
@@ -1659,6 +1873,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_flrp, 16 | 32 | 64, false);
    NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
+   const unsigned passes = pick_passes();
    optimize(s);
    out->tg_mask = air.tg_buffer_mask;
    if (air.tg_buffer_mask) {
@@ -1680,6 +1895,15 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
          snprintf(err, errlen, "%s: a threadgroup buffer offset was not resolved", kernel);
          ralloc_free(s);
          return false;
+      }
+   }
+   if (g_info.gfx_level >= GFX12 && !is_nvidia()) { /* the stacks for walks through acceleration structures come last */
+      uint32_t at = (s->info.shared_size + 127u) & ~127u;
+      bool rays = false;
+      NIR_PASS(rays, s, nir_shader_intrinsics_pass, place_ray_stacks, nir_metadata_control_flow, &at);
+      if (rays) {
+         s->info.shared_size = at + align(wg, 32) * MF_AIR_RAY_STACK_ENTRIES * 4;
+         s->info.shared_memory_explicit_layout = true;
       }
    }
    if (s->info.shared_size > 65536) {
@@ -1720,24 +1944,24 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       ralloc_free(s);
       return false;
    }
-   NIR_PASS(_, s, nir_lower_subgroups,
-            &(nir_lower_subgroups_options){
-               .subgroup_size = 64,
-               .ballot_bit_size = 64,
-               .ballot_components = 1,
-               .lower_to_scalar = 1,
-               .lower_subgroup_masks = 1,
-               .lower_relative_shuffle = 1,
-               .lower_shuffle_to_32bit = 1,
-               .lower_vote_feq = 1,
-               .lower_vote_ieq = 1,
-               .lower_vote_bool_eq = 1,
-               .lower_quad_broadcast_dynamic = 1,
-               .lower_shuffle_to_swizzle_amd = 1,
-               .lower_ballot_bit_count_to_mbcnt_amd = 1,
-               .lower_boolean_reduce = 1,
-               .lower_boolean_shuffle = true,
-            });
+   const nir_lower_subgroups_options subgroups = {
+      .subgroup_size = t_wave,
+      .ballot_bit_size = t_wave,
+      .ballot_components = 1,
+      .lower_to_scalar = 1,
+      .lower_subgroup_masks = 1,
+      .lower_relative_shuffle = 1,
+      .lower_shuffle_to_32bit = 1,
+      .lower_vote_feq = 1,
+      .lower_vote_ieq = 1,
+      .lower_vote_bool_eq = 1,
+      .lower_quad_broadcast_dynamic = 1,
+      .lower_shuffle_to_swizzle_amd = 1,
+      .lower_ballot_bit_count_to_mbcnt_amd = 1,
+      .lower_boolean_reduce = 1,
+      .lower_boolean_shuffle = true,
+   };
+   NIR_PASS(_, s, nir_lower_subgroups, &subgroups);
    if (air.texture_mask || air.texture_handles) {
       if (!lower_texture_access(s, &st, kernel, err, errlen))
          return false;
@@ -1760,27 +1984,53 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
+   if (passes & PASS_ATOMICS) { /* threads that add to one counter: once for the whole wave */
+      bool atomics = false;
+      NIR_PASS(atomics, s, nir_opt_uniform_atomics, false);
+      if (atomics) {
+         NIR_PASS(_, s, nir_opt_uniform_subgroup, &subgroups);
+         NIR_PASS(_, s, nir_lower_subgroups, &subgroups);
+         optimize(s);
+      }
+   }
    NIR_PASS(_, s, nir_opt_idiv_const, 8);
    NIR_PASS(_, s, nir_lower_idiv, &(nir_lower_idiv_options){.allow_fp16 = false});
    NIR_PASS(_, s, ac_nir_lower_intrinsics_to_args, &args,
             &(ac_nir_lower_intrinsics_to_args_options){
                .gfx_level = g_info.gfx_level,
                .hw_stage = AC_HW_COMPUTE_SHADER,
-               .wave_size = 64,
+               .wave_size = t_wave,
                .workgroup_size = wg,
                /* s[2:4] hold the grid size itself (PACO ABI); without this
                 * ACO reads it through s[2:3] as a pointer */
                .load_grid_size_from_user_sgpr = true,
             });
    optimize(s);
+   /* a binding's address and the kernel's arguments don't change in a loop: without this, each round loads them and waits.
+    * Only measured on Polaris */
+   const bool licm = setting("WINDFALL_LICM", g_info.gfx_level == GFX8);
+   if (licm) {
+      NIR_PASS(_, s, nir_opt_licm, NULL);
+      optimize(s);
+   }
    /* wider memory accesses, as RADV does: adjacent loads and stores merge (dwordx4,
     * ds_read_b64/b128), with alignments derived from the offsets */
+   const bool scratch_vec = passes & PASS_SCRATCH;
+   if (scratch_vec) {
+      struct hash_table *lsb = _mesa_pointer_hash_table_create(NULL);
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, scratch_offsets, nir_metadata_control_flow, lsb);
+      _mesa_hash_table_destroy(lsb, NULL);
+      NIR_PASS(_, s, nir_opt_copy_prop);
+      NIR_PASS(_, s, nir_opt_dce);
+      NIR_PASS(_, s, nir_opt_cse);
+   }
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    bool vec = false;
    t_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
    NIR_PASS(vec, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){
-               .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global,
+               .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global |
+                        (scratch_vec ? nir_var_shader_temp : 0),
                .callback = paco_vectorize_cb,
                .cb_data = &(struct ac_nir_config){g_info.gfx_level, true},
                .robust_modes = 0,
@@ -1808,6 +2058,12 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, ac_nir_lower_mem_access_bit_sizes, g_info.gfx_level, false);
    NIR_PASS(_, s, ac_nir_lower_global_access, g_info.gfx_level);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, keep_offsets_low, nir_metadata_control_flow, NULL);
+   if (g_info.gfx_level == GFX8 && setting("WINDFALL_BUFFER_LOADS", 1)) {
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, use_buffer_loads, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, s, nir_opt_cse); /* one descriptor per binding, */
+      if (licm)
+         NIR_PASS(_, s, nir_opt_licm, NULL); /* made once */
+   }
    NIR_PASS(_, s, nir_lower_int64);
    NIR_PASS(_, s, nir_normalize_sin_cos); /* ACO selects fsin/fcos_normalized_2_pi */
    if (ac_nir_might_lower_bit_size(s))
@@ -1855,7 +2111,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .version = PACO_VERSION,
       .gfx = g_gfx,
       .local = {local[0], local[1], local[2]},
-      .user_sgprs = PACO_USER_SGPRS + (scratch ? PACO_SCRATCH_SGPRS : 0),
+      .user_sgprs = (PACO_USER_SGPRS + (scratch ? PACO_SCRATCH_SGPRS : 0)) | (t_wave == 32 ? PACO_WAVE32 : 0),
       .buffer_mask = air.buffer_mask,
       .write_mask = st.written,
       .lds_bytes = s->info.shared_size,
@@ -1869,15 +2125,32 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .family = g_info.family,
       .gfx_level = g_info.gfx_level,
       .address32_hi = g_info.address32_hi,
+      /* GFX12 only. In Cycles' shade_surface 6 lines were best: 4 and 8 are close, 16 push out code that is still needed. */
+      .code_prefetch = setting("WINDFALL_CODE_PREFETCH", 6),
+      /* Measured on RDNA4 only: shade_surface takes 829 ms of a render with room for 6 waves (240 registers), 845 with 7, 892 with 256
+       * registers, and much more from 10 waves on. */
+      .min_waves = setting("WINDFALL_MIN_WAVES", g_info.gfx_level >= GFX12 ? 6 : 0),
    };
    struct aco_shader_info si = {
       .hw_stage = AC_HW_COMPUTE_SHADER,
-      .wave_size = 64,
+      .wave_size = t_wave,
       .workgroup_size = wg,
       .lds_size = s->info.shared_size,
    };
+   struct stats st2 = {0};
+   if (getenv("WINDFALL_STATS")) {
+      nir_divergence_analysis(s);
+      count(&nir_shader_get_entrypoint(s)->body, 0, &st2);
+   }
    aco_compile_shader(&o, &si, 1, &s, &args, aco_done, (void **)out);
    ralloc_free(s);
+   if (out->code && getenv("WINDFALL_STATS")) {
+#define THREE(x) st2.x[0], st2.x[1], st2.x[2]
+      fprintf(stderr, "[stats] %s %ux%ux%u wave %u vgprs %u dwords %u scratch %u private %u alu %u/%u/%u apart %u/%u/%u half %u/%u/%u tex %u/%u/%u "
+              "buffer %u/%u/%u group %u/%u/%u scratches %u/%u/%u atomic %u/%u/%u ifs %u/%u/%u loops %u apart %u\n", kernel, local[0], local[1], local[2],
+              t_wave, out->h.num_vgprs, out->h.code_dw, out->h.scratch_bytes_per_wave, out->private_bytes, THREE(alu), THREE(apart), THREE(half),
+              THREE(tex), THREE(buffer), THREE(group), THREE(scratch), THREE(atomic), THREE(ifs), st2.loops, st2.loops_apart);
+   }
    if (!out->code) {
       snprintf(err, errlen, "%s: ACO did not compile the kernel", kernel);
       return false;
@@ -1982,7 +2255,7 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
                           errlen))
       return false;
    if (is_nvidia() || g_info.gfx_level >= GFX11 || !out->h.scratch_bytes_per_wave ||
-       out->h.user_sgprs != PACO_USER_SGPRS)
+       (out->h.user_sgprs & ~PACO_WAVE32) != PACO_USER_SGPRS)
       return true;
    paco_kernel_free(out);
    *out = in;
@@ -1998,18 +2271,17 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
  * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
  * 2,200,000 dwords and take minutes each time. */
 #define MAX_DWORDS_AGAIN 200000u
-bool
-paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
-                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
-                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
-                    size_t errlen)
+static bool
+compile_ways(const void *air_bytes, size_t air_size, const char *kernel, const struct mf_air_linked_function *linked,
+             unsigned linked_count, const unsigned local[3], const uint32_t *tg_len, bool print_nir, bool disasm,
+             struct paco_kernel *out, char *err, size_t errlen)
 {
    const uint32_t aligned = out->aligned, constants = out->constants;
    if (!compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
                     errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes && out->h.code_dw < MAX_DWORDS_AGAIN; way++) {
-      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
+      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide, .wave = out->wave};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm,
@@ -2026,6 +2298,35 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
       paco_kernel_free(&other);
    }
    return true;   /* the caller reports what scratch is left */
+}
+
+/* RDNA4: small kernels mostly wait for memory, and waves of 64 let twice as many threads wait, as a processor has room for 16 waves
+ * of either size. That takes few registers. Larger kernels, with more branches, run faster with waves of 32. Measured for the kernels
+ * of Geekbench, llama.cpp and Blender: particles 2.5 times as fast with 64, Cycles' shade_surface 1.5 times with 32, and most others
+ * within 10%. A threadgroup of 32 threads leaves half of a wave of 64 empty. */
+enum { WAVE64_VGPRS = 48, WAVE64_DWORDS = 512 };
+bool
+paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
+                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
+                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
+                    size_t errlen)
+{
+   if (!paco_init(err, errlen)) /* for g_info */
+      return false;
+   const struct paco_kernel in = *out;
+   const bool choose = !is_nvidia() && g_info.gfx_level >= GFX12 && !in.wave && !getenv("WINDFALL_WAVE") && local[0] * local[1] * local[2] > 32;
+   if (!compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir && !choose, disasm && !choose, out, err,
+                     errlen))
+      return false;
+   const bool wide = choose && (out->h.user_sgprs & PACO_WAVE32) && out->h.num_vgprs <= WAVE64_VGPRS && out->h.code_dw <= WAVE64_DWORDS;
+   if (!wide && !(choose && (print_nir || disasm))) /* what is printed is only the kernel that will run */
+      return true;
+   paco_kernel_free(out);
+   *out = in;
+   out->wave = wide ? 64 : 0;
+   const bool ok = compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err, errlen);
+   out->wave = in.wave;
+   return ok;
 }
 
 bool

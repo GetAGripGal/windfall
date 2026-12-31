@@ -4811,8 +4811,8 @@ static void malum_install_finish_hook(void) {
     ravyn_public_log(b);
 }
 #endif
-#if TARGET_ALTRA && defined(WINDFALL_ADDON)
-/* Mirrored displays, where a card draws the desktop on the Pi: QuartzCore copies the picture to the second display with a hardware
+#if TARGET_ALTRA
+/* Mirrored displays, where a card draws the desktop on the Pi or the Altra: QuartzCore copies the picture to the second display with a hardware
  * scaler that there isn't, and stops WindowServer if the sizes differ. So it isn't told of the mirroring: `windfall-nvidia serve`
  * is, and shows the first display's frames on the second one's monitor too. */
 #include "../../include/windfall_desktop.h"
@@ -4840,13 +4840,21 @@ static void malum_follows_tell(int look) {
         __atomic_store_n(&gFollowsFile->follows[i], __atomic_load_n(&gFollows[i], __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
     __atomic_store_n(&gFollowsBusy, 0, __ATOMIC_RELEASE);
 }
-/* The host's number of a display, which Pectin puts at the end of its unique ID, or -1 */
+/* The host's number of a display, or -1: Pectin puts it at the end of the unique ID, the Altra's display driver in the ninth byte */
 static int malum_display_number(id display) {
+#ifdef WINDFALL_ADDON
     static const char kId[] = "52415659-4E50-4935-4449-53504C41593";
     const char *const s = [display respondsToSelector:@selector(uniqueId)] ? [[display uniqueId] UTF8String] : NULL;
     if (!s || strncmp(s, kId, sizeof kId - 1)) return -1;
     const int n = s[sizeof kId - 1] - '0';
     return n >= 0 && n < WF_DESKTOP_DISPLAYS && !s[sizeof kId] ? n : -1;
+#else
+    static const char kId[] = "4D414C55-4D48-444D-4";
+    const char *const s = [display respondsToSelector:@selector(uniqueId)] ? [[display uniqueId] UTF8String] : NULL;
+    if (!s || strncmp(s, kId, sizeof kId - 1)) return -1;
+    const char c = s[sizeof kId - 1]; /* 9, A, B, C */
+    return c == '9' ? 0 : c >= 'A' && c <= 'C' ? c - 'A' + 1 : -1;
+#endif
 }
 typedef void (*MalumCloneFn)(id, SEL, id);
 typedef void (*MalumCloneOptionsFn)(id, SEL, id, id);
@@ -4867,7 +4875,11 @@ static int malum_unfollow(int at) {
 }
 static int malum_follow(id self, id clone) { /* 1: done here */
     const int to = malum_display_number(self), at = malum_display_number(clone);
+#ifdef WINDFALL_ADDON
     const int ours = to >= 0 && at >= 0 && to != at && (to > 1 || at > 1); /* one of them is on the card */
+#else
+    const int ours = to >= 0 && at >= 0 && to != at; /* all are */
+#endif
     char b[96];
     snprintf(b, sizeof b, "mirroring: display %d shows display %d%s", at, to, ours ? "" : ", by QuartzCore");
     ravyn_public_log(b);
@@ -5010,9 +5022,14 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex, uint32_t epoch) {
 #if TARGET_ALTRA
     p.slot = malum_scanout_slot(tex);
     p.surface = tex->_iosurface ? IOSurfaceGetID(tex->_iosurface) : 0;
-#ifdef WINDFALL_ADDON
     static uint32_t presents;
     if (presents++ % 32u == 0) malum_follows_tell(1);
+#ifndef WINDFALL_ADDON
+    if (p.slot) { /* the Altra's display driver tells Windfall which surface it swapped in, and can't ask for its ID */
+        char number[12];
+        snprintf(number, sizeof number, "%u", p.surface);
+        IOSurfaceSetValue(tex->_iosurface, (void *)[NSString stringWithUTF8String:"MalumSurfaceID"], (void *)[NSString stringWithUTF8String:number]);
+    }
 #endif
     static uint64_t tWait, tCopy, tGap, tLast; /* microseconds over the last 20 presents */
     uint64_t t0 = malum_gpu_now() / 1000u;
@@ -5442,7 +5459,7 @@ RAVYN_RESOLVE_FALLBACK
 #ifdef MALUM_STOCK_MAC
         malum_install_finish_hook();
 #endif
-#if TARGET_ALTRA && defined(WINDFALL_ADDON)
+#if TARGET_ALTRA
         malum_install_clone_hooks();
 #endif
 #if TARGET_ALTRA

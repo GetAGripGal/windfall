@@ -12,7 +12,7 @@
 //   video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...]
 //                         decodes the streams, each to STREAM.yuv, then encodes and decodes pictures of its own;
 //                         --logs also keeps what it encoded
-//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]]
+//   serve FWDIR [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--desktop card] [--mode WIDTHxHEIGHT[@HZ]]
 //                         macOS: starts the firmware and gives the card to the kernel, for Metal, until Ctrl-C or SIGTERM.
 //                         Linux: gives it to programs under renderer/test/nvidia_kernel.c instead.
 //                         --clocks max keeps the card in its fastest state; auto, the default, leaves that to the firmware,
@@ -610,14 +610,23 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
         // On a stock Mac its memory comes out of what the CPU reaches: 16 MiB a buffer are enough for 2560x1600. One more of them
         // than elsewhere, so a program that draws into them itself needn't wait for the monitor
         const bool small = kStockMac && uint32_t(wantMode.hdisplay) * wantMode.vdisplay <= 2560 * 1600;
+        // A host that draws the desktop itself, into RAM (the Pi 5). On one with CURSOR_FLIP the kernel says which frame to show
+        const bool mirrored = bus.caps() & WF_CAP_SCANOUT && !(bus.caps() & WF_CAP_CURSOR_FLIP);
         if (bus.caps() & WF_CAP_DISPLAYS && *port == Screen::Any)
             desktop = std::make_unique<windfall::displays::Desktop>(heads, show_area(c, true), kernel, bus.caps(), drawn, wantMode);
-        else screen = std::make_unique<Screen>(heads, show_area(c, bus.caps() & WF_CAP_SCANOUT), small ? 16 : Screen::kBufferMiB, small ? 4 : Screen::kBuffers);
+        else screen = std::make_unique<Screen>(heads, show_area(c, mirrored), small ? 16 : Screen::kBufferMiB, small ? 4 : Screen::kBuffers);
         try_screen("start", [&] { return display.start(), true; });
-        // A host that draws the desktop itself, into RAM (the Pi 5)
         const auto copier = [&](bool writes) { return std::make_unique<Copier>(c, bus, channel_of(bus), writes); };
-        if (desktop) try_screen("copies", [&] { return desktop->open(copier), true; });
-        else if (bus.caps() & WF_CAP_SCANOUT) try_screen("copies", [&] { return mirror = make_mirror(copier(false), kernel, bus.caps(), wantMode, frames), true; });
+        windfall::displays::SecondScreen::Host second;
+        second.allocate = [&bus](uint64_t bytes, uint64_t &handle, uint64_t &address) {
+            if (!bus.allocate(bytes, WF_ALLOC_HOST, handle)) return false;
+            address = bus.window() + (handle - WF_HOST_OFFSET);
+            return true;
+        };
+        second.release = [&bus](uint64_t handle) { bus.release(handle); };
+        second.show = [&bus](uint64_t handle, uint32_t width, uint32_t height, uint32_t pitch, uint64_t &held) { return bus.second_screen(handle, width, height, pitch, held); };
+        if (desktop) try_screen("copies", [&] { return desktop->open(copier, &second), true; });
+        else if (mirrored) try_screen("copies", [&] { return mirror = make_mirror(copier(false), kernel, bus.caps(), wantMode, frames), true; });
     }
     // Nor does anything that goes wrong with video
     std::unique_ptr<VideoEngines> engines;
@@ -903,7 +912,7 @@ int monitor(double seconds) {
 }
 
 int usage() {
-    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]\n");
+    fprintf(stderr, "usage: windfall-nvidia identify | ready | save-rom FILE | check ROM FWDIR | start|compute|serve|outputs|picture FWDIR [--hold SECONDS] [--logs DIR] [--clocks max|auto] [--monitor hdmi|dp|any|none] [--desktop card] [--mode WIDTHxHEIGHT[@HZ]] | video-test FWDIR [--logs DIR] [STREAM.h264|STREAM.hevc ...] | monitor [--seconds N] | desktop [--fps N] [--seconds N] [--left yes] [--only yes] [--copy gpu|cpu]\n");
     return 2;
 }
 

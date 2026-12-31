@@ -44,7 +44,7 @@ struct nir_shader;
  * client passes in MTLFunctionConstantValues. Unset constants are treated as
  * "not defined": bools read as false, other scalars as 0, and arguments
  * predicated on an undefined constant are dropped. */
-#define MF_AIR_MAX_FUNCTION_CONSTANTS 128
+#define MF_AIR_MAX_FUNCTION_CONSTANTS 256
 #define MF_AIR_FC_BYTES 16
 struct mf_air_constants {
    uint64_t set[MF_AIR_MAX_FUNCTION_CONSTANTS / 64];   /* bit i: index i has a value */
@@ -159,6 +159,9 @@ void mf_air_constant_tables(bool on);
 /* Private arrays of more words than this that are indexed at run time stay arrays; smaller ones become branches over SSA
  * values. Default: all do. */
 void mf_air_private_words(uint32_t most);
+/* Larger ones stay in registers too, up to this many words, if the kernel names their elements far more often than it calculates
+ * an index: matrix kernels with an unrolled loop for whole blocks, and another for the rest. 0, the default: no. */
+void mf_air_private_named_words(uint32_t most);
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a
  * message in 'err' when the function uses something the prototype does not
@@ -182,6 +185,13 @@ struct mf_air_linked_function {
    const void *bitcode;
    size_t size;
 };
+
+/* Kernels may trace rays (Metal's intersector): 'lower' replaces those calls first (mf_air_rays, air_rays_nv.h). NULL, the
+ * default: they fail. */
+struct LLVMOpaqueModule;
+typedef bool (*mf_air_rays_fn)(struct LLVMOpaqueModule *mod, const void *air, size_t air_size,
+                               const struct mf_air_linked_function *linked, unsigned linked_count, char *err, size_t err_size);
+void mf_air_ray_tracing(mf_air_rays_fn lower);
 
 struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size,
                                         const char *name, const struct mf_air_constants *constants,

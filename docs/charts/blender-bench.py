@@ -63,8 +63,10 @@ if gpu:
     if len(used) != 1 or not prefs.has_active_device():
         fail(f"Cycles must have one GPU with {wanted!r} in its name. It found {[d.name for d in prefs.devices if d.type != 'CPU']}")
     device = used[0]
-    if what == "apple":
-        prefs.kernel_optimization_level = "FULL"  # Blender's default, only for Apple's GPUs; the cards' kernels are compiled for the scene anyway
+    prefs.kernel_optimization_level = "FULL"  # Blender's default; only for a GPU with Apple in its name
+    if what == "card":
+        prefs.metalrt = "ON" if os.environ.get("CYCLES_METALRT") == "1" else "OFF"
+        device += ", ray tracing hardware " + prefs.metalrt.lower()
 else:
     r.engine, c.device = "CYCLES", "CPU"
     c.use_adaptive_sampling = c.use_denoising = False

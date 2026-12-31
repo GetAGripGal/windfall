@@ -67,6 +67,7 @@
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
+#include "parts.h"
 #include "addon_slot.h" /* ADDON_APPS_LIST */
 
 @interface _MTLDevice : NSObject
@@ -79,13 +80,13 @@
  * relabelled (graphics/metal/packaging), with no pointer authentication: in
  * an arm64e process a block's invoke pointer is signed, so it is stripped
  * (user addresses are below 2^47) before the call, as PectinMetal does. */
-struct wf_block {
+struct wf_objc_block {
     void *isa;
     int flags, reserved;
     void *invoke;
 };
 static void *block_invoke(id block) {
-    return (void *)((uintptr_t)((struct wf_block *)(void *)block)->invoke & 0x00007fffffffffffull);
+    return (void *)((uintptr_t)((struct wf_objc_block *)(void *)block)->invoke & 0x00007fffffffffffull);
 }
 static void call_block1(id block, id a) {
     if (block) ((void (*)(id, id))block_invoke(block))(block, a);
@@ -502,6 +503,10 @@ static void heap_free(uint64_t offset, uint64_t size) {
     gPol.allocated -= size;
     os_unfair_lock_unlock(&gPol.heapLock);
 }
+/* Small private buffers that a program can have thousands of: [0] near the CPU, [1] above the aperture */
+static struct wf_parts gParts[2] = {{.block = 1u << 18, .prefer_high = 0, .alloc = heap_alloc_any, .free = heap_free},
+                                    {.block = 1u << 24, .prefer_high = 1, .alloc = heap_alloc_any, .free = heap_free}};
+static os_unfair_lock gPartsLock = OS_UNFAIR_LOCK_INIT;
 
 /* --- submission ---
  * Slots of indirect buffer + arena, two or more: while the GPU runs one command
@@ -879,7 +884,7 @@ static struct {
     uint64_t commits, submits, asyncSubmits, dispatches, uploaded, staged;
     double hashT, readT, hostT;
     uint64_t hashed, readBytes, hostUp, hostDown;
-    uint64_t sharedBack, sharedSame, managedBack, managedWritten, unreadWritten, zeroFilled;
+    uint64_t sharedBack, sharedSame, managedBack, managedWritten, managedRepeats, unreadWritten, zeroFilled;
 } gStats;
 /* What crosses PCIe: by kind (shared readbacks: by the kernel that wrote them) and buffer size. Holds gpuLock. */
 static struct CopyStat {
@@ -925,6 +930,8 @@ static void print_stats(void) {
             gStats.managedWritten / 1048576.0);
     fprintf(stderr, "[WindfallMetal] shared buffers the app never asked for: %.1f MiB written, not read back\n",
             gStats.unreadWritten / 1048576.0);
+    fprintf(stderr, "[WindfallMetal] managed buffers changed to the same bytes: %.1f MiB not uploaded again\n",
+            gStats.managedRepeats / 1048576.0);
     fprintf(stderr, "[WindfallMetal] new managed buffers nobody wrote: %.1f MiB of zeros not uploaded\n",
             gStats.zeroFilled / 1048576.0);
     qsort(gCopyStats, gCopyStatCount, sizeof gCopyStats[0], copy_stat_order);
@@ -946,12 +953,35 @@ static uint64_t hash_bytes_timed(const void *p, uint64_t n) {
     return h;
 }
 
+/* Another hash, of large pieces on several cores: only comparable with itself for the same n */
+static uint64_t hash_bytes_parallel(const uint8_t *p, uint64_t n) {
+    enum { kParts = 4 };
+    if (n < (4u << 20)) return hash_bytes_timed(p, n);
+    const double t0 = now_s();
+    const uint64_t part = (n / kParts + 63) & ~63ull;
+    uint64_t h[kParts], *const out = h;
+    dispatch_apply(kParts, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        const uint64_t at = i * part;
+        out[i] = hash_bytes(p + at, i + 1 < kParts ? part : n - at);
+    });
+    gStats.hashT += now_s() - t0;
+    gStats.hashed += n;
+    return hash_bytes(h, sizeof h);
+}
+
 /* WINDFALL_PROFILE=1 (debug): every operation is its own submission,
  * timed from submit to fence; at exit, the time per kernel. Includes one
  * submit and wait per operation (see the fill/copy rows for that cost). */
-enum { kProfMax = 256 };
+/* WINDFALL_WAVE_TRIAL=1 (debug): each dispatch picks waves of 32 or 64 by chance. With WINDFALL_PROFILE=gpu-sizes, one run then
+ * times every kernel with both, in the same places. */
+static int wave_trial(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("WINDFALL_WAVE_TRIAL") && gPol.gfx10 && !gPol.nvidia;
+    return on;
+}
+enum { kProfMax = 8192 };
 static struct {
-    char name[96];
+    char name[200];
     uint64_t count;
     double total, max;
 } gProf[kProfMax];
@@ -976,7 +1006,7 @@ static void print_prof(void) {
     double all = 0;
     for (int i = 0; i < gProfCount; ++i) all += gProf[i].total;
     fprintf(stderr, "[WindfallMetal] PROFILE %.1f ms in all\n", all * 1e3);
-    for (int i = 0; i < gProfCount && i < 30; ++i)
+    for (int i = 0; i < gProfCount && (i < 30 || wave_trial()); ++i)
         fprintf(stderr, "[WindfallMetal] PROFILE %8.1f ms %5.1f%% %6llu x avg %7.1f us max %7.1f us  %s\n",
                 gProf[i].total * 1e3, 100 * gProf[i].total / (all > 0 ? all : 1), (unsigned long long)gProf[i].count,
                 gProf[i].total / gProf[i].count * 1e6, gProf[i].max * 1e6, gProf[i].name);
@@ -1066,7 +1096,7 @@ static int log_mode(void) {
     if (on < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
         if (e && !strcmp(e, "submits") && !gHost.checked) return 0; /* not open yet */
-        on = e && !strcmp(e, "submits") && gPol.gfx10;
+        on = e && !strcmp(e, "submits") && !gPol.nvidia;
         if (on) gLog = calloc(kLogMax, sizeof *gLog);
         on = gLog != NULL;
         if (on) {
@@ -1102,24 +1132,25 @@ static void log_submit(void) { /* right before gpu_submit */
 }
 static void print_log(void) {
     gpu_wait_idle();
+    const double hz = gPol.gfx10 ? kTsHzGfx10 : kTsHz;
     for (int i = 0; i < gSlots; ++i) log_read(i);
     const uint32_t n = gLogCount < kLogMax ? gLogCount : kLogMax, from = gLogCount - n;
     double lag = 1e300, busy = 0, idle = 0;
     for (uint32_t i = from; i < gLogCount; ++i) { /* the clocks' offset: no submission starts before it was made */
         const struct submit_log *l = &gLog[i % kLogMax];
-        const double d = (double)l->start / kTsHzGfx10 - l->submit;
+        const double d = (double)l->start / hz - l->submit;
         if (d < lag) lag = d;
     }
     fprintf(stderr, "[WindfallMetal] SUBMITS ms: commit, submit, card starts, card ends, idle before it; dispatches, dwords\n");
     for (uint32_t i = from; i < gLogCount; ++i) {
         const struct submit_log *l = &gLog[i % kLogMax], *z = &gLog[from % kLogMax], *b = i > from ? &gLog[(i - 1) % kLogMax] : l;
-        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / kTsHzGfx10 : 0;
-        busy += (double)(l->end - l->start) / kTsHzGfx10;
+        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / hz : 0;
+        busy += (double)(l->end - l->start) / hz;
         idle += gap;
         if (gLogCount - i <= 64)
             fprintf(stderr, "[WindfallMetal] SUBMITS %10.3f %10.3f %10.3f %10.3f %7.3f %5u %6u\n", (l->commit - z->submit) * 1e3,
-                    (l->submit - z->submit) * 1e3, ((double)l->start / kTsHzGfx10 - lag - z->submit) * 1e3,
-                    ((double)l->end / kTsHzGfx10 - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
+                    (l->submit - z->submit) * 1e3, ((double)l->start / hz - lag - z->submit) * 1e3,
+                    ((double)l->end / hz - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
     }
     fprintf(stderr, "[WindfallMetal] SUBMITS last %u: card busy %.1f ms, idle between them %.1f ms\n", n, busy * 1e3, idle * 1e3);
 }
@@ -1129,16 +1160,18 @@ static void ts_batch_start(void) {
     gTs.at = gSlotArena[gSlot] + kArenaBytes - kTsMax * 8u;
     ts_emit(vram_mc(gTs.at));
 }
+#include "counters_amd.h"
 static void ts_batch_done(void) {
     if (!ts_mode() || !gTs.n) return;
     uint64_t t[kTsMax];
     vram_read_begin();
+    count_done();
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
         if (t[i + 1] >= t[i]) {
-            char name[96];
+            char name[200];
             const uint32_t *g = gTs.groups[i];
-            if (gTsSizes) snprintf(name, sizeof name, "%.60s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
+            if (gTsSizes) snprintf(name, sizeof name, "%.150s %ux%ux%u", gTs.name[i], g[0], g[1], g[2]);
             prof_add(gTsSizes ? name : gTs.name[i], (double)(t[i + 1] - t[i]) / (gPol.gfx10 ? kTsHzGfx10 : kTsHz));
         }
     gTs.n = 0;
@@ -1237,12 +1270,13 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
 /* Room for one dispatch with arenaBytes of tables and data (each piece
  * rounded to 256 bytes), and dwords of commands. */
 static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
+    if (count_mode()) dwords += kCountDwords;
     if (!gBatch.n && !gBatch.arena) {
         slot_ready(); /* a fresh batch: its slot's last submission must be done */
         log_read(gSlot);
         log_clock(0);
     }
-    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
+    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u) - (count_mode() ? kCountMax * kCountBytes : 0u)) return 1;
     return batch_flush();
 }
 static int batch_reserve(uint64_t arenaBytes) { return batch_reserve_commands(arenaBytes, 96); }
@@ -1382,11 +1416,25 @@ static int full_sync(void) {
     if (on < 0) on = getenv("WINDFALL_FULLSYNC") != NULL;
     return on;
 }
+static uint32_t nvidia_pairs(void);
+/* paco_nv_spreads: for launches that would leave processors with nothing to do, or with one threadgroup more than others.
+ * WINDFALL_SPREAD: another limit; 0: never */
+static uint32_t spread_limit(void) {
+    static uint32_t limit = UINT32_MAX;
+    uint32_t v = __atomic_load_n(&limit, __ATOMIC_RELAXED);
+    if (v == UINT32_MAX) {
+        const char *e = getenv("WINDFALL_SPREAD");
+        v = e ? (uint32_t)atoi(e) : 4u * nvidia_pairs(); /* two for each processor */
+        __atomic_store_n(&limit, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32_t groups[3], const uint32_t partial[3]) {
     struct paco_nv_grid g;
     memcpy(g.groups, groups, sizeof g.groups);
     memcpy(g.partial, partial, sizeof g.partial);
     memcpy(g.local, h->local, sizeof g.local);
+    g.spread = spread_limit();
     return g;
 }
 /* How many parts a dispatch goes in: GFX12 counts threadgroups in y and z in 16 bits. */
@@ -1434,19 +1482,26 @@ static uint32_t nvidia_pairs(void) {
             if (kCards[i].device == ids[0]) return kCards[i].pairs;
     return gPol.blackwell ? 96 : 42;
 }
+/* AMD: what the hardware gives a wave that needs this much. An odd number of its units, as Mesa has it */
+static uint32_t scratch_wave_bytes(uint32_t bytes) {
+    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of WAVESIZE */
+    return ((bytes + unit - 1) & ~(unit - 1)) | unit;
+}
+/* The most waves with scratch memory, of a shader engine from GFX11 on, of the card before */
+static uint32_t scratch_most_waves(void) { return gPol.gfx12 || gPol.gfx11 ? 512 : 2048; }
+/* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
+ * Before GFX11 all of them share the waves. */
+static uint32_t scratch_engines(void) { return gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1; }
 /* Room for kernels that need waveBytes per wave. Not under gpuLock. */
 static int scratch_reserve(uint32_t waveBytes) {
-    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = gPol.gfx12 || gPol.gfx11 ? 512 : 2048;
-    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of the hardware's WAVESIZE */
+    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = scratch_most_waves();
     static const uint64_t kBudget = 256u << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
     /* The hardware goes further. Blender's kernels need up to 743 KiB: 975 MiB of VRAM on an RTX 3060. */
     if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
-    /* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
-     * Before GFX11 all of them share the waves. */
-    const uint32_t kEngines = gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1;
+    const uint32_t kEngines = scratch_engines();
     if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
-    else waveBytes = ((waveBytes + unit - 1) & ~(unit - 1)) | unit; /* an odd number of the hardware's units, as Mesa has it */
+    else waveBytes = scratch_wave_bytes(waveBytes);
     uint64_t waves = kBudget / kEngines / waveBytes;
     waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves & ~(uint64_t)31;
     if (gPol.nvidia) waves = 96;
@@ -1467,6 +1522,43 @@ static int scratch_reserve(uint32_t waveBytes) {
     return 1;
 }
 static const char *gCheckName; /* of the kernel being launched, for nv_check */
+static int gAppKernel; /* the launch is a kernel of an app: all its buffers and textures are in VRAM. Copies also write to the Mac's memory. */
+/* On Blackwell, launches that need earlier ones are started by those (wf_nv_qmd_starts): 1.2 us from one to the next, 1.7 with
+ * commands that wait. Launches that may overlap are a group, and each of a group starts each of the next, whose blocks are still in
+ * the batch's host memory. That only works for WF_NV_STARTS of them: with one more, commands launch the whole group after all, so
+ * that it still overlaps. Places are offsets into the batch's arena. */
+enum { kChainGroup = 8 };
+static struct {
+    uint32_t end;                         /* of the batch's commands after the last launch */
+    uint32_t before[kChainGroup], befores; /* the group before, if it starts the current one */
+    uint32_t group[kChainGroup], groups;  /* the current one; more than kChainGroup: too many to start others */
+    int chained;                          /* the group before starts it */
+} gChain;
+static int chain_on(void) {
+    static int on = -1; /* WINDFALL_CHAIN=1: on. Not by default: Geekbench's RAW test computes a wrong picture with it, why isn't known yet */
+    if (on < 0) on = gPol.blackwell && !nv_check_on() && getenv("WINDFALL_CHAIN") && atoi(getenv("WINDFALL_CHAIN"));
+    return on && gHostLists; /* which the first copies come before */
+}
+static uint32_t *chain_block(uint32_t place) {
+    return (uint32_t *)(void *)(gHostLists + (uint64_t)gSlot * (kIbBytes + kArenaBytes) + kIbBytes + place);
+}
+/* The group before starts block, which goes to address, too */
+static void chain_link(uint32_t *block, uint64_t address) {
+    for (uint32_t i = 0; i < gChain.befores; ++i)
+        wf_nv_qmd_starts(chain_block(gChain.before[i]), gChain.groups, address, gChain.befores > 1);
+    wf_nv_qmd_awaits(block, gChain.befores);
+}
+/* Commands launch the group so far, after all */
+static void chain_undo(uint32_t card) {
+    for (uint32_t i = 0; i < gChain.befores; ++i) wf_nv_qmd_starts_none(chain_block(gChain.before[i]));
+    gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, 0);
+    for (uint32_t i = 0; i < gChain.groups; ++i) {
+        wf_nv_qmd_awaits(chain_block(gChain.group[i]), 0);
+        gBatch.n += wf_nv_launch(card, gBatch.dw + gBatch.n, vram_mc(gSlotArena[gSlot] + gChain.group[i]));
+    }
+    gChain.chained = 0;
+    gChain.end = gBatch.n;
+}
 /* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
 static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
                              const uint32_t groups[3], const uint32_t partial[3]) {
@@ -1478,8 +1570,19 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     static uint64_t scratchSet; /* the scratch memory this batch has set */
     if (first) scratchSet = 0;
     const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
-    if (first || !gDispatchConcurrent || full_sync() || newScratch)
-        gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    int alone = first || !gDispatchConcurrent || full_sync() || newScratch; /* it needs what came before */
+    /* Other commands since the last launch, as for scratch memory, only have their place between launches by command */
+    const int chain = chain_on() && !first && !full_sync() && !newScratch && gBatch.n == gChain.end;
+    if (!alone && gChain.chained && !chain) alone = 1; /* the group before must be done, and only waiting ensures that */
+    const int starts = alone && chain && gChain.groups <= kChainGroup;
+    if (alone && !starts) gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    if (!alone && gBatch.n != gChain.end) gChain.groups = kChainGroup; /* commands came in between: this group starts none */
+    if (alone) {
+        gChain.befores = starts ? gChain.groups : 0;
+        if (starts) memcpy(gChain.before, gChain.group, sizeof gChain.before);
+        gChain.groups = 0;
+        gChain.chained = starts;
+    }
     /* every batch sets its own: other processes' run in between */
     const uint64_t tables = first ? __atomic_load_n(&gTables.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
@@ -1492,6 +1595,11 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
         const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
         paco_nv_block(block, at, i, h, vram_mc(code), &g, entries, tableBytes);
+        if (gAppKernel) wf_nv_qmd_stays(h->gfx, block);
+        if (gChain.chained && gChain.groups == WF_NV_STARTS) chain_undo(h->gfx);
+        if (gChain.chained) chain_link(block, at);
+        if (gChain.groups < kChainGroup) gChain.group[gChain.groups] = (uint32_t)gBatch.arena;
+        if (gChain.groups <= kChainGroup) gChain.groups++;
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) {
             if (!gBatch.arena) gCheck[gSlot].launches = 0;
             typeof(gCheck[0].launch[0]) *l = &gCheck[gSlot].launch[gCheck[gSlot].launches];
@@ -1504,7 +1612,8 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
         }
         arena_put(block, bytes);
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) ++gCheck[gSlot].launches;
-        gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
+        if (!gChain.chained) gBatch.n += wf_nv_launch(h->gfx, gBatch.dw + gBatch.n, at);
+        gChain.end = gBatch.n;
         if (!table) table = at + wf_nv_qmd_dwords(h->gfx) * 4u + sizeof(struct paco_nv_args);
     }
     return table;
@@ -1537,8 +1646,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (first) ts_batch_start();
     const int fullSync = full_sync();
     static uint64_t scratchSet; /* the scratch memory this batch's registers name */
+    static uint32_t scratchCut; /* and what they give each wave of it */
     if (first) scratchSet = 0;
-    const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
+    static int cutEach = -1; /* WINDFALL_SCRATCH_CUT=0: always what the largest kernel needs, 1: not on RDNA4 only */
+    if (cutEach < 0) cutEach = getenv("WINDFALL_SCRATCH_CUT") ? atoi(getenv("WINDFALL_SCRATCH_CUT")) : gPol.gfx12;
+    const uint32_t cut = !h->scratch_bytes_per_wave ? 0 : cutEach ? scratch_wave_bytes(h->scratch_bytes_per_wave) : gScratch.waveBytes;
+    const int newScratch = cut && (scratchSet != gScratch.offset + 1 || cut > scratchCut || (cut < scratchCut && !gDispatchConcurrent));
     const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode() && /* GPU timestamps need one at a time */
                         !newScratch; /* and nothing may use the old scratch memory when the registers change */
     /* debug: WINDFALL_CONCURRENT_SKIP bits for an overlapping dispatch:
@@ -1580,21 +1693,27 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
     if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
+    /* The memory is cut for what this kernel needs: with one size for all, a kernel with little scratch would run in no more
+     * waves than the largest one. Kernels that overlap keep the size (newScratch). */
     if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
-        const uint64_t base = vram_mc(gScratch.offset);
+        const uint64_t base = vram_mc(gScratch.offset), fit = gScratch.bytes / scratch_engines() / cut;
+        const uint32_t waves = cut == gScratch.waveBytes ? gScratch.waves : (uint32_t)MIN(fit, scratch_most_waves()) & ~31u;
         const uint32_t at[2] = {(uint32_t)(base >> 8), (uint32_t)(base >> 40)};
         const int later = gPol.gfx11 || gPol.gfx12;
         if (later) ib_sh_regs(mmCOMPUTE_DISPATCH_SCRATCH_BASE_LO, at, 2);
-        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){gScratch.waves | gScratch.waveBytes >> (later ? 8 : 10) << 12}, 1);
+        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){waves | cut >> (later ? 8 : 10) << 12}, 1);
         scratchSet = gScratch.offset + 1;
+        scratchCut = cut;
     }
-    if (h->user_sgprs > PACO_USER_SGPRS) {
+    if ((h->user_sgprs & ~PACO_WAVE32) > PACO_USER_SGPRS) {
         /* what ACO expects (hw_init_scratch, load_scratch_resource): the start of a buffer descriptor with
          * SWIZZLE_ENABLE. On GFX10 it adds 0xffff0000 to the upper half, for Linux's addresses; 0x10000 undoes that. */
         const uint64_t base = vram_mc(gScratch.offset);
         user[PACO_USER_SGPRS] = (uint32_t)base;
         user[PACO_USER_SGPRS + 1] = ((uint32_t)(base >> 32) + (gPol.gfx10 ? 0x10000u : 0)) | 1u << 31;
     }
+    const int counted = count_this();
+    if (counted) count_start();
     const uint32_t partsY = group_parts(groups[1]), partsZ = group_parts(groups[2]);
     for (uint32_t part = 0; part < partsY * partsZ; ++part) {
         const uint32_t at[3] = {0, part % partsY, part / partsY}, parts[3] = {1, partsY, partsZ};
@@ -1608,14 +1727,15 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         user[8] = at[1] * PACO_GFX12_MAX_GROUPS;
         user[9] = at[2] * PACO_GFX12_MAX_GROUPS;
         ib_sh_regs(mmCOMPUTE_START_X, start, 6);
-        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs);
+        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs & ~PACO_WAVE32);
         ib_emit(pm4_compute(PM4_DISPATCH_DIRECT, 3));
         for (int i = 0; i < 3; ++i) ib_emit(n[i]);
         /* COMPUTE_SHADER_EN, PARTIAL_TG_EN, FORCE_START_AT_000 */
         ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
-                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
+                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u) | (h->user_sgprs & PACO_WAVE32 ? (uint32_t)WF10_CS_W32_EN : 0u));
     }
     gpu_ts_after_dispatch(groups);
+    if (counted) count_stop();
     return tableMc;
 }
 
@@ -2252,6 +2372,8 @@ static const uint64_t kPiece = 16ull << 20;
     uint64_t *_chunkHash; /* of a shared heap's block, per kChunk: the host copy's hash when it last matched VRAM, */
     uint8_t *_chunkSynced; /* and whether it did. Its buffers may overlap, so they can't keep their own */
     BOOL _aliasable;     /* makeAliasable: no longer counted */
+    struct wf_part_block *_part; /* it's a piece of this block of gParts[_partOf] */
+    uint8_t _partOf;
     uint64_t _heapOffset;
     /* MTLStorageModeManaged: the app says what it changed (didModifyRange:) and what it wants to read
      * (synchronizeResource:), so nothing is hashed, and nothing is read back unasked. */
@@ -2261,6 +2383,8 @@ static const uint64_t kPiece = 16ull << 20;
     struct { uint64_t start, end; } *_dirty; /* the CPU's changes since the last upload; under gDirtyLock */
     uint32_t _dirtyCount, _dirtyCap;
     uint64_t _gpuStart, _gpuEnd; /* what the GPU wrote since the last readback */
+    uint64_t _sentStart, _sentEnd, _sentHash; /* managed_repeated: these bytes are in VRAM. Nothing if _sentEnd is 0 */
+    uint32_t _sentWait, _sentSkip;
     /* A shared buffer whose -contents nobody has called: the CPU can't see its memory, so it stays on the card. On a
      * heap's block it covers every buffer in it. Goes to NO under gpuLock, or under gDirtyLock before first GPU use. */
     BOOL _unread;
@@ -2412,6 +2536,44 @@ static int managed_upload_range(WindfallBuffer *b, uint64_t start, uint64_t end)
     if (ok && end > start) ok = managed_upload_part(b, start, end);
     return ok;
 }
+/* What of a managed buffer's VRAM still is what the CPU sent last ends where something else writes to it. */
+static void managed_forget(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    if (start < b->_sentEnd && end > b->_sentStart) b->_sentEnd = 0;
+}
+/* Apps report a whole input as changed though they wrote the same bytes again (each round of Geekbench 7's image workloads),
+ * and hashing is about six times as fast as USB4. Whether [start, end) is what was sent last, and still there. If it isn't, the
+ * caller has to send it. Input that is new each time is hashed less and less often. WINDFALL_REPEATS=0: off (A/B) */
+static BOOL managed_repeated(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_REPEATS") || atoi(getenv("WINDFALL_REPEATS"));
+    if (!on || b->_heapOwner) return NO; /* a heap's buffers may share their VRAM */
+    const BOOL known = b->_sentEnd && b->_sentStart == start && b->_sentEnd == end;
+    if (!known && b->_sentSkip) {
+        --b->_sentSkip;
+        managed_forget(b, start, end);
+        return NO;
+    }
+    /* A small change beside or in the big range that is remembered */
+    if (!known && b->_sentEnd && end - start < b->_sentEnd - b->_sentStart) {
+        managed_forget(b, start, end);
+        return NO;
+    }
+    const uint64_t h = hash_bytes_parallel(b->_host + start, end - start);
+    if (known && h == b->_sentHash) {
+        b->_sentWait = 0;
+        return YES;
+    }
+    if (known) {
+        b->_sentWait = MIN(b->_sentWait ? b->_sentWait * 2 : 1, 64u);
+        b->_sentSkip = b->_sentWait;
+        b->_sentEnd = 0;
+        return NO;
+    }
+    b->_sentStart = start;
+    b->_sentEnd = end;
+    b->_sentHash = h;
+    return NO;
+}
 /* Before the GPU uses the buffer. Holds gpuLock. */
 static void managed_upload(WindfallBuffer *b, BOOL fresh) {
     os_unfair_lock_lock(&gDirtyLock);
@@ -2436,13 +2598,92 @@ static void managed_upload(WindfallBuffer *b, BOOL fresh) {
             b->_managedNew = !upload_bytes(b->_offset, b->_high, b->_host, b->_hostBytes);
         }
     } else if (count) {
-        gpu_wait_idle(); /* a command buffer still running may read the old contents */
+        BOOL idle = NO;
         for (uint32_t i = 0; i < count; ++i) {
-            note_copy("up, managed, changed", b->_length, ranges[i].end - ranges[i].start);
-            if (!managed_upload_range(b, ranges[i].start, ranges[i].end)) managed_dirty(b, ranges[i].start, ranges[i].end);
+            const uint64_t start = ranges[i].start, end = ranges[i].end;
+            if (managed_repeated(b, start, end)) {
+                gStats.managedRepeats += end - start;
+                continue;
+            }
+            if (!idle) gpu_wait_idle(); /* a command buffer still running may read the old contents */
+            idle = YES;
+            note_copy("up, managed, changed", b->_length, end - start);
+            if (!managed_upload_range(b, start, end)) {
+                managed_forget(b, start, end);
+                managed_dirty(b, start, end);
+            }
         }
     }
     free(ranges);
+}
+/* What synchronizeResource: asks for, copied to host memory in the submission of the kernels that made it, in pieces: the CPU
+ * takes each one while the card sends the next. Without it, the card does nothing from the last kernel's end until the CPU has
+ * seen that end and submitted the copy, and again while the CPU takes the copy. */
+enum { kBackMost = 16, kBackPiece = 512u << 10 };
+static struct {
+    WindfallBuffer *b;
+    uint64_t start, end, at; /* of the buffer; in host memory */
+    uint32_t seq;            /* the first piece's marker */
+} gBack[kBackMost];
+static uint32_t gBackCount;
+static BOOL back_on(void) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_BACK") || atoi(getenv("WINDFALL_BACK")); /* 0: off (A/B) */
+    return on && gPol.nvidia && gHost.cpu && !nv_check_on(); /* not tried on an AMD card */
+}
+static BOOL back_marker(uint32_t seq) {
+    const uint32_t *m = (const uint32_t *)(uintptr_t)(gHost.cpu + gHost.bytes);
+    sys_dcache_flush(m, sizeof *m);
+    return (int32_t)(__atomic_load_n(m, __ATOMIC_ACQUIRE) - seq) >= 0;
+}
+/* Adds the copy of b to the batch, if there is room in host memory and nothing speaks against it. NO: the usual way, later. */
+static BOOL back_add(WindfallBuffer *b) {
+    const uint64_t start = b->_gpuStart & ~7ull, end = MIN((b->_gpuEnd + 7) & ~7ull, b->_hostBytes);
+    if (b->_gpuEnd <= b->_gpuStart || end <= start || b->_dirtyCount || b->_managedNew || gBackCount == kBackMost) return NO;
+    for (uint32_t i = 0; i < gBackCount; ++i)
+        if (gBack[i].b == b) return NO;
+    uint64_t at = (gRingHead + 255) & ~255ull; /* the ring's part may not be read yet */
+    if (gBackCount) at = (gBack[gBackCount - 1].at + (gBack[gBackCount - 1].end - gBack[gBackCount - 1].start) + 255) & ~255ull;
+    if (at + ((end - start + 7) & ~7ull) > gHost.bytes) return NO;
+    const uint32_t seq = gHostSeq + 1;
+    for (uint64_t done = 0; done < end - start; done += kBackPiece) {
+        const uint64_t n = MIN((uint64_t)kBackPiece, end - start - done), src = b->_offset + start + done;
+        if (!batch_copy_mc(gHost.mc + at + done, gHost.mc + gHost.bytes, vram_mc(src), vram_mc(src + ((n + 7) & ~7ull)), n)) return NO;
+        if (!batch_reserve(0)) return NO;
+        host_marker_emit(++gHostSeq);
+    }
+    gBack[gBackCount].b = b;
+    gBack[gBackCount].seq = seq;
+    gBack[gBackCount].start = start;
+    gBack[gBackCount].end = end;
+    gBack[gBackCount++].at = at;
+    return YES;
+}
+/* The submission with the copies was made: takes them as they come. What fails is read back the usual way. */
+static void back_take(uint32_t fence) {
+    BOOL ok = YES, over = NO;
+    for (uint32_t i = 0; i < gBackCount && ok; ++i) {
+        WindfallBuffer *const b = gBack[i].b;
+        const uint64_t start = gBack[i].start, bytes = gBack[i].end - start;
+        uint32_t seq = gBack[i].seq;
+        for (uint64_t done = 0; done < bytes && ok; done += kBackPiece, ++seq) {
+            double limit = now_s() + 5.0;
+            for (uint32_t spins = 1; ok && !back_marker(seq); ++spins) {
+                __asm__ volatile("yield");
+                if (spins & 4095 || now_s() < limit) continue;
+                ok = !over && gpu_wait(fence); /* long kernels before it, or the card stopped */
+                over = YES;
+                limit = now_s() + 2.0;
+            }
+            if (ok) host_read(b->_host + start + done, gBack[i].at + done, MIN((uint64_t)kBackPiece, bytes - done));
+        }
+        if (!ok) break;
+        b->_gpuStart = b->_gpuEnd = 0;
+        gStats.hostDown += bytes;
+        gStats.managedBack += bytes;
+        note_copy("back, managed, with its kernels", b->_length, bytes);
+    }
+    gBackCount = 0;
 }
 /* The host copy gets what the GPU wrote. Holds gpuLock. */
 static void managed_read_back(WindfallBuffer *b) {
@@ -2525,7 +2766,11 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     }
     if (!_placed) { /* else the heap's block goes with the heap */
         if (!_idle) gpu_wait_idle(); /* the GPU may still use the block */
-        heap_free(_offset, _allocLength);
+        if (_part) {
+            os_unfair_lock_lock(&gPartsLock);
+            wf_parts_free(&gParts[_partOf], _part, _offset);
+            os_unfair_lock_unlock(&gPartsLock);
+        } else heap_free(_offset, _allocLength);
     }
     pieces_unwatch(self, 0, _hostBytes);
     if (_deallocator) {
@@ -2667,6 +2912,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
 }
 /* An operation of this commit writes [start, end). */
 - (void)willWriteFrom:(uint64_t)start to:(uint64_t)end {
+    managed_forget(self, start, end);
     if (!_host || _readOnlyHost || end <= start) return;
     if (_managed) {
         gStats.managedWritten += end - start;
@@ -2794,13 +3040,13 @@ static BOOL host_range_writable(const void *p, uint64_t n) {
 
 /* preferHigh: GPU-only VRAM above the aperture first (private buffers, big
  * or read-only host-backed ones), else the aperture first. */
-static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+static WindfallBuffer *new_buffer_of(Class kind, id device, NSUInteger length, NSUInteger options, int preferHigh) {
     if (!length || !gPol.ready) return nil;
     const uint64_t alloc = ((uint64_t)length + kAlign - 1) & ~(uint64_t)(kAlign - 1);
     uint64_t offset = 0;
     int high = 0;
     if (!heap_alloc_any(alloc, preferHigh, &offset, &high)) return nil;
-    WindfallBuffer *b = [[WindfallBuffer alloc] init];
+    WindfallBuffer *b = [[kind alloc] init];
     b->_device = [device retain];
     b->_length = length;
     b->_allocLength = alloc;
@@ -2819,6 +3065,32 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     managed_init(b);
     b->_unread = b->_host && !b->_managed && unread_on();
     return b;
+}
+/* A private buffer that shares a block with others if it's small */
+static WindfallBuffer *new_part_of(Class kind, id device, NSUInteger length, int preferHigh) {
+    const int of = preferHigh && gPol.highBytes;
+    if (!length || !gPol.ready) return nil;
+    uint64_t offset = 0;
+    struct wf_part_block *part = NULL;
+    if (length <= gParts[of].block / 8) {
+        os_unfair_lock_lock(&gPartsLock);
+        part = wf_parts_alloc(&gParts[of], length, &offset);
+        os_unfair_lock_unlock(&gPartsLock);
+    }
+    if (!part) return new_buffer_of(kind, device, length, MTLResourceStorageModePrivate, preferHigh);
+    WindfallBuffer *b = [[kind alloc] init];
+    b->_device = [device retain];
+    b->_length = length;
+    b->_allocLength = ((uint64_t)length + WF_PART_ALIGN - 1) & ~(uint64_t)(WF_PART_ALIGN - 1);
+    b->_offset = offset;
+    b->_high = (BOOL)part->high;
+    b->_options = MTLResourceStorageModePrivate;
+    b->_part = part;
+    b->_partOf = (uint8_t)of;
+    return b;
+}
+static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+    return new_buffer_of([WindfallBuffer class], device, length, options, preferHigh);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3349,8 +3621,9 @@ WF_FORWARDING("MTLHeap", "MTLAllocation")
 /* ------------------------------------------------------------------------- */
 /* Command queue, command buffer, blit encoder                               */
 /* ------------------------------------------------------------------------- */
-typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync } WfOpKind;
+typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync, OpRays } WfOpKind;
 struct WfDispatch;
+struct WfRays;
 typedef struct {
     WfOpKind kind;
     WindfallBuffer *dst, *src; /* retained */
@@ -3359,8 +3632,16 @@ typedef struct {
     struct paco_plane_side dstSide, srcSide; /* OpCopyPlane, also with rows and length */
     uint8_t value;
     struct WfDispatch *dispatch; /* OpDispatch: owned */
+    struct WfRays *rays; /* OpRays: owned; with dst where it writes a size (ray_tracing.h) */
 } WfOp;
 static void free_dispatch(struct WfDispatch *d);
+static void free_rays(struct WfRays *r);
+static void rays_mark_op(const WfOp *op);
+static void rays_prepare_op(const WfOp *op);
+static int rays_record_op(const WfOp *op);
+static BOOL rays_supported(void);
+static BOOL rays_only(const WfOp *ops, uint32_t count);
+static void rays_ahead(const WfOp *ops, uint32_t count);
 
 @class WindfallCommandBuffer;
 @interface WindfallCommandQueue : NSObject {
@@ -3373,6 +3654,7 @@ static void free_dispatch(struct WfDispatch *d);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    uint64_t _otherSeq; /* the last one that may do more than build acceleration structures */
     uint32_t _pendingFence; /* its last commit that didn't count as completed at once (late_add); under gpuLock */
     /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
     pthread_mutex_t _handlerLock;
@@ -3629,11 +3911,13 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
  * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
  * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64, and on every card one for
  * buffers with more than 4 GiB from where they are bound (paco_kernel.wide). */
-enum { kMaxVariants = 64, kMaxLds = 65536 };
+enum { kMaxVariants = 128, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
     uint32_t aligned, constants; /* buffers that must be bound at a multiple of 16 bytes, and of 64 */
+    uint32_t wave; /* AMD: the lanes per wave that were asked for, 0: none */
+    char *label; /* wave_trial */
     BOOL wide; /* its offsets into buffers have 64 bits */
     struct paco_write_ends *ends; /* where its stores into each buffer end, malloc'd; NULL: not known */
     BOOL loadsAddresses, storesAddresses; /* reads and writes buffers whose addresses it finds in memory: see WindfallUsed */
@@ -3812,7 +4096,7 @@ static int code_alloc(WfVariant *v, const struct paco_kernel *k) {
 static const WfVariant *install_variant(WindfallComputePipeline *p, const struct paco_kernel *k,
                                              const uint32_t *tgLen, CFTimeInterval t0, char *err, size_t errlen) {
     const uint32_t *l = k->h.local;
-    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide,
+    WfVariant v = {.h = k->h, .aligned = k->aligned, .constants = k->constants, .wide = k->wide, .wave = k->wave,
                    .loadsAddresses = k->loads_addresses, .storesAddresses = k->stores_addresses,
                    .textureHandles = k->texture_handles, .codeBytes = ((uint64_t)k->h.code_dw * 4 + kAlign - 1) & ~(uint64_t)(kAlign - 1)};
     if (tgLen) memcpy(v.tgLen, tgLen, sizeof v.tgLen);
@@ -3831,6 +4115,10 @@ static const WfVariant *install_variant(WindfallComputePipeline *p, const struct
         for (uint32_t i = 0; i < k->inline_samplers; ++i) v.inlinePlace[i] = (uint16_t)nv_sampler_place(k->inline_sampler[i]);
         v.ends = malloc(sizeof *v.ends);
         if (v.ends) *v.ends = k->ends;
+        if (wave_trial()) {
+            v.label = malloc(200);
+            snprintf(v.label, 200, "%.80s %ux%ux%u wave %u vgprs %u", p->_name, l[0], l[1], l[2], v.h.user_sgprs & PACO_WAVE32 ? 32 : 64, v.h.num_vgprs);
+        }
         p->_variants[p->_variantCount] = v;
         if (nv_check_on()) nv_check_add_code(v.codeOffset, (uint64_t)k->h.code_dw * 4u, k->code, p->_name);
         wf_log("compiled %s for %ux%ux%u: %u dwords, %u SGPRs, %u VGPRs, %u bytes LDS, %.1f ms", p->_name,
@@ -3860,10 +4148,10 @@ static const WfVariant *pipeline_variant(WindfallComputePipeline *p, const uint3
     for (uint32_t i = 0; tgLenIn && i < PACO_MAX_TG_BUFFERS; ++i)
         if (p->_tgMask & (1u << i)) tgLen[i] = (tgLenIn[i] + 15u) & ~15u;
     const WfVariant *found = NULL;
-    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide};
+    struct paco_kernel k = {.aligned = ~odd, .constants = ~odd64, .wide = wide, .wave = !wave_trial() ? 0 : tgLenIn && arc4random() & 1 ? 32 : 64};
     for (uint32_t i = 0; i < p->_variantCount && !found; ++i) {
         if (memcmp(p->_variants[i].h.local, local, sizeof(uint32_t) * 3) || memcmp(p->_variants[i].tgLen, tgLen, sizeof tgLen) ||
-            p->_variants[i].wide != wide)
+            p->_variants[i].wide != wide || p->_variants[i].wave != k.wave)
             continue;
         /* the next one for this size is for any offsets */
         if (p->_variants[i].aligned & odd) k.aligned = 0;
@@ -4039,11 +4327,117 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     if (800 / sgprs < waves) waves = 800 / sgprs;
     if (waves > 10) waves = 10;
     NSUInteger max = (NSUInteger)waves * 4 * 64;
+    if (v->h.user_sgprs & PACO_WAVE32) {
+        /* RDNA: 2 SIMDs per CU, at most 16 waves each, 1024 VGPRs for waves of 32 (Navi 48: 1536, given out in 24) */
+        const uint32_t step = gPol.gfx12 ? 24 : 16, file = gPol.gfx12 ? 1536 : 1024;
+        const uint32_t fit = file / ((vgprs + step - 1) / step * step);
+        max = (NSUInteger)(fit > 16 ? 16 : fit) * 2 * 32;
+    }
     if (max > 1024) max = 1024;
     if (descMax && descMax < max) max = descMax;
     p->_maxThreads = max;
     p->_lds = v->h.lds_bytes;
     return p;
+}
+
+/* A binary archive holds no code, only which pipelines were added to it: the code itself is in the kernel cache
+ * (aco/paco_cache.h). Enough for programs that keep an archive for each pipeline and ask for a failure when it isn't in there
+ * (Blender). */
+#define WF_ARCHIVE_MAGIC 0x6c616e7261666c77ull
+enum { kFailOnArchiveMiss = 4 }; /* MTLPipelineOptionFailOnBinaryArchiveMiss */
+static NSError *archive_error(NSInteger code, NSString *what) {
+    return [NSError errorWithDomain:@"MTLBinaryArchiveDomain" code:code userInfo:@{NSLocalizedDescriptionKey : what}];
+}
+/* 0: the kernel has no AIR */
+static uint64_t archive_key(id fn) {
+    id bc = fn && [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
+    const char *name = fn ? [[fn name] UTF8String] : NULL;
+    if (![bc length] || !name) return 0;
+    const uint64_t k = hash_bytes([bc bytes], [bc length]) * 0x100000001b3ull ^ hash_bytes(name, strlen(name));
+    return k ? k : 1;
+}
+@interface WindfallBinaryArchive : NSObject {
+@public
+    id _device;
+    NSString *_label;
+    NSMutableData *_keys;
+    os_unfair_lock _lock;
+}
+@end
+@implementation WindfallBinaryArchive
+- (void)dealloc {
+    [_keys release];
+    [_label release];
+    [_device release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    if (!strcmp(protocol_getName(p), "MTLBinaryArchive")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (id)device { return _device; }
+- (NSString *)label { return _label; }
+- (void)setLabel:(NSString *)label {
+    if (label == _label) return;
+    [_label release];
+    _label = [label copy];
+}
+- (BOOL)holds:(uint64_t)key {
+    BOOL found = NO;
+    os_unfair_lock_lock(&_lock);
+    const uint64_t *k = [_keys bytes];
+    for (NSUInteger i = 0; !found && i < [_keys length] / 8; ++i) found = k[i] == key;
+    os_unfair_lock_unlock(&_lock);
+    return found;
+}
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)desc error:(NSError **)err {
+    const uint64_t key = archive_key([desc computeFunction]);
+    if (!key) {
+        if (err) *err = archive_error(3, @"the compute function has no AIR");
+        return NO;
+    }
+    if (![self holds:key]) {
+        os_unfair_lock_lock(&_lock);
+        [_keys appendBytes:&key length:8];
+        os_unfair_lock_unlock(&_lock);
+    }
+    return YES;
+}
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)err {
+    const uint64_t magic = WF_ARCHIVE_MAGIC;
+    NSMutableData *file = [NSMutableData dataWithBytes:&magic length:8];
+    os_unfair_lock_lock(&_lock);
+    [file appendData:_keys];
+    os_unfair_lock_unlock(&_lock);
+    if ([file length] > 8 && [file writeToURL:url atomically:YES]) return YES;
+    if (err) *err = archive_error([file length] > 8 ? 1 : 3, [file length] > 8 ? @"the archive can't be written there" : @"nothing was added to the archive");
+    return NO;
+}
+/* Another program's archive or library (Apple's frameworks bring some) adds nothing. NO: no such file, or something else */
+- (BOOL)read:(NSURL *)url {
+    NSData *file = [NSData dataWithContentsOfURL:url];
+    const NSUInteger n = [file length];
+    uint64_t magic = 0;
+    if (n < 8) return NO;
+    memcpy(&magic, [file bytes], 8);
+    if (magic == WF_ARCHIVE_MAGIC) {
+        [_keys appendBytes:(const uint8_t *)[file bytes] + 8 length:(n - 8) & ~7ul];
+        return YES;
+    }
+    const uint32_t kind = (uint32_t)magic;
+    return !memcmp(&magic, "MTLB", 4) || kind == 0xbebafecau || kind == 0xbfbafecau || kind == 0xfeedfacfu || kind == 0xcbfebabeu;
+}
+WF_FORWARDING("MTLBinaryArchive")
+@end
+/* False when a program wants a failure for a pipeline that none of its archives has */
+static BOOL archived(MTLComputePipelineDescriptor *desc, NSUInteger options, NSError **err) {
+    NSArray *all = options & kFailOnArchiveMiss ? [desc binaryArchives] : nil;
+    if (![all count]) return YES;
+    const uint64_t key = archive_key([desc computeFunction]);
+    for (id a in all)
+        if (key && [a isKindOfClass:[WindfallBinaryArchive class]] && [(WindfallBinaryArchive *)a holds:key]) return YES;
+    if (err) *err = archive_error(4, @"the pipeline is in none of the binary archives");
+    return NO;
 }
 
 /* A dispatch as encoded: the pipeline variant, grid, and what each Metal
@@ -4172,7 +4566,7 @@ static int record_dispatch(const WfOp *op) {
     if (d->variant->storesAddresses)
         EACH_USED(i, d)
             if (d->used->_item[i].write) [d->used->_item[i].buf willWriteFrom:0 to:d->used->_item[i].buf->_length];
-    gTsNext = d->pso->_name;
+    gTsNext = d->variant->label ? d->variant->label : d->pso->_name;
     /* debug: WINDFALL_CONCURRENT_ONLY=name,name: only a dispatch of a
      * kernel whose name contains one of these may overlap, and only one
      * that also matched before it */
@@ -4218,8 +4612,10 @@ static int record_dispatch(const WfOp *op) {
     }
     gDispatchConcurrent = overlap;
     gCheckName = d->pso->_name;
+    gAppKernel = 1;
     ((struct WfDispatch *)d)->tableMc = batch_dispatch(d->variant->codeOffset, &d->variant->h, table, d->images, d->groups, partial);
     gCheckName = NULL;
+    gAppKernel = 0;
     gDispatchConcurrent = 0;
     return 1;
 }
@@ -4627,6 +5023,10 @@ WF_FORWARDING("MTLIndirectCommandBuffer", "MTLResource")
 static void mark_reads(const WfOp *op) {
     const uint64_t gen = gPol.commitGen;
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_mark_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         if (op->dispatch->args) op->dispatch->args->_readGen = gen;
         EACH_SLOT(s, op->dispatch->slots)
@@ -4641,6 +5041,10 @@ static void mark_reads(const WfOp *op) {
 }
 static void prepare_op(const WfOp *op) {
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_prepare_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         prepare_dispatch(op);
         return;
@@ -4652,6 +5056,7 @@ static void prepare_op(const WfOp *op) {
 /* Adds one operation to the batch. Holds gpuLock. */
 static int record_op(const WfOp *op) {
     if (op->kind == OpDispatch) return record_dispatch(op);
+    if (op->kind == OpRays) return rays_record_op(op);
     if (op->kind == OpSync) return 1; /* finish_op */
     if (op->kind == OpFill) {
         const uint64_t at = op->dst->_offset + op->dstOffset;
@@ -4688,7 +5093,7 @@ static void finish_op(const WfOp *op) {
         managed_read_back(op->dst);
         return;
     }
-    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : "(blit copy)";
+    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : op->kind == OpRays ? "(acceleration structure)" : "(blit copy)";
     if (op->kind == OpDispatch) {
         EACH_SLOT(s, op->dispatch->slots) [op->dispatch->buf[s] finishCommit];
         EACH_USED(i, op->dispatch) [op->dispatch->used->_item[i].buf finishCommit];
@@ -4729,6 +5134,8 @@ static void print_op(uint32_t i, const WfOp *op) {
                 op->kind == OpCopy ? 1 : op->rows);
     } else if (op->kind == OpSync) {
         fprintf(stderr, "[WindfallMetal]  op %u synchronize VRAM 0x%llx\n", i, (unsigned long long)op->dst->_offset);
+    } else if (op->kind == OpRays) {
+        fprintf(stderr, "[WindfallMetal]  op %u acceleration structure\n", i);
     } else {
         const struct WfDispatch *d = op->dispatch;
         fprintf(stderr, "[WindfallMetal]  op %u %s grid %ux%ux%u local %ux%ux%u\n", i, d->pso->_name, d->groups[0],
@@ -4939,11 +5346,18 @@ static int op_needs_finish(const WfOp *op) {
 }
 
 /* the command buffer's turn on its queue: wait for every one enqueued before it */
-static void queue_take_seq(WindfallCommandBuffer *cb) {
+/* `final`: it's being committed, nothing is added to it anymore. Returns whether it, and those before it that aren't done, only
+ * build acceleration structures. */
+static BOOL queue_take_seq(WindfallCommandBuffer *cb, BOOL final) {
     WindfallCommandQueue *q = cb->_queue;
     pthread_mutex_lock(&q->_orderLock);
-    if (!cb->_seq) cb->_seq = ++q->_lastSeq;
+    if (!cb->_seq) {
+        cb->_seq = ++q->_lastSeq;
+        if (!final || !rays_only(cb->_ops, cb->_opCount)) q->_otherSeq = cb->_seq;
+    }
+    const BOOL only = q->_otherSeq <= q->_doneSeq;
     pthread_mutex_unlock(&q->_orderLock);
+    return only;
 }
 static void queue_wait_turn(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
@@ -5121,6 +5535,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         [_ops[i].dst release];
         [_ops[i].src release];
         free_dispatch(_ops[i].dispatch);
+        free_rays(_ops[i].rays);
     }
     free(_ops);
     [_completedHandlers release];
@@ -5205,17 +5620,15 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     _encoding = YES;
     return [e autorelease];
 }
-/* Concurrent: dispatches between memory barriers may overlap on RDNA2, RDNA3,
- * RDNA4 and Nvidia cards, for about 2 to 12% on token generation. WINDFALL_CONCURRENT=1
- * allows it on other cards, 0 forbids it. On Polaris two overlapping
- * kernel_rope_norm_f32 dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
- * limits registers or the shader; cause unknown). */
+/* Concurrent: dispatches between memory barriers may overlap, for about 2 to 12% on token generation.
+ * WINDFALL_CONCURRENT=0 forbids it. On Polaris it gave wrong results in December (two kernel_rope_norm_f32 with
+ * disjoint data) and no longer does; the cause was never found. */
 - (id)computeCommandEncoderWithDispatchType:(MTLDispatchType)t {
     WindfallComputeEncoder *e = [self computeCommandEncoder];
     static int allow = -1;
     if (allow < 0) {
         const char *v = getenv("WINDFALL_CONCURRENT");
-        allow = v ? atoi(v) != 0 : gPol.gfx10 || gPol.nvidia; /* gfx10: every Navi card */
+        allow = !v || atoi(v);
     }
     if (e && t == MTLDispatchTypeConcurrent && allow) e->_concurrent = YES;
     return e;
@@ -5237,7 +5650,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
 }
 - (void)enqueue {
     if (_status != MTLCommandBufferStatusNotEnqueued) return;
-    queue_take_seq(self);
+    queue_take_seq(self, NO);
     _status = MTLCommandBufferStatusEnqueued;
 }
 /* Shared events, by the CPU: signaled once the card is done with the whole command buffer, and waited for before any of it.
@@ -5283,9 +5696,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
  * (deferred below): then its fence and the thread for its handlers complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
-    queue_take_seq(self);
+    const BOOL ahead = queue_take_seq(self, YES);
     _status = MTLCommandBufferStatusCommitted;
     [self retain];
+    if (ahead && !_encodeFailed && ![_waits count]) rays_ahead(_ops, _opCount);
     queue_wait_turn(self);
     [self waitForEvents];
     _status = MTLCommandBufferStatusScheduled;
@@ -5327,6 +5741,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
             prof_add(_ops[i].kind == OpDispatch ? _ops[i].dispatch->pso->_name
                      : _ops[i].kind == OpFill   ? "(blit fill)"
                      : _ops[i].kind == OpSync   ? "(synchronize)"
+                     : _ops[i].kind == OpRays   ? "(acceleration structure)"
                                                 : "(blit copy)",
                      now_s() - p0);
         }
@@ -5365,7 +5780,17 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
+        gBackCount = 0;
+        if (back_on() && !profile && !watchOps && !ts_mode()) {
+            for (uint32_t i = 0; i < _opCount; ++i)
+                if (_ops[i].kind == OpSync) back_add(_ops[i].dst);
+        }
+        if (gBackCount) {
+            const uint32_t fence = batch_flush_async(&ok);
+            if (ok) back_take(fence ? fence : gSubmitted);
+            gBackCount = 0;
+        }
+        ok = ok && batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;
@@ -5622,7 +6047,7 @@ static int wf_for_this_process(void) {
 - (BOOL)supportsFamily:(MTLGPUFamily)family { return family == MTLGPUFamilyCommon1; }
 - (BOOL)supportsFeatureSet:(NSUInteger)fs { (void)fs; return NO; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1; }
-- (BOOL)supportsRaytracing { return NO; }
+- (BOOL)supportsRaytracing { return rays_supported(); }
 - (BOOL)supportsFunctionPointers { return NO; }
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supports32BitFloatFiltering { return YES; }
@@ -5666,8 +6091,8 @@ static int wf_for_this_process(void) {
 }
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)desc options:(MTLPipelineOption)opts
                                  reflection:(id *)refl error:(NSError **)err {
-    (void)opts;
     if (refl) *refl = nil;
+    if (!archived(desc, opts, err)) return nil;
     WindfallComputePipeline *p = new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
                                                       [desc maxTotalThreadsPerThreadgroup], err);
     if (p) p->_commands = [desc supportIndirectCommandBuffers];
@@ -5696,6 +6121,18 @@ static int wf_for_this_process(void) {
     id p = [self newComputePipelineStateWithDescriptor:desc options:opts reflection:NULL error:&err];
     call_block3((id)handler, p, nil, err);
     [p release];
+}
+- (id)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)desc error:(NSError **)err {
+    WindfallBinaryArchive *a = [[WindfallBinaryArchive alloc] init];
+    a->_device = [self retain];
+    a->_keys = [[NSMutableData alloc] init];
+    a->_lock = OS_UNFAIR_LOCK_INIT;
+    if ([desc url] && ![a read:[desc url]]) {
+        if (err) *err = archive_error(1, @"there is no binary archive in this file");
+        [a release];
+        return nil;
+    }
+    return a;
 }
 - (id)newCommandQueue {
     WindfallCommandQueue *q = [[WindfallCommandQueue alloc] init];
@@ -5874,3 +6311,5 @@ static int is_private(NSUInteger options) {
  * raising. */
 WF_FORWARDING("MTLDevice", "MTLDeviceSPI")
 @end
+
+#include "ray_tracing.h"
