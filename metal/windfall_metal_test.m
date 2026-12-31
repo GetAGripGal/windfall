@@ -985,6 +985,35 @@ static void linked_function_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Binary archives as Blender uses them: one for each pipeline, in a file, which the next start asks for */
+static void archive_checks(id<MTLDevice> dev) {
+    printf("Binary archives:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:@"kernel void one(device int *b [[buffer(0)]]) { b[0] = 1; }\n"
+                                                    "kernel void two(device int *b [[buffer(0)]]) { b[0] = 2; }\n" options:nil error:&err];
+    MTLComputePipelineDescriptor *one = [MTLComputePipelineDescriptor new], *two = [MTLComputePipelineDescriptor new];
+    one.computeFunction = [lib newFunctionWithName:@"one"];
+    two.computeFunction = [lib newFunctionWithName:@"two"];
+    NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"windfall-test-archive.bin"]];
+    [[NSFileManager defaultManager] removeItemAtURL:file error:NULL];
+    MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+    id<MTLBinaryArchive> made = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    const BOOL empty = [made serializeToURL:file error:&err];
+    const BOOL saved = [made addComputePipelineFunctionsWithDescriptor:one error:&err] && [made serializeToURL:file error:&err];
+    check(made && !empty && saved, @"an archive with one pipeline is saved, an empty one isn't");
+    desc.url = file;
+    id<MTLBinaryArchive> loaded = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    one.binaryArchives = two.binaryArchives = loaded ? @[ loaded ] : @[];
+    const MTLPipelineOption miss = (MTLPipelineOption)4; /* MTLPipelineOptionFailOnBinaryArchiveMiss */
+    id<MTLComputePipelineState> in = [dev newComputePipelineStateWithDescriptor:one options:miss reflection:NULL error:&err];
+    err = nil;
+    id<MTLComputePipelineState> out = [dev newComputePipelineStateWithDescriptor:two options:miss reflection:NULL error:&err];
+    check(loaded && in && !out && err, @"loaded again, it has that pipeline and not another one");
+    [[NSFileManager defaultManager] removeItemAtURL:file error:NULL];
+    err = nil;
+    check(![dev newBinaryArchiveWithDescriptor:desc error:&err] && err, @"a file that isn't there is an error");
+}
+
 /* More than 65536 threadgroups in y or z: GFX12 counts them in 16 bits. Every thread writes its own word once. */
 static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2649,6 +2678,7 @@ int main(int argc, char **argv) {
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);
             linked_function_checks(dev, q);
+            archive_checks(dev);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
             parallel_pipeline_checks(dev, q);

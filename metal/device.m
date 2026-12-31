@@ -4083,6 +4083,106 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     return p;
 }
 
+/* A binary archive holds no code, only which pipelines were added to it: the code itself is in the kernel cache
+ * (aco/paco_cache.h). Enough for programs that keep an archive for each pipeline and ask for a failure when it isn't in there
+ * (Blender). */
+#define WF_ARCHIVE_MAGIC 0x6c616e7261666c77ull
+enum { kFailOnArchiveMiss = 4 }; /* MTLPipelineOptionFailOnBinaryArchiveMiss */
+static NSError *archive_error(NSInteger code, NSString *what) {
+    return [NSError errorWithDomain:@"MTLBinaryArchiveDomain" code:code userInfo:@{NSLocalizedDescriptionKey : what}];
+}
+/* 0: the kernel has no AIR */
+static uint64_t archive_key(id fn) {
+    id bc = fn && [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
+    const char *name = fn ? [[fn name] UTF8String] : NULL;
+    if (![bc length] || !name) return 0;
+    const uint64_t k = hash_bytes([bc bytes], [bc length]) * 0x100000001b3ull ^ hash_bytes(name, strlen(name));
+    return k ? k : 1;
+}
+@interface WindfallBinaryArchive : NSObject {
+@public
+    id _device;
+    NSString *_label;
+    NSMutableData *_keys;
+    os_unfair_lock _lock;
+}
+@end
+@implementation WindfallBinaryArchive
+- (void)dealloc {
+    [_keys release];
+    [_label release];
+    [_device release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    if (!strcmp(protocol_getName(p), "MTLBinaryArchive")) return YES;
+    return [super conformsToProtocol:p];
+}
+- (id)device { return _device; }
+- (NSString *)label { return _label; }
+- (void)setLabel:(NSString *)label {
+    if (label == _label) return;
+    [_label release];
+    _label = [label copy];
+}
+- (BOOL)holds:(uint64_t)key {
+    BOOL found = NO;
+    os_unfair_lock_lock(&_lock);
+    const uint64_t *k = [_keys bytes];
+    for (NSUInteger i = 0; !found && i < [_keys length] / 8; ++i) found = k[i] == key;
+    os_unfair_lock_unlock(&_lock);
+    return found;
+}
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)desc error:(NSError **)err {
+    const uint64_t key = archive_key([desc computeFunction]);
+    if (!key) {
+        if (err) *err = archive_error(3, @"the compute function has no AIR");
+        return NO;
+    }
+    if (![self holds:key]) {
+        os_unfair_lock_lock(&_lock);
+        [_keys appendBytes:&key length:8];
+        os_unfair_lock_unlock(&_lock);
+    }
+    return YES;
+}
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)err {
+    const uint64_t magic = WF_ARCHIVE_MAGIC;
+    NSMutableData *file = [NSMutableData dataWithBytes:&magic length:8];
+    os_unfair_lock_lock(&_lock);
+    [file appendData:_keys];
+    os_unfair_lock_unlock(&_lock);
+    if ([file length] > 8 && [file writeToURL:url atomically:YES]) return YES;
+    if (err) *err = archive_error([file length] > 8 ? 1 : 3, [file length] > 8 ? @"the archive can't be written there" : @"nothing was added to the archive");
+    return NO;
+}
+/* Another program's archive or library (Apple's frameworks bring some) adds nothing. NO: no such file, or something else */
+- (BOOL)read:(NSURL *)url {
+    NSData *file = [NSData dataWithContentsOfURL:url];
+    const NSUInteger n = [file length];
+    uint64_t magic = 0;
+    if (n < 8) return NO;
+    memcpy(&magic, [file bytes], 8);
+    if (magic == WF_ARCHIVE_MAGIC) {
+        [_keys appendBytes:(const uint8_t *)[file bytes] + 8 length:(n - 8) & ~7ul];
+        return YES;
+    }
+    const uint32_t kind = (uint32_t)magic;
+    return !memcmp(&magic, "MTLB", 4) || kind == 0xbebafecau || kind == 0xbfbafecau || kind == 0xfeedfacfu || kind == 0xcbfebabeu;
+}
+WF_FORWARDING("MTLBinaryArchive")
+@end
+/* False when a program wants a failure for a pipeline that none of its archives has */
+static BOOL archived(MTLComputePipelineDescriptor *desc, NSUInteger options, NSError **err) {
+    NSArray *all = options & kFailOnArchiveMiss ? [desc binaryArchives] : nil;
+    if (![all count]) return YES;
+    const uint64_t key = archive_key([desc computeFunction]);
+    for (id a in all)
+        if (key && [a isKindOfClass:[WindfallBinaryArchive class]] && [(WindfallBinaryArchive *)a holds:key]) return YES;
+    if (err) *err = archive_error(4, @"the pipeline is in none of the binary archives");
+    return NO;
+}
+
 /* A dispatch as encoded: the pipeline variant, grid, and what each Metal
  * buffer slot held. */
 enum { kSlots = 31 };
@@ -5716,8 +5816,8 @@ static int wf_for_this_process(void) {
 }
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)desc options:(MTLPipelineOption)opts
                                  reflection:(id *)refl error:(NSError **)err {
-    (void)opts;
     if (refl) *refl = nil;
+    if (!archived(desc, opts, err)) return nil;
     WindfallComputePipeline *p = new_compute_pipeline(self, [desc computeFunction], [desc linkedFunctions], [desc label],
                                                       [desc maxTotalThreadsPerThreadgroup], err);
     if (p) p->_commands = [desc supportIndirectCommandBuffers];
@@ -5746,6 +5846,18 @@ static int wf_for_this_process(void) {
     id p = [self newComputePipelineStateWithDescriptor:desc options:opts reflection:NULL error:&err];
     call_block3((id)handler, p, nil, err);
     [p release];
+}
+- (id)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)desc error:(NSError **)err {
+    WindfallBinaryArchive *a = [[WindfallBinaryArchive alloc] init];
+    a->_device = [self retain];
+    a->_keys = [[NSMutableData alloc] init];
+    a->_lock = OS_UNFAIR_LOCK_INIT;
+    if ([desc url] && ![a read:[desc url]]) {
+        if (err) *err = archive_error(1, @"there is no binary archive in this file");
+        [a release];
+        return nil;
+    }
+    return a;
 }
 - (id)newCommandQueue {
     WindfallCommandQueue *q = [[WindfallCommandQueue alloc] init];
