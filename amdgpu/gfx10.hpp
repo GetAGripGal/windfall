@@ -86,6 +86,7 @@ struct Gfx10Screen {
     uint32_t modeWidth = 0, modeHeight = 0;    // of the timing: larger if the card enlarges the picture
     uint32_t hubPerPixel = 0;                  // cycles of the hub's timer, 16.16
     uint64_t home = 0, shown = 0;              // GPU addresses: gfx10_modeset's surface, and the one shown now
+    uint32_t hz = 0;                           // the monitor's refresh rate; 0: not known (Polaris)
 };
 // The card's display engine for the desktop on several monitors (displays/), which it switches off first. Empty if it doesn't
 // start. bus and vbios stay in use. fill: makes so many bytes of VRAM black, from an offset on that the CPU may not reach.

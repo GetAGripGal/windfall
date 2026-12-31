@@ -3627,6 +3627,7 @@ int desktop_card(const Device &dev, const windfall::amdgpu::Bus &bus, const wind
         };
     }
     target.name = name, target.product = dev.deviceId;
+    target.hz = std::max(60u, screen.hz); // a slower monitor leaves pictures out
     if (monitorId) target.serial = monitorId;
     target.seconds = video.seconds, target.only = video.only;
     return windfall_desktop::run(target, video.fps, left);

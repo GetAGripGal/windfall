@@ -745,7 +745,7 @@ bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const windfall::amd
     const uint64_t home = kFbMc + (16u << 20), other = kFbMc + (5ull << 30);
     if (driver::gfx10_display_port(bus, vbios) || !driver::gfx10_screen(bus, vbios, s) || s.pipe || s.hpd != 3 ||
         s.width != 1920 || s.height != 1080 || s.pitch != 1920 || s.home != home || s.shown != home ||
-        s.modeWidth != 1920 || s.modeHeight != 1080 || s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536)) // the hub's timer runs at 50 MHz
+        s.modeWidth != 1920 || s.modeHeight != 1080 || s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536) || s.hz != 60) // the hub's timer runs at 50 MHz
         return false;
     const uint32_t id = driver::gfx10_monitor_id(bus, vbios); // for the desktop on a stock Mac
     if (!id || id != driver::gfx10_monitor_id(bus, vbios)) return printf("SIM: the monitor has no lasting number\n"), false;

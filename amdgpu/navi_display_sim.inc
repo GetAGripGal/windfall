@@ -218,7 +218,7 @@ bool check_screen(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, co
     Gfx10Screen s;
     if (NAVI(display_port)(bus, vbios) || !NAVI(screen)(bus, vbios, s) || s.pipe || s.hpd != 3 || s.width != 1920 ||
         s.height != 1080 || s.pitch != 1920 || s.home != home || s.shown != home || s.modeWidth != 1920 || s.modeHeight != 1080 ||
-        s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536))
+        s.hubPerPixel != uint32_t(50000.0 / 148500 * 65536) || s.hz != 60)
         return printf("SIM: %ux%u, pitch %u, mode %ux%u, 0x%x\n", s.width, s.height, s.pitch, s.modeWidth, s.modeHeight, s.hubPerPixel), false;
     uint32_t &inUse = c.reg[REG(DMU, HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE)];
     calls.flip(bus, s, other);

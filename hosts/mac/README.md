@@ -200,7 +200,7 @@ monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor i
 ./windfall-mac desktop
 ```
 
-The second display has the monitor's own rate, 60 Hz at least. While another monitor of the Mac's runs at 60 Hz, macOS may draw only 60 pictures
+The second display has the monitor's own rate, 60 Hz at least. So it has on an RDNA card, at the rate that `modeset` set; on a Polaris card it is always 60 Hz. While another monitor of the Mac's runs at 60 Hz, macOS may draw only 60 pictures
 a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
 at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
