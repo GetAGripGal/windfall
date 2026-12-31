@@ -342,7 +342,7 @@ Bytes make_rom(Program &fwsec) {
 
 enum Fault { NONE, FLASH_HEADER, FLASH_HEADER_3, LATE, NEVER_BOOTS, LOADED, OTHER_CHIP, GONE, VGA_LOW, VGA_SET, NEWER_FUSES, UNKNOWN_FUSES, NO_DMA,
              FWSEC_ERROR, NO_WPR, BOOTER_REFUSES, CORE_DEAD, SILENT, INIT_ERROR, SEC2_FAILS, GARBAGE, SILENT_STOP, KEEPS_WPR, CORE_WAITS, kFaults,
-             /* with a channel */ REFUSES, NO_GRAPHICS, NO_COPIES, COPIES_REFUSED, COPIES_NOTHING, COPIES_HANG, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
+             /* with a channel */ REFUSES, NO_GRAPHICS, NO_COPIES, COPIES_REFUSED, COPIES_NOTHING, COPIES_HANG, COPIES_EARLY, TLB_HANGS, CHANNEL_HANGS, BAR1_WRONG, WRONG_RESULT, /* with a display */ NO_MONITOR, DISPLAY_HANGS,
              /* a GB202 */ FSP_BUSY, FSP_SILENT, FSP_REFUSES, FSP_GARBAGE, FMC_ERROR, FMC_LOCKED };
 struct Case { const char *name, *error; bool clean; };
 const Case kCases[kFaults] = {
@@ -526,7 +526,11 @@ public:
         bad("write of register 0x%x", r);
     }
     uint64_t now_us() override { return time; }
-    void delay_us(uint32_t us) override { tick(us); }
+    void delay_us(uint32_t us) override {
+        tick(us);
+        for (auto &[_, c] : channels) // the CPU may have written what one waits for
+            if (c.waits) run(c);
+    }
     // Everything that ran is gone, and the card is silent for a while. The fault went with it.
     bool reset() override {
         resets++;
@@ -1093,7 +1097,7 @@ public:
             const uint32_t id = (flags >> 8 & 7) + (flags >> 12 & 0x1ff) * 8;
             CHECK(above == 0x80 && a.size() == 0x170 && root && class_of(client, at<uint32_t>(a, 0x1c)) == 0x90f1);
             const uint32_t unit = at<uint32_t>(a, 0x80);
-            CHECK(unit == 1 || (golden && id >= 34 && (video_unit(unit) || (unit == kCopies && id < 34 + WF_NV_MAX_COPIES && !gb))));
+            CHECK(unit == 1 || (golden && id >= 34 && (video_unit(unit) || (unit == kCopies && id < 34 + WF_NV_MAX_COPIES))));
             CHECK((flags & ~0x1ff700u) == (golden ? 0x200000u : 0x200020u)); // privileged only for the golden context
             CHECK(at<uint32_t>(a, 0xf4) == (golden ? 0x14u : 0x15u));
             const uint64_t instance = at<uint64_t>(a, 0x90), method = at<uint64_t>(a, 0xd8);
@@ -1170,12 +1174,20 @@ public:
         }
         case 0x20801112:
             CHECK(size == 12 + 32 * 0x64);
-            set(b, 24 + 4, uint32_t(10));
-            for (uint32_t i = 0; i < 10; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
-                const uint32_t engine[] = {fault == NO_COPIES ? 0x3fu : 9u, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
-                set(b, 24 + 12 + i * 0x64, 0x5000 + engine[i]);
-                set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
-                set(b, 24 + 12 + i * 0x64 + 12, i == 1 || i == 3 ? kRunlist : i ? runlist_of(engine[i] - 10) : 0);
+            {
+                std::vector<std::pair<uint32_t, uint32_t>> table; // engine, runlist
+                if (gb) table = {{2, 1}, {11, 1}}; // another graphics engine and its copy engine
+                table.push_back({fault == NO_COPIES ? 0x3fu : 9u, 0}); // the copy engine beside the drawing
+                table.push_back({fault == NO_GRAPHICS ? 12u : 1u, kRunlist});
+                table.push_back({0x1d, runlist_of(0x13)}); // NVDEC
+                table.push_back({10, kRunlist}); // the copy engine that belongs to graphics
+                for (const uint32_t e : {0x25u, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u}) table.push_back({e, runlist_of(e - 10)});
+                set(b, 24 + 4, uint32_t(table.size()));
+                for (uint32_t i = 0; i < table.size(); i++) {
+                    set(b, 24 + 12 + i * 0x64, 0x5000 + table[i].first);
+                    set(b, 24 + 12 + i * 0x64 + 8, table[i].first);
+                    set(b, 24 + 12 + i * 0x64 + 12, table[i].second);
+                }
             }
             break;
         case 0x20802a08:
@@ -1432,7 +1444,8 @@ public:
             now->methods[m] = v;
             if (m != 0x6c) return;
             uint32_t value = now->methods[0x64];
-            if (v == 0x1003 && !gb) { // waits until that much is there
+            if (v == 0x1003 && fault == COPIES_EARLY) return;
+            if (v == 0x1003) { // waits until that much is there
                 if (int32_t(gpu<uint32_t>(uint64_t(now->methods[0x60]) << 32 | now->methods[0x5c]) - value) < 0) throw Waits{};
                 return;
             }
@@ -2698,11 +2711,12 @@ struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc"},
-    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 10"},
+    {NO_GRAPHICS, "no graphics engine", "no graphics engine among"},
     {NO_COPIES, "no copy engine for us", nullptr},
     {COPIES_REFUSED, "a refused channel for copies", nullptr},
     {COPIES_NOTHING, "a copy engine that isn't connected", nullptr},
     {COPIES_HANG, "a copy engine that hangs", nullptr},
+    {COPIES_EARLY, "copies that don't wait", nullptr},
     {TLB_HANGS, "a TLB that hangs", "address translations"},
     {CHANNEL_HANGS, "a channel that does nothing", "no fence 1 from the card after 5 s (at 0, ring read up to 0 of 1)"},
     {BAR1_WRONG, "a BAR1 that shows something else", "BAR1 doesn't show VRAM"},
@@ -2786,7 +2800,7 @@ void test_copies_in_order(Card &card, Compute &compute, const Compute::Handoff &
         for (uint32_t k = 0; k < 2; k++) { // the second drawing goes over what the first copy reads
             std::vector<uint32_t> draw, copy;
             const uint32_t slot = (i * 2 + k) % kSlots, value = i * 2 + k + 1;
-            put(draw, 0, {0xc7b5}), put(draw, 0x700, {value}), put(draw, 0x708, {4 | 3 << 16}); // a constant everywhere
+            put(draw, 0, {gb ? 0xcab5u : 0xc7b5u}), put(draw, 0x700, {value}), put(draw, 0x708, {4 | 3 << 16}); // a constant everywhere
             put(draw, 0x408, {uint32_t(texture >> 32), uint32_t(texture)}), put(draw, 0x418, {kBytes / 4, 1});
             put(draw, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 10});
             const uint64_t to = back + slot * 0x4000ull;
@@ -2865,7 +2879,7 @@ void run_compute(const ComputeCase &c, const Files &files) {
         compute.start(WF_NV_MAX_CHANNELS);
         std::string why;
         const uint32_t copies = compute.open_copies(WF_NV_MAX_COPIES, why);
-        CHECK(copies == (gb || c.fault == NO_COPIES || c.fault == COPIES_NOTHING || c.fault == COPIES_HANG ? 0 : c.fault == COPIES_REFUSED ? 3 : WF_NV_MAX_COPIES));
+        CHECK(copies == (c.fault == NO_COPIES || c.fault == COPIES_NOTHING || c.fault == COPIES_HANG || c.fault == COPIES_EARLY ? 0 : c.fault == COPIES_REFUSED ? 3 : WF_NV_MAX_COPIES));
         CHECK(copies == WF_NV_MAX_COPIES || !why.empty());
         CHECK(compute.performance_state() == 8 && compute.boost(true) && compute.performance_state() == 0 && compute.boost(false) && !card.boosted);
         check_sensors(card, compute);
