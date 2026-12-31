@@ -199,7 +199,7 @@ Shut down, hold the power button until the startup options appear, open Options 
 'csrutil disable' and restart. Turn it back on the same way with 'csrutil enable' after './windfall-mac uninstall'."
     [ ! -d /Applications/TinyGPU.app ] ||
         echo "TinyGPU is installed: only one driver can have the card, so uninstall TinyGPU's extension first" >&2
-    fetch_firmware amdgpu firmware firmware.sha256
+    (fetch_firmware amdgpu firmware firmware.sha256) || echo "\`start\` will try again. The driver doesn't need it yet" >&2
     xattr -dr com.apple.quarantine "$HERE" 2>/dev/null || true # a browser's download mark: ad hoc signatures fail it
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
