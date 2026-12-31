@@ -313,14 +313,14 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Blender
 
-Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
+Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycles at 1920x1080 with 128 samples, measured with [`blender-bench.sh`](docs/charts/blender-bench.sh) on 2026-12-30 and 31. The cards need two changed lines in a copy of Cycles' kernel source, which the script makes.
 
 | | Samples per minute | Whole render |
 |---|---:|---:|
 | M5 Ultra Mac Studio's GPU, 80 cores | 7013 | 1.1 s |
 | M4 Max Mac Studio's GPU, 40 cores | 3919 | 2.0 s |
+| RX 9070 XT, M4 Mac mini | 1572 | 4.9 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
-| RX 9070 XT, M4 Mac mini | 1252 | 6.1 s |
 | RTX PRO 6000 Blackwell Max-Q, Ampere Altra | 1214 | 6.3 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
 | M5 Ultra Mac Studio's CPU, 36 cores | 964 | 8.0 s |
@@ -369,8 +369,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [225756](https://browser.geekbench.com/v7/gpu/548261) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [77418](https://browser.geekbench.com/v7/gpu/559022) | [314685](https://browser.geekbench.com/v7/gpu/558626) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) |
-| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2584.1 | 1800 | 1209.5 | 8164 | 555.1 | 10170.2 |
-| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 199.4 | 117.2 | 97.7 | 327.5 | 45.9 | 284.9 |
+| Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2699.9 | 1800 | 1209.5 | 8164 | 555.1 | 10170.2 |
+| Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 205.5 | 117.2 | 97.7 | 327.5 | 45.9 | 284.9 |
 | vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 254 <sup>2</sup> | 269 <sup>3</sup> | 211 | Untested |
 | Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 92 | 136 | 100 | Untested |
 
@@ -528,6 +528,8 @@ ci/gfx12_sim.sh            # the same for Navi 48
 ci/video_stream.sh         # what the video decoder reads from a stream's headers
 radeonsi/build.sh linux    # radeonsi for Linux, run against a stand-in for the Navi 22 card
 ```
+
+On a pull request, GitHub runs only the parts that its files can affect (`ci/changed.sh`), and the Mac package waits until the pull request is ready for review, unless it changes `hosts/mac`. After a merge, `master` runs everything.
 
 [radeonsi/README.md](radeonsi/README.md#changes-to-mesa-we-carry) lists our changes to Mesa.
 

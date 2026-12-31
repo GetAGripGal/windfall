@@ -20,22 +20,35 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  linux:
+  changes:
+    # Which of the other jobs a pull request needs (ci/changed.sh). On master and on request: all of them
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      amd: ${{ steps.parts.outputs.amd }}
+      nvidia: ${{ steps.parts.outputs.nvidia }}
+      compiler: ${{ steps.parts.outputs.compiler }}
+      renderer: ${{ steps.parts.outputs.renderer }}
+      metal: ${{ steps.parts.outputs.metal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # a pull request is checked as its merge into master, whose first parent is master
+      - id: parts
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then git diff --name-only --no-renames HEAD^1 | ci/changed.sh
+          else ci/changed.sh --all; fi | tee -a "$GITHUB_OUTPUT"
+
+  linux:
+    # What takes seconds: every pull request gets it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck clang lld llvm ninja-build libexpat1-dev zlib1g-dev libdrm-dev bison flex ffmpeg
-          # apt.llvm.org drops a connection now and then
-          for wait in 15 30 60 0; do
-            wget -nv -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 21 && break
-            sleep $wait
-          done
-          clang-21 --version
-          pip install --user meson mako pyyaml packaging
+          sudo apt-get install -y shellcheck clang lld llvm zlib1g-dev gobjc
       - name: shellcheck
         run: shellcheck -S error $(git ls-files '*.sh' package/windfall renderer/desktop/windfall-desktop | grep -v pi-round.sh)
       - name: Kernel module (every host configuration)
@@ -51,10 +64,8 @@ jobs:
           python3 ci/package/test_image.py build/windfall-image build/pi5-module/windfall-kernel.so
           python3 ci/package/test_module.py build/windfall-image build/pi5-module/windfall-kernel.so
           ci/package/test_install.sh build/windfall-image build/pi5-module/windfall-kernel.so
-      - name: Desktop plug-in for the add-on slot
-        run: PATH="/usr/lib/llvm-21/bin:$PATH" MALUM_OUT_DIR=build/addon-desktop python3 renderer/metal/build_altra_metal.py --addon
       - name: An app's frame is finished before it is presented
-        run: sudo apt-get install -y gobjc && renderer/test/test_app_present.sh
+        run: renderer/test/test_app_present.sh
       - name: Order between an app's queues over a surface
         run: cc -O2 -Wall -Wextra -Wno-missing-field-initializers -Irenderer/metal renderer/test/test_app_order.c -o /tmp/app-order -lpthread && /tmp/app-order
       - name: Pictures of OpenGL windows that are on their way
@@ -79,27 +90,79 @@ jobs:
         run: cc -O2 -Wall -Wextra -Werror -Irenderer/metal -Iinclude renderer/test/test_ahead.c -o /tmp/ahead -lpthread && /tmp/ahead
       - name: Starting an app's renderer
         run: cc -Wall -Wextra -Irenderer/metal/rwa renderer/test/test_app_start.c -o /tmp/app-start && /tmp/app-start
+
+  cards:
+    # The bring-up tools against simulated cards
+    needs: changes
+    if: needs.changes.outputs.amd == 'true' || needs.changes.outputs.nvidia == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ccache ffmpeg
       - uses: actions/cache@v4
         with:
           path: build/linux-pm-v6.18
           key: linux-pm-v6.18-${{ hashFiles('amdgpu/pm/linux-v6.18.sha256') }}
           restore-keys: linux-pm-v6.18- # after a change to the list, fetch only the new files
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: ccache-cards-${{ hashFiles('amdgpu/**', 'nvidia/**', 'displays/**', 'include/**', 'kernel/**', 'video/**') }}
+          restore-keys: ccache-cards-
       - name: windfall-amdgpu for Linux
+        if: needs.changes.outputs.amd == 'true'
         run: amdgpu/build.sh linux
-      - name: Power management against a simulated card
-        run: ci/pm_sim.sh
-      - name: Navi 22 and Navi 14 bring-up against simulated cards
-        run: ci/gfx10_sim.sh
-      - name: Reading video streams
-        run: ci/video_stream.sh
-      - name: Navi 32 bring-up against a simulated card
-        run: ci/gfx11_sim.sh
-      - name: Sound against a simulated HD Audio controller
+      - name: Navi 22, 14, 32 and 48 bring-up, power management and video streams
+        if: needs.changes.outputs.amd == 'true'
+        run: ci/side_by_side.sh ci/gfx10_sim.sh ci/gfx11_sim.sh ci/gfx12_sim.sh ci/pm_sim.sh ci/video_stream.sh
+      - name: Sound against a simulated HD Audio controller # alone: it plays in real time
+        if: needs.changes.outputs.amd == 'true'
         run: ci/hda_sim.sh
-      - name: Navi 48 bring-up against a simulated card
-        run: ci/gfx12_sim.sh
-      - name: Nvidia GA106 bring-up against a simulated card
+      - name: Nvidia GA106 and GB202 bring-up
+        if: needs.changes.outputs.nvidia == 'true'
         run: nvidia/build.sh && ci/nvidia_sim.sh
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  compiler:
+    # The Metal compiler: AIR front end, Mesa's ACO and NAK
+    needs: changes
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm ninja-build libexpat1-dev zlib1g-dev libdrm-dev bison flex ccache
+          # apt.llvm.org drops a connection now and then
+          for wait in 15 30 60 0; do
+            wget -nv -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 21 && break
+            sleep $wait
+          done
+          clang-21 --version
+          pip install --user meson mako pyyaml packaging
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: ccache-compiler-${{ hashFiles('aco/**', 'compiler/**', 'mesa/**') }}
+          restore-keys: ccache-compiler-
       - uses: actions/cache@v4
         with:
           path: build/windfall-aco/inputs/mesa-26.3.3.tar.xz
@@ -145,15 +208,6 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/builtins.sh
       - name: Several kernels at once, and the cache on disk
         run: LLVM_CONFIG=llvm-config-21 aco/test/parallel.sh
-      - uses: actions/cache@v4
-        with:
-          path: |
-            build/app-copies/mesa-*.tar.gz
-            build/app-copies/air-*/
-          key: app-copies-mesa-a2ca0acb-air-14c2b489
-          restore-keys: app-copies-mesa-a2ca0acb
-      - name: An app's memory copied to the renderer and back
-        run: LLVM_CONFIG=llvm-config-21 renderer/test/test_app_copies.sh build/app-copies
       - name: Compile the built-in kernels
         run: |
           build/windfall-aco/windfall-aco --builtin fill_buffer -o build/fill.paco
@@ -172,8 +226,61 @@ jobs:
           build/windfall-aco/windfall-aco --builtin copy_bytes --gfx sm120 -o build/copy120.paco
           ls -l build/*.paco
 
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  app-renderer:
+    # The renderer for apps: its plug-in, and on Mesa's llvmpipe an app's memory copied to it and back
+    needs: changes
+    if: needs.changes.outputs.renderer == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm ninja-build libexpat1-dev zlib1g-dev libdrm-dev bison flex ccache
+          # apt.llvm.org drops a connection now and then
+          for wait in 15 30 60 0; do
+            wget -nv -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 21 && break
+            sleep $wait
+          done
+          clang-21 --version
+          pip install --user meson mako pyyaml packaging
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: ccache-app-renderer-${{ hashFiles('radeonsi/**', 'compiler/**', 'mesa/**', 'renderer/**') }}
+          restore-keys: ccache-app-renderer-
+      - name: Desktop plug-in for the add-on slot
+        run: PATH="/usr/lib/llvm-21/bin:$PATH" MALUM_OUT_DIR=build/addon-desktop python3 renderer/metal/build_altra_metal.py --addon
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/app-copies/mesa-*.tar.gz
+            build/app-copies/air-*/
+          key: app-copies-mesa-a2ca0acb-air-14c2b489
+          restore-keys: app-copies-mesa-a2ca0acb
+      - name: An app's memory copied to the renderer and back
+        run: LLVM_CONFIG=llvm-config-21 renderer/test/test_app_copies.sh build/app-copies
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
   malum:
     # macOS binaries without Apple's SDK, the way the Altra builds them
+    needs: changes
+    if: needs.changes.outputs.amd == 'true' || needs.changes.outputs.nvidia == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -186,8 +293,10 @@ jobs:
           key: linux-pm-v6.18-${{ hashFiles('amdgpu/pm/linux-v6.18.sha256') }}
           restore-keys: linux-pm-v6.18- # after a change to the list, fetch only the new files
       - name: windfall-amdgpu for Malum
+        if: needs.changes.outputs.amd == 'true'
         run: ZIG="$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')" amdgpu/build.sh malum
       - name: windfall-nvidia for Malum
+        if: needs.changes.outputs.nvidia == 'true'
         run: ZIG="$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')" nvidia/build.sh malum
 
   macos:
@@ -224,7 +333,9 @@ jobs:
           path: build/windfall-pi5.tar.gz
 
   arguments:
-    # What needs a Mac but takes seconds, in one job because Mac runners are few. Pull requests get it too
+    # What needs a Mac but takes seconds, in one job because Mac runners are few. Pull requests get it too, if they change Metal code
+    needs: changes
+    if: needs.changes.outputs.metal == 'true'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -237,39 +348,28 @@ jobs:
       - name: The test of barycentric coordinates, against Apple's
         run: clang -O2 -Wall -Wextra -Wno-missing-field-initializers -Werror -fobjc-arc -framework Metal -framework Foundation renderer/test/test_app_barycentric.m -o /tmp/barycentric && /tmp/barycentric
 
-  radeonsi:
-    # Mesa's radeonsi for macOS over Windfall's kernel interface, cross-built like the malum job
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build zlib1g-dev bison flex
-          pip install --user ziglang==0.17.1 meson mako pyyaml packaging
-      - uses: actions/cache@v4
-        with:
-          path: build/windfall-aco/inputs/mesa-26.3.3.tar.xz
-          key: mesa-26.3.3
-      - uses: actions/cache@v4
-        with:
-          path: build/windfall-aco/inputs/libdrm-*.tar.gz
-          key: libdrm-cb4669af
-      - name: radeonsi and si_probe
-        run: ZIG="$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')" radeonsi/build.sh zig
-
   radeonsi-stand-in:
     # radeonsi for Linux, whose command buffers a made-up Navi 22 card checks (Arm: the shim has Arm assembly)
+    needs: changes
+    if: needs.changes.outputs.renderer == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang ninja-build zlib1g-dev bison flex
+          sudo apt-get install -y ccache clang ninja-build zlib1g-dev bison flex
           pip install --user meson mako pyyaml packaging
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: ccache-stand-in-${{ hashFiles('radeonsi/**', 'mesa/**') }}
+          restore-keys: ccache-stand-in-
       - uses: actions/cache@v4
         with:
           path: build/windfall-aco/inputs/mesa-26.3.3.tar.xz
@@ -280,18 +380,34 @@ jobs:
           key: libdrm-cb4669af
       - name: radeonsi against the stand-in card
         run: radeonsi/build.sh linux
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   renderer:
-    # the desktop renderer (Malum's malum_gpud) on radeonsi, with the AIR front end
+    # the desktop renderer (Malum's malum_gpud) on radeonsi for macOS, with the AIR front end, and si_probe; cross-built like the malum job
+    needs: changes
+    if: needs.changes.outputs.renderer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build zlib1g-dev bison flex
+          sudo apt-get install -y ccache ninja-build zlib1g-dev bison flex
           pip install --user ziglang==0.17.1 meson mako pyyaml packaging
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: ccache-renderer-${{ hashFiles('radeonsi/**', 'mesa/**') }}
+          restore-keys: ccache-renderer-
       - uses: actions/cache@v4
         with:
           path: build/windfall-aco/inputs/mesa-26.3.3.tar.xz
@@ -306,3 +422,8 @@ jobs:
           key: air-14c2b489
       - name: malum_gpud
         run: ZIG="$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')" renderer/build.sh zig
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
