@@ -1,0 +1,25 @@
+ACO: aco_compiler_options::min_waves. A kernel that waits for memory most of the time can run faster with a few registers less, some of them
+spilled, if one more wave then fits.
+
+diff -ruN a/src/amd/compiler/aco_shader_info.h b/src/amd/compiler/aco_shader_info.h
+--- a/src/amd/compiler/aco_shader_info.h
++++ b/src/amd/compiler/aco_shader_info.h
+@@ -161,6 +161,7 @@
+    enum amd_gfx_level gfx_level;
+    uint32_t address32_hi;
+    uint8_t code_prefetch; /* GFX12: ask for this many lines of code ahead, 0: none */
++   uint8_t min_waves; /* spill rather than run fewer waves per SIMD than this */
+ };
+ 
+ enum aco_statistic {
+diff -ruN a/src/amd/compiler/instruction_selection/aco_isel_setup.cpp b/src/amd/compiler/instruction_selection/aco_isel_setup.cpp
+--- a/src/amd/compiler/instruction_selection/aco_isel_setup.cpp
++++ b/src/amd/compiler/instruction_selection/aco_isel_setup.cpp
+@@ -781,6 +781,7 @@
+    setup_tcs_info(&ctx);
+ 
+    calc_min_waves(program);
++   program->min_waves = std::max<uint16_t>(program->min_waves, options->min_waves);
+ 
+    unsigned scratch_size = 0;
+    for (unsigned i = 0; i < shader_count; i++)
