@@ -774,7 +774,9 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    };
    for (const char *v : {"type", "prim", "geom", "inst", "user"})
       t("  %%e.%s = load i32, ptr %%v.%s", v, v);
-   t("  %%e.t = load float, ptr %%v.best");
+   t("  %%e.best = load float, ptr %%v.best");
+   t("  %%e.none = icmp eq i32 %%e.type, 0");
+   t("  %%e.t = select i1 %%e.none, float 0x7FF0000000000000, float %%e.best"); /* as on an Apple GPU */
    t("  %%e.uv = load <2 x float>, ptr %%v.uv");
    t("  %%e.front = load i1, ptr %%v.front");
    /* the data of the primitive, and the transforms; they cost nothing when the kernel doesn't use them */
