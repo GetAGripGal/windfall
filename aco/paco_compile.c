@@ -1517,10 +1517,11 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
 {
    if (!paco_init(err, errlen))
       return false;
-   const uint32_t aligned = out->aligned, constants = out->constants;
+   const uint32_t aligned = out->aligned, constants = out->constants, wave = out->wave;
    const bool wide = out->wide;
    memset(out, 0, sizeof(*out));
    out->constants = constants;
+   out->wave = wave;
    out->wide = wide;
    mf_air_wide_offsets(wide);
    struct mf_air_varyings varyings;

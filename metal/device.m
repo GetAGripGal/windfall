@@ -3651,7 +3651,7 @@ WF_FORWARDING("MTLBlitCommandEncoder", "MTLCommandEncoder")
  * variant per threadgroup size it is dispatched with. On Nvidia cards there can be a second one per size, for buffers that
  * aren't bound at a multiple of 16 bytes (paco_kernel.aligned) or constant ones not at one of 64, and on every card one for
  * buffers with more than 4 GiB from where they are bound (paco_kernel.wide). */
-enum { kMaxVariants = 64, kMaxLds = 65536 };
+enum { kMaxVariants = 128, kMaxLds = 65536 };
 typedef struct {
     struct paco_header h;
     uint32_t tgLen[PACO_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength: lengths it was compiled for */
