@@ -3097,8 +3097,10 @@ constexpr int kMclkLevelMax = 100, kMclkLevelAuto = 101; // --mclk-level max, au
 
 // With DPM running: only the highest memory level that the SMC takes (it refuses those the card lacks), or all of them again
 bool memory_levels(const windfall::amdgpu::Bus &bus, bool highest) {
-    int l = 7;
+    static int top = 7; // found by the first call
+    int l = top;
     while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, highest ? 1u << l : (2u << l) - 1)) l--;
+    if (l >= 0) top = l;
     return l >= 0;
 }
 
