@@ -13,6 +13,7 @@ WINDFALL_STAND_IN=1 WINDFALL_HELPER_ONLY=1 "$HERE/../build.sh" >"$OUT/build.log"
 cd "$OUT"
 cp "$HERE/../windfall-mac" "$HERE/../card.sh" .
 xcrun clang -O2 -Wall -Wextra -Werror -I"$PROJECT/include" "$HERE/helper_test.c" -framework IOKit -framework CoreFoundation -o helper-test
+sudo cp -R "$PROJECT/build/mac/Windfall.app" /Applications/
 activate
 trap 'cat /tmp/windfall-helper.log 2>/dev/null || true; log show --last 3m --style compact --predicate "eventMessage CONTAINS \"DK:\" || eventMessage CONTAINS \"org.windfall\"" | tail -30' ERR
 ./helper-test refused

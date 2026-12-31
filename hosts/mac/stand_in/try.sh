@@ -34,6 +34,7 @@ everyone() { expect "$1" plain ./plain; expect "$1" hardened ./hardened; expect 
 reports() { find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -name '*.ips' ! -name '*Jetsam*' 2>/dev/null | sort; }
 reports >before.txt
 
+sudo cp -R "$PROJECT/build/mac/Windfall.app" /Applications/
 "$PACKAGE/windfall-mac" list on
 desktop=$(pgrep -x WindowServer)
 activate
