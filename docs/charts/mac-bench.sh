@@ -8,12 +8,14 @@
 #   mac-bench.sh report           print the results. Geekbench's claim links are left out: they are in results/claim-links.txt
 #   mac-bench.sh leftovers        list what to delete afterwards: the folder, and what macOS kept elsewhere for the tests
 #
-# Steps, in this order without any: charts geekbench video blender ai. Only by name: animation, big.
+# Steps, in this order without any: charts geekbench video blender ai. Only by name: animation, games, big.
 #   charts     llama-bench as in the charts: Llama 3.2 3B and 1B, Qwen4 35B A3B in both sizes (about 60 GB of downloads)
 #   geekbench  Geekbench 7: Metal twice, CPU once. Each result is uploaded to browser.geekbench.com
 #   video      4K H.264 and HEVC with VideoToolbox (video-bench.sh)
 #   blender    our own scene with Blender 4.2.0's Cycles, on all CPU cores and on the GPU (blender-bench.sh)
 #   animation  a long render: 70 frames of the film "Sprite Fright" on the GPU (blender-bench.sh with ANIMATION=1)
+#   games      Godot's third-person shooter demo and vkQuake (435 MB of downloads). They open windows, so log in on the Mac's
+#              desktop first, as the same user, and keep it unlocked. vkQuake runs only if its folder is in ~/mac-bench/quake
 #   ai         the standard models of github.com/geerlingguy/ai-benchmarks, up to gpt-oss 120B (about 160 GB)
 #   big        its larger ones, 142 to 404 GB each, where memory and disk allow
 #
@@ -36,6 +38,14 @@ FFMPEG_PACKAGE='ffmpeg=9.1.0=gpl*'
 GEEKBENCH=https://geekbench-cdn.b-cdn.net/Geekbench-7.1.2-Mac.zip
 BLENDER_IMAGE=https://mirrors.ocf.berkeley.edu/blender/release/Blender4.2/blender-4.2.0-macos-arm64.dmg
 BLENDER_SUM=241dbfa6dac2c3b5e15bb1c132e0fcf16f7bf6e5bf3959440b6c8052b7b26d08
+GODOT=https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_macos.arm64.zip
+GODOT_SUM=dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a
+GODOT_DEMO=a82f15448e9b015440d3bbdf5e10801b260c4e9f # of github.com/godotengine/tps-demo
+# vkQuake 1.38.0 and LibreQuake 0.09-beta, behind the charts' other results. Another build or game data isn't comparable.
+QUAKE_SUMS='f0fd47be1007474c1fd4e4e1c5fc8c5d2691af112e69ed699f792fc9a0a6f534  vkquake
+08018cb7fc66908881dbae75fbf691125d3f3524fcfddc5c579e8e8877d46382  id1/pak0.pak
+0123a39fe034a93cc69ff033f1f707a49d1f64c91833368d38d9a0c70892fe54  id1/pak1.pak
+aef00b13bcc808adf15b85bef9ae67393d92be7ed5dfe41cad16fa809e4a4c5f  lib/libMoltenVK.dylib'
 
 say() { printf '\n=== %s  %s\n' "$(date '+%H:%M:%S')" "$*"; }
 die() { echo "$*" >&2; exit 1; }
@@ -57,14 +67,16 @@ traces() {
   find "$cache" "$REAL_HOME/Library/Caches" "$REAL_HOME/Library/Preferences" "$REAL_HOME/Library/Application Support" \
     "$REAL_HOME/Library/Saved Application State" "$REAL_HOME/Library/HTTPStorages" "$REAL_HOME/Library/Logs/DiagnosticReports" \
     -maxdepth 1 \( -iname '*geekbench*' -o -iname '*primatelabs*' -o -iname 'llama-bench*' -o -iname 'ffmpeg*' \
-    -o -iname 'macmon*' -o -iname 'micromamba*' -o -iname '*blender*' \) 2>/dev/null | sort
+    -o -iname 'macmon*' -o -iname 'micromamba*' -o -iname '*blender*' \
+    -o -iname '*godot*' -o -iname '*vkquake*' \) 2>/dev/null | sort
 }
 
 prepare() {
   [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "This needs an Apple silicon Mac."
   [ "$(id -u)" != 0 ] || die "Run this as a normal user, not as root."
   command -v jq >/dev/null || die "This needs macOS 15 or later (jq is missing)."
-  if [ -e "$DIR" ] && [ ! -e "$MARK" ]; then die "$DIR exists and isn't from this script. Set DIR to another folder."; fi
+  # vkQuake may have been copied there before the first start.
+  if [ -e "$DIR" ] && [ ! -e "$MARK" ] && [ -n "$(ls -A "$DIR" | grep -vx quake)" ]; then die "$DIR exists and isn't from this script. Set DIR to another folder."; fi
   mkdir -p "$DIR"/{home,tmp,bin,models,results,done} || exit 1
   [ -e "$MARK" ] || { traces >"$DIR/traces-before.txt"; date >"$MARK"; }
 }
@@ -254,6 +266,108 @@ animation() {
     touch "done/$name"
 }
 
+# within SECONDS COMMAND...: run it, but stop it after that time
+within() {
+  local left=$1 pid; shift
+  "$@" & pid=$!
+  while kill -0 $pid 2>/dev/null; do
+    if [ "$left" -le 0 ]; then kill $pid; wait $pid 2>/dev/null; echo "Stopped: it took too long."; return 1; fi
+    sleep 1; left=$((left - 1))
+  done
+  wait $pid
+}
+
+# The main screen: size in points, pixels per point, highest refresh rate
+screen() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); const s = $.NSScreen.mainScreen; const f = s.frame.size;
+    [f.width, f.height, s.backingScaleFactor, s.maximumFramesPerSecond].join(" ")' 2>/dev/null
+}
+
+godot_files() {
+  local file
+  if [ ! -d Godot.app ]; then
+    say "Downloading Godot"
+    get "$GODOT" tmp/godot.zip "$GODOT_SUM" && ditto -x -k tmp/godot.zip tmp/godot || return
+    codesign --verify --deep tmp/godot/Godot.app || { echo "Godot's signature is wrong."; return 1; }
+    mv tmp/godot/Godot.app .
+  fi
+  if [ ! -d tps-demo ]; then
+    say "Downloading Godot's demo"
+    get "https://github.com/godotengine/tps-demo/archive/$GODOT_DEMO.tar.gz" tmp/tps-demo.tgz &&
+      tar xzf tmp/tps-demo.tgz -C tmp && mv "tmp/tps-demo-$GODOT_DEMO" tps-demo || return
+  fi
+  for file in benchdraws.gd benchdraws.tscn; do get "$WINDFALL/docs/charts/godot/$file" "tps-demo/$file" || return; done
+  # Windowed, without vsync, FSR 2. The demo's own defaults are full screen, vsync and MetalFX.
+  local settings="$HOME/Library/Application Support/Godot/app_userdata/Godot Third-Person Shooter Demo"
+  mkdir -p "$settings" && get "$WINDFALL/docs/charts/godot/settings.ini" "$settings/settings.ini" || return
+  if [ ! -e done/godot-import ]; then
+    say "Importing Godot's demo"
+    within 900 Godot.app/Contents/MacOS/Godot --path tps-demo --import >tmp/godot-import.log 2>&1 || { tail -15 tmp/godot-import.log; return 1; }
+    touch done/godot-import
+  fi
+}
+
+# The first run compiles shaders and doesn't count.
+godot_runs() {
+  local run out
+  for run in warm-up 1 2 3; do
+    out=$(within 180 Godot.app/Contents/MacOS/Godot --path tps-demo --windowed --resolution 1280x720 --rendering-driver metal res://benchdraws.tscn -- secs=20 2>&1)
+    grep -q '^BENCH .* fps' <<<"$out" || { echo "Godot gave no result:"; tail -20 <<<"$out"; return 1; }
+    grep -E '^BENCH' <<<"$out" | sed "s/^BENCH/Run $run:/"
+  done
+}
+
+# quake_run NAME ARGS...: one timedemo. vkQuake doesn't quit after it, so stop it once the result is in its log.
+quake_run() {
+  local name=$1 log="$HOME/Library/Application Support/vkQuake/qconsole.log" out="$DIR/tmp/quake.log" pid left=180 line size; shift
+  mkdir -p "${log%/*}"; : >"$log"
+  (cd quake && exec ./vkquake -nosound -condebug "$@" +vid_vsync 0 +host_maxfps 0 +vid_fsaa +r_ssao +r_oit +r_rtshadows +timedemo demo1) >"$out" 2>&1 & pid=$!
+  while line=$(cat "$log" "$out" | tr -d '\r' | grep -aE '[0-9]+ frames +[0-9.]+ seconds +[0-9.]+ fps' | head -1); [ -z "$line" ]; do
+    if [ $left -le 0 ] || ! kill -0 $pid 2>/dev/null; then
+      kill $pid 2>/dev/null; wait $pid 2>/dev/null
+      echo "vkQuake gave no result:"; tail -20 "$out"; return 1
+    fi
+    sleep 1; left=$((left - 1))
+  done
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  size=$(cat "$out" "$log" | grep -aoE 'swapchain images with size \([0-9]+, [0-9]+\)' | tail -1 | grep -oE '[0-9]+, [0-9]+')
+  echo "$name: $line, drawn at ${size:-an unknown size}"
+}
+
+quake_runs() {
+  local run scale width height status=0
+  read -r width height scale _ <<<"$(screen)"
+  for run in warm-up 1 2 3; do
+    quake_run "Full screen, run $run" -fullscreen -width 1920 -height 1080 +vid_desktopfullscreen 1 || { status=1; break; }
+  done
+  # The window's size is in points.
+  case ${scale:-1} in 2) width=960 height=540 ;; *) width=1920 height=1080 ;; esac
+  for run in warm-up 1 2 3; do
+    quake_run "In a window, run $run" -window -width $width -height $height || { status=1; break; }
+  done
+  echo "Settings: $(cat "$HOME/Library/Application Support/vkQuake/qconsole.log" | tr -d '\r' | grep -aoE '"(vid_fsaa|r_ssao|r_oit|r_rtshadows)" is "[^"]*"' | tr '\n' ' ')"
+  return $status
+}
+
+games() {
+  local awake name
+  if [ "$(stat -f %Su /dev/console)" != "$(id -un)" ]; then skipped games "log in on this Mac's desktop as $(id -un) first."; return 1; fi
+  if grep -q 'CGSSessionScreenIsLocked.*Yes' <<<"$(ioreg -n Root -d1)"; then skipped games "the screen is locked. Unlock it first."; return 1; fi
+  : >"$OUT/games.failed.txt" # from an earlier try
+  caffeinate -d & awake=$! # keeps the display on
+  echo "Main screen (points wide, points high, pixels per point, Hz): $(screen)" | tee "$OUT/games-screen.txt"
+  name=games-godot
+  if [ -e "done/$name" ]; then echo "$name: done before"
+  elif ! godot_files; then skipped "$name" "couldn't prepare Godot or its demo."
+  else say "$name"; sleep "$REST"; watched "$name" godot_runs && touch "done/$name"; fi
+  name=games-vkquake
+  if [ -e "done/$name" ]; then echo "$name: done before"
+  elif [ ! -x quake/vkquake ]; then skipped "$name" "no vkQuake in $DIR/quake."
+  elif ! (cd quake && shasum -a 256 -c <<<"$QUAKE_SUMS"); then skipped "$name" "$DIR/quake isn't the version behind the charts."
+  else say "$name"; sleep "$REST"; watched "$name" quake_runs && touch "done/$name"; fi
+  kill $awake
+}
+
 # The options of github.com/geerlingguy/ai-benchmarks
 AI_ARGS="-n 128 -p 512,4096 -pg 4096,128 -r 2"
 
@@ -290,7 +404,7 @@ report() {
   local f name
   [ -s "$OUT/system.txt" ] || die "No results in $DIR."
   ! running || echo "(still running)"
-  for f in "$OUT"/system.txt "$OUT"/metal.txt "$OUT"/charts-*.txt "$OUT"/geekbench-*.txt "$OUT"/video*.txt "$OUT"/blender*.txt "$OUT"/ai-*.txt; do
+  for f in "$OUT"/system.txt "$OUT"/metal.txt "$OUT"/charts-*.txt "$OUT"/geekbench-*.txt "$OUT"/video*.txt "$OUT"/blender*.txt "$OUT"/games*.txt "$OUT"/ai-*.txt; do
     name=$(basename "$f" .txt)
     case $name in *.power) continue ;; *.failed) [ ! -e "$DIR/done/${name%.failed}" ] || continue ;; esac
     [ -s "$f" ] || continue
@@ -317,7 +431,7 @@ start)
   prepare
   ! running || die "Already running. See it with: bash $0 follow"
   [ $# -gt 0 ] || set -- charts geekbench video blender ai
-  for step in "$@"; do case $step in charts | geekbench | video | blender | animation | ai | big) ;; *) die "No such step: $step" ;; esac; done
+  for step in "$@"; do case $step in charts | geekbench | video | blender | animation | games | ai | big) ;; *) die "No such step: $step" ;; esac; done
   touch "$LOG"
   # In a process group of its own, so that Ctrl-C doesn't reach it and "stop" ends all of it. caffeinate keeps the Mac awake until then.
   set -m
