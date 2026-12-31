@@ -279,6 +279,23 @@ static void managed_checks(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCompu
         check(ran && !wrong, [NSString stringWithFormat:@"managed buffers, %u floats, changes by the CPU and the GPU in turn "
                                                         @"(%lu wrong)", n, (unsigned long)wrong]);
 
+        /* The same bytes again and again: they count as changed after the GPU overwrote them, and one other byte is seen. */
+        NSUInteger bad[4] = {0};
+        float *const got = d.contents;
+        for (int round = 0; round < 4; ++round) {
+            for (uint32_t k = 0; k < n; ++k) x[k] = (float)(k & 0xffff);
+            if (round == 3) x[n / 3] = -7.0f;
+            [a didModifyRange:NSMakeRange(0, n * 4)];
+            ran &= run(q, ^(id<MTLBlitCommandEncoder> e) {
+                [e copyFromBuffer:a sourceOffset:0 toBuffer:d destinationOffset:0 size:n * 4];
+                if (round == 1) [e fillBuffer:a range:NSMakeRange(n, 64) value:0xff];
+            });
+            for (uint32_t k = 0; k < n; ++k) bad[round] += got[k] != x[k];
+        }
+        check(ran && !bad[0] && !bad[1] && !bad[2] && !bad[3],
+              [NSString stringWithFormat:@"managed buffer of %u floats, sent again with the same bytes (%lu, %lu, %lu, %lu wrong)", n,
+                                         (unsigned long)bad[0], (unsigned long)bad[1], (unsigned long)bad[2], (unsigned long)bad[3]]);
+
         /* a result buffer nobody wrote: the GPU writes part of it, the rest is zeros */
         id<MTLBuffer> r = [dev newBufferWithLength:n * 4 options:MTLResourceStorageModeManaged];
         ran = run(q, ^(id<MTLBlitCommandEncoder> e) {
