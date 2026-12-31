@@ -60,9 +60,12 @@ LL
 for gfx in sm86 sm120; do
     "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/loops.air" --kernel rounds --local 64,1,1 --disasm -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
     # The kernel is there three times, for different numbers of threads at once. All three together took 5230 when loops
-    # started each round with as many values in registers as fit, and take 4400 now.
+    # started each round with as many values in registers as fit, and take 4400 now. Blackwell keeps more in registers: all
+    # it has, not 32.
     num=$(tr -d '\0' < "$OUT/code" | grep -aEc '(ld|st)\.local' || true)
-    if [ "$num" -ge 3000 ] && [ "$num" -le 4800 ]; then
+    least=3000 most=4800
+    if [ "$gfx" = sm120 ]; then least=1000 most=1700; fi
+    if [ "$num" -ge "$least" ] && [ "$num" -le "$most" ]; then
         echo "rounds ($gfx): PASS, $num accesses of thread memory"
     else
         echo "rounds ($gfx): FAIL, $num accesses of thread memory"

@@ -1,0 +1,22 @@
+NAK: on Blackwell, kernels that spill get all registers.
+
+They got 32 (nak-spill-less.patch), so that all warps of a processor fit in.
+With nak-loop-spills.patch that is slower there.  Blender's chart scene on an
+RTX PRO 6000 Max-Q, by registers: 32: 1.22 s, 96: 1.11 s, 192: 1.03 s, 252:
+0.97 s.  Older cards were not measured again and keep 32.
+
+--- a/src/nouveau/compiler/nak/assign_regs.rs
++++ b/src/nouveau/compiler/nak/assign_regs.rs
+@@ -1497,7 +1497,12 @@
+         // processor can hold fit in, too few to have others run meanwhile, so
+         // it gets as many as let all fit in.  That makes Blender's largest
+         // kernels up to 2.7 times as fast.  This is enough for RA.
++        //
++        // Blackwell is faster with as many registers as there are, since
++        // values that a loop seldom uses stay in memory: shade_surface takes
++        // 0.39 s instead of 0.64 s.
+         if total_gprs > max_gprs
++            && !self.sm.is_blackwell()
+             && matches!(self.info.stage, ShaderStageInfo::Compute(_))
+             && !DEBUG.spill()
+         {
