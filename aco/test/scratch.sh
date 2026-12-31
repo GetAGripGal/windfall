@@ -29,8 +29,10 @@ import struct, sys
 h = struct.unpack_from("<19I", open(sys.argv[1], "rb").read())
 rsrc2, user, scratch = h[3], h[8], h[11]  # paco_header in amdgpu/paco.h
 unit = 256 if int(sys.argv[2]) >= 11 else 1024
+lanes = 32 if user >> 31 else 64  # PACO_WAVE32
+user &= 0x7fffffff
 right = (rsrc2 & 1 and rsrc2 >> 1 & 31 == user == (10 if unit == 256 else 12)
-         and scratch == (1100 * 4 * 64 + unit - 1) // unit * unit)
+         and scratch == (1100 * 4 * lanes + unit - 1) // unit * unit)
 sys.exit(not right)
 PY
     then
