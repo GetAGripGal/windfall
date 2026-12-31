@@ -1410,11 +1410,25 @@ static int full_sync(void) {
     if (on < 0) on = getenv("WINDFALL_FULLSYNC") != NULL;
     return on;
 }
+static uint32_t nvidia_pairs(void);
+/* paco_nv_spreads: for launches that would leave processors with nothing to do, or with one threadgroup more than others.
+ * WINDFALL_SPREAD: another limit; 0: never */
+static uint32_t spread_limit(void) {
+    static uint32_t limit = UINT32_MAX;
+    uint32_t v = __atomic_load_n(&limit, __ATOMIC_RELAXED);
+    if (v == UINT32_MAX) {
+        const char *e = getenv("WINDFALL_SPREAD");
+        v = e ? (uint32_t)atoi(e) : 4u * nvidia_pairs(); /* two for each processor */
+        __atomic_store_n(&limit, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32_t groups[3], const uint32_t partial[3]) {
     struct paco_nv_grid g;
     memcpy(g.groups, groups, sizeof g.groups);
     memcpy(g.partial, partial, sizeof g.partial);
     memcpy(g.local, h->local, sizeof g.local);
+    g.spread = spread_limit();
     return g;
 }
 /* How many parts a dispatch goes in: GFX12 counts threadgroups in y and z in 16 bits. */

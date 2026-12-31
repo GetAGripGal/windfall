@@ -121,6 +121,8 @@ Blender's preferences. The benchmark scene of `docs/charts`:
   Apps often report a whole input as changed though its bytes are the same, so
   the last change is hashed, and isn't sent again if it is the same and the
   GPU hasn't written there since (`WINDFALL_REPEATS=0`: always sent).
+- On an Nvidia card a dispatch of few threadgroups goes out by SIMD-groups, so that more of the card works on it, where the
+  kernel has no barrier and no threadgroup memory (`WINDFALL_SPREAD=0`: never; another number: below that many threadgroups).
   `WINDFALL_MANAGED=0` treats them as shared, for
   comparisons, and `WINDFALL_STATS=1` prints how much was read back for
   each kind when the app exits.
