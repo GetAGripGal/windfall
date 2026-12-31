@@ -58,6 +58,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
@@ -816,16 +817,56 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       }
    };
 
+   /* `c ? s.normal : s.array[i].normal` picks one of two pointers, which would keep the field and the array together. If it
+    * is only loaded from, each side loads for itself. That needs a branch: an index may only be good on its own side. */
+   static bool split_picks(Function &f)
+   {
+      SmallVector<SelectInst *, 8> picks;
+      for (Instruction &i : instructions(f)) {
+         auto *s = dyn_cast<SelectInst>(&i);
+         if (!s || !s->getType()->isPointerTy() || s->use_empty())
+            continue;
+         const DataLayout &dl = f.getDataLayout();
+         APInt x(dl.getIndexTypeSizeInBits(s->getType()), 0), y = x;
+         Value *t = s->getTrueValue()->stripAndAccumulateConstantOffsets(dl, x, true);
+         Value *e = s->getFalseValue()->stripAndAccumulateConstantOffsets(dl, y, true);
+         auto *a = dyn_cast<AllocaInst>(getUnderlyingObject(t));
+         if (!a || !isa<StructType>(a->getAllocatedType()) || getUnderlyingObject(e) != a || (t == a) == (e == a))
+            continue; /* one side at a constant place, the other not */
+         if (all_of(s->users(), [](User *u) { auto *l = dyn_cast<LoadInst>(u); return l && l->isSimple(); }))
+            picks.push_back(s);
+      }
+      for (SelectInst *s : picks) {
+         for (User *u : make_early_inc_range(s->users())) {
+            auto *l = cast<LoadInst>(u);
+            IRBuilder<> b(l);
+            Instruction *yes, *no;
+            SplitBlockAndInsertIfThenElse(b.CreateFreeze(s->getCondition()), l->getIterator(), &yes, &no);
+            auto *phi = PHINode::Create(l->getType(), 2, "", l->getParent()->begin());
+            for (Instruction *end : {yes, no}) {
+               Instruction *mine = l->clone();
+               mine->setOperand(0, end == yes ? s->getTrueValue() : s->getFalseValue());
+               mine->insertBefore(end->getIterator());
+               phi->addIncoming(mine, end->getParent());
+            }
+            l->replaceAllUsesWith(phi);
+            l->eraseFromParent();
+         }
+         s->eraseFromParent();
+      }
+      return !picks.empty();
+   }
+
    PreservedAnalyses run(Function &f, FunctionAnalysisManager &fam)
    {
       if (f.isDeclaration())
          return PreservedAnalyses::all();
+      bool changed = !getenv("MFCS_NO_SPLIT") && split_picks(f);
       SmallVector<AllocaInst *, 32> all;
       for (Instruction &i : f.getEntryBlock())
          if (auto *a = dyn_cast<AllocaInst>(&i))
             if (isa<StructType>(a->getAllocatedType()) && a->isStaticAlloca() && !a->isArrayAllocation())
                all.push_back(a);
-      bool changed = false;
       for (AllocaInst *a : all)
          changed |= Split(a, a->getDataLayout().getTypeAllocSize(a->getAllocatedType()).getFixedValue()).run();
       if (!changed)

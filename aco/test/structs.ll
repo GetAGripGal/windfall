@@ -138,8 +138,38 @@ done:
   store i32 %v, ptr addrspace(1) %bp, align 4
   ret void
 }
+; x is a whole %s; the loop picks x.head or x.c[at].a, where `at` is far outside of x.c whenever x.head is meant
+define void @pick(ptr addrspace(1) %b, i32 %i) {
+  %a = alloca %s, align 16
+  call void @llvm.memset.p0.i64(ptr align 16 %a, i8 0, i64 812, i1 false)
+  store i32 %i, ptr %a, align 16
+  br label %loop
+loop:
+  %r = phi i32 [ 0, %0 ], [ %r1, %loop ]
+  %sum = phi i32 [ 0, %0 ], [ %sum1, %loop ]
+  %odd = and i32 %r, 1
+  %head = icmp eq i32 %odd, 0
+  %far = select i1 %head, i32 100000000, i32 %r
+  %fz = zext i32 %far to i64
+  %e = getelementptr inbounds %s, ptr %a, i64 0, i32 2, i64 %fz, i32 0
+  %p = select i1 %head, ptr %a, ptr %e
+  %v = load i32, ptr %p, align 4
+  %sum1 = add i32 %sum, %v
+  %rz = zext i32 %r to i64
+  %e1 = getelementptr inbounds %s, ptr %a, i64 0, i32 2, i64 %rz, i32 0
+  %r1 = add i32 %r, 1
+  %e2 = getelementptr inbounds %c, ptr %e1, i64 1
+  store i32 %r1, ptr %e2, align 4
+  %rd = icmp eq i32 %r1, 39
+  br i1 %rd, label %done, label %loop
+done:
+  %iz = zext i32 %i to i64
+  %bp = getelementptr inbounds i32, ptr addrspace(1) %b, i64 %iz
+  store i32 %sum1, ptr addrspace(1) %bp, align 4
+  ret void
+}
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
-!air.kernel = !{!1, !5, !6, !7}
+!air.kernel = !{!1, !5, !6, !7, !8}
 !0 = !{}
 !1 = !{ptr @split, !0, !2}
 !2 = !{!3, !4}
@@ -148,3 +178,4 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 !5 = !{ptr @whole, !0, !2}
 !6 = !{ptr @short, !0, !2}
 !7 = !{ptr @constant, !0, !2}
+!8 = !{ptr @pick, !0, !2}
