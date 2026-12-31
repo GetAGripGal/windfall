@@ -4202,6 +4202,7 @@ int main(int argc, char **argv) {
 #endif
     const int polaris = polaris_chip(dev.deviceId, dev.revision);
     if (cmd == "video" && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+    if (cmd == "video" && polaris) return video_service(navi_bus(dev), fwDir);
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
 #endif
