@@ -1231,7 +1231,17 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    b[i] = s; }\n";
     printf("Private arrays:\n");
     NSError *err = nil;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    /* 300 numbers kept beside an array of 5 KiB: more than the registers hold, so that some are spilled behind it */
+    NSMutableString *all = [NSMutableString stringWithString:src];
+    [all appendString:@"kernel void spills(device uint *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n    uint a[1280];\n"
+                       "    for (uint k = 0; k < 1280; ++k) a[k] = i + k;\n   "];
+    for (int k = 0; k < 300; ++k) [all appendFormat:@" uint l%d = i + %d;", k, k];
+    [all appendString:@"\n    for (uint r = 0; r < 50; ++r) {\n        const uint v = a[(i + r * 3) % 1280] += l0;\n        const uint l300 = l0;\n       "];
+    for (int k = 0; k < 300; ++k) [all appendFormat:@" l%d = (l%d * %d) ^ v;", k, k + 1, 2 * k + 3];
+    [all appendString:@"\n    }\n    uint s = a[(i + 9) % 1280];\n   "];
+    for (int k = 0; k < 300; ++k) [all appendFormat:@" s = s * 31 + l%d;", k];
+    [all appendString:@"\n    b[i] = s; }\n"];
+    id<MTLLibrary> lib = [dev newLibraryWithSource:all options:nil error:&err];
     id<MTLComputePipelineState> p[4] = {nil, nil, nil, nil};
     static NSString *const names[] = {@"small", @"medium", @"large", @"huge"};
     static const uint32_t words[] = {96, 256, 700, 2560}; /* in registers, the others in scratch memory: up to 640 KiB per wave of 64 threads */
@@ -1291,6 +1301,27 @@ static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         wrong += v[i] != s;
     }
     check(ran && !wrong, [NSString stringWithFormat:@"private array of 64 records of 20 words, %u threads (%u wrong)", n, wrong]);
+    id<MTLComputePipelineState> spills = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"spills"] error:&err];
+    const BOOL spilled = spills && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:spills];
+        [e setBuffer:b offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    wrong = 0;
+    for (uint32_t i = 0; i < n; i += 97) {
+        uint32_t a[1280], l[301], s;
+        for (uint32_t k = 0; k < 1280; ++k) a[k] = i + k;
+        for (uint32_t k = 0; k < 300; ++k) l[k] = i + k;
+        for (uint32_t r = 0; r < 50; ++r) {
+            const uint32_t x = a[(i + r * 3) % 1280] += l[0];
+            l[300] = l[0];
+            for (uint32_t k = 0; k < 300; ++k) l[k] = (l[k + 1] * (2 * k + 3)) ^ x;
+        }
+        s = a[(i + 9) % 1280];
+        for (uint32_t k = 0; k < 300; ++k) s = s * 31 + l[k];
+        wrong += v[i] != s;
+    }
+    check(spilled && !wrong, [NSString stringWithFormat:@"300 numbers beside a private array of 1280 words, %u threads (%u wrong)", n, wrong]);
 }
 
 /* Pipelines made on several threads at once, as Blender does. A second run of this test takes them from the cache on disk. */

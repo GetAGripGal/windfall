@@ -52,4 +52,25 @@ else
     echo "records (GFX8): FAIL, not five stores of four words"
     FAILED=1
 fi
+# and what is spilled behind an array of 5,120 bytes starts at whole pieces: 1,024 bytes of the wave's memory
+"$BIN/llvm-as" "$HERE/spills.ll" -o "$OUT/spills.air"
+WINDFALL_PASSES=1 WINDFALL_WIDE_SCRATCH=1 "$ROOT/windfall-aco" --gfx 8 --air "$OUT/spills.air" --kernel spills --local 64,1,1 --disasm \
+    -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
+if python3 -I - "$OUT/code" <<'PY'
+import re, sys
+at, seen, bad = {}, 0, 0
+for line in open(sys.argv[1], errors="replace"):
+    if m := re.search(r"%(\d+):s\[\d+\] = (?:s_mov_b32|p_parallelcopy) (0x[0-9a-f]+)$", line.strip()):
+        at[m[1]] = int(m[2], 16)
+    if "storage:vgpr_spill" in line:
+        seen += 1
+        bad += any(at.get(n, 0) % 1024 for n in re.findall(r"%(\d+):s\[\d+\]", line) if n != "0")
+sys.exit(seen < 100 or bad > 0 or not any(v >= 0x50000 for v in at.values()))
+PY
+then
+    echo "spills (GFX8): PASS"
+else
+    echo "spills (GFX8): FAIL"
+    FAILED=1
+fi
 exit "$FAILED"

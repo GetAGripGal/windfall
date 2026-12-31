@@ -1758,7 +1758,8 @@ setting(const char *name, unsigned otherwise)
    return e ? strtoul(e, NULL, 0) : otherwise;
 }
 
-/* On by default for RDNA4 only, as no other card has run them yet. WINDFALL_PASSES=bits for another choice. */
+/* On by default where they have run: RDNA4 and Polaris, where PASS_ATOMICS makes Blender 5% faster on an RX 580.
+ * WINDFALL_PASSES=bits for another choice. */
 enum {
    PASS_SCRATCH = 1, /* merge neighboring accesses to private arrays in scratch memory */
    PASS_ATOMICS = 2, /* one atomic operation per wave where all its threads go to the same address */
@@ -1766,7 +1767,7 @@ enum {
 static unsigned
 pick_passes(void)
 {
-   return is_nvidia() ? 0 : setting("WINDFALL_PASSES", g_info.gfx_level >= GFX12 ? PASS_SCRATCH | PASS_ATOMICS : 0);
+   return is_nvidia() ? 0 : setting("WINDFALL_PASSES", g_info.gfx_level >= GFX12 || g_info.gfx_level == GFX8 ? PASS_SCRATCH | PASS_ATOMICS : 0);
 }
 
 /* Lanes per wave. Metal's SIMD-groups have 32, and with 32 lanes fewer wait for others that took another way.

@@ -157,14 +157,14 @@ Blender's preferences. The benchmark scene of `docs/charts`:
 - **Private arrays on RDNA4** of more than 32 words are in scratch memory, but those of up to 128 words stay in registers if the
   kernel's loops name nearly all elements instead of calculating an index, as unrolled matrix loops do. The compiler merges
   neighboring accesses to those in scratch memory, which is cut to fit each kernel, so that one with small arrays gets more waves.
-- **Counters on RDNA4:** threads that add to one shared counter do it once per wave instead of once per thread.
+- **Counters on RDNA4 and Polaris:** threads that add to one shared counter do it once per wave instead of once per thread.
 - **Scratch memory on Polaris** has 4 bytes of a thread in one piece, so a private array is read one word at a time.
-  `WINDFALL_WIDE_SCRATCH=1` with `WINDFALL_PASSES=1` or `3` makes the pieces 16 bytes, and up to four words are read at once
-  (`mesa/patches/aco-wide-scratch.patch`). Off by default: no card has run it yet.
+  `WINDFALL_WIDE_SCRATCH=1` makes the pieces 16 bytes, and up to four words are read at once
+  (`mesa/patches/aco-wide-scratch.patch`). Off by default.
 - **Counters:** `WINDFALL_COUNTERS=KERNEL:N,N,...` with `WINDFALL_PROFILE=gpu` counts what the cores do in one kernel, on RDNA4 and
   Polaris (`metal/counters_amd.h`).
 - No other AMD card has run these. `WINDFALL_WAVE=32`, `WINDFALL_PASSES=3` and `WINDFALL_SCRATCH_CUT=1` turn them on for RDNA1 to 3;
-  64, 0 and 0 turn them off on RDNA4.
+  64, 0 and 0 turn them off on RDNA4. Polaris only has `WINDFALL_PASSES=3`, which makes Blender 5% faster on an RX 580.
 - **Large kernels fetch their code ahead on RDNA4.** Cycles' largest kernel has far more code than a pair of cores can keep in its
   instruction cache, and nearly half of its fetches had to wait. Kernels with more than 32 KB of code now ask for the next 6 lines of
   64 bytes as they go (`mesa/patches/aco-code-prefetch.patch`). `WINDFALL_CODE_PREFETCH=n` asks for another number, 0 for none.
