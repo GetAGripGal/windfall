@@ -55,6 +55,14 @@ Then, in the package's folder. This needs no Xcode, and can be done on another M
 ./sign.sh "Apple Development" ~/Downloads/DRIVER.provisionprofile ~/Downloads/APP.provisionprofile
 ```
 
+GitHub can do that for each build, too. Export the certificate with its key from Keychain Access as a `.p12` with a long password, and set four secrets in the
+repository: `MAC_DEV_P12`, `MAC_DEV_DRIVER_PROFILE` and `MAC_DEV_APP_PROFILE` (the files in base64), and `MAC_DEV_P12_PASSWORD`. The "Mac extension"
+workflow then also has the artifact `windfall-mac-signed`, encrypted with that password because everyone can download it:
+
+```sh
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in windfall-mac-signed.tar.gz.enc | tar xz
+```
+
 If the Mac has a Windfall driver that was installed with SIP off, run `./windfall-mac uninstall` before you turn SIP on. After that, install and start as above.
 A MacBook asks whether to allow a new accessory when you connect the dock: unlock it and allow that. Keep the lid open and the charger connected while the card
 runs, because closing the lid is [a sleep](#sleep-restarts-and-the-docks-power). No MacBook has been tried yet.
@@ -308,7 +316,7 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
   with `windfall-mac` on a Mac without a card.
 - [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
-- [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate.
+- [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate, and [sign_ci.sh](sign_ci.sh) runs it on GitHub.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
 - [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it.

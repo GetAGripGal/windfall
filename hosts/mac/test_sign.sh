@@ -12,7 +12,7 @@ distinguished_name=dn
 x509_extensions=ext
 prompt=no
 [dn]
-CN=Windfall test
+CN=Apple Development: Windfall test
 [ext]
 basicConstraints=critical,CA:false
 keyUsage=critical,digitalSignature
@@ -45,10 +45,10 @@ profile app org.windfall.mac '<key>com.apple.developer.system-extension.install<
 cp -R "$HERE/../../build/mac/Windfall.app" .
 export WINDFALL_APP=$TMP/Windfall.app
 refuses() { local why=$1 out; shift; if out=$("$HERE/sign.sh" "$@" 2>&1) || ! grep -q "$why" <<<"$out"; then echo "FAILED: should say $why: $out"; exit 1; fi; }
-refuses 'lacks com.apple.developer.driverkit.allow-any' "Windfall test" half.provisionprofile app.provisionprofile
-refuses 'not for org.windfall.mac.driver' "Windfall test" app.provisionprofile driver.provisionprofile
-refuses 'not a provisioning profile' "Windfall test" driver.plist app.provisionprofile
-"$HERE/sign.sh" "Windfall test" driver.provisionprofile app.provisionprofile 2>&1 | tee sign.log
+refuses 'lacks com.apple.developer.driverkit.allow-any' "Apple Development: Windfall test" half.provisionprofile app.provisionprofile
+refuses 'not for org.windfall.mac.driver' "Apple Development: Windfall test" app.provisionprofile driver.provisionprofile
+refuses 'not a provisioning profile' "Apple Development: Windfall test" driver.plist app.provisionprofile
+"$HERE/sign.sh" "Apple Development: Windfall test" driver.provisionprofile app.provisionprofile 2>&1 | tee sign.log
 grep -q "isn't in driver.provisionprofile" sign.log
 DEXT=$WINDFALL_APP/Contents/Library/SystemExtensions/org.windfall.mac.driver.dext
 codesign -d --entitlements - --xml "$DEXT" 2>/dev/null | plutil -convert json -o - - | tee signed.json
@@ -60,4 +60,18 @@ assert json.load(open("signed.json")) == {"com.apple.application-identifier": "T
 END
 cmp driver.provisionprofile "$DEXT/embedded.provisionprofile"
 codesign -dv "$DEXT" 2>&1 | grep 'flags=.*runtime'
-echo "sign.sh works"
+
+# The same from secrets, as for the package
+mkdir -p package/windfall-mac
+cp -R "$HERE/../../build/mac/Windfall.app" "$HERE/sign.sh" package/windfall-mac/
+unset WINDFALL_APP
+security delete-keychain "$KEYCHAIN" # two with the same certificate would be ambiguous
+"$HERE/sign_ci.sh" package/windfall-mac none.enc | grep -q "MAC_DEV_P12 isn't set"
+MAC_DEV_P12=$(base64 -i cert.p12) MAC_DEV_P12_PASSWORD=test MAC_DEV_DRIVER_PROFILE=$(base64 -i driver.provisionprofile) \
+    MAC_DEV_APP_PROFILE=$(base64 -i app.provisionprofile) "$HERE/sign_ci.sh" package/windfall-mac signed.enc | tee ci.log
+! grep -qi 'windfall test\|another Mac' ci.log || { echo "FAILED: the log names the owner"; exit 1; }
+mkdir opened
+PASSWORD=test /usr/bin/openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASSWORD -in signed.enc | tar -C opened -xz
+codesign --verify --deep --strict opened/windfall-mac/Windfall.app
+cmp driver.provisionprofile "opened/windfall-mac/Windfall.app/${DEXT#*Windfall.app/}/embedded.provisionprofile"
+echo "sign.sh and sign_ci.sh work"

@@ -104,6 +104,19 @@ jobs:
         with:
           name: windfall-mac
           path: build/windfall-mac.tar.gz
+      - name: The same, signed for the Macs of whoever owns the certificate in the secrets
+        if: github.ref_type != 'tag' # nothing about it should stop a release
+        env:
+          MAC_DEV_P12: ${{ secrets.MAC_DEV_P12 }}
+          MAC_DEV_P12_PASSWORD: ${{ secrets.MAC_DEV_P12_PASSWORD }}
+          MAC_DEV_DRIVER_PROFILE: ${{ secrets.MAC_DEV_DRIVER_PROFILE }}
+          MAC_DEV_APP_PROFILE: ${{ secrets.MAC_DEV_APP_PROFILE }}
+        run: hosts/mac/sign_ci.sh build/windfall-mac build/windfall-mac-signed.tar.gz.enc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windfall-mac-signed
+          path: build/windfall-mac-signed.tar.gz.enc
+          if-no-files-found: ignore
   list: # apart from the package: if a program with the plug-in took the desktop down, the job would end with it
     needs: package
     runs-on: macos-26
