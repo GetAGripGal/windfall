@@ -1243,7 +1243,7 @@ static void dependent_launch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
 }
 
 /* A launch that reads what thousands of threadgroups before it added up with atomics, like the histograms of Geekbench's RAW test:
- * on Blackwell the last ones were still on their way when the reader started, in about one of a hundred. Two command buffers at
+ * on Blackwell the last ones were still on their way when the reader started, if the first launch started it (WINDFALL_CHAIN=1). Two command buffers at
  * a time, so that the second one's commands arrive while the first one's launches run. */
 static void late_atomics_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
