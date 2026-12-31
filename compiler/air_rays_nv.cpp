@@ -507,7 +507,10 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
         "  %%%s.4 = shufflevector <3 x i32> %%%s.i, <3 x i32> undef, <4 x i32> <i32 0, i32 1, i32 2, i32 3>", v, v, v, v);
    t("  %%tmin.i = bitcast float %%tmin to i32");
    t("  %%s4 = insertelement <4 x i32> %%o.4, i32 %%tmin.i, i32 3");
-   t("  br i1 %%unseen, label %%over, label %%ask");
+   t("  %%root.hi = extractelement <2 x i32> %%root, i32 1");
+   t("  %%root.none = icmp eq i32 %%root.hi, 0"); /* not built */
+   t("  %%nothing = or i1 %%unseen, %%root.none");
+   t("  br i1 %%nothing, label %%over, label %%ask");
 
    /* one session. Each goes on where the last one stopped; the ray is as long as to the nearest hit that counts */
    t("ask:");

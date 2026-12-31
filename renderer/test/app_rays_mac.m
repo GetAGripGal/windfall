@@ -3,7 +3,9 @@
  * Ray tracing through Metal itself: the scenes and shaders of test_app_rays.c on a Mac's own device, or on Windfall's in an app.
  * On an Apple GPU it checks the test, and what Windfall takes for Metal's rules.
  *   clang -O2 -fobjc-arc -I../metal app_rays_mac.m -framework Foundation -framework Metal -o app_rays_mac
- *   ./app_rays_mac app_rays.metal SEED ROUNDS     (or a .metallib of it; ROUNDS 0 measures the speed only)
+ *   ./app_rays_mac app_rays.metal SEED ROUNDS [NAME]    (or a .metallib of it; ROUNDS 0 measures the speed only)
+ * NAME: another device than the system's, by a part of its name: Windfall's for compute (metal/). That one has no intersection
+ * queries and doesn't draw, and says so with supportsRaytracingFromRender; those parts are left out then.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -166,7 +168,10 @@ static int fire(id<MTLCommandBuffer> c, id<MTLComputeCommandEncoder> e, const ch
 static uint32_t soup_or_mesh(uint32_t i) { return i & 1 ? MESH : SOUP; }
 
 static int in_arguments(uint8_t *mem) {
-    id<MTLArgumentEncoder> a = [[lib newFunctionWithName:@"scene"] newArgumentEncoderWithBufferIndex:0];
+    MTLArgumentDescriptor *what = [MTLArgumentDescriptor argumentDescriptor], *where = [MTLArgumentDescriptor argumentDescriptor];
+    what.index = 0, what.dataType = MTLDataTypeInstanceAccelerationStructure;
+    where.index = 1, where.dataType = MTLDataTypePointer, where.access = MTLArgumentAccessReadWrite;
+    id<MTLArgumentEncoder> a = [dev newArgumentEncoderWithArguments:@[what, where]];
     id<MTLBuffer> scene = [dev newBufferWithLength:a.encodedLength options:MTLResourceStorageModeShared];
     if (!a || !scene) return puts("no argument encoder"), 1;
     [a setArgumentBuffer:scene offset:0];
@@ -273,13 +278,18 @@ static int speed(void) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 4) return fprintf(stderr, "usage: %s app_rays.metal SEED ROUNDS\n", argv[0]), 2;
+        if (argc != 4 && argc != 5) return fprintf(stderr, "usage: %s app_rays.metal SEED ROUNDS [NAME]\n", argv[0]), 2;
         setvbuf(stdout, NULL, _IOLBF, 0);
         const int seed = atoi(argv[2]), rounds = atoi(argv[3]);
         srand((unsigned)seed);
-        dev = MTLCreateSystemDefaultDevice();
+        if (argc == 4) dev = MTLCreateSystemDefaultDevice();
+        else
+            for (id<MTLDevice> d in MTLCopyAllDevices())
+                if (strstr(d.name.UTF8String, argv[4])) dev = d;
+        if (!dev) return puts("no such device"), 3;
         printf("device: %s, ray tracing %d, from render %d\n", dev.name.UTF8String, dev.supportsRaytracing, dev.supportsRaytracingFromRender);
         if (!dev.supportsRaytracing) return 3;
+        const BOOL draws = dev.supportsRaytracingFromRender;
         NSError *error = nil;
         NSString *path = @(argv[1]);
         if ([path hasSuffix:@".metallib"]) lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
@@ -293,7 +303,7 @@ int main(int argc, char **argv) {
         all = [dev newBufferWithLength:ARENA_BYTES options:MTLResourceStorageModeShared];
         uint8_t *mem = all.contents;
         for (NSString *name in @[@"closest", @"settings", @"query", @"scene", @"judged"])
-            if (!kernel(name)) return 1;
+            if ((draws || ![name isEqual:@"query"]) && !kernel(name)) return 1;
         id<MTLIntersectionFunctionTable> functions = table();
         if (!functions) return 1;
         int rc = speed();
@@ -321,6 +331,7 @@ int main(int argc, char **argv) {
             const uint32_t type = (uint32_t)round % 3 == 2 ? 3 : (uint32_t)round % 3;
             scatter(type);
             for (int k = 0; k < 3 && !rc; k++) {
+                if (k == 1 && !draws) continue;
                 NSString *const what = @[@"an intersector", @"a query", @"functions in a table"][(NSUInteger)k];
                 aim(mem, 8);
                 now = *w = round ? (struct settings){rnd(2), rnd(3), rnd(4) ? 0 : 1u << rnd(2), rnd(3) ? 0 : 1 + rnd(2), rnd(3) ? 0 : 1 + rnd(2),
@@ -344,7 +355,7 @@ int main(int argc, char **argv) {
                 break;
             }
         rc = rc || in_arguments(mem);
-        rc = in_fragments() || rc;
+        if (draws) rc = in_fragments() || rc;
         printf("seed %d, rays through Metal: %s\n", seed, rc || failed ? "FAIL" : "PASS");
         return rc || failed;
     }
