@@ -258,15 +258,6 @@ Buffers that the next commands will probably use are compared by helper threads 
     if (!ok)
        say(why, why_size, "no memory to send a buffer of %zu bytes to the GPU", buffer->size);
     return ok ? 0 : -1;
-@@ -3647,7 +3714,7 @@
-       bool differs = false;
-       for (end = from; end < to; differs = true) {
-          const size_t next = MIN2((end / RWA_PAGE + 1) * RWA_PAGE, to);
--         const bool same = !memcmp(now + end, buffer->last + end, next - end);
-+         const bool same = same_bytes(now + end, buffer->last + end, next - end);
-          if (same && !differs)
-             end = next;
-          if (same)
 @@ -4063,6 +4130,7 @@
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
