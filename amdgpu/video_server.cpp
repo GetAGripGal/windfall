@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "video_server.hpp"
 #include "../video/client.hpp"
+#include "polaris_codec.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -21,6 +22,7 @@
 namespace {
 
 using namespace windfall;
+using amdgpu::VideoWork;
 using Clock = std::chrono::steady_clock;
 
 int g_wake[2] = {-1, -1}; // signals and streams that end wake serve_video
@@ -83,7 +85,11 @@ public:
             if (r.ok)
                 printf("Video: %s, %ux%u at %.2f fps, %u kbit/s\n", q.format.hevc ? "HEVC" : "H.264", q.format.width, q.format.height,
                        double(q.format.fpsNum) / q.format.fpsDen, q.format.bitrate / 1000), fflush(stdout);
-            if (send_all(fd, &r, sizeof r) && r.ok && (!r.shared || video::send_file(fd, s.file))) encode_all(fd, s);
+            const std::vector<uint8_t> own = r.ok ? s.encoder->parameters() : std::vector<uint8_t>{};
+            r.parameters = uint32_t(own.size());
+            if (send_all(fd, &r, sizeof r) && r.ok && (!r.shared || video::send_file(fd, s.file)) &&
+                (own.empty() || video::send_all(fd, own.data(), own.size())))
+                encode_all(fd, s);
         }
         end(s);
         close(fd);
@@ -174,6 +180,8 @@ private:
         size_t sharedBytes = 0;
         uint64_t inputs[video::kSlots]{}; // with VideoHost::everything: the encoder's pictures in VRAM
         uint64_t room = 0; // for a coded picture, in ram_
+        uint64_t coded = 0, shown = 0; // with VideoHost::back: the block's own coded and decoded picture in VRAM
+        VideoWork work = VideoWork::Decode;
         int file = -1;
         bool begun = false;
     };
@@ -182,9 +190,9 @@ private:
         const auto at = [&](uint64_t offset) { return block_->address(offset); };
         return {at(s.session), at(s.references), at(s.offsets.pictures[slot]), at(s.offsets.bitstream[slot]), at(s.feedback), 0};
     }
-    bool run(const std::vector<uint32_t> &ib) {
+    bool run(const Stream &s, const std::vector<uint32_t> &ib) {
         if (stuck_ || !block_) return false;
-        if (block_->run(ib)) return true;
+        if (block_->run(ib, s.work)) return true;
         stuck_ = true, wake('h');
         return false;
     }
@@ -207,19 +215,24 @@ private:
     video::Reply open(Stream &s, const vcn::Format &f) {
         const std::scoped_lock lock(inputMutex_, ramMutex_, mutex_);
         if (!ready()) return {};
-        s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
+        s.work = f.hevc ? VideoWork::EncodeHevc : VideoWork::EncodeH264;
+        if (block_->generation() > 3) s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
+        else if (!polaris::usable(f)) return printf("Video: %ux%u is larger than this card encodes\n", f.width, f.height), video::Reply{};
+        else if (f.hevc) s.encoder = std::make_unique<polaris::HevcEncoder>(f);
+        else s.encoder = std::make_unique<polaris::AvcEncoder>(f, ++handle_, host_.twoPipes);
         const vcn::Layout &l = s.encoder->layout();
         // Only the card uses the references, and there is little VRAM that the CPU reaches where everything else is in RAM
         bool ok = take(s, vcn::kSessionBytes, false, s.session) && take(s, l.references, host_.everything, s.references) &&
                   take(s, vcn::kFeedbackBytes, false, s.feedback);
         // The card gets a copy of each picture: HEVC's encoder reads it so often that it is 3 times slower with the original in RAM
         for (uint32_t i = 0; ok && host_.everything && i < video::kSlots; ++i) ok = take(s, l.input, true, s.inputs[i]);
+        if (ok && host_.back) ok = take(s, l.bitstream, true, s.coded);
         if (host_.everything && !(ok && reach(inputRam_, l.input, kMostInput) && share(s, l.input, l.bitstream, 0, l.bitstream)))
             return printf("Video: no room for %ux%u\n", f.width, f.height), video::Reply{};
         for (uint32_t i = 0; ok && !host_.everything && i < video::kSlots; ++i)
             ok = take(s, l.input, false, s.offsets.pictures[i]) && take(s, l.bitstream, false, s.offsets.bitstream[i]);
         if (!ok) return printf("Video: not enough VRAM for %ux%u\n", f.width, f.height), video::Reply{};
-        s.begun = run(s.encoder->begin(buffers(s, 0)));
+        s.begun = run(s, s.encoder->begin(buffers(s, 0)));
         streams_ += s.begun;
         s.offsets.ok = s.begun;
         return s.offsets;
@@ -240,16 +253,17 @@ private:
         video::Reply r;
         if (stuck_ || !block_) return r;
         vcn::Encoder::Buffers b = buffers(s, q.slot);
-        if (s.shared && !(b.bitstream = block_->share(ram_))) return r;
+        if (s.shared && !(b.bitstream = host_.back ? block_->address(s.coded) : block_->share(ram_))) return r;
         if (s.shared) b.input = block_->address(s.inputs[q.slot]);
         if (q.key) s.encoder->force_key();
         r.key = s.encoder->next_is_key();
-        feedback(s, 1) = 0;
-        if (!run(s.encoder->frame(b))) return r;
-        r.bytes = vcn::coded_bytes([&](unsigned i) -> uint32_t { return feedback(s, i); });
+        for (unsigned i = 0; i < 10; ++i) feedback(s, i) = 0;
+        if (!run(s, s.encoder->frame(b))) return r;
+        r.bytes = s.encoder->coded_bytes([&](unsigned i) -> uint32_t { return feedback(s, i); });
         r.ok = r.bytes && r.bytes <= s.encoder->layout().bitstream;
         if (!r.ok) printf("Video: the encoder made no picture (status 0x%x, %u bytes)\n", uint32_t(feedback(s, 1)), r.bytes), r.bytes = 0;
         lock.unlock();
+        if (r.ok && host_.back && !host_.back(s.coded, (r.bytes + 3) & ~3u, ram_)) return printf("Video: a coded picture did not get back\n"), video::Reply{};
         if (r.ok && s.shared) fetch(s.shared + s.offsets.bitstream[q.slot], r.bytes);
         return r;
     }
@@ -280,6 +294,7 @@ private:
     }
     vcn::Decoder::Buffers coded_buffers(const Stream &s, uint32_t slot) const {
         const auto at = [&](uint64_t offset) { return block_->address(offset); };
+        if (host_.back) return {at(s.session), at(s.context), at(s.message), at(s.coded), at(s.shown), at(s.references)};
         const uint64_t ram = s.shared ? block_->share(ram_) : 0;
         return {at(s.session), at(s.context), at(s.message),
                 s.offsets.shared == video::EVERYTHING ? ram + s.decoder->layout().output : at(s.offsets.bitstream[slot]),
@@ -320,8 +335,11 @@ private:
             memcpy(to, const_cast<const uint8_t *>(at), n), to += n;
         });
     }
-    static void store(const Pieces &pieces, size_t to, const uint8_t *from, size_t bytes) { // only where PCIe is coherent
-        parts(pieces, to, bytes, [&](volatile uint8_t *at, size_t n) { memcpy(const_cast<uint8_t *>(at), from, n), from += n; });
+    void store(const Pieces &pieces, size_t to, const uint8_t *from, size_t bytes) const {
+        parts(pieces, to, bytes, [&](volatile uint8_t *at, size_t n) { 
+            memcpy(const_cast<uint8_t *>(at), from, n), from += n;
+            if (host_.back) windfall::amdgpu::discard_cache(at, n);
+        });
         std::atomic_thread_fence(std::memory_order_seq_cst); // the block's start of a frame flushes it
     }
     // The encoder takes multiples of 16: the picture's last pixels again, and not what was there before
@@ -340,7 +358,7 @@ private:
     bool share(Stream &s, uint64_t picture, uint64_t bitstream, uint64_t front, uint64_t least) {
         s.room = std::min(bitstream, kMostRam - 4096 - std::min(front, kMostRam - 4096));
         if (s.room < least) return printf("Video: larger than this computer's way to the card takes\n"), false;
-        if (!reach(ram_, front + s.room + 4096, kMostRam) || !block_->share(ram_)) return printf("Video: decoded pictures stay in VRAM, which the CPU reads slowly\n"), false;
+        if (!reach(ram_, std::max(front + s.room + 4096, host_.back ? picture : 0), kMostRam) || (!host_.back && !block_->share(ram_))) return printf("Video: decoded pictures stay in VRAM, which the CPU reads slowly\n"), false;
         const std::string name = "/windfall.video." + std::to_string(getpid());
         shm_unlink(name.c_str());
         const int own = shm_open(name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -363,11 +381,14 @@ private:
     video::Reply open(Stream &s, const vcn::CodedFormat &f) {
         const std::scoped_lock lock(ramMutex_, mutex_);
         if (!ready()) return {};
-        s.decoder = std::make_unique<vcn::Decoder>(f, ++handle_, block_->generation());
+        if (block_->generation() > 3) s.decoder = std::make_unique<vcn::Decoder>(f, ++handle_, block_->generation());
+        else if (!polaris::usable(f)) return printf("Video: %ux%u is larger than this card decodes\n", f.width, f.height), video::Reply{};
+        else s.decoder = std::make_unique<polaris::Decoder>(f, ++handle_);
         const vcn::CodedLayout &l = s.decoder->layout();
         bool ok = take(s, vcn::kSessionBytes, false, s.session) && take(s, vcn::kCodedMessageBytes, false, s.message) &&
-                  take(s, l.context, true, s.context) && take(s, uint64_t(l.reference) * f.slots, true, s.references);
-        const bool shared = ok && (host_.everything ? share(s, l.output, l.bitstream, l.output, std::min(l.bitstream, 4u << 20)) : share(s, l.output, 0, l.output, 0));
+                  take(s, l.context, true, s.context) && take(s, l.references, true, s.references);
+        if (ok && host_.back) ok = take(s, l.bitstream, true, s.coded) && take(s, l.output, true, s.shown);
+        const bool shared = ok && (host_.everything ? share(s, l.output, l.bitstream, host_.back ? 0 : l.output, std::min(l.bitstream, 4u << 20)) : share(s, l.output, 0, l.output, 0));
         if (host_.everything && !shared) return printf("Video: no room to decode %ux%u\n", f.width, f.height), video::Reply{};
         for (uint32_t i = 0; ok && !host_.everything && i < video::kSlots; ++i)
             ok = (shared || take(s, l.output, false, s.offsets.pictures[i])) && take(s, l.bitstream, false, s.offsets.bitstream[i]);
@@ -375,7 +396,7 @@ private:
         std::vector<uint32_t> message;
         const auto ib = s.decoder->begin(coded_buffers(s, 0), message);
         write(s.message, message);
-        s.offsets.ok = s.begun = run(ib);
+        s.offsets.ok = s.begun = run(s, ib);
         streams_ += s.begun;
         return s.offsets;
     }
@@ -384,7 +405,8 @@ private:
         if (s.shared) ram.lock();
         if (s.offsets.shared == video::EVERYTHING) {
             if (p.bytes > s.room) return printf("Video: a coded picture is too large (%u bytes)\n", p.bytes), false;
-            store(ram_, s.decoder->layout().output, s.shared + s.offsets.bitstream[slot], p.bytes);
+            store(ram_, host_.back ? 0 : s.decoder->layout().output, s.shared + s.offsets.bitstream[slot], p.bytes);
+            if (host_.back && !host_.copy(ram_, (p.bytes + 3) & ~3u, s.coded)) return printf("Video: a coded picture did not get to the card\n"), false;
         }
         std::unique_lock lock(mutex_);
         if (stuck_ || !block_) return false;
@@ -392,8 +414,9 @@ private:
         const auto ib = s.decoder->frame(coded_buffers(s, slot), p, message);
         if (ib.empty()) return false;
         write(s.message, message);
-        if (!run(ib)) return false;
+        if (!run(s, ib)) return false;
         lock.unlock();
+        if (host_.back && !host_.back(s.shown, s.decoder->layout().output, ram_)) return printf("Video: a picture did not get back\n"), false;
         if (s.shared) fetch(s.shared + s.offsets.pictures[slot], s.decoder->layout().output);
         return true;
     }
@@ -401,7 +424,13 @@ private:
     void end(Stream &s) {
         const std::lock_guard lock(mutex_);
         if (s.begun) --streams_;
-        if (s.begun && s.encoder) run(s.encoder->end(buffers(s, 0)));
+        if (s.begun && s.encoder) run(s, s.encoder->end(buffers(s, 0)));
+        if (s.begun && s.decoder && !stuck_) {
+            std::vector<uint32_t> message;
+            const auto ib = s.decoder->end(coded_buffers(s, 0), message);
+            write(s.message, message);
+            if (!ib.empty()) run(s, ib);
+        }
         // A block that hangs may still write there: leave that to the end of the process
         for (const uint64_t at : s.memory)
             if (!stuck_) host_.release(at);

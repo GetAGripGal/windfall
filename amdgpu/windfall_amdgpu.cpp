@@ -604,7 +604,9 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     g_accel = open_accelerator();
     VideoHost host;
     host.vram = bus.vram;
+    const bool polaris = !windfall::amdgpu::is_navi32(bus.deviceId) && !windfall::amdgpu::is_navi48(bus.deviceId);
     host.start = [&] {
+        if (polaris) return windfall::amdgpu::gfx8_video(bus, fwDir);
         return windfall::amdgpu::is_navi48(bus.deviceId) ? windfall::amdgpu::gfx12_video(bus, fwDir) : windfall::amdgpu::gfx11_video(bus, fwDir);
     };
     host.allocate = [&](uint64_t bytes, bool high, uint64_t &offset) {
@@ -625,14 +627,25 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_INFO, nullptr, 0, info, &n) != KERN_SUCCESS || !info[0]) die("the GPU is not running");
     if (!host.allocate(4096, false, fill)) die("no VRAM for the video service");
     std::mutex dma; // one list of commands at a time
-    // The command processor's DMA_DATA, 16 MiB at a time: zeros, or the start of these pieces of RAM
-    const auto fill_vram = [&bus, &dma, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes) {
+    // The command processor's DMA_DATA: zeros, or the start of these pieces of RAM; or to them. Polaris: at most 1 MiB at a time, past its L2
+    const auto fill_vram = [&bus, &dma, polaris, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes,
+                                                                       bool back = false) {
         const std::lock_guard lock(dma);
         auto *ib = reinterpret_cast<volatile uint32_t *>(bus.vram + fill);
         uint32_t dwords = 0;
+        const uint32_t vram = polaris ? 0 : 3, most = polaris ? 1u << 20 : 16u << 20;
+        const auto submit = [&] {
+            if (from || polaris) ib[dwords - 6] = ib[dwords - 6] | 1u << 31; // CP_SYNC, so that all of it is there
+            for (; dwords % 8; ++dwords) ib[dwords] = 3u << 30 | 0x3fffu << 16 | 0x10u << 8; // NOP
+            __asm__ volatile("dsb sy" ::: "memory");
+            (void)ib[0];
+            const uint32_t fence = accel_submit(nullptr, fbMc + fill, dwords);
+            dwords = 0;
+            return fence && accel_wait(nullptr, fence);
+        };
         size_t piece = 0;
         for (uint64_t done = 0, before = 0; done < bytes; dwords += 7) {
-            uint64_t n = std::min<uint64_t>(bytes - done, 16u << 20), source = 0;
+            uint64_t n = std::min<uint64_t>(bytes - done, most), source = 0;
             const uint64_t to = fbMc + offset + done;
             if (from) {
                 if (piece == from->size()) return false;
@@ -640,18 +653,14 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
                 source = m.bus + (done - before), n = std::min(n, before + m.bytes - done);
                 if (done + n == before + m.bytes) before += m.bytes, ++piece;
             }
-            if (dwords + 7 + 8 > 1024) return false;
-            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, (from ? 3u : 2u) << 29 | 3u << 20, uint32_t(source), uint32_t(source >> 32),
-                                   uint32_t(to), uint32_t(to >> 32), uint32_t(n)};
+            if (dwords + 7 + 8 > 1024 && !submit()) return false;
+            const uint64_t at = back ? to : source, target = back ? source : to;
+            const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, (from ? vram : 2u) << 29 | vram << 20, uint32_t(at), uint32_t(at >> 32),
+                                   uint32_t(target), uint32_t(target >> 32), uint32_t(n)};
             for (int i = 0; i < 7; ++i) ib[dwords + i] = p[i];
             done += n;
         }
-        if (from) ib[dwords - 6] = 1u << 31 | 3u << 29 | 3u << 20; // the last one: CP_SYNC, so that all of it is there
-        for (; dwords % 8; ++dwords) ib[dwords] = 3u << 30 | 0x3fffu << 16 | 0x10u << 8; // NOP
-        __asm__ volatile("dsb sy" ::: "memory");
-        (void)ib[0];
-        const uint32_t fence = accel_submit(nullptr, fbMc + fill, dwords);
-        return fence && accel_wait(nullptr, fence);
+        return submit();
     };
     host.clear = [&](uint64_t offset, uint64_t bytes) { return fill_vram(nullptr, offset, bytes); };
     host.copy = [&](const std::vector<windfall::amdgpu::HostMemory> &from, uint64_t bytes, uint64_t to) { return fill_vram(&from, to, bytes); };
@@ -687,6 +696,11 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
 #ifdef WINDFALL_MAC
     host.everything = true; // the CPU reaches 256 MiB of a card in a dock, and clients get 32 of them
 #endif
+    if (polaris) { // of its 256 MiB the desktop has most
+        host.everything = true;
+        host.back = [&](uint64_t from, uint64_t bytes, const std::vector<windfall::amdgpu::HostMemory> &to) { return fill_vram(&to, from, bytes, true); };
+        host.twoPipes = windfall::amdgpu::is_polaris10(bus.deviceId, bus.revision);
+    }
     printf("Serving the video encoder and decoder at %s\n", windfall::video::socket_path());
     fflush(stdout);
     return serve_video(host, windfall::video::socket_path());
@@ -4186,7 +4200,8 @@ int main(int argc, char **argv) {
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
 #endif
-    if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+    const int polaris = polaris_chip(dev.deviceId, dev.revision);
+    if (cmd == "video" && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
 #endif
