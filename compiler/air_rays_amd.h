@@ -7,6 +7,16 @@
  * goes on from the nodes' parents instead.
  */
 void
+amd_slots(Text &t)
+{
+   for (const char *v : {"stack", "cur", "prev", "parent", "place", "top", "bottom", "steps"})
+      t("  %%w.%s = alloca i32", v);
+   for (const char *v : {"o", "d"})
+      t("  %%w.%s = alloca <4 x i32>", v);
+   t("  %%w.second = alloca i1");
+   t("  %%w.base = alloca <2 x i32>");
+}
+void
 amd_walk(Text &t, bool instancing)
 {
    const unsigned none = 0xffffffffu, end = 0xfffffffeu, skip = 0xfffffff9u, root = 5, no_instance = 0xfffffffeu;
@@ -47,16 +57,11 @@ amd_walk(Text &t, bool instancing)
    /* nothing is over before the walk says so */
    t("  %%to0.0 = add i32 1, 0");
    t("  %%to0.1 = add i32 0, 0");
-   for (const char *v : {"stack", "cur", "prev", "parent", "place", "top", "bottom", "steps"})
-      t("  %%w.%s = alloca i32", v);
    for (const char *v : {"o", "d"})
-      t("  %%w.%s = alloca <4 x i32>\n"
-        "  %%%s.i = bitcast <3 x float> %%%s to <3 x i32>\n"
+      t("  %%%s.i = bitcast <3 x float> %%%s to <3 x i32>\n"
         "  %%%s.4 = shufflevector <3 x i32> %%%s.i, <3 x i32> zeroinitializer, <4 x i32> <i32 0, i32 1, i32 2, i32 3>\n"
-        "  store <4 x i32> %%%s.4, ptr %%w.%s", v, v, v, v, v, v, v);
-   t("  %%w.second = alloca i1");
+        "  store <4 x i32> %%%s.4, ptr %%w.%s", v, v, v, v, v, v);
    t("  store i1 false, ptr %%w.second");
-   t("  %%w.base = alloca <2 x i32>");
    t("  store <2 x i32> %%root, ptr %%w.base");
    t("  %%stack.new = call i32 @%s()", MF_AIR_RAY_STACK_START);
    t("  store i32 %%stack.new, ptr %%w.stack");
@@ -66,7 +71,9 @@ amd_walk(Text &t, bool instancing)
    t("  store i32 %u, ptr %%w.bottom", no_instance);
    t("  store i32 0, ptr %%w.place");
    t("  store i32 0, ptr %%w.steps");
-   t("  br i1 %%unseen, label %%over, label %%ask");
+   t("  %%root.none = icmp eq i64 %%root.n, 0"); /* not built */
+   t("  %%nothing = or i1 %%unseen, %%root.none");
+   t("  br i1 %%nothing, label %%over, label %%ask");
 
    t("ask:");
    t("  %%now.t = load float, ptr %%v.best");
@@ -87,8 +94,8 @@ amd_walk(Text &t, bool instancing)
    t("  %%leave.1 = icmp eq i32 %%s.prev, %%s.bottom");
    t("  %%leave.2 = and i1 %%lost, %%leave.1");
    t("  %%leave.3 = or i1 %%leave.0, %%leave.2");
-   t("  br i1 %%leave.3, label %%left, label %%stay");
-   t("left:");
+   t("  br i1 %%leave.3, label %%outside, label %%stay");
+   t("outside:");
    t("  %%left.stack = or i32 %%s.stack, %u", 1u << 31);
    t("  store i32 %%left.stack, ptr %%w.stack");
    t("  store i32 %u, ptr %%w.bottom", no_instance);
@@ -97,7 +104,7 @@ amd_walk(Text &t, bool instancing)
    t("  store <4 x i32> %%d.4, ptr %%w.d");
    t("  br label %%stay");
    t("stay:");
-   t("  %%y.prev = phi i32 [ %%s.prev, %%leave ], [ %%s.top, %%left ]");
+   t("  %%y.prev = phi i32 [ %%s.prev, %%leave ], [ %%s.top, %%outside ]");
    t("  br i1 %%lost, label %%back, label %%look.at");
    /* the stack was too small: up to the parent, whose next child it will be. For that the parent has to sort as it did before */
    t("back:");
@@ -113,7 +120,8 @@ amd_walk(Text &t, bool instancing)
    t("  %%back.prev = zext i32 %%y.prev to i64");
    t("  %%back.sum = add i64 %%back.base, %%back.prev");
    t("  %%back.bytes = shl i64 %%back.sum, 3");
-   t("  %%back.at.n = add i64 %%back.bytes, %%back.off");
+   t("  %%back.low = and i64 %%back.bytes, 281474976710655"); /* without an instance's flags */
+   t("  %%back.at.n = add i64 %%back.low, %%back.off");
    t("  %%back.at = inttoptr i64 %%back.at.n to ptr addrspace(1)");
    t("  %%back.up = load i32, ptr addrspace(1) %%back.at, align 4");
    t("  br label %%back.on");
@@ -143,7 +151,7 @@ amd_walk(Text &t, bool instancing)
    for (unsigned i = 0; i < 5; i++)
       t("  %%%s = extractvalue %s %%a, %u", names[i], answer, i);
    for (unsigned i = 0; i < 8; i++)
-      t("  %%r%u = extractelement <4 x i32> %%r.%s, i32 %u", i, i < 4 ? "lo" : "hi", i % 4);
+      t("  %%got%u = extractelement <4 x i32> %%r.%s, i32 %u", i, i < 4 ? "lo" : "hi", i % 4);
    t("  store <4 x i32> %%r.o, ptr %%w.o");
    t("  store <4 x i32> %%r.d, ptr %%w.d");
    t("  %%is.inner.0 = and i32 %%node, 4");
@@ -157,7 +165,7 @@ amd_walk(Text &t, bool instancing)
    t("  store i32 %%node, ptr %%w.parent");
    t("  br label %%push");
    t("instance:");
-   t("  %%past = icmp eq i32 %%r7, %u", none);
+   t("  %%past = icmp eq i32 %%got7, %u", none);
    t("  br i1 %%past, label %%instance.past, label %%instance.in");
    t("instance.past:");
    t("  store <4 x i32> %%o.4, ptr %%w.o");
@@ -167,7 +175,7 @@ amd_walk(Text &t, bool instancing)
    t("instance.in:");
    t("  %%in.base = shufflevector <4 x i32> %%r.lo, <4 x i32> undef, <2 x i32> <i32 2, i32 3>");
    t("  store <2 x i32> %%in.base, ptr %%w.base");
-   t("  %%in.place = and i32 %%r6, 16777215");
+   t("  %%in.place = and i32 %%got6, 16777215");
    t("  store i32 %%in.place, ptr %%w.place");
    t("  store i32 %u, ptr %%w.bottom", root);
    t("  store i32 %%node, ptr %%w.top");
@@ -177,9 +185,9 @@ amd_walk(Text &t, bool instancing)
 
    /* A leaf has a box, or one or two triangles: the nearer one first, and then the node again for the other */
    t("leaf:");
-   t("  %%box = icmp slt i32 %%r1, 0");
-   t("  %%lt0 = bitcast i32 %%r0 to float");
-   t("  %%lt1 = bitcast i32 %%r4 to float");
+   t("  %%box = icmp slt i32 %%got1, 0");
+   t("  %%lt0 = bitcast i32 %%got0 to float");
+   t("  %%lt1 = bitcast i32 %%got4 to float");
    t("  %%first.0 = fcmp olt float %%lt0, %%lt1");
    t("  %%t.far = select i1 %%first.0, float %%lt1, float %%lt0");
    t("  %%second = load i1, ptr %%w.second");
@@ -191,14 +199,14 @@ amd_walk(Text &t, bool instancing)
    t("  store i1 %%twice, ptr %%w.second");
    t("  %%use.0 = xor i1 %%first.0, %%second");
    t("  %%m.t = select i1 %%use.0, float %%lt0, float %%lt1");
-   t("  %%m.u = select i1 %%use.0, i32 %%r1, i32 %%r5");
-   t("  %%m.v = select i1 %%use.0, i32 %%r2, i32 %%r6");
-   t("  %%m.k = select i1 %%use.0, i32 %%r3, i32 %%r7");
+   t("  %%m.u = select i1 %%use.0, i32 %%got1, i32 %%got5");
+   t("  %%m.v = select i1 %%use.0, i32 %%got2, i32 %%got6");
+   t("  %%m.k = select i1 %%use.0, i32 %%got3, i32 %%got7");
    t("  %%m.near = fcmp olt float %%m.t, %%now.t");
    t("  %%m.far = fcmp olt float %%tmin, %%m.t");
    t("  %%m.in = and i1 %%m.near, %%m.far");
    t("  %%meets = or i1 %%m.in, %%box");
-   t("  %%kind.k = select i1 %%box, i32 %%r3, i32 %%m.k");
+   t("  %%kind.k = select i1 %%box, i32 %%got3, i32 %%m.k");
    t("  %%l.hit0 = lshr i32 %%kind.k, 1");
    t("  %%l.hit1 = bitcast float %%m.t to i32");
    t("  %%m.u.a = and i32 %%m.u, 2147483647");

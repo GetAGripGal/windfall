@@ -181,6 +181,21 @@ static uint64_t wf_rays_tree(struct wf_rays_bytes *out, enum wf_rays_kind kind, 
     return root;
 }
 
+/* For RDNA4 instead: set it once, before the first structure */
+static int wf_rays_amd;
+struct wf_rays_shape { /* a primitive structure on the card */
+    uint64_t roots[2]; /* addresses; 0: none */
+    uint64_t geometries;
+    uint32_t count, table_offset, flags;
+    int opaque;
+    struct rays_box box;
+};
+struct wf_rays_instance_in {
+    float to_world[12]; /* 4 columns of 3 */
+    uint32_t mask, options, user_id, table_offset;
+    const struct wf_rays_shape *shape; /* NULL: nothing to hit */
+};
+#include "rays_amd.h"
 /* ---- a primitive structure ---- */
 struct wf_rays_geometry_in { /* its memory has been checked to hold all of it */
     int boxes, opaque;
@@ -280,6 +295,11 @@ static const char *wf_rays_primitive_make(struct wf_rays_primitive *out, const s
             }
         }
         uint64_t leaves = 0;
+        if (!wrong && n && wf_rays_amd) {
+            const struct wf_amd_leaves from = {.corners = corners, .numbers = numbers};
+            if ((out->roots[boxes] = wf_amd_tree(&out->bytes, refs, n, &from)) == UINT64_MAX) wrong = "out of memory";
+            n = 0; /* its leaves are there */
+        }
         if (!wrong && n) {
             out->roots[boxes] = wf_rays_tree(&out->bytes, boxes ? WF_RAYS_BOXES : WF_RAYS_TRIANGLES, refs, n,
                                              boxes ? sizeof(struct wf_rays_box) : WF_RAYS_TRIANGLE, order, &leaves);
@@ -331,18 +351,6 @@ static void wf_rays_primitive_place(struct wf_rays_primitive *p, uint64_t addres
 }
 
 /* ---- the structure that a ray starts in ---- */
-struct wf_rays_shape { /* a primitive structure on the card */
-    uint64_t roots[2]; /* addresses; 0: none */
-    uint64_t geometries;
-    uint32_t count, table_offset, flags;
-    int opaque;
-    struct rays_box box;
-};
-struct wf_rays_instance_in {
-    float to_world[12]; /* 4 columns of 3 */
-    uint32_t mask, options, user_id, table_offset;
-    const struct wf_rays_shape *shape; /* NULL: nothing to hit */
-};
 /* A primitive structure is one instance that stays where it is */
 static struct wf_rays_instance_in wf_rays_alone(const struct wf_rays_shape *s) {
     return (struct wf_rays_instance_in){{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, 0xffffffffu, 0, 0, 0, s};
@@ -408,9 +416,13 @@ static const char *wf_rays_scene_make(struct wf_rays_scene *out, const struct wf
             if (s->roots[k]) refs[n++] = (struct rays_ref){w, 2 * i + k};
     }
     uint64_t leaves = 0;
-    if (!wrong && (out->head.root = wf_rays_tree(&out->bytes, WF_RAYS_INSTANCES, refs, n, WF_RAYS_INSTANCE, order, &leaves)) == UINT64_MAX)
+    if (wf_rays_amd) {
+        const struct wf_amd_leaves from = {.in = in, .bits = bits};
+        if (!wrong && count >= 1u << 24) wrong = "too many instances";
+        if (!wrong && (out->head.root = wf_amd_tree(&out->bytes, refs, n, &from)) == UINT64_MAX) wrong = "out of memory";
+    } else if (!wrong && (out->head.root = wf_rays_tree(&out->bytes, WF_RAYS_INSTANCES, refs, n, WF_RAYS_INSTANCE, order, &leaves)) == UINT64_MAX)
         wrong = "out of memory";
-    for (uint32_t i = 0; i < n && !wrong; i++) {
+    for (uint32_t i = 0; i < n && !wrong && !wf_rays_amd; i++) {
         const uint32_t which = order[i] / 2;
         const uint64_t root = in[which].shape->roots[order[i] & 1];
         struct wf_rays_record r;
@@ -421,7 +433,7 @@ static const char *wf_rays_scene_make(struct wf_rays_scene *out, const struct wf
         memcpy(out->bytes.p + leaves + (size_t)i * sizeof w, w, sizeof w);
     }
     /* the leaves' masks, then the nodes' from the last one up: children come after their parents */
-    if (!wrong) {
+    if (!wrong && !wf_rays_amd) {
         const uint32_t nodes = (uint32_t)((leaves - out->head.root) / WF_RAYS_NODE);
         uint8_t *below = (uint8_t *)calloc(nodes + 1, 1);
         uint32_t (*w)[32] = (uint32_t(*)[32])(void *)(out->bytes.p + out->head.root);
@@ -450,7 +462,7 @@ static const char *wf_rays_scene_make(struct wf_rays_scene *out, const struct wf
 static void wf_rays_scene_place(struct wf_rays_scene *s, uint64_t address) {
     s->head.records = address;
     s->head.root += address;
-    s->head.root |= 0x10000000ull << 32; /* the cores want the tag with it */
+    if (!wf_rays_amd) s->head.root |= 0x10000000ull << 32; /* the cores want the tag with it */
 }
 /* Bytes that an app is told a structure needs; it's not our memory, which is made when it's built */
 static uint64_t wf_rays_most(uint64_t primitives, uint64_t instances) {

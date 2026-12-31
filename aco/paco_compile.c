@@ -1142,6 +1142,21 @@ lower_simd32(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * memory from MF_AIR_TG_PARAM_OFF + 4n of MF_AIR_IB_PARAM_UBO. They are laid
  * out after the kernel's own threadgroup memory at the lengths this variant
  * is compiled for, so the offsets are constants. */
+/* This thread's stack for ds_bvh_stack_push8_pop1_rtn, as RADV has it (radv_build_bvh_stack_rtn_addr): 32 threads' entries lie
+ * between each other. The place in words, from bit 15 on; the bits below it say how full it is. */
+static bool
+place_ray_stacks(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_ray_tracing_stack_base_lvp)
+      return false;
+   const uint32_t *at = data;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *id = nir_load_local_invocation_index(b);
+   nir_def *word = nir_iadd(b, nir_iand_imm(b, id, 31), nir_imul_imm(b, nir_ushr_imm(b, id, 5), 32 * MF_AIR_RAY_STACK_ENTRIES));
+   nir_def_replace(&in->def, nir_ishl_imm(b, nir_iadd_imm(b, word, *at / 4), 15));
+   return true;
+}
+
 struct tg_place {
    uint32_t off[MF_AIR_MAX_TG_BUFFERS];
    unsigned left;
@@ -1437,7 +1452,7 @@ paco_init_locked(char *err, size_t errlen)
    mf_air_global_size(true);        /* lower_grid_size */
    mf_air_barrier_flags(is_nvidia()); /* its barrier for buffers takes long */
    mf_air_constant_tables(true);         /* they go behind the code */
-   mf_air_ray_tracing(is_nvidia() ? mf_air_rays : NULL);
+   mf_air_ray_tracing(is_nvidia() ? mf_air_rays : g_info.gfx_level >= GFX12 ? mf_air_rays_amd : NULL);
    /* Larger arrays go to scratch memory: paco_nak.c, pick_arrays. With 128 words as RDNA4's limit, Blender's shade_background
     * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
     * run yet keep in registers what they did before. */
@@ -1804,6 +1819,15 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
          snprintf(err, errlen, "%s: a threadgroup buffer offset was not resolved", kernel);
          ralloc_free(s);
          return false;
+      }
+   }
+   if (g_info.gfx_level >= GFX12 && !is_nvidia()) { /* the stacks for walks through acceleration structures come last */
+      uint32_t at = (s->info.shared_size + 127u) & ~127u;
+      bool rays = false;
+      NIR_PASS(rays, s, nir_shader_intrinsics_pass, place_ray_stacks, nir_metadata_control_flow, &at);
+      if (rays) {
+         s->info.shared_size = at + align(wg, 32) * MF_AIR_RAY_STACK_ENTRIES * 4;
+         s->info.shared_memory_explicit_layout = true;
       }
    }
    if (s->info.shared_size > 65536) {

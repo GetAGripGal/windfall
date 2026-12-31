@@ -426,6 +426,8 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  store i1 false, ptr %%v.front");
    t("  store <2 x float> zeroinitializer, ptr %%v.uv");
    t("  store float %%tmax, ptr %%v.best");
+   if (g_amd)
+      amd_slots(t);
    for (const char *v : {"at1", "at2"})
       t("  store <4 x i32> zeroinitializer, ptr %%v.%s", v);
    t("  store <4 x i32> zeroinitializer, ptr %%v.at0");
