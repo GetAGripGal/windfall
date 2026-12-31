@@ -86,6 +86,8 @@ jobs:
         run: cc -O2 -Wall -Wextra -Irenderer/metal renderer/test/test_texel_hash.c -o /tmp/texel-hash && /tmp/texel-hash
       - name: Textures that the renderer keeps
         run: cc -O2 -Wall -Wextra -Werror -Irenderer/metal renderer/test/test_kept.c -o /tmp/kept && /tmp/kept
+      - name: Acceleration structures that share blocks of memory
+        run: cc -O2 -Wall -Wextra -Werror -Iinclude metal/test_parts.c -o /tmp/parts && /tmp/parts
       - name: Presents answered before their frame is done
         run: cc -O2 -Wall -Wextra -Werror -Irenderer/metal -Iinclude renderer/test/test_ahead.c -o /tmp/ahead -lpthread && /tmp/ahead
       - name: Starting an app's renderer

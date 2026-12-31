@@ -675,6 +675,80 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
     check(multiplied && !wrong, [NSString stringWithFormat:@"simdgroup_matrix 8x8 of bfloat (%u of 64 wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
+/* More acceleration structures at once than the driver has blocks of memory (4096), as a scene with many objects needs. Each has a
+ * triangle at a distance of its own, which a ray through its instance has to find. */
+static void many_structures_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    if (!dev.supportsRaytracing) return;
+    enum { N = 4500 };
+    static NSString *const src = @
+        "#include <metal_stdlib>\nusing namespace metal; using namespace metal::raytracing;\n"
+        "kernel void many(instance_acceleration_structure s [[buffer(0)]], device float *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    ray r; r.origin = float3(float(i) * 4.0f + 0.25f, 0.25f, 0.0f); r.direction = float3(0, 0, 1); r.min_distance = 0.0f; r.max_distance = 1e9f;\n"
+        "    intersector<triangle_data, instancing> x; auto h = x.intersect(r, s);\n"
+        "    out[i] = h.type == intersection_type::triangle && h.instance_id == i ? h.distance : -1.0f; }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"many"] error:&err] : nil;
+    id<MTLBuffer> vertices = [dev newBufferWithLength:N * 36ul options:MTLResourceStorageModeShared];
+    id<MTLBuffer> instances = [dev newBufferWithLength:N * sizeof(MTLAccelerationStructureInstanceDescriptor) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out = [dev newBufferWithLength:N * 4ul options:MTLResourceStorageModeShared];
+    float *v = vertices.contents;
+    MTLAccelerationStructureInstanceDescriptor *in = instances.contents;
+    NSMutableArray *all = [NSMutableArray array];
+    id<MTLBuffer> scratch = nil;
+    BOOL ok = p != nil;
+    for (uint32_t first = 0; ok && first < N; first += 500) @autoreleasepool {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+        for (uint32_t i = first; ok && i < first + 500; ++i) {
+            const float corners[9] = {0, 0, 1.0f + i, 1, 0, 1.0f + i, 0, 1, 1.0f + i};
+            memcpy(v + 9 * i, corners, sizeof corners);
+            MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            g.vertexBuffer = vertices, g.vertexBufferOffset = i * 36ul, g.vertexStride = 12, g.triangleCount = 1, g.opaque = YES;
+            MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+            d.geometryDescriptors = @[g];
+            const MTLAccelerationStructureSizes size = [dev accelerationStructureSizesWithDescriptor:d];
+            if (!scratch) scratch = [dev newBufferWithLength:MAX(size.buildScratchBufferSize, 256ul) options:MTLResourceStorageModePrivate];
+            id<MTLAccelerationStructure> a = [dev newAccelerationStructureWithSize:size.accelerationStructureSize];
+            if (!(ok = a != nil)) break;
+            [all addObject:a];
+            [e buildAccelerationStructure:a descriptor:d scratchBuffer:scratch scratchBufferOffset:0];
+            memset(&in[i], 0, sizeof in[i]);
+            for (int k = 0; k < 3; ++k) in[i].transformationMatrix.columns[k].elements[k] = 1;
+            in[i].transformationMatrix.columns[3].elements[0] = 4.0f * i;
+            in[i].options = MTLAccelerationStructureInstanceOptionOpaque, in[i].mask = 0xff, in[i].accelerationStructureIndex = i;
+        }
+        [e endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        ok = ok && cb.status == MTLCommandBufferStatusCompleted;
+    }
+    uint32_t wrong = N;
+    if (ok) {
+        MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
+        d.instancedAccelerationStructures = all, d.instanceCount = N, d.instanceDescriptorBuffer = instances;
+        const MTLAccelerationStructureSizes size = [dev accelerationStructureSizesWithDescriptor:d];
+        id<MTLAccelerationStructure> top = [dev newAccelerationStructureWithSize:size.accelerationStructureSize];
+        id<MTLBuffer> room = [dev newBufferWithLength:MAX(size.buildScratchBufferSize, 256ul) options:MTLResourceStorageModePrivate];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+        [e buildAccelerationStructure:top descriptor:d scratchBuffer:room scratchBufferOffset:0];
+        [e endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        ok = cb.status == MTLCommandBufferStatusCompleted && run_compute(q, ^(id<MTLComputeCommandEncoder> c) {
+            [c setComputePipelineState:p];
+            [c setAccelerationStructure:top atBufferIndex:0];
+            for (id<MTLAccelerationStructure> a in all) [c useResource:a usage:MTLResourceUsageRead];
+            [c setBuffer:out offset:0 atIndex:1];
+            [c dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        });
+        const float *f = out.contents;
+        for (uint32_t i = wrong = 0; i < N; ++i) wrong += !(fabsf(f[i] - (1.0f + i)) <= 0.01f);
+    }
+    check(ok && !wrong, [NSString stringWithFormat:@"%u acceleration structures at once (%lu made, %u rays wrong)%s", N, (unsigned long)all.count, wrong,
+                         p ? "" : err.description.UTF8String]);
+}
 
 /* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
  * GPU change words of it, sometimes after many that change nothing */
@@ -2826,6 +2900,7 @@ int main(int argc, char **argv) {
             wave_matmul_checks(dev, q);
             warp_matmul_checks(dev, q);
             large_shared_checks(dev, q);
+            many_structures_checks(dev, q);
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);
             linked_function_checks(dev, q);
