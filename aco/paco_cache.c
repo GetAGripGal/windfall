@@ -48,7 +48,7 @@ paco_cache_key(struct paco_cache_key *key, const void *build, size_t build_size,
       add_string(&h, linked[i].name);
       add(&h, linked[i].bitcode, linked[i].size);
    }
-   const uint32_t rest[] = {gfx, local[0], local[1], local[2], in->aligned, in->constants, in->wide, tg_len != NULL};
+   const uint32_t rest[] = {gfx, local[0], local[1], local[2], in->aligned, in->constants, in->wide, in->wave, tg_len != NULL};
    add(&h, rest, sizeof(rest));
    add(&h, tg_len, tg_len ? PACO_MAX_TG_BUFFERS * sizeof(*tg_len) : 0);
    /* what changes the compilers' output for debugging */
