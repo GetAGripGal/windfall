@@ -31,12 +31,11 @@ static id rays_o(id o, const char *name) {
     return o && [o respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(o, s) : nil;
 }
 
-/* WINDFALL_RAYTRACING=0: apps are told that the card has none; 1: that it has. Without it, RDNA4 and Blackwell have: it hasn't run
- * on an Ampere card yet, and a wrong question to Nvidia's cores can hang a card. */
+/* WINDFALL_RAYTRACING=0: apps are told that the card has none. Tested on an RTX 3080 Ti, an RTX PRO 6000 and an RX 9070 XT. */
 static BOOL rays_supported(void) {
     static int on = -1;
     const char *e = getenv("WINDFALL_RAYTRACING");
-    if (on < 0) on = e ? atoi(e) != 0 : gPol.blackwell || gPol.gfx12;
+    if (on < 0) on = !e || atoi(e) != 0;
     return on && (gPol.nvidia || gPol.gfx12);
 }
 

@@ -73,8 +73,8 @@ threadgroup counts.
 Ray tracing in kernels uses the ray tracing hardware of Nvidia's RTX cards and of
 RDNA4 cards (`ray_tracing.h`): acceleration structures of triangles, bounding
 boxes and curves, instances, motion of primitives and instances, refits,
-compaction, intersectors, and intersection function tables with functions that the pipeline links. The CPU builds the trees
-in the format the card reads (`rays.h`, `rays_amd.h`), and
+compaction, intersectors, and intersection function tables with functions that
+the pipeline links. The CPU builds the trees in the format the card reads (`rays.h`, `rays_amd.h`), and
 `compiler/air_rays_nv.cpp` puts the questions to the hardware into the kernels.
 It fails with a message for intersection queries, and for motion in kernels that
 ask for world space data.
@@ -86,14 +86,13 @@ they meet no curves have none of this code.
 
 `test_rays.sh` checks trees and kernels without a card, and
 `renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns ray
-tracing off, `WINDFALL_RAYTRACING=1` turns it on for the RTX 30 series and its
-professional cards, where it hasn't run yet, and `WINDFALL_RAYS_LOG=1` prints what
-is built. For Blender's Cycles set `CYCLES_METALRT=1`, and MetalRT to on in
+tracing off, and `WINDFALL_RAYS_LOG=1` prints what is built. For Blender's Cycles set `CYCLES_METALRT=1`, and MetalRT to on in
 Blender's preferences. The benchmark scene of `docs/charts`:
 
 | Card | Rays a second, a million triangles | Without | With |
 |:--|---:|---:|---:|
 | RTX PRO 6000 | 4.2 billion | 2.6 s | 2.0 s |
+| RTX 3080 Ti | 2.7 billion | | |
 | RX 9070 XT | 2.2 billion | 2.0 s | 1.6 s |
 
 ## Design notes
