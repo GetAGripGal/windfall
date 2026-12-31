@@ -25,7 +25,9 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 BLENDER=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} RUNS=${RUNS:-3} WRAP=${WRAP:-} ANIMATION=${ANIMATION:-}
-SHOT=https://download.blender.org/demo/sprite_fright_030_0020_A.zip
+SHOT=sprite_fright_030_0020_A.zip
+# blender.org can ask for a browser. The second is a mirror that blender.org lists (NLUUG, Netherlands); the checksum is for both.
+SHOT_FROM="https://download.blender.org/demo https://ftp.nluug.nl/pub/graphics/blender/demo"
 SHOT_SUM=21ee25dfffc76030770b644de5fe897559aead064b384fba77166b71a9337791
 what=${1:-} dir=${2:-} name=${3:-}
 case $what in
@@ -53,9 +55,14 @@ kernel_source() {
 
 # Downloads the shot and makes Blender 4.2's changes to it, once.
 fetch_shot() {
-  local zip="$dir/shot.zip" to="$dir/shot"
+  local zip="$dir/shot.zip" to="$dir/shot" from
   [ ! -e "$to/ready" ] || return 0
-  [ -s "$zip" ] || { echo "Downloading the shot."; curl -fL --retry 5 -C - -sS -o "$zip.part" "$SHOT"; mv "$zip.part" "$zip"; }
+  for from in $SHOT_FROM; do
+    [ ! -s "$zip" ] || break
+    echo "Downloading the shot from $from"
+    if curl -fL --retry 3 -sS -o "$zip.part" "$from/$SHOT"; then mv "$zip.part" "$zip"; fi
+  done
+  [ -s "$zip" ] || { echo "No download worked. Open ${SHOT_FROM%% *}/$SHOT in a browser, save it as $zip and start again." >&2; exit 1; }
   [ "$(shasum -a 256 "$zip" | cut -d' ' -f1)" = "$SHOT_SUM" ] || { echo "$zip has the wrong checksum. Delete it and start again." >&2; exit 1; }
   rm -rf "$to"; mkdir "$to"; unzip -q "$zip" -d "$to"
   mode=repair
