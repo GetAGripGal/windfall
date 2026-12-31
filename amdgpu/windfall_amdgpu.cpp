@@ -3281,11 +3281,10 @@ void usage() {
             "       windfall-amdgpu gfx-stop   (a stock Mac: the card as after power-on, for the next gfx-init; needs no VBIOS)\n"
             "       sudo windfall-amdgpu run-kernel FILE.paco [--check fill-buffer|copy-bytes] [--fw DIR] [--chip NAME]\n"
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
-            "                                         (Navi 14: boot clocks, unless --pm or another power option is given)\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
             "                                         [--tiling FILE]  (radeonsi: amdgpu's tiling tables from a recording)\n"
             "                                         (Navi 14: also --pp-step, the SMU's features one by one, --pp-pll, the engine clock from its PLL, and --pp-soft-table, the firmware's power table; --pp-patch OFFSET:HEX changes a word of the table)\n"
-            "                                         (Navi 22: --no-pm, --power-limit, --sclk-max; --pp-feature takes SMU feature bits)\n"
+            "                                         (Navi 14 and 22: --no-pm, --power-limit, --sclk-max; --pp-feature takes SMU feature bits)\n"
             "                                         [--card FILE]    (Navi cards: writes the card's description, for radeonsi)\n"
             "                                         [--pcie-gen N | --no-pcie-retrain]  (default: the fastest PCIe speed)\n"
             "                                         (start the GPU with power management, give the ring to the kernel)\n"
@@ -4093,7 +4092,7 @@ int main(int argc, char **argv) {
     int profile = -1;
     int pcieGen = 0;
     int fanPct = -1;
-    bool noPm = false, wantPm = false, mclkHigh = false, ppStep = false, ppPll = false, ppSoft = false;
+    bool noPm = false, mclkHigh = false, ppStep = false, ppPll = false, ppSoft = false;
     std::vector<std::pair<uint32_t, uint16_t>> ppPatches;
     uint32_t powerLimitW = 0, sclkMaxMHz = 0, mclkMaxMHz = 0;
     uint64_t ppFeature = 0; // Polaris: amdgpu's PP_FEATURE_MASK; Navi 22: SMU feature bits
@@ -4133,7 +4132,7 @@ int main(int argc, char **argv) {
             mclkLevel = v == "max" ? kMclkLevelMax : v == "auto" ? kMclkLevelAuto : int(strtol(v.c_str(), nullptr, 10));
         }
         else if (a == "--no-pm") noPm = true;
-        else if (a == "--pm") wantPm = true;
+        else if (a == "--pm") continue; // the default; Navi 14 once needed it, and an installed gfx-init.args may still have it
         else if (a == "--mclk-high") mclkHigh = true;
         else if (a == "--pp-step") ppStep = true;
         else if (a == "--pp-pll") ppPll = true;
@@ -4210,9 +4209,6 @@ int main(int argc, char **argv) {
     const bool navi22 = windfall::amdgpu::is_navi22(dev.deviceId);
     const bool navi32 = windfall::amdgpu::is_navi32(dev.deviceId);
     const bool navi14 = windfall::amdgpu::is_navi14(dev.deviceId);
-    // The first W5500 under macOS stopped when the SMU raised its engine clock: boot clocks, unless power management is asked for
-    if (navi14 && cmd == "gfx-init" && !wantPm && !ppStep && !ppPll && !ppSoft && !ppFeature && ppPatches.empty() && !powerLimitW && !sclkMaxMHz && !mclkHigh)
-        noPm = true;
     const bool navi48 = windfall::amdgpu::is_navi48(dev.deviceId);
     dev.soc15 = navi14 || navi22 || navi32 || navi48;
 #ifdef WINDFALL_MAC
