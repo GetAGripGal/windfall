@@ -1,3 +1,4 @@
+#!/bin/bash
 # SPDX-License-Identifier: MIT
 # RX 580: attention kernel (fa_gcn.metal), buffer loads and loop-invariant loads, one by one. Automatic clocks, installs nothing.
 # Usage: bash r24.sh PACKAGE_DIR LLAMA_DIR [checks|speed|profile]   (LLAMA_DIR: patched checkout with its build in build/)

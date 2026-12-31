@@ -1,3 +1,4 @@
+#!/bin/bash
 # SPDX-License-Identifier: MIT
 # llama.cpp a1798ca with this folder's patch and kernels, in ~/llama-r24. Uses the CPU only. Usage: bash setup24.sh WINDFALL_COMMIT
 set -e
