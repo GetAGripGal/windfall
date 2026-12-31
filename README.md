@@ -408,6 +408,7 @@ As a longer run for the faster GPUs, Blender also renders 70 frames of a shot fr
 | | Frames per hour | Whole shot |
 |---|---:|---:|
 | RTX PRO 6000 Blackwell Max-Q, M4 Mac mini | 366.8 | 11:26 min |
+| M4 Mac mini's own GPU | 90.9 | 46:10 min |
 
 ### Apple silicon Macs
 
