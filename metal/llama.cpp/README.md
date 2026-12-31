@@ -23,9 +23,10 @@ environment variables:
   multiple of 256, keep the stock kernels. `mm_bench.m` times the kernel alone
   and checks its products. `=2` takes 256 rows at a time instead of 128, which
   is faster on an RX 6700 XT (prompts of Llama 3.2 3B Q4_K_M: 1178 against 1061
-  tokens per second); on Polaris only `=1` has been measured.
+  tokens per second) and on an RX 580 (492 against 469).
   Flash attention with 16-bit keys and values uses `fa_gcn.metal` then, for heads of 64 or 128 values and a cache of a multiple
-  of 64 tokens; `GGML_METAL_FA_GCN=0` keeps the stock kernel. No card has run it yet.
+  of 64 tokens; `GGML_METAL_FA_GCN=0` keeps the stock kernel. With it, that model reads a prompt of 4096 tokens at 381 tokens
+  per second on an RX 580 instead of 214, and at 430 with `=2` and this driver's other gains.
 - `GGML_METAL_MUL_MM_WMMA=1`: with `GGML_METAL_SIMDGROUP_MM=1`, multiply every quantized type with `mul_mm_wmma.metal`,
   which uses the 16x16 matrix instruction of RDNA3 cards. Weights and activations are rounded to 16-bit floats. Flash
   attention with 16-bit keys and values uses it too, for heads of 64 to 128 values. Mixtures of experts keep the stock
@@ -50,7 +51,8 @@ environment variables:
   same made Q4_K and Q6_K slower there.
 - `GGML_METAL_ADD_NORM=1`: a layer's sum and the RMS norm after it in one dispatch, 56 fewer per token for Llama 3.2 3B. On an
   RTX PRO 6000, with `GGML_METAL_CHUNK=44`, that model (Q4_K_M) writes 346 tokens per second instead of 329, with the same
-  answers. Llama 3.2 1B Q8_0 writes 451 with `GGML_METAL_NVIDIA_AHEAD=4` as well. Not measured on other cards.
+  answers. Llama 3.2 1B Q8_0 writes 451 with `GGML_METAL_NVIDIA_AHEAD=4` as well. An RX 580 writes 67.5 instead of 66.7, and 121 instead
+  of 119 with the 1B model.
 
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
