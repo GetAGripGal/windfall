@@ -291,8 +291,8 @@ static const char *rays_build_geometries(struct WfRays *r) {
         if (getenv("WINDFALL_RAYS_LOG")) {
             uint64_t n = 0;
             for (uint32_t i = 0; i < r->count; ++i) n += r->geometry[i].count;
-            wf_log("acceleration structure: %llu primitives in %u geometries, %.1f MB, built %s%.1f ms, copied in %.1f ms", (unsigned long long)n,
-                   r->count, (double)p.bytes.size * 1e-6, ahead ? "before its turn, finished in " : "in ", (t1 - t0) * 1e3, (now_s() - t1) * 1e3);
+            fprintf(stderr, "[WindfallMetal] acceleration structure: %llu primitives in %u geometries, %.1f MB, built %s%.1f ms, copied in %.1f ms\n",
+                    (unsigned long long)n, r->count, (double)p.bytes.size * 1e-6, ahead ? "before its turn, finished in " : "in ", (t1 - t0) * 1e3, (now_s() - t1) * 1e3);
         }
         free(alone.bytes.p);
     }
@@ -388,6 +388,7 @@ static BOOL rays_only(const WfOp *ops, uint32_t count) {
  * structures, Cycles from several threads, and so these are made at the same time. For a command buffer that builds structures and
  * nothing else, behind others like that at most (commit): nobody writes to what they are made from. */
 static void rays_ahead(const WfOp *ops, uint32_t count) {
+    wf_rays_amd = !gPol.nvidia; /* before any of a program's structures had its turn, too */
     for (uint32_t i = 0; i < count && ops[i].rays->kind != RaysSize; ++i) {
         struct WfRays *r = ops[i].rays;
         if (r->kind != RaysPrimitive) continue;
