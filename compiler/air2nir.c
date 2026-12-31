@@ -5069,6 +5069,49 @@ ray_session(struct ctx *c, LLVMValueRef inst)
    r->nm = 5;
 }
 
+/* The same for RDNA4's ray accelerators: air_rays_nv.h */
+static bool
+ray_node(struct ctx *c, LLVMValueRef inst, const char *name)
+{
+   nir_builder *b = &c->b;
+   if (!strcmp(name, MF_AIR_RAY_STACK_START)) { /* the back end knows where it is */
+      new_val(c, inst, AV_VALUE)->def = nir_load_ray_tracing_stack_base_lvp(b);
+      return true;
+   }
+   const bool node = !strcmp(name, MF_AIR_RAY_NODE);
+   if (!node && strcmp(name, MF_AIR_RAY_STACK))
+      return false;
+   nir_def *s[4];
+   for (unsigned i = 0; i < 4; i++)
+      if (!(s[i] = getd(c, LLVMGetOperand(inst, i))))
+         return true;
+   if (!node) {
+      nir_def *n[8];
+      for (unsigned i = 0; i < 8; i++)
+         n[i] = nir_channel(b, s[2 + i / 4], i % 4);
+      nir_def *r = nir_bvh_stack_rtn_amd(b, 32, s[0], s[1], nir_vec(b, n, 8), .stack_size = MF_AIR_RAY_STACK_ENTRIES);
+      new_val(c, inst, AV_VALUE)->def = nir_vec4(b, nir_channel(b, r, 0), nir_channel(b, r, 1), nir_imm_int(b, 0), nir_imm_int(b, 0));
+      return true;
+   }
+   /* RADV's create_bvh_descriptor: all of memory; children sorted by the middle of the ray's way through them, or the largest first */
+   nir_def *desc = nir_imm_ivec4(b, 0, (int)(1u << (52 - 32) | 1u << (54 - 32) | 1u << (63 - 32)), (int)0xffffffff,
+                                 (int)(((1u << 10) - 1) | 1u << (115 - 96) | 1u << (117 - 96) | 1u << (118 - 96) | 1u << (119 - 96) |
+                                       1u << (120 - 96) | 1u << 31));
+   nir_def *r = nir_bvh8_intersect_ray_amd(b, 32, desc, nir_trim_vector(b, s[0], 2), nir_channel(b, s[0], 2), nir_channel(b, s[0], 3),
+                                           nir_trim_vector(b, s[1], 3), nir_trim_vector(b, s[2], 3), s[3]);
+   struct aval *to = new_val(c, inst, AV_AGG);
+   static const uint8_t from[5] = { 0, 4, 8, 10, 13 };
+   nir_def *zero = nir_imm_int(b, 0);
+   for (unsigned i = 0; i < 5; i++) {
+      nir_def *w[4];
+      for (unsigned k = 0; k < 4; k++)
+         w[k] = k < (i < 2 ? 4u : i == 2 ? 2u : 3u) ? nir_channel(b, r, from[i] + k) : zero;
+      to->m[i] = nir_vec(b, w, 4);
+   }
+   to->nm = 5;
+   return true;
+}
+
 static void
 emit_call(struct ctx *c, LLVMValueRef inst)
 {
@@ -5081,6 +5124,8 @@ emit_call(struct ctx *c, LLVMValueRef inst)
       ray_session(c, inst);
       return;
    }
+   if (starts(name, "air2nir.ray_") && ray_node(c, inst, name))
+      return;
    if (starts(name, "air.sample_") && !strstr(name, "_grad")) {
       bool is_cmp = starts(name, "air.sample_compare_");
       int dim = parse_tex_dim_suffix(name + (is_cmp ? 19 : 11));

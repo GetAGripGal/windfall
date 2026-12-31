@@ -1136,10 +1136,12 @@ static void ts_batch_start(void) {
     gTs.at = gSlotArena[gSlot] + kArenaBytes - kTsMax * 8u;
     ts_emit(vram_mc(gTs.at));
 }
+#include "counters_amd.h"
 static void ts_batch_done(void) {
     if (!ts_mode() || !gTs.n) return;
     uint64_t t[kTsMax];
     vram_read_begin();
+    count_done();
     vram_read_any(t, gTs.at, 8u * (gTs.n + 1));
     for (uint32_t i = 0; i < gTs.n; ++i)
         if (t[i + 1] >= t[i]) {
@@ -1244,12 +1246,13 @@ static uint32_t host_list(const uint32_t *ib, uint32_t dwords, uint64_t *mc) {
 /* Room for one dispatch with arenaBytes of tables and data (each piece
  * rounded to 256 bytes), and dwords of commands. */
 static int batch_reserve_commands(uint64_t arenaBytes, uint64_t dwords) {
+    if (count_mode()) dwords += kCountDwords;
     if (!gBatch.n && !gBatch.arena) {
         slot_ready(); /* a fresh batch: its slot's last submission must be done */
         log_read(gSlot);
         log_clock(0);
     }
-    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u)) return 1;
+    if (gBatch.n + dwords + kListPrefix <= kIbBytes / 4 && gBatch.arena + arenaBytes <= kArenaBytes - (ts_mode() ? kTsMax * 8u : 0u) - (count_mode() ? kCountMax * kCountBytes : 0u)) return 1;
     return batch_flush();
 }
 static int batch_reserve(uint64_t arenaBytes) { return batch_reserve_commands(arenaBytes, 96); }
@@ -1617,6 +1620,8 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         user[PACO_USER_SGPRS] = (uint32_t)base;
         user[PACO_USER_SGPRS + 1] = ((uint32_t)(base >> 32) + (gPol.gfx10 ? 0x10000u : 0)) | 1u << 31;
     }
+    const int counted = count_this();
+    if (counted) count_start();
     const uint32_t partsY = group_parts(groups[1]), partsZ = group_parts(groups[2]);
     for (uint32_t part = 0; part < partsY * partsZ; ++part) {
         const uint32_t at[3] = {0, part % partsY, part / partsY}, parts[3] = {1, partsY, partsZ};
@@ -1638,6 +1643,7 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
                 (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u) | (h->user_sgprs & PACO_WAVE32 ? (uint32_t)WF10_CS_W32_EN : 0u));
     }
     gpu_ts_after_dispatch(groups);
+    if (counted) count_stop();
     return tableMc;
 }
 
