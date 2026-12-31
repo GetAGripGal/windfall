@@ -224,6 +224,8 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
   `polaris_codec.hpp` writes their commands. VCE's firmware writes the slice headers itself, so `vcn_encode.hpp` has parameter sets
   that fit them. The blocks have no page table here and reach only VRAM, so the graphics engine's DMA copies every picture and
   stream there and back. Pictures to encode go up to 4096x2304, pictures to decode up to 4096x4096
+- Two things that Polaris's blocks don't forgive: with UVD's hardware clock gating on, pictures have small errors, different ones
+  each time; and VCE's TRAP command makes it wait until its interrupt is acknowledged, so there is none here
 - `video_server.cpp` owns every buffer the card writes to, so a program that crashes can't leave it writing into freed VRAM
 - `ci/gfx11_sim.sh`, `ci/gfx12_sim.sh` and `ci/polaris_video_sim.sh` run all of it against simulated cards and have ffmpeg read the streams; `ci/video_stream.sh` checks the
   reading of headers
