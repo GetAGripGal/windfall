@@ -363,7 +363,7 @@ HDMI port joined them, four displays in all, which System Settings arranged. The
 A fourth monitor on the card and one on the Pi's second HDMI port have only run in the simulator so far (`gsp_sim --screens`).
 
 Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector.
-Several monitors at once on the Altra have only run in the simulator.
+Several monitors at once on the Altra have only run in the simulator with an Nvidia card; a Radeon Pro W5500 has run two there.
 
 Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60.
 An RTX A2000 and an RTX A4000 played there too, on the same day and monitor. On an RTX A2000 in a Pi 5
