@@ -44,6 +44,7 @@ struct paco_kernel {
    uint32_t aligned;
    uint32_t constants; /* the same for a multiple of 64 bytes, at which the card's constant cache can read a buffer */
    struct paco_write_ends ends; /* out: for the slots of h.write_mask */
+   uint32_t wave; /* AMD. In: 32 or 64 lanes per wave; 0: the compiler picks. Kernels with matrix instructions always get 64 */
    bool wide; /* in: a buffer has more than 4 GiB from where it is bound, so offsets need 64 bits */
    /* Nvidia: the kernel's constexpr samplers (paco_nv_sampler_header). Their entries follow the binding table, each of
     * PACO_SAMPLER_BYTES, since only the driver knows their places in the card's table. */
