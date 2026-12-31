@@ -58,5 +58,10 @@ check whole 328 "@load_scratch"
 check short 0 "0x00000009"
 check constant 0 "0x00000009"
 check cases 0 "0x00000009" cases
+size="$(sed -n 's/.*: \([0-9]*\) dwords of .*/\1/p' "$OUT/code")"
+if [ "${size:-999}" -gt 100 ]; then
+    echo "cases: FAIL, code that nothing reaches is still there ($size dwords)"
+    FAILED=1
+fi
 check pick 808 "@load_scratch"
 exit "$FAILED"
