@@ -31,6 +31,7 @@ KEEPER_LOG=/tmp/windfall-keeper.log
 VIDEO_LOG=/tmp/windfall-video.log
 VIDEO_SOCKET=/tmp/org.windfall.video.sock
 GUARD=org.windfall.mac.keeper
+HELPER=org.windfall.mac.connect # include/windfall_connect.h has the name, too
 die() { echo "$*" >&2; exit 1; }
 sip_off() { csrutil status | grep -q 'status: disabled'; }
 signed() { [ -f "$HERE/Windfall.app/Contents/Library/SystemExtensions/org.windfall.mac.driver.dext/embedded.provisionprofile" ]; } # sign.sh
@@ -194,7 +195,37 @@ END
     return $r
 }
 
+# Where only Windfall.app may open the driver, it does so for the other programs. launchd starts it when one asks. Gone after a restart
+helper_job() {
+    local plist domain
+    [ -d "$APP" ] || return 0
+    if [ "${WINDFALL_CONNECT:-}" != helper ]; then
+        ! codesign -d --entitlements - --xml "$APP/Contents/Library/SystemExtensions/org.windfall.mac.driver.dext" 2>/dev/null |
+            grep com.apple.developer.driverkit.allow-any-userclient-access >/dev/null || return 0
+    fi
+    domain=user/$(id -u)
+    ! launchctl print "$domain/$HELPER" >/dev/null 2>&1 || return 0
+    plist=$(mktemp -d)/$HELPER.plist
+    cat >"$plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$HELPER</string>
+<key>LimitLoadToSessionType</key><string>Background</string>
+<key>ProcessType</key><string>Interactive</string>
+<key>MachServices</key><dict><key>$HELPER</key><true/></dict>
+<key>StandardErrorPath</key><string>/tmp/windfall-helper.log</string>
+<key>ProgramArguments</key><array><string>$APP/Contents/MacOS/Windfall</string><string>helper</string></array>
+</dict></plist>
+END
+    launchctl bootstrap "$domain" "$plist" || echo "macOS didn't take Windfall's helper, so programs can't reach the card" >&2
+    rm -rf "$(dirname "$plist")"
+}
+helper_end() { launchctl bootout "user/$(id -u)/$HELPER" 2>/dev/null || true; }
+
+case "${1:-}" in start|stop|card-start|card-stop|desktop|test|run|draw|video|status|helper) helper_job ;; esac
 case "${1:-}" in
+helper) ;; # only that
 install)
     [ "$(uname -m)" = arm64 ] || die "Windfall needs an Apple silicon Mac"
     [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] || die "Windfall's Metal device needs macOS 26 or later"
@@ -205,6 +236,7 @@ Shut down, hold the power button until the startup options appear, open Options 
         echo "TinyGPU is installed: only one driver can have the card, so uninstall TinyGPU's extension first" >&2
     (fetch_firmware amdgpu firmware firmware.sha256) || echo "\`start\` will try again. The driver doesn't need it yet" >&2
     xattr -dr com.apple.quarantine "$HERE" 2>/dev/null || true # a browser's download mark: ad hoc signatures fail it
+    helper_end
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
     "$APP/Contents/MacOS/Windfall" install
@@ -379,6 +411,7 @@ status)
 uninstall)
     [ -d "$APP" ] || die "$APP is not there"
     [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN" || echo "$PLUGIN stays: macOS protects it while System Integrity Protection is on" >&2
+    helper_end
     "$APP/Contents/MacOS/Windfall" uninstall
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
