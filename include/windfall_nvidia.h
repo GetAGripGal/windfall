@@ -7,7 +7,8 @@
  * wf_nv_kind() for depth and stencil, which the card arranges in ways of their own. Only the client area and the host window are mapped. A client's buffer holds commands for the compute
  * engine; the kernel puts a fence of its own behind each.
  *
- * Bit numbers from Nvidia's cl_c56f.h, clc7c0.h, clc6c0qmd.h and, for Blackwell, clcec0.h and clcec0qmd.h (MIT). */
+ * Bit numbers from Nvidia's cl_c56f.h, clc7c0.h, clc6c0qmd.h and, for Blackwell, clcec0.h, clcec0qmd.h and, for the wait
+ * between channels, clc86f.h, which Nvidia's own kernel module goes by on Blackwell, too (MIT). */
 #ifndef WINDFALL_NVIDIA_H
 #define WINDFALL_NVIDIA_H
 

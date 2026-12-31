@@ -493,14 +493,30 @@ void Compute::open_copy(Channel &c, uint32_t engine, uint32_t runlist) {
     put(test, kCopyUnit, 0x418, {bytes, 1});
     put(test, kCopyUnit, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8}); // as in video.cpp
     submit(c, test);
+    const auto copied = [&] { return bus_.sync(words, 2 * bytes), !memcmp(words, words + bytes / 4, bytes); };
+    if (!copied()) fail("it copies nothing");
+
+    // A wait for a number that isn't there yet has to hold the copy back until it is, or pictures would be copied half drawn.
+    // Blackwell's own header lacks the bits for this wait; Nvidia's kernel module (uvm_hal.c) uses Hopper's there, the same as ours.
+    const uint64_t number_at = c.ring.size - kPage + 64;
+    vram_wr32(c.ring.vram + number_at, 0);
+    memset(words + bytes / 4, 0, bytes);
     bus_.sync(words, 2 * bytes);
-    if (memcmp(words, words + bytes / 4, bytes)) fail("it copies nothing");
+    test.clear();
+    append(test, WF_NV_AWAIT_DWORDS, [&](uint32_t *p) { wf_nv_await(p, c.ring.address + number_at, 1); });
+    put(test, kCopyUnit, 0x300, {2 | 1 << 2 | 1 << 7 | 1 << 8}); // from and to where it was
+    send(c, test);
+    bus_.delay_us(1000);
+    const bool early = copied();
+    vram_wr32(c.ring.vram + number_at, 1);
+    finish(c);
+    if (early) fail("it doesn't wait for the drawing");
+    if (!copied()) fail("it copies nothing after a wait");
 }
 
 uint32_t Compute::open_copies(uint32_t most, std::string &why) {
     why = "the firmware lists no copy engine that runs beside the graphics engine";
     if (shared_ || !copies_.empty()) fail("channels for copies come once, before share()");
-    if (blackwell()) return why = "Nvidia doesn't document the wait between channels for this generation", 0;
     const auto e = std::find_if(engines_.begin(), engines_.end(), [&](const EngineEntry &x) {
         return x.engine >= rm::kFirstCopyEngine && x.engine <= rm::kLastCopyEngine && x.runlist != runlist_;
     });
@@ -735,6 +751,10 @@ void Compute::stop() {
 // ---------------------------------------------------------------------------
 // One at a time: each waits for its fence, so the next may overwrite its commands.
 void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
+    send(to, commands);
+    finish(to);
+}
+void Compute::send(Channel &to, const std::vector<uint32_t> &commands) {
     std::vector<uint32_t> c = commands;
     // The fence: once the engine is idle, write the next number
     append(c, WF_NV_FENCE_DWORDS, [&](uint32_t *p) { wf_nv_fence(p, fence_.address, ++fenceValue_); });
@@ -747,7 +767,8 @@ void Compute::submit(Channel &to, const std::vector<uint32_t> &commands) {
     vram_wr32(to.instance + kUserd + WF_NV_GP_PUT, to.put);
     vram_rd32(to.instance + kUserd + WF_NV_GP_PUT); // it has arrived
     bus_.wr32(WF_NV_DOORBELL, to.doorbell);
-
+}
+void Compute::finish(const Channel &to) {
     const auto *value = reinterpret_cast<const uint32_t *>(fence_.host.cpu);
     const auto reached = [&] {
         bus_.sync(value, sizeof *value);
