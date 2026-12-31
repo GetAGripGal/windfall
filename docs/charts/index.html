@@ -75,6 +75,8 @@
   .axis span { position: absolute; transform: translateX(-50%); }
   .gridlines { grid-column: 2; position: relative; pointer-events: none; }
   .gridlines span { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
+  .gridlines .line { width: 0; background: none; border-left: 2px dashed var(--fg); transform: translateX(-1px); z-index: 1; }
+  .lined .value { z-index: 2; background: var(--bg) content-box; }
   .note { color: var(--muted); font-size: 13px; margin: 8px 0; }
   .scroll { overflow-x: auto; }
   table { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -126,11 +128,12 @@
   // gets a mean, because means of different sets can't be compared. It is calculated below RESULTS, relative to `base`.
   var GEOMEAN = {
     base: 'Built-in GPU m4mini',
-    of: ['geekbench', 'llama3b_pp', 'llama3b_tg', 'llama1b_pp', 'llama1b_tg', 'qwen4iq2_pp', 'qwen4iq2_tg', 'blender',
+    of: ['geekbench', 'llama3b_pp', 'llama3b_tg', 'llama1b_pp', 'llama1b_tg', 'blender',
       'h264_enc', 'hevc_enc', 'h264_dec', 'hevc_dec']
   };
 
   // Every chart, in page order, under the section before it. A chart shows each entry of RESULTS that has its key.
+  // line: a dashed line across the bars at this value.
   var CHARTS = [
     { section: 'Compute', id: 'compute' },
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
@@ -157,12 +160,12 @@
     { key: 'qwen3next_tg', title: 'Qwen3-Next 80B A3B (IQ3_XXS), Text Generation', unit: 'tokens/s',
       note: 'llama-bench, UD-IQ3_XXS (33 GB), 128 tokens, split between the card and the Mac\'s own GPU like the prompt chart.' },
     { section: '3D / Gaming', id: '3d-gaming' },
+    { key: 'blender', title: 'Blender Cycles Render', unit: 'samples per minute',
+      note: 'Blender 4.2.0, our own scene, 1920x1080, 128 samples, and the whole render in seconds. The Macs\' GPUs, the RTX PRO 6000 and the RX 9070 XT trace rays in hardware.' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
       note: '1280x720 window, no vsync. One CPU core is the limit with AMD cards; with the RTX 3060 on the M4 Mac mini it is mostly the card.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
       note: '1920x1080, full screen, no vsync. On the M4 mini, the RTX 3060 and A2000 drew straight to their own monitor (30 Hz). With the RTX PRO 6000, macOS allows two pictures per refresh of its 60 Hz monitor.' },
-    { key: 'blender', title: 'Blender Cycles Render', unit: 'samples per minute',
-      note: 'Blender 4.2.0, our own scene, 1920x1080, 128 samples, and the whole render in seconds. The Macs\' GPUs, the RTX PRO 6000 and the RX 9070 XT trace rays in hardware.' },
     { section: 'Video Acceleration', id: 'video-acceleration' },
     { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
@@ -173,8 +176,8 @@
     { key: 'hevc_dec', title: '4K HEVC (H.265) Decoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160 at 20 Mbit/s, 8 bits, pictures copied back to the CPU. The Pi 5\'s "Built-in GPU" is its HEVC decoder, in Raspberry Pi OS.' },
     { section: 'Overall', id: 'overall' },
-    { key: 'geomean', title: 'Geometric Mean', unit: 'M4 Mac mini\'s GPU = 1', digits: 2,
-      note: GEOMEAN.of.length + ' results: Geekbench, Llama 3.2 3B and 1B, Qwen4 IQ2_XXS, Blender and 4K video, where all were measured. No games: the CPU or display often limits them.' }
+    { key: 'geomean', title: 'Geometric Mean', unit: 'M4 Mac mini\'s GPU = 1', digits: 2, line: 1,
+      note: GEOMEAN.of.length + ' results: Geekbench, Llama 3.2 3B and 1B, Blender and 4K video, where all were measured. No Qwen4 (too big for small cards) or games (often limited by the CPU).' }
   ];
 
   // Bar colors. The page's own colors are in the <style> block; these are for the PNGs.
@@ -187,7 +190,7 @@
 
   // Every card's vendor, in the order of "By card".
   var CARDS = {
-    'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
+    'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'Pro W5500': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
     'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3080 Ti': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
@@ -264,10 +267,10 @@
       godot: 16, vkquake: [119, '120 fps limit'], blender: [5447, '1.4 s, older settings'],
       h264_enc: 86.4, hevc_enc: 93.2, h264_dec: 125.3, hevc_dec: 170.4,
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench on 2026-12-31 (bc79b7a) with the clocks held high (262,208 on 2026-12-28), llama-bench (-t 8) with them on automatic and, for Qwen4, GGML_METAL_BF16=1. Llama 3.1 70B Q4_K_M: 439.9 and 29.5 tokens/s, at the card\'s 300 W limit. Video with Windfall PR 315 (0afa55f), ffmpeg 8.0.4 and the clocks held high; the card itself could decode about 210 (H.264) and 418 (HEVC) pictures a second. In Godot the card is about 20% busy: one Altra core is much slower than one of the M4. Blender on 2026-12-31 (PR 455, 423d748) with the clocks held high and rays traced by the RT cores, 3773 without them; its first start took 69 s, with compiling.' },
-    { card: 'RTX PRO 6000 Max-Q', system: 'm4mini', geekbench: 326614, gb: 563649,
+    { card: 'RTX PRO 6000 Max-Q', system: 'm4mini', geekbench: 350042, gb: 563850,
       llama3b_pp: 8164, llama3b_tg: 327.5, llama1b_pp: 20297, llama1b_tg: 416.7,
       qwen4iq2_pp: 2258, qwen4iq2_tg: 81.9, godot: 136, vkquake: [269, 'in a window'], blender: [8059, '0.95 s'],
-      source: 'Blackwell, 96 GB, 2026-12-29, in a USB4 dock, Windfall 2a0942b, with its clocks held high. Geekbench on 2026-12-31 (PR 457 and 463), 325,257 without them and 314,685 on 2026-12-29. Blender on 2026-12-31 with all registers for its largest kernels (PR 460) and register reuse (PR 457; 7920 without it) and rays traced by the RT cores; its first start took 28 s, with compiling. Qwen4 is the second run: the first read the prompt at 1592 tokens/s. Llama 3.1 70B Q4_K_M: 436.8 and 29.4 tokens/s, at the card\'s 300 W limit.' },
+      source: 'Blackwell, 96 GB, 2026-12-29, in a USB4 dock, Windfall 2a0942b, with its clocks held high. Geekbench on 2026-12-31 (PR 457, 463, 470, 473 and 476), 325,257 without them and 314,685 on 2026-12-29. Blender on 2026-12-31 with all registers for its largest kernels (PR 460) and register reuse (PR 457; 7920 without it) and rays traced by the RT cores; its first start took 28 s, with compiling. Qwen4 is the second run: the first read the prompt at 1592 tokens/s. Llama 3.1 70B Q4_K_M: 436.8 and 29.4 tokens/s, at the card\'s 300 W limit.' },
     { card: 'RTX 3060', system: 'altra', geekbench: 79398, gb: 554743,
       llama3b_pp: 1784.36, llama3b_tg: 114.75, llama1b_pp: 4543.13, llama1b_tg: 173.96,
       qwen4q4_pp: 100.66, qwen4q4_tg: 16.75,
@@ -315,6 +318,9 @@
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },
+    { card: 'Pro W5500', system: 'altra',
+      llama3b_pp: 439, llama3b_tg: 70.8, llama1b_pp: 1122, llama1b_tg: 114, blender: [242, '31.7 s'],
+      source: '8 GB card, 2026-12-31, Windfall master with PR 430 (3c71735), at 1800 MHz. This card needs a higher lowest engine voltage than its own table has: 750 mV for llama-bench (-t 8), 900 mV for Blender (31.9 s with 750). At its boot clocks (300 MHz) Blender took 201.6 s. One run each.' },
     { card: 'RX 580', system: 'altra', geekbench: 49889, gb: 558371,
       llama3b_pp: 424.86, llama3b_tg: 63.89, llama1b_pp: 1236.53, llama1b_tg: 126.41,
       qwen4q4_pp: 81.17, qwen4q4_tg: 14.37, godot: 15, vkquake: [117.5, '120 fps limit'],
@@ -448,6 +454,7 @@
       return (sort === 'card' ? card(a) - card(b) : sort === 'system' ? system(a) - system(b) : 0) || b.value - a.value;
     });
     var s = niceScale(Math.max.apply(null, rows.map(function (r) { return r.value; })));
+    if (m.line && s.ticks.indexOf(m.line) < 0) s.ticks.push(m.line);
     return { m: m, rows: rows, max: s.max, ticks: s.ticks, sub: '(' + m.unit + ', higher is better)' };
   }
 
@@ -465,9 +472,9 @@
     anchor(cap, fig.id);
     cap.appendChild(el('span', null, c.sub));
     fig.appendChild(cap);
-    var grid = el('div', 'rows');
+    var grid = el('div', c.m.line ? 'rows lined' : 'rows');
     var lines = el('div', 'gridlines'); lines.style.gridRow = '1 / ' + (c.rows.length + 1);
-    c.ticks.forEach(function (t) { var l = el('span'); l.style.left = (t / c.max * 100) + '%'; lines.appendChild(l); });
+    c.ticks.forEach(function (t) { var l = el('span', t === c.m.line ? 'line' : ''); l.style.left = (t / c.max * 100) + '%'; lines.appendChild(l); });
     grid.appendChild(lines);
     c.rows.forEach(function (r, i) {
       var lab = el('div', 'label'); lab.style.gridRow = i + 1;
@@ -546,7 +553,7 @@
     ctx.font = '28px ' + font; ctx.textAlign = 'center';
     c.ticks.forEach(function (t) {
       var x = Math.round(X(t) * S) / S + 0.25;
-      ctx.beginPath(); ctx.moveTo(x, top - 8); ctx.lineTo(x, bottom + 8); ctx.stroke();
+      if (t !== c.m.line) { ctx.beginPath(); ctx.moveTo(x, top - 8); ctx.lineTo(x, bottom + 8); ctx.stroke(); }
       ctx.fillText(tick(t), x, bottom + 36);
     });
     c.rows.forEach(function (r, i) {
@@ -560,6 +567,12 @@
       ctx.fillStyle = r.smaller ? GHOST : VENDORS[r.vendor].color;
       ctx.beginPath(); ctx.roundRect(x0, cy - barH / 2, w, barH, [0, Math.min(6, w), Math.min(6, w), 0]); ctx.fill();
       if (r.smaller) { ctx.fillStyle = VENDORS[r.vendor].color; ctx.fillRect(x0, cy - barH / 2, X(r.smaller) - x0, barH); }
+      // The dashed line goes over the bars but under the numbers, so each row draws its own part.
+      if (c.m.line) {
+        var y0 = cy - rowH / 2 - (i ? 0 : 8), y1 = cy + rowH / 2 + (i < n - 1 ? 0 : 8);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.setLineDash([9, 7]); ctx.lineDashOffset = y0 - top;
+        ctx.beginPath(); ctx.moveTo(X(c.m.line), y0); ctx.lineTo(X(c.m.line), y1); ctx.stroke(); ctx.setLineDash([]);
+      }
       // A dark outline keeps gridlines from showing through the number.
       var text = function (t, x) { ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(24,24,24,0.95)'; ctx.strokeText(t, x, cy); ctx.fillText(t, x, cy); };
       ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = valueSize + 'px ' + font;

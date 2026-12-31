@@ -120,10 +120,14 @@ Blender's preferences. The benchmark scene of `docs/charts`:
   in between. A new one that nobody has written gets its zeros from a GPU fill.
   Apps often report a whole input as changed though its bytes are the same, so
   the last change is hashed, and isn't sent again if it is the same and the
-  GPU hasn't written there since (`WINDFALL_REPEATS=0`: always sent).
+  GPU hasn't written there since (`WINDFALL_REPEATS=0`: always sent). On an
+  Nvidia card what comes back is copied in the submission of the kernels that
+  made it, if it fits into the staging memory (`WINDFALL_BACK=0`: afterwards).
   `WINDFALL_MANAGED=0` treats them as shared, for
   comparisons, and `WINDFALL_STATS=1` prints how much was read back for
   each kind when the app exits.
+- On an Nvidia card a dispatch of few threadgroups goes out by SIMD-groups, so that more of the card works on it, where the
+  kernel has no barrier and no threadgroup memory (`WINDFALL_SPREAD=0`: never; another number: below that many threadgroups).
 - **All of VRAM, not just the aperture.** The CPU sees only the first
   256 MiB of VRAM through the BAR. Private buffers, host-backed buffers over
   32 MiB and read-only client memory (a mmap'd model file) live in the VRAM
