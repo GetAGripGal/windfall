@@ -67,7 +67,7 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
   1631 for one of 2048, and it writes 108.6. Without `GGML_METAL_BF16=1` it writes 14.8. Measured with `WINDFALL_EARLY=0`, which
   gives Llama 3.2 3B less than 1%.
 - Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
-- 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
+- 3D works in single programs: vkQuake 636 fps at 1920x1080 straight to a monitor on the card (`draw --direct`) and 260 in a window, and Godot's shooter demo 147 at 1280x720 in a window. Godot's first two runs are slower while its shaders are compiled.
 - A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
   55 to 56 frames a second for full-screen movement. vkQuake ran on it full screen with `draw --direct`: the monitor showed 60 frames a second
   and the picture was right. At 144 Hz, vkQuake put 142.7 new pictures a second on it.
