@@ -38,7 +38,8 @@ allows it. A paid account can make one for its own Macs without asking Apple. Ot
 
 In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources):
 
-1. Certificates: "Apple Development", if you have none. Its private key has to be in the keychain of the Mac you sign on.
+1. Certificates: "Apple Development", if you have none. Xcode makes one: Settings, Accounts, Manage Certificates, +. Its private key has to be in the keychain
+   of the Mac you sign on, which needn't be the one with the card.
 2. Devices: add the Mac that has the card, platform macOS. `system_profiler SPHardwareDataType | grep Provisioning` on it prints its ID.
 3. Identifiers: two App IDs with explicit bundle IDs.
    - `org.windfall.mac` with "System Extension".
@@ -55,6 +56,8 @@ Then, in the package's folder. This needs no Xcode, and can be done on another M
 ```
 
 If the Mac has a Windfall driver that was installed with SIP off, run `./windfall-mac uninstall` before you turn SIP on. After that, install and start as above.
+A MacBook asks whether to allow a new accessory when you connect the dock: unlock it and allow that. Keep the lid open and the charger connected while the card
+runs, because closing the lid is [a sleep](#sleep-restarts-and-the-docks-power). No MacBook has been tried yet.
 The profiles hold your name and your Macs' IDs, and so does the signed `Windfall.app`: don't publish them. They expire after a year.
 
 What to expect with SIP on, from Apple's documentation, macOS's code and a test of the loading on a Mac with SIP on (macOS 26.7.3, no card):
