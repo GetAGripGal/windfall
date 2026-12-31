@@ -17,6 +17,8 @@
 #include "llvm-c/Core.h"
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
+#include <string>
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
@@ -56,6 +58,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -432,7 +435,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
    struct Span { uint64_t lo, hi; };
    struct Ptr {
       bool exact;
-      uint64_t off; /* exact: the byte it points to */
+      int64_t off;  /* exact: the byte it points to */
       Span in;      /* else: the array it stays in */
       bool operator==(const Ptr &o) const { return exact == o.exact && (exact ? off == o.off : in.lo == o.in.lo && in.hi == o.in.hi); }
    };
@@ -469,19 +472,29 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       SmallVector<Span, 32> spans;
       SmallVector<Instruction *, 8> marks, fills;
       bool indexed = false;
+      const User *odd = nullptr;
 
       Split(AllocaInst *a, uint64_t size) : a(a), dl(a->getDataLayout()), whole{0, size} {}
 
       /* Where arithmetic on a pointer to this byte can lead, if only its steps are known. LLVM may have moved a constant
        * from the index into the byte, so it needn't be in the array that is meant: all with such steps count. */
-      Span around(uint64_t off, uint64_t stride = 0)
+      Span around(int64_t off, uint64_t stride = 0)
       {
          Span s = {0, 0};
          arrays_in(dl, a->getAllocatedType(), 0, stride, s);
-         return s.lo <= off && off < s.hi ? s : whole;
+         return (int64_t)s.lo <= off && off < (int64_t)s.hi ? s : whole;
       }
-      Span reach(const Ptr &p) { return p.exact ? around(p.off) : p.in; }
-      static Span both(Span x, Span y) { return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)}; }
+      /* An array that begins where the alloca ends: Cycles uses ShaderData without its closures in a smaller alloca. Nothing
+       * can reach it, or the kernel would write over something else, so its pointers need not point anywhere. */
+      Span beyond() { return {whole.hi, whole.hi + 1}; }
+      bool is_beyond(const Span &s) { return s.lo >= whole.hi; }
+      Span reach(const Ptr &p) { return !p.exact ? p.in : p.off >= (int64_t)whole.hi ? beyond() : around(p.off); }
+      Span both(Span x, Span y)
+      {
+         if (is_beyond(x) || is_beyond(y))
+            return is_beyond(x) ? y : x;
+         return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)};
+      }
 
       void note(Value *v, Ptr p)
       {
@@ -519,7 +532,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             note(g, from);
             return true;
          }
-         int64_t off = (int64_t)from.off;
+         int64_t off = from.off;
          Type *outer = nullptr; /* what the index picks from; none for the first one, which only steps */
          for (auto it = gep_type_begin(g), end = gep_type_end(g); it != end; outer = it.getIndexedType(), ++it) {
             Value *index = it.getOperand();
@@ -535,18 +548,38 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                continue;
             }
             indexed = true;
-            const uint64_t at = (uint64_t)off;
             Span in = whole;
-            if (off >= 0 && at < whole.hi)
-               in = outer ? Span{at, std::min(whole.hi, at + dl.getTypeAllocSize(outer).getFixedValue())} /* a[i] itself */
-                          : around(at, stride_of(index, scale));
+            if (outer && off >= (int64_t)whole.hi)
+               in = beyond();
+            else if (outer && off >= 0) /* a[i] itself */
+               in = {(uint64_t)off, std::min(whole.hi, (uint64_t)off + dl.getTypeAllocSize(outer).getFixedValue())};
+            else if (!outer)
+               in = around(off, stride_of(index, scale));
             note(g, {false, 0, in});
             return true;
          }
-         if (off < 0 || (uint64_t)off > whole.hi)
-            return false;
-         note(g, {true, (uint64_t)off, {}});
+         note(g, {true, off, {}});
          return true;
+      }
+
+      /* A function of Metal's library with a second result: as large as the first */
+      static CallInst *two_results(User *u)
+      {
+         auto *c = dyn_cast<CallInst>(u);
+         Function *f = c ? c->getCalledFunction() : nullptr;
+         return f && f->isDeclaration() && f->getName().starts_with("air.") && f->getReturnType()->isFPOrFPVectorTy() ? c : nullptr;
+      }
+      bool plain(User *u, Value *v)
+      {
+         if (auto *i = dyn_cast<ICmpInst>(u))
+            return isa<ConstantPointerNull>(i->getOperand(0)) || isa<ConstantPointerNull>(i->getOperand(1));
+         if (auto *c = dyn_cast<IntrinsicInst>(u))
+            return c->isLifetimeStartOrEnd() || isa<MemIntrinsic>(c);
+         if (auto *l = dyn_cast<LoadInst>(u))
+            return l->isSimple();
+         if (auto *s = dyn_cast<StoreInst>(u))
+            return s->isSimple();
+         return two_results(u);
       }
 
       bool walk()
@@ -557,23 +590,14 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             const Ptr p = at[v];
             for (User *u : v->users()) {
                if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
-                  if (!step(g, p))
+                  if (!step(g, p)) {
+                     odd = u;
                      return false;
+                  }
                } else if (isa<PHINode, SelectInst>(u)) {
                   note(u, {false, 0, reach(p)}); /* its other values aren't this pointer */
-               } else if (auto *i = dyn_cast<ICmpInst>(u)) {
-                  if (!isa<ConstantPointerNull>(i->getOperand(0)) && !isa<ConstantPointerNull>(i->getOperand(1)))
-                     return false;
-               } else if (auto *c = dyn_cast<IntrinsicInst>(u)) {
-                  if (!c->isLifetimeStartOrEnd() && !isa<MemIntrinsic>(c))
-                     return false;
-               } else if (auto *l = dyn_cast<LoadInst>(u)) {
-                  if (!l->isSimple())
-                     return false;
-               } else if (auto *s = dyn_cast<StoreInst>(u)) {
-                  if (!s->isSimple())
-                     return false;
-               } else {
+               } else if (!plain(u, v)) {
+                  odd = u;
                   return false;
                }
             }
@@ -585,46 +609,50 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       bool collect()
       {
          for (auto &[v, p] : at) {
-            if (!p.exact)
+            if (!p.exact && !is_beyond(p.in))
                spans.push_back(p.in);
             for (Use &use : v->uses()) {
                auto *u = cast<Instruction>(use.getUser());
-               Span s;
-               if (isa<ICmpInst>(u)) {
-                  s = {p.off, p.off};
-               } else if (auto *l = dyn_cast<LoadInst>(u)) {
-                  s = {p.off, p.off + dl.getTypeStoreSize(l->getType()).getFixedValue()};
-               } else if (auto *st = dyn_cast<StoreInst>(u)) {
-                  s = use.getOperandNo() == 0 ? reach(p)
-                                              : Span{p.off, p.off + dl.getTypeStoreSize(st->getValueOperand()->getType()).getFixedValue()};
-               } else if (auto *c = dyn_cast<IntrinsicInst>(u)) {
-                  if (c->isLifetimeStartOrEnd()) {
-                     marks.push_back(c);
-                     continue;
-                  }
-                  auto *m = cast<MemIntrinsic>(c);
-                  auto *t = dyn_cast<MemTransferInst>(c);
-                  auto *len = dyn_cast<ConstantInt>(m->getLength());
-                  if (!p.exact)
-                     continue; /* stays in its array */
-                  if (!len || m->isVolatile() || p.off + len->getZExtValue() > whole.hi ||
-                      (t && at.count(t->getRawDest()) && at.count(t->getRawSource())))
-                     return false;
-                  fills.push_back(c); /* cut where the parts are */
+               odd = u;
+               if (auto *c = dyn_cast<IntrinsicInst>(u); c && c->isLifetimeStartOrEnd()) {
+                  marks.push_back(c);
                   continue;
-               } else if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
-                  if (at[g].exact)
-                     continue;
-                  s = at[g].in;
-               } else {
-                  s = at[u].in;
                }
                if (!p.exact)
+                  continue; /* stays in its array */
+               int64_t bytes = 0;
+               Span s;
+               if (auto *m = dyn_cast<MemIntrinsic>(u)) {
+                  auto *t = dyn_cast<MemTransferInst>(m);
+                  auto *len = dyn_cast<ConstantInt>(m->getLength());
+                  if (!len || m->isVolatile() || p.off < 0 || p.off + len->getZExtValue() > whole.hi ||
+                      (t && at.count(t->getRawDest()) && at.count(t->getRawSource())))
+                     return false;
+                  fills.push_back(m); /* cut where the parts are */
                   continue;
-               if (s.hi > whole.hi)
+               } else if (auto *l = dyn_cast<LoadInst>(u)) {
+                  bytes = dl.getTypeStoreSize(l->getType()).getFixedValue();
+               } else if (auto *st = dyn_cast<StoreInst>(u)) {
+                  bytes = use.getOperandNo() ? dl.getTypeStoreSize(st->getValueOperand()->getType()).getFixedValue() : 0;
+               } else if (auto *g = dyn_cast<GetElementPtrInst>(u); g && at[g].exact) {
+                  continue;
+               } else if (auto *c = two_results(u)) {
+                  bytes = dl.getTypeStoreSize(c->getType()).getFixedValue();
+               }
+               if (isa<ICmpInst>(u))
+                  s = {0, 0};
+               else if (!bytes)
+                  s = isa<StoreInst>(u) ? reach(p) : at[u].in;
+               else if (p.off >= (int64_t)whole.hi)
+                  s = beyond();
+               else if (p.off < 0)
+                  return false;
+               else
+                  s = {(uint64_t)p.off, (uint64_t)(p.off + bytes)};
+               if (!is_beyond(s) && s.hi > whole.hi)
                   return false;
                uses.push_back({&use, s});
-               if (s.hi > s.lo)
+               if (s.hi > s.lo && !is_beyond(s))
                   spans.push_back(s);
             }
          }
@@ -636,6 +664,11 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          if (getenv("WINDFALL_SIZES")) {
             StringRef n = cast<StructType>(a->getAllocatedType())->hasName() ? a->getAllocatedType()->getStructName() : "?";
             fprintf(stderr, "SPLIT %.*s, %llu bytes: %s\n", (int)n.size(), n.data(), (unsigned long long)whole.hi, what);
+            if (odd && !strncmp(what, "a use", 5)) {
+               std::string t;
+               raw_string_ostream(t) << *odd;
+               fprintf(stderr, "SPLIT  %s\n", t.c_str());
+            }
          }
          return false;
       }
@@ -660,7 +693,10 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             else
                parts.back().s.hi = std::max(parts.back().s.hi, s.hi);
          }
-         if (parts.size() < 2)
+         bool cut = parts.size() > 1;
+         for (auto &[use, s] : uses)
+            cut |= is_beyond(s);
+         if (!cut)
             return say("one part");
          say("SPLIT");
          IRBuilder<> top(a);
@@ -669,13 +705,13 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
             p.a->setAlignment(a->getAlign());
          }
-         const auto pointer = [&](Instruction *before, uint64_t off, uint64_t inside) -> Value * {
+         const auto pointer = [&](Instruction *before, int64_t off, uint64_t inside) -> Value * {
             const Part *p = &parts[0];
             for (const Part &q : parts)
                if (q.s.lo <= inside)
                   p = &q;
             IRBuilder<> b(before);
-            return b.CreateConstGEP1_64(b.getInt8Ty(), p->a, off - p->from);
+            return b.CreateConstGEP1_64(b.getInt8Ty(), p->a, (uint64_t)(off - (int64_t)p->from));
          };
          for (auto &[use, s] : uses) {
             auto *u = cast<Instruction>(use->getUser());
@@ -685,10 +721,10 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             }
             if (!at.count(use->get()))
                continue; /* set with the phi's other edge from the block */
-            const uint64_t off = at[use->get()].off;
+            const int64_t off = at[use->get()].off;
             auto *phi = dyn_cast<PHINode>(u);
             Instruction *before = phi ? phi->getIncomingBlock(*use)->getTerminator() : u;
-            Value *n = pointer(before, off, s.lo);
+            Value *n = is_beyond(s) ? PoisonValue::get(a->getType()) : pointer(before, off, s.lo);
             if (phi) { /* the same value for each edge from one block */
                BasicBlock *from = phi->getIncomingBlock(*use);
                Value *old = use->get();
@@ -703,7 +739,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             auto *m = cast<MemIntrinsic>(i);
             auto *t = dyn_cast<MemTransferInst>(i);
             const bool source = t && at.count(t->getRawSource());
-            const uint64_t off = at[source ? t->getRawSource() : m->getRawDest()].off, n = cast<ConstantInt>(m->getLength())->getZExtValue();
+            const uint64_t off = (uint64_t)at[source ? t->getRawSource() : m->getRawDest()].off, n = cast<ConstantInt>(m->getLength())->getZExtValue();
             IRBuilder<> b(i);
             for (const Part &p : parts) {
                const uint64_t lo = std::max(p.s.lo, off), hi = std::min(p.s.hi, off + n);

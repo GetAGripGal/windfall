@@ -66,11 +66,45 @@ define void @whole(ptr addrspace(1) %b, i32 %i) {
   store i32 %v, ptr addrspace(1) %bp, align 4
   ret void
 }
+; x is a %s without its array's place: x.c[..] is reached only if x.n is not 0, which it always is, so that code goes
+%u = type { [8 x i8] }
+define void @short(ptr addrspace(1) %b, i32 %i) {
+  %a = alloca %u, align 16
+  store i32 %i, ptr %a, align 16
+  %np = getelementptr inbounds %s, ptr %a, i64 0, i32 1
+  store i32 0, ptr %np, align 4
+  br label %loop
+loop:
+  %r = phi i32 [ 0, %0 ], [ %r1, %next ]
+  %n = load i32, ptr %np, align 4
+  %none = icmp eq i32 %n, 0
+  br i1 %none, label %next, label %some
+some:
+  %rz = zext i32 %r to i64
+  %e = getelementptr inbounds %s, ptr %a, i64 0, i32 2, i64 %rz, i32 0
+  store i32 %r, ptr %e, align 4
+  store i32 7, ptr %a, align 16
+  br label %next
+next:
+  %h = load i32, ptr %a, align 16
+  %h3 = mul i32 %h, 3
+  store i32 %h3, ptr %a, align 16
+  %r1 = add i32 %r, 1
+  %rd = icmp eq i32 %r1, 9
+  br i1 %rd, label %done, label %loop
+done:
+  %v = load i32, ptr %a, align 16
+  %iz = zext i32 %i to i64
+  %bp = getelementptr inbounds i32, ptr addrspace(1) %b, i64 %iz
+  store i32 %v, ptr addrspace(1) %bp, align 4
+  ret void
+}
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
-!air.kernel = !{!1, !5}
+!air.kernel = !{!1, !5, !6}
 !0 = !{}
 !1 = !{ptr @split, !0, !2}
 !2 = !{!3, !4}
 !3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
 !4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 !5 = !{ptr @whole, !0, !2}
+!6 = !{ptr @short, !0, !2}

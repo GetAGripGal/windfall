@@ -1,0 +1,197 @@
+--- a/src/nouveau/compiler/nak/assign_regs.rs	2026-12-30 21:50:11.783563831 +0000
++++ b/src/nouveau/compiler/nak/assign_regs.rs	2026-12-30 21:50:11.785286708 +0000
+@@ -1495,7 +1495,13 @@
+             && matches!(self.info.stage, ShaderStageInfo::Compute(_))
+             && !DEBUG.spill()
+         {
+-            max_gprs = min(max_gprs, 32 - hw_reserved_gprs);
++            // For a try: as many as WINDFALL_NV_GPRS says
++            let n = std::env::var("WINDFALL_NV_GPRS")
++                .ok()
++                .and_then(|v| v.parse::<u32>().ok())
++                .unwrap_or(32)
++                .clamp(24, 255);
++            max_gprs = min(max_gprs, n - hw_reserved_gprs);
+         }
+ 
+         if total_gprs > max_gprs {
+--- a/src/nouveau/compiler/nak/lower_par_copies.rs	2026-12-30 21:50:11.778082739 +0000
++++ b/src/nouveau/compiler/nak/lower_par_copies.rs	2026-12-30 21:50:11.779647721 +0000
+@@ -251,9 +251,115 @@
+     b.into_mapped_instrs()
+ }
+ 
++// For a try: where copies to, from and within spill memory are
++fn print_mem_copies(f: &Function) {
++    let blocks = &f.blocks;
++    // by loop depth: all, then those in blocks that every round of their loop
++    // (outside of loops: every thread) goes through
++    let mut n = [[[0_u64; 4]; 3]; 2];
++    let mut instrs = [[0_u64; 4]; 2];
++    let mut top = Vec::new();
++    // As if each side of a branch were taken half of the time, and each loop
++    // had ten rounds
++    let mut often = vec![0.0_f64; blocks.len()];
++    let mut w = [0.0_f64; 6];
++    for b in 0..blocks.len() {
++        if b == 0 {
++            often[0] = 1.0;
++        }
++        for &p in blocks.pred_indices(b) {
++            if p < b {
++                let up = blocks.loop_depth(b) as i32
++                    - blocks.loop_depth(p) as i32;
++                often[b] += often[p] / blocks.succ_indices(p).len() as f64
++                    * 10.0_f64.powi(up);
++            }
++        }
++        for i in &blocks[b].instrs {
++            w[5] += often[b];
++            match &i.op {
++                Op::Ld(op) if op.access.space == MemSpace::Local => {
++                    w[3] += often[b]
++                }
++                Op::St(op) if op.access.space == MemSpace::Local => {
++                    w[4] += often[b]
++                }
++                _ => (),
++            }
++        }
++    }
++    let is_mem = |r: Option<&RegRef>| r.is_some_and(|r| r.file() == RegFile::Mem);
++    for b_idx in 0..blocks.len() {
++        let depth = blocks.loop_depth(b_idx).min(3);
++        let always = match blocks.loop_header_index(b_idx) {
++            Some(h) => blocks
++                .pred_indices(h)
++                .iter()
++                .filter(|p| **p >= h)
++                .all(|p| blocks.dominates(b_idx, *p)),
++            None => (0..blocks.len())
++                .filter(|i| blocks.succ_indices(*i).is_empty())
++                .all(|i| blocks.dominates(b_idx, i)),
++        };
++        let mut here = [0_u64; 3];
++        for i in &blocks[b_idx].instrs {
++            let mut one = |dst: &Dst, src: &Src| {
++                let d = is_mem(dst.as_reg());
++                let s = is_mem(src.src_ref.as_reg());
++                match (d, s) {
++                    (true, true) => here[0] += 1,
++                    (true, false) => here[1] += 1,
++                    (false, true) => here[2] += 1,
++                    _ => (),
++                }
++            };
++            match &i.op {
++                Op::ParCopy(pc) => {
++                    for (dst, src) in pc.dsts_srcs.iter() {
++                        one(dst, src);
++                    }
++                }
++                Op::Copy(c) => one(&c.dst, &c.src),
++                _ => (),
++            }
++        }
++        for a in 0..=usize::from(always) {
++            for k in 0..3 {
++                n[a][k][depth] += here[k];
++            }
++            instrs[a][depth] += blocks[b_idx].instrs.len() as u64;
++        }
++        for k in 0..3 {
++            w[k] += often[b_idx] * here[k] as f64;
++        }
++        top.push((2 * here[0] + here[1] + here[2], b_idx, depth, always, here[0], here[1], here[2]));
++    }
++    for a in 0..2 {
++        eprintln!(
++            "SPILLS {}, by loop depth: memory to memory {:?}, stores {:?}, loads {:?}, instructions {:?}",
++            if a == 0 { "everywhere" } else { "in every round" },
++            n[a][0], n[a][1], n[a][2], instrs[a]
++        );
++    }
++    eprintln!(
++        "SPILLS estimated for a thread: {:.0} memory to memory, {:.0} stores, {:.0} loads, arrays {:.0} loads {:.0} stores, {:.0} instructions",
++        w[0], w[1], w[2], w[3], w[4], w[5]
++    );
++    top.sort();
++    for t in top.iter().rev().take(12) {
++        eprintln!(
++            "SPILLS block {} of {} at loop depth {}{}: {} memory to memory, {} stores, {} loads",
++            t.1, blocks.len(), t.2, if t.3 { ", in every round" } else { "" }, t.4, t.5, t.6
++        );
++    }
++}
++
+ impl Shader<'_> {
+     pub fn lower_par_copies(&mut self) {
+         let sm = self.sm;
++        if std::env::var("WINDFALL_SIZES").is_ok() {
++            print_mem_copies(&self.functions[0]);
++        }
+         self.map_instrs(|instr, _| -> MappedInstrs {
+             match instr.op {
+                 Op::ParCopy(pc) => {
+--- a/src/nouveau/compiler/nak/spill_values.rs	2026-12-30 21:50:11.788590192 +0000
++++ b/src/nouveau/compiler/nak/spill_values.rs	2026-12-30 21:50:11.790151267 +0000
+@@ -534,6 +534,24 @@
+         }
+     }
+ 
++    // For a try: what is used first further away than this doesn't come back to
++    // a register where branches meet or a loop starts, just before its use
++    let near = std::env::var("WINDFALL_NV_NEAR")
++        .ok()
++        .and_then(|v| v.parse::<usize>().ok())
++        .filter(|_| file == RegFile::GPR)
++        .unwrap_or(usize::MAX);
++    let mut loop_size: FxHashMap<usize, usize> = FxHashMap::default();
++    for b_idx in 0..blocks.len() {
++        let mut at = blocks.loop_header_index(b_idx);
++        while let Some(h) = at {
++            *loop_size.entry(h).or_default() += blocks[b_idx].instrs.len();
++            at = blocks
++                .dom_parent_index(h)
++                .and_then(|d| blocks.loop_header_index(d));
++        }
++    }
++
+     let mut spill = SpillCache::new(&mut func.ssa_alloc, spill);
+     let mut spilled_phis: BitSet<Phi> = BitSet::new();
+ 
+@@ -596,6 +614,9 @@
+             for ssa in i_b.iter() {
+                 if lu.contains(ssa) {
+                     let next_use = bl.first_use(ssa).unwrap();
++                    if next_use > near {
++                        continue;
++                    }
+                     some.push(Reverse(SSANextUse::new(*ssa, next_use)));
+                 }
+             }
+@@ -613,6 +634,15 @@
+                     debug_assert!(ssa.file() == file);
+                     if !lu.contains(ssa) {
+                         let next_use = bl.first_use(ssa).unwrap();
++                        if near != usize::MAX
++                            && (loop_size[&b_idx] > near
++                                || !preds.iter().all(|p| {
++                                    *p >= b_idx
++                                        || ssa_state_out[*p].w.contains(ssa)
++                                }))
++                        {
++                            continue;
++                        }
+                         some.push(Reverse(SSANextUse::new(*ssa, next_use)));
+                     }
+                 }
+@@ -661,7 +691,7 @@
+                 if info.num_preds == preds.len() {
+                     // This one is in all the input sets
+                     w.insert(ssa);
+-                } else {
++                } else if info.next_use <= near {
+                     some.push(Reverse(SSANextUse::new(ssa, info.next_use)));
+                 }
+             }
