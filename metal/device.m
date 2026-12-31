@@ -1534,8 +1534,8 @@ static struct {
     int chained;                          /* the group before starts it */
 } gChain;
 static int chain_on(void) {
-    static int on = -1; /* WINDFALL_CHAIN=1: on. Not by default: Geekbench's RAW test computes a wrong picture with it, why isn't known yet */
-    if (on < 0) on = gPol.blackwell && !nv_check_on() && getenv("WINDFALL_CHAIN") && atoi(getenv("WINDFALL_CHAIN"));
+    static int on = -1; /* WINDFALL_CHAIN=0: off (A/B) */
+    if (on < 0) on = gPol.blackwell && !nv_check_on() && (!getenv("WINDFALL_CHAIN") || atoi(getenv("WINDFALL_CHAIN")));
     return on && gHostLists; /* which the first copies come before */
 }
 static uint32_t *chain_block(uint32_t place) {
