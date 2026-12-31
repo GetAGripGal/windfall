@@ -30,6 +30,7 @@ enum : uint32_t {
     mmUVD_LMI_CTRL2 = 0x3d3d,
     mmUVD_MASTINT_EN = 0x3d40,
     mmUVD_LMI_CTRL = 0x3d66,
+    mmUVD_LMI_STATUS = 0x3d67,
     mmUVD_LMI_SWAP_CNTL = 0x3d6d,
     mmUVD_MP_SWAP_CNTL = 0x3d6f,
     mmUVD_MPC_SET_MUXA0 = 0x3d79, // then MUXA1, MUXB0, MUXB1, MUX, ALU
@@ -65,12 +66,14 @@ enum : uint32_t {
     mmVCE_SYS_INT_EN = 0x8540,
     mmVCE_LMI_CTRL2 = 0x859d,
     mmVCE_LMI_CTRL = 0x85a6,
+    mmVCE_LMI_STATUS = 0x85a7,
     mmVCE_LMI_VM_CTRL = 0x85a8,
     mmVCE_LMI_SWAP_CNTL = 0x85ad, // then SWAP_CNTL1
     mmVCE_LMI_CACHE_CTRL = 0x85bd,
     mmVCE_LMI_VCPU_CACHE_40BIT_BAR0 = 0x8616, // then BAR1, BAR2
 };
 constexpr uint32_t UVD_STALL_ARB_UMC = 1u << 8, UVD_VCPU_SOFT_RESET = 1u << 3, UVD_VCPU_CLK_EN = 1u << 9, SOFT_RESET_UVD = 1u << 18, SOFT_RESET_VCE0 = 1u << 24;
+constexpr uint32_t LMI_WRITES_CLEAN = 1u << 1 | 1u << 3 | 1u << 5; // WRITE_CLEAN, VCPU_LMI_WRITE_CLEAN, UMC_WRITE_CLEAN
 constexpr uint32_t VCE_ALL_PIPE = 0x07; // GRBM_GFX_INDEX for VCE's registers
 
 // The desktop's pictures begin at 16 MiB, and nothing else uses what is before them
@@ -142,7 +145,7 @@ public:
         else if (what == VideoWork::EncodeHevc) g_.wr(mmUVD_RB_BASE_LO + 4, wptr);
         else vce([&] { g_.wr(mmVCE_RB_BASE_LO + 4, wptr); });
         uint32_t got = 0;
-        if (poll([&] { return g_.invalidate(), *g_.cpu(done); }, fence, got, 2000000)) return true;
+        if (poll([&] { return g_.invalidate(), *g_.cpu(done); }, fence, got, 2000000)) return settle(what), true;
         stuck_ = true;
         printf("The %s stopped at fence %u, not %u\n", what == VideoWork::Decode ? "video decoder" : what == VideoWork::EncodeHevc ? "HEVC encoder" : "H.264 encoder", got, fence);
         report();
@@ -156,6 +159,8 @@ public:
 private:
     struct Engine {
         uint32_t wptr = 0, fence = 0;
+        uint32_t runs = 0, waited = 0, late = 0; // TEMPORARY, with longest
+        uint64_t longest = 0;
     };
     static constexpr uint64_t ring(VideoWork what) { return kVideoRings + uint32_t(what) * kVideoRingDwords * 4; }
     // VCE's registers answer to one of its pipes. Short: the index is everybody's.
@@ -167,6 +172,24 @@ private:
     void encoder_ring(uint32_t regs, uint64_t at) const {
         g_.wr(regs + 3, 0), g_.wr(regs + 4, 0);
         g_.wr(regs, uint32_t(g_.mc(at))), g_.wr(regs + 1, uint32_t(g_.mc(at) >> 32)), g_.wr(regs + 2, kVideoRingDwords);
+    }
+
+    // The fence can overtake the last bytes of a picture: until the block has written everything
+    void settle(VideoWork what) {
+        if (g_videoTrial & 16) return;
+        const uint64_t from = now_us();
+        uint32_t status = 0, first = 0, n = 0;
+        do {
+            if (what == VideoWork::EncodeH264) vce([&] { status = g_.rd(mmVCE_LMI_STATUS); });
+            else status = g_.rd(mmUVD_LMI_STATUS);
+            if (!n++) first = status;
+        } while ((status & LMI_WRITES_CLEAN) != LMI_WRITES_CLEAN && now_us() - from < 5000);
+        Engine &e = engines_[uint32_t(what)];
+        const uint64_t took = now_us() - from;
+        const bool late = (status & LMI_WRITES_CLEAN) != LMI_WRITES_CLEAN;
+        e.waited += n > 1, e.late += late, e.longest = std::max(e.longest, took), ++e.runs;
+        if (e.runs <= 3 || (late && e.late <= 3)) printf("  settle %u: status 0x%x, then 0x%x after %llu us\n", uint32_t(what), first, status, static_cast<unsigned long long>(took));
+        if (e.runs % 60 == 0) printf("  settle %u: %u runs, %u waited, %u late, longest %llu us\n", uint32_t(what), e.runs, e.waited, e.late, static_cast<unsigned long long>(e.longest)), fflush(stdout);
     }
 
     // The SMC raises the blocks' clocks and voltage. The levels it may use: the highest, as Linux has it.

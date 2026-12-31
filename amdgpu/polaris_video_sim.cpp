@@ -74,13 +74,13 @@ struct Card {
         at(base + end - 4);
         if (*at(base + 256) != 0x11111111 || reg[0x3d38] != 40 || reg[0x3d3d] & 0x100 || !messages.count(0x154)) bad("UVD starts wrong", base);
         if (messages[0x12d] != 1u << 4 || smc[kTable + 1576] != 0x04050000) bad("the video clocks are wrong", smc[kTable + 1576]);
-        uvd = true, reg[0x3daf] = 2, sessions.clear();
+        uvd = true, reg[0x3daf] = 2, reg[0x3d67] = 0x2a, sessions.clear();
     }
     void boot_vce() {
         const uint64_t base = uint64_t(reg[0x8616]) << 8;
         if (*at(base + reg[0x8009]) != 0x22222222 || reg[0x800e] != (308u << 10) || !messages.count(0x15a)) bad("VCE starts wrong", base);
         at(base + reg[0x800d] + reg[0x800e] - 4);
-        vce = true, reg[0x8001] |= 2;
+        vce = true, reg[0x8001] |= 2, reg[0x85a7] = 0x2a;
     }
 
     void decode_ring(uint32_t wptr) {

@@ -215,16 +215,18 @@ private:
     video::Reply open(Stream &s, const vcn::Format &f) {
         const std::scoped_lock lock(inputMutex_, ramMutex_, mutex_);
         if (!ready()) return {};
+        unsigned trial = 0; // for the first tests only
+        if (FILE *t = fopen("/tmp/windfall-video-trial", "r")) {
+            if (fscanf(t, "%u", &trial) != 1) trial = 0;
+            fclose(t), printf("Video: trial %u\n", trial);
+        }
+        windfall::amdgpu::g_videoTrial = trial;
         s.work = f.hevc ? VideoWork::EncodeHevc : VideoWork::EncodeH264;
         if (block_->generation() > 3) s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
         else if (!polaris::usable(f)) return printf("Video: %ux%u is larger than this card encodes\n", f.width, f.height), video::Reply{};
         else if (f.hevc) s.encoder = std::make_unique<polaris::HevcEncoder>(f);
         else {
-            unsigned trial = 0; // for the first tests only
-            if (FILE *t = fopen("/tmp/windfall-video-trial", "r")) {
-                if (fscanf(t, "%u", &trial) != 1) trial = 0;
-                fclose(t), printf("Video: trial %u\n", trial);
-            }
+            const unsigned trial = windfall::amdgpu::g_videoTrial;
             vcn::Format g = f;
             if (trial & 2) g.bitrate = g.peak = 0;
             if (trial & 4) g.preset = 0;
