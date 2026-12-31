@@ -104,12 +104,15 @@ If `start` fails twice, switch the dock's power off and on.
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
 frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 does the same with a passive HDMI adapter; a DisplayPort
-monitor is untested. The RX 6700 XT can't do this on a Mac yet. In Terminal on the Mac's desktop, not over SSH:
+monitor is untested. The code for an RX 6700 XT, RX 580 and RX 460 is there, but has only run against simulated cards on this path; on the Pi
+their monitors work. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
 WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
 WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
 ```
+
+An RX 580 or 460 needs no `WINDFALL_ROM`. Its modes stop at 340 MHz (2560x1440 at 60 Hz, 3840x2160 at 30 Hz).
 
 An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59 to 60 since `desktop` asks macOS for pictures at twice the
 monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor is set when the card starts:

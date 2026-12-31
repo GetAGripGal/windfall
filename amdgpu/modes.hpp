@@ -175,6 +175,24 @@ inline bool read_monitor(const uint8_t *e, size_t size, Monitor &out, uint32_t l
     return true;
 }
 
+// The monitor's mode of this size, at hz or (0) its fastest rate. False, with `out` as it was, if it lists none.
+inline bool find_mode(const std::vector<Mode> &modes, uint32_t w, uint32_t h, uint32_t hz, Mode &out) {
+    const Mode *best = nullptr;
+    for (const Mode &m : modes)
+        if (m.hdisplay == w && m.vdisplay == h && (!hz || (m.millihertz() + 500) / 1000 == hz) &&
+            (!best || m.millihertz() > best->millihertz()))
+            best = &m;
+    if (best) out = *best;
+    return best != nullptr;
+}
+
+// A number for a monitor, the same each time, from its first EDID block
+inline uint32_t edid_hash(const uint8_t *e) {
+    uint32_t id = 0x811c9dc5;
+    for (unsigned i = 0; i < 128; ++i) id = (id ^ e[i]) * 0x01000193;
+    return id;
+}
+
 // One picture for several monitors: the largest size that all of them show at 50 Hz or more, and that none has to
 // shrink. False if there is none. `out` is that size's mode nearest to 60 Hz on monitors[mine].
 inline bool shared_mode(const std::vector<Monitor> &monitors, size_t mine, Mode &out) {

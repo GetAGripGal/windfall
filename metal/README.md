@@ -140,6 +140,9 @@ Blender's preferences. The benchmark scene of `docs/charts`:
 - **Several kernels compile at once**, each on the thread that asked for its pipeline: one per CPU core, but no more than
   have 6 GB of memory each, as Blender's largest kernels take that much. Programs see the number as
   `maximumConcurrentCompilationTaskCount`; `WINDFALL_COMPILE_JOBS=n` sets it.
+- **Private arrays that are indexed at run time** go to scratch memory when they are large: more than 32 words on AMD cards, 8 on
+  Nvidia cards. On AMD cards, matrix kernels that mostly name their elements keep up to 128 words in registers.
+  `WINDFALL_PRIVATE_WORDS=n` sets another limit, for tests. With 1,024, Blender's largest kernels need up to 24 GB to compile.
 - **Compiled kernels stay on disk** for the program's next start (`aco/paco_cache.h`), if they took 50 ms or more: in
   `WindfallMetal` in the user's cache directory (`getconf DARWIN_USER_CACHE_DIR`), at most 1 GiB, and those used longest ago go
   first. Pipelines of one kernel that are made at the same time wait for the first one's code. A new build of the plug-in
