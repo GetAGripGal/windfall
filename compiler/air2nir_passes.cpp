@@ -737,9 +737,47 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             cut |= is_beyond(s);
          if (!cut)
             return say("one part");
+         /* trial: big structs whole ("whole"), or only what is written in loops stays beside the array ("loop") */
+         const char *big = getenv("MFCS_SPLIT_BIG");
+         AllocaInst *shared = nullptr;
+         SmallVector<bool, 32> stays(parts.size(), false);
+         if (big && whole.hi > 1024) {
+            if (!strcmp(big, "whole"))
+               return say("kept whole");
+            DominatorTree dt(*a->getFunction());
+            LoopInfo li(dt);
+            const auto keep = [&](uint64_t lo, uint64_t hi) {
+               for (unsigned i = 0; i < parts.size(); i++)
+                  stays[i] = stays[i] || (parts[i].s.lo < hi && lo < parts[i].s.hi);
+            };
+            for (auto &[v, p] : at)
+               if (!p.exact && !is_beyond(p.in))
+                  keep(p.in.lo, p.in.hi);
+            for (auto &[use, s] : uses) {
+               auto *u = cast<Instruction>(use->getUser());
+               if (li.getLoopFor(u->getParent()) && !isa<LoadInst>(u) && s.hi > s.lo && !is_beyond(s))
+                  keep(s.lo, s.hi);
+            }
+            for (Instruction *i : fills)
+               if (li.getLoopFor(i->getParent()) && at.count(cast<MemIntrinsic>(i)->getRawDest())) {
+                  const uint64_t off = (uint64_t)at[cast<MemIntrinsic>(i)->getRawDest()].off;
+                  keep(off, off + cast<ConstantInt>(cast<MemIntrinsic>(i)->getLength())->getZExtValue());
+               }
+         }
          say("SPLIT");
          IRBuilder<> top(a);
+         if (big && whole.hi > 1024) {
+            shared = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), whole.hi), a->getAddressSpace());
+            shared->setAlignment(a->getAlign());
+         }
          for (Part &p : parts) {
+            if (stays[&p - parts.begin()]) {
+               p.from = 0;
+               p.a = shared;
+               if (getenv("WINDFALL_SIZES"))
+                  fprintf(stderr, "PART %llu to %llu stays\n", (unsigned long long)p.s.lo, (unsigned long long)p.s.hi);
+               continue;
+            }
             p.from = alignDown(p.s.lo, a->getAlign().value()); /* so that every address keeps its alignment */
             p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
             p.a->setAlignment(a->getAlign());
