@@ -4,8 +4,8 @@
  * a helper (hosts/mac/app/helper.c) that opens the driver, makes the calls for a program and shares its mappings with it.
  *
  * Include this after what declares IOKit. IOServiceOpen and the calls on a connection then work with either: the driver itself, or the
- * helper when macOS answers "not permitted". WINDFALL_CONNECT=helper always takes the helper. It costs about 5 us per call; memory is
- * as fast. Only for WF_SERVICE_CLASS: the helper opens nothing else. On other hosts than a stock Mac nothing changes. */
+ * helper when macOS answers "not permitted". WINDFALL_CONNECT=helper always takes the helper. llama.cpp then loses 1 to 2%; memory
+ * is as fast. Only for WF_SERVICE_CLASS: the helper opens nothing else. On other hosts than a stock Mac nothing changes. */
 #ifndef WINDFALL_CONNECT_H
 #define WINDFALL_CONNECT_H
 #ifdef __APPLE__
@@ -77,6 +77,20 @@ static inline struct wf_helped *wf_helped_find(mach_port_t port) {
     return NULL;
 }
 
+/* "Works for this program", for the helper's thread. Without it macOS counts the helper as a background program of its own that does
+ * little, and runs it on the slow cores at a quarter of the clock. XPC does the same. */
+static inline mach_port_t wf_helper_voucher(void) {
+    mach_voucher_attr_recipe_data_t recipe;
+    mach_port_t voucher = MACH_PORT_NULL;
+    memset(&recipe, 0, sizeof recipe);
+    recipe.key = MACH_VOUCHER_ATTR_KEY_BANK;
+    recipe.command = 610; /* MACH_VOUCHER_ATTR_BANK_CREATE, in <bank/bank_types.h> */
+    const mach_port_t host = mach_host_self();
+    const kern_return_t r = host_create_mach_voucher(host, (mach_voucher_attr_raw_recipe_array_t)&recipe, sizeof recipe, &voucher);
+    mach_port_deallocate(mach_task_self(), host);
+    return r == KERN_SUCCESS ? voucher : MACH_PORT_NULL;
+}
+
 /* m: filled in but for its header. A helper that is gone is a driver that is gone. */
 static inline kern_return_t wf_helper_ask(mach_port_t to, int id, struct wf_helper_message *m) {
     const kern_return_t gone = (kern_return_t)0xe00002d9; /* kIOReturnNotAttached */
@@ -84,7 +98,10 @@ static inline kern_return_t wf_helper_ask(mach_port_t to, int id, struct wf_help
     m->port.name = MACH_PORT_NULL;
     m->port.disposition = MACH_MSG_TYPE_COPY_SEND;
     wf_helper_address(m, to, MACH_MSG_TYPE_COPY_SEND, reply, id);
+    const mach_port_t voucher = id == WF_HELPER_OPEN ? wf_helper_voucher() : MACH_PORT_NULL;
+    if (voucher) m->header.msgh_bits |= MACH_MSGH_BITS_SET_PORTS(0, 0, MACH_MSG_TYPE_COPY_SEND), m->header.msgh_voucher_port = voucher;
     const mach_msg_return_t r = mach_msg(&m->header, MACH_SEND_MSG | MACH_RCV_MSG, WF_HELPER_SIZE(m->bytes), sizeof *m, reply, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    if (voucher) mach_port_deallocate(mach_task_self(), voucher);
     if (r != MACH_MSG_SUCCESS) {
         if (r & 0x4000) mig_dealloc_reply_port(reply); /* MACH_RCV_*: an answer could still come to it */
         return gone;

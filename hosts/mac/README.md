@@ -71,7 +71,9 @@ The profiles hold your name and your Macs' IDs, and so does the signed `Windfall
 The driver profile can lack "DriverKit Allow Any UserClient" if the app's profile has "DriverKit UserClient Access" for `org.windfall.mac.driver`. macOS then lets only
 `Windfall.app` open the driver. `windfall-mac` has launchd start the app's helper when a program needs the card: it makes the calls for the program and shares the card's memory with it.
 Programs in the App Sandbox can't reach the helper. `WINDFALL_CONNECT=helper` before `windfall-mac` takes this way with any build, for tests; the helper writes to
-`/tmp/windfall-helper.log`. So far this ran only on GitHub's virtual Mac, with a stand-in for the card and SIP off.
+`/tmp/windfall-helper.log`. On an M4 mini with SIP off, Llama 3.2 3B
+then writes 143.8 instead of 145.4 tokens/s with a PRO W7700, and vkQuake runs at 521 instead of 524 fps with an RTX 3080 Ti. The checks, video and a second display work, too. A build
+that only the app may open has run just on GitHub's virtual Mac, with a stand-in for the card. Untested: unplugging the dock while a program uses the card this way.
 
 What works with SIP on. ✅ ran on that MacBook Air; the rest is from Apple's documentation, macOS's code and tests without a card:
 

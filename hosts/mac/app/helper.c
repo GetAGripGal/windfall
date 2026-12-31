@@ -20,6 +20,7 @@
 enum { kMaps = 8 };
 struct client {
     mach_port_t port; // the receive right
+    mach_port_t voucher; // the program's: its thread works for it
     io_connect_t driver;
     struct { uint32_t type, options; mach_vm_address_t at; mach_vm_size_t size; } map[kMaps];
 };
@@ -70,6 +71,12 @@ static void *serve(void *arg) {
     struct wf_helper_message m;
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     pthread_setname_np("a program's connection");
+    if (c->voucher) {
+        const thread_t self = mach_thread_self();
+        const kern_return_t r = thread_set_mach_voucher(self, c->voucher);
+        if (r) fprintf(stderr, "this connection's calls will be slow: macOS refused the program's voucher (0x%x)\n", r);
+        mach_port_deallocate(mach_task_self(), self);
+    }
     while (mach_msg(&m.header, MACH_RCV_MSG, 0, sizeof m, c->port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
         const int id = m.header.msgh_id;
         const mach_port_t reply = m.header.msgh_remote_port;
@@ -100,12 +107,13 @@ static void *serve(void *arg) {
     }
     if (c->driver) IOServiceClose(c->driver); // takes the mappings along
     mach_port_mod_refs(mach_task_self(), c->port, MACH_PORT_RIGHT_RECEIVE, -1);
+    if (c->voucher) mach_port_deallocate(mach_task_self(), c->voucher);
     free(c);
     atomic_fetch_sub(&clients, 1);
     return NULL;
 }
 
-static kern_return_t open_driver(mach_port_t *send) {
+static kern_return_t open_driver(mach_port_t voucher, mach_port_t *send) {
     const io_service_t service = wf_find_accelerator();
     if (!service) return kIOReturnNoDevice;
     struct client *c = calloc(1, sizeof *c);
@@ -118,6 +126,7 @@ static kern_return_t open_driver(mach_port_t *send) {
     if (r == KERN_SUCCESS) r = mach_port_request_notification(mach_task_self(), c->port, MACH_NOTIFY_NO_SENDERS, 0, c->port, MACH_MSG_TYPE_MAKE_SEND_ONCE, &before);
     pthread_t thread;
     if (r == KERN_SUCCESS) {
+        if (voucher && !mach_port_mod_refs(mach_task_self(), voucher, MACH_PORT_RIGHT_SEND, 1)) c->voucher = voucher;
         atomic_fetch_add(&clients, 1);
         if (!pthread_create(&thread, NULL, serve, c)) {
             pthread_detach(thread);
@@ -127,6 +136,7 @@ static kern_return_t open_driver(mach_port_t *send) {
         atomic_fetch_sub(&clients, 1);
         r = kIOReturnNoResources;
     }
+    if (c->voucher) mach_port_deallocate(mach_task_self(), c->voucher);
     if (c->driver) IOServiceClose(c->driver);
     if (c->port) mach_port_destruct(mach_task_self(), c->port, -1, 0);
     free(c);
@@ -139,7 +149,7 @@ int helper(void) {
     if (r) return fprintf(stderr, "only launchd starts this (%s)\n", bootstrap_strerror(r)), 1;
     for (;;) {
         struct wf_helper_message m;
-        const mach_msg_return_t got = mach_msg(&m.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, port, 60000, MACH_PORT_NULL);
+        const mach_msg_return_t got = mach_msg(&m.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_VOUCHER, 0, sizeof m, port, 60000, MACH_PORT_NULL);
         if (got == MACH_RCV_TIMED_OUT) {
             if (atomic_load(&clients)) continue;
             return 0; // launchd starts it again for the next one
@@ -151,7 +161,9 @@ int helper(void) {
             continue;
         }
         mach_port_t send = MACH_PORT_NULL;
-        m.result = open_driver(&send);
+        const mach_port_t voucher = MACH_MSGH_BITS_HAS_VOUCHER(m.header.msgh_bits) ? m.header.msgh_voucher_port : MACH_PORT_NULL;
+        m.result = open_driver(voucher, &send);
+        if (voucher) mach_port_deallocate(mach_task_self(), voucher);
         if (m.result) fprintf(stderr, "the driver: 0x%x\n", m.result);
         answer(&m, reply, WF_HELPER_OPEN, send, MACH_MSG_TYPE_MOVE_SEND);
     }
