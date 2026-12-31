@@ -74,4 +74,7 @@ mkdir opened
 PASSWORD=test /usr/bin/openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASSWORD -in signed.enc | tar -C opened -xz
 codesign --verify --deep --strict opened/windfall-mac/Windfall.app
 cmp driver.provisionprofile "opened/windfall-mac/Windfall.app/${DEXT#*Windfall.app/}/embedded.provisionprofile"
+[ -z "$(find opened/windfall-mac ! -perm -044)" ] || { echo "FAILED: other users can't read all of it"; exit 1; }
+[ -z "$(find "opened/windfall-mac/Windfall.app/${DEXT#*Windfall.app/}" -type d ! -perm -055)" ] && [ -x "opened/windfall-mac/Windfall.app/${DEXT#*Windfall.app/}/org.windfall.mac.driver" ] &&
+    [ -n "$(find "opened/windfall-mac/Windfall.app/${DEXT#*Windfall.app/}/org.windfall.mac.driver" -perm -055)" ] || { echo "FAILED: other users can't run the driver"; exit 1; }
 echo "sign.sh and sign_ci.sh work"

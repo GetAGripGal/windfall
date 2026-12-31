@@ -51,6 +51,7 @@ plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
 cp "$2" "$DEXT/embedded.provisionprofile"
 cp "$3" "$APP/Contents/embedded.provisionprofile"
 xattr -cr "$APP"
+chmod -R go+rX "$APP" # macOS copies the driver with its permissions and runs it as another user (_driverkit)
 codesign --force --sign "$IDENTITY" --options runtime $STAMP --entitlements "$ENTITLEMENTS" "$DEXT"
 codesign --force --sign "$IDENTITY" --options runtime $STAMP --entitlements "$TMP/app-entitlements.plist" "$APP"
 codesign --verify --deep --strict "$APP"

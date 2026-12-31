@@ -10,8 +10,7 @@ for name in MAC_DEV_P12 MAC_DEV_P12_PASSWORD MAC_DEV_DRIVER_PROFILE MAC_DEV_APP_
     [ -n "${!name:-}" ] || { echo "No signed package: the secret $name isn't set"; exit 0; }
 done
 OUT=$2
-umask 077
-TMP=$(mktemp -d)
+TMP=$(mktemp -d) # only this user can open it; no umask, as the driver runs as another user and has to open its own files
 KEYCHAIN=$TMP/sign.keychain-db
 trap 'security delete-keychain "$KEYCHAIN" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 base64 --decode <<<"$MAC_DEV_P12" >"$TMP/cert.p12"
