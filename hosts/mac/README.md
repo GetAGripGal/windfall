@@ -62,6 +62,10 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - It starts in 1.6 to 1.7 s, passes all 165 checks of `test`, and started again after a `stop`.
 - Metal has 97,254 MiB of its VRAM. The Mac's CPU reaches 254 MiB of that, as macOS maps 256 MiB of the card.
 - For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`.
+  Without them Llama 3.2 3B Q4_K_M writes 298 tokens/s instead of 328 (2026-12-31; 352 since PR 485).
+- Qwen3-Next 80B A3B UD-IQ3_XXS (33.1 GB) runs in the card's memory with `GGML_METAL_BF16=1` as well: 1695 tokens/s for a prompt of 512,
+  1627 for one of 2048, and it writes 110.5. Without `GGML_METAL_BF16=1` it writes 14.8. Measured with `WINDFALL_EARLY=0`, which
+  gives Llama 3.2 3B less than 1%.
 - Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
 - 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
 - A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
@@ -248,10 +252,11 @@ of its own, which is the limit in Godot's scenes with many draws; `WINDFALL_APP_
 `WINDFALL_APP_TIMES=5` makes the renderer write to `/tmp/windfall-3d.log`, every 5 seconds, how long the card took for each kind of
 pass, and how much went over the dock for it. It also says why a command buffer's results went back to the app at once, not in the background.
 
-On Nvidia cards before Blackwell, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
+On Nvidia cards, a finished picture goes back to the Mac on a copy engine of its own, while the card draws the next
 one (windfall #317). It needs a driver extension of the same version or newer; with an older one, and when `windfall-mac start` finds no such engine
 that works, the copy takes its turn with the drawing, as before. `WINDFALL_COPY_CHANNEL=0` before the program chooses that way,
-to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. Other cards are untested.
+to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with it and at 162 without it. On an RTX PRO 6000 Blackwell,
+1920x1080 pictures that are drawn off screen come back at 405 a second instead of 342. Other cards are untested.
 
 ## Files
 

@@ -24,9 +24,21 @@ define void @waits(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %l) {
   ret void
 }
 
+define void @lanes(ptr addrspace(1) %b, <3 x i32> %at, <3 x i32> %l) {
+  %x = extractelement <3 x i32> %at, i64 0
+  %y = extractelement <3 x i32> %l, i64 1
+  %i = zext i32 %x to i64
+  %p = getelementptr inbounds i32, ptr addrspace(1) %b, i64 %i
+  %s = call i32 @air.simd_sum.u.i32(i32 %y)
+  store i32 %s, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+declare i32 @air.simd_sum.u.i32(i32)
 declare void @air.wg.barrier(i32, i32)
 
-!air.kernel = !{!1, !5}
+!air.kernel = !{!1, !5, !7}
+!7 = !{ptr @lanes, !0, !2}
 !0 = !{}
 !1 = !{ptr @apart, !0, !2}
 !2 = !{!3, !4, !6}

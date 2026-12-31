@@ -147,7 +147,9 @@ private:
     void open_channel(Channel &channel);
     void place_channel(Channel &channel);
     void open_copy(Channel &channel, uint32_t engine, uint32_t runlist);
-    void submit(Channel &channel, const std::vector<uint32_t> &commands);
+    void submit(Channel &channel, const std::vector<uint32_t> &commands); // both of these:
+    void send(Channel &channel, const std::vector<uint32_t> &commands);
+    void finish(const Channel &channel);
 
     Bus &bus_;
     Gsp &gsp_;

@@ -67,6 +67,7 @@
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
+#include "parts.h"
 #include "addon_slot.h" /* ADDON_APPS_LIST */
 
 @interface _MTLDevice : NSObject
@@ -79,13 +80,13 @@
  * relabelled (graphics/metal/packaging), with no pointer authentication: in
  * an arm64e process a block's invoke pointer is signed, so it is stripped
  * (user addresses are below 2^47) before the call, as PectinMetal does. */
-struct wf_block {
+struct wf_objc_block {
     void *isa;
     int flags, reserved;
     void *invoke;
 };
 static void *block_invoke(id block) {
-    return (void *)((uintptr_t)((struct wf_block *)(void *)block)->invoke & 0x00007fffffffffffull);
+    return (void *)((uintptr_t)((struct wf_objc_block *)(void *)block)->invoke & 0x00007fffffffffffull);
 }
 static void call_block1(id block, id a) {
     if (block) ((void (*)(id, id))block_invoke(block))(block, a);
@@ -502,6 +503,10 @@ static void heap_free(uint64_t offset, uint64_t size) {
     gPol.allocated -= size;
     os_unfair_lock_unlock(&gPol.heapLock);
 }
+/* Small private buffers that a program can have thousands of: [0] near the CPU, [1] above the aperture */
+static struct wf_parts gParts[2] = {{.block = 1u << 18, .prefer_high = 0, .alloc = heap_alloc_any, .free = heap_free},
+                                    {.block = 1u << 24, .prefer_high = 1, .alloc = heap_alloc_any, .free = heap_free}};
+static os_unfair_lock gPartsLock = OS_UNFAIR_LOCK_INIT;
 
 /* --- submission ---
  * Slots of indirect buffer + arena, two or more: while the GPU runs one command
@@ -1517,6 +1522,43 @@ static int scratch_reserve(uint32_t waveBytes) {
     return 1;
 }
 static const char *gCheckName; /* of the kernel being launched, for nv_check */
+static int gAppKernel; /* the launch is a kernel of an app: all its buffers and textures are in VRAM. Copies also write to the Mac's memory. */
+/* On Blackwell, launches that need earlier ones are started by those (wf_nv_qmd_starts): 1.2 us from one to the next, 1.7 with
+ * commands that wait. Launches that may overlap are a group, and each of a group starts each of the next, whose blocks are still in
+ * the batch's host memory. That only works for WF_NV_STARTS of them: with one more, commands launch the whole group after all, so
+ * that it still overlaps. Places are offsets into the batch's arena. */
+enum { kChainGroup = 8 };
+static struct {
+    uint32_t end;                         /* of the batch's commands after the last launch */
+    uint32_t before[kChainGroup], befores; /* the group before, if it starts the current one */
+    uint32_t group[kChainGroup], groups;  /* the current one; more than kChainGroup: too many to start others */
+    int chained;                          /* the group before starts it */
+} gChain;
+static int chain_on(void) {
+    static int on = -1; /* WINDFALL_CHAIN=0: off (A/B) */
+    if (on < 0) on = gPol.blackwell && !nv_check_on() && (!getenv("WINDFALL_CHAIN") || atoi(getenv("WINDFALL_CHAIN")));
+    return on && gHostLists; /* which the first copies come before */
+}
+static uint32_t *chain_block(uint32_t place) {
+    return (uint32_t *)(void *)(gHostLists + (uint64_t)gSlot * (kIbBytes + kArenaBytes) + kIbBytes + place);
+}
+/* The group before starts block, which goes to address, too */
+static void chain_link(uint32_t *block, uint64_t address) {
+    for (uint32_t i = 0; i < gChain.befores; ++i)
+        wf_nv_qmd_starts(chain_block(gChain.before[i]), gChain.groups, address, gChain.befores > 1);
+    wf_nv_qmd_awaits(block, gChain.befores);
+}
+/* Commands launch the group so far, after all */
+static void chain_undo(uint32_t card) {
+    for (uint32_t i = 0; i < gChain.befores; ++i) wf_nv_qmd_starts_none(chain_block(gChain.before[i]));
+    gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, 0);
+    for (uint32_t i = 0; i < gChain.groups; ++i) {
+        wf_nv_qmd_awaits(chain_block(gChain.group[i]), 0);
+        gBatch.n += wf_nv_launch(card, gBatch.dw + gBatch.n, vram_mc(gSlotArena[gSlot] + gChain.group[i]));
+    }
+    gChain.chained = 0;
+    gChain.end = gBatch.n;
+}
 /* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
 static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
                              const uint32_t groups[3], const uint32_t partial[3]) {
@@ -1528,8 +1570,19 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     static uint64_t scratchSet; /* the scratch memory this batch has set */
     if (first) scratchSet = 0;
     const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
-    if (first || !gDispatchConcurrent || full_sync() || newScratch)
-        gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    int alone = first || !gDispatchConcurrent || full_sync() || newScratch; /* it needs what came before */
+    /* Other commands since the last launch, as for scratch memory, only have their place between launches by command */
+    const int chain = chain_on() && !first && !full_sync() && !newScratch && gBatch.n == gChain.end;
+    if (!alone && gChain.chained && !chain) alone = 1; /* the group before must be done, and only waiting ensures that */
+    const int starts = alone && chain && gChain.groups <= kChainGroup;
+    if (alone && !starts) gBatch.n += wf_nv_barrier(gBatch.dw + gBatch.n, first || full_sync());
+    if (!alone && gBatch.n != gChain.end) gChain.groups = kChainGroup; /* commands came in between: this group starts none */
+    if (alone) {
+        gChain.befores = starts ? gChain.groups : 0;
+        if (starts) memcpy(gChain.before, gChain.group, sizeof gChain.before);
+        gChain.groups = 0;
+        gChain.chained = starts;
+    }
     /* every batch sets its own: other processes' run in between */
     const uint64_t tables = first ? __atomic_load_n(&gTables.at, __ATOMIC_ACQUIRE) : 0;
     if (tables)
@@ -1542,6 +1595,11 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
         const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
         paco_nv_block(block, at, i, h, vram_mc(code), &g, entries, tableBytes);
+        if (gAppKernel) wf_nv_qmd_stays(h->gfx, block);
+        if (gChain.chained && gChain.groups == WF_NV_STARTS) chain_undo(h->gfx);
+        if (gChain.chained) chain_link(block, at);
+        if (gChain.groups < kChainGroup) gChain.group[gChain.groups] = (uint32_t)gBatch.arena;
+        if (gChain.groups <= kChainGroup) gChain.groups++;
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) {
             if (!gBatch.arena) gCheck[gSlot].launches = 0;
             typeof(gCheck[0].launch[0]) *l = &gCheck[gSlot].launch[gCheck[gSlot].launches];
@@ -1554,7 +1612,8 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
         }
         arena_put(block, bytes);
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) ++gCheck[gSlot].launches;
-        gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
+        if (!gChain.chained) gBatch.n += wf_nv_launch(h->gfx, gBatch.dw + gBatch.n, at);
+        gChain.end = gBatch.n;
         if (!table) table = at + wf_nv_qmd_dwords(h->gfx) * 4u + sizeof(struct paco_nv_args);
     }
     return table;
@@ -2313,6 +2372,8 @@ static const uint64_t kPiece = 16ull << 20;
     uint64_t *_chunkHash; /* of a shared heap's block, per kChunk: the host copy's hash when it last matched VRAM, */
     uint8_t *_chunkSynced; /* and whether it did. Its buffers may overlap, so they can't keep their own */
     BOOL _aliasable;     /* makeAliasable: no longer counted */
+    struct wf_part_block *_part; /* it's a piece of this block of gParts[_partOf] */
+    uint8_t _partOf;
     uint64_t _heapOffset;
     /* MTLStorageModeManaged: the app says what it changed (didModifyRange:) and what it wants to read
      * (synchronizeResource:), so nothing is hashed, and nothing is read back unasked. */
@@ -2705,7 +2766,11 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     }
     if (!_placed) { /* else the heap's block goes with the heap */
         if (!_idle) gpu_wait_idle(); /* the GPU may still use the block */
-        heap_free(_offset, _allocLength);
+        if (_part) {
+            os_unfair_lock_lock(&gPartsLock);
+            wf_parts_free(&gParts[_partOf], _part, _offset);
+            os_unfair_lock_unlock(&gPartsLock);
+        } else heap_free(_offset, _allocLength);
     }
     pieces_unwatch(self, 0, _hostBytes);
     if (_deallocator) {
@@ -2999,6 +3064,29 @@ static WindfallBuffer *new_buffer_of(Class kind, id device, NSUInteger length, N
     }
     managed_init(b);
     b->_unread = b->_host && !b->_managed && unread_on();
+    return b;
+}
+/* A private buffer that shares a block with others if it's small */
+static WindfallBuffer *new_part_of(Class kind, id device, NSUInteger length, int preferHigh) {
+    const int of = preferHigh && gPol.highBytes;
+    if (!length || !gPol.ready) return nil;
+    uint64_t offset = 0;
+    struct wf_part_block *part = NULL;
+    if (length <= gParts[of].block / 8) {
+        os_unfair_lock_lock(&gPartsLock);
+        part = wf_parts_alloc(&gParts[of], length, &offset);
+        os_unfair_lock_unlock(&gPartsLock);
+    }
+    if (!part) return new_buffer_of(kind, device, length, MTLResourceStorageModePrivate, preferHigh);
+    WindfallBuffer *b = [[kind alloc] init];
+    b->_device = [device retain];
+    b->_length = length;
+    b->_allocLength = ((uint64_t)length + WF_PART_ALIGN - 1) & ~(uint64_t)(WF_PART_ALIGN - 1);
+    b->_offset = offset;
+    b->_high = (BOOL)part->high;
+    b->_options = MTLResourceStorageModePrivate;
+    b->_part = part;
+    b->_partOf = (uint8_t)of;
     return b;
 }
 static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
@@ -4524,8 +4612,10 @@ static int record_dispatch(const WfOp *op) {
     }
     gDispatchConcurrent = overlap;
     gCheckName = d->pso->_name;
+    gAppKernel = 1;
     ((struct WfDispatch *)d)->tableMc = batch_dispatch(d->variant->codeOffset, &d->variant->h, table, d->images, d->groups, partial);
     gCheckName = NULL;
+    gAppKernel = 0;
     gDispatchConcurrent = 0;
     return 1;
 }

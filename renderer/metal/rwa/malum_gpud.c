@@ -13,6 +13,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pwd.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1819,12 +1820,18 @@ unsigned ac_windfall_frame_at(uint64_t offset, uint64_t bytes); /* ac_windfall_d
 #endif
 _Static_assert(WF_DESKTOP_BUFFERS <= sizeof scanout / sizeof *scanout, "room for every buffer");
 static struct wf_desktop *desktop_file; /* MALUM_GPU_DESKTOP=FILE: where the buffers are, and whose frames are in them */
+/* serve gives it to WindowServer's user, whose plug-in writes to it too. This renderer runs as that user, or as root on the Altra */
+static int desktop_owner(uid_t owner) {
+    if (owner == geteuid()) return 1;
+    const struct passwd *const user = geteuid() ? NULL : getpwnam("_windowserver");
+    return user && owner == user->pw_uid;
+}
 static void desktop_open(void) {
     const char *path = getenv("MALUM_GPU_DESKTOP");
     const int fd = path ? open(path, O_RDWR | O_NOFOLLOW) : -1;
     struct stat st;
     if (fd < 0) return;
-    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_size >= (off_t)sizeof *desktop_file
+    void *m = !fstat(fd, &st) && S_ISREG(st.st_mode) && desktop_owner(st.st_uid) && st.st_size >= (off_t)sizeof *desktop_file
                   ? mmap(NULL, sizeof *desktop_file, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     close(fd);
     if (m == MAP_FAILED) return;

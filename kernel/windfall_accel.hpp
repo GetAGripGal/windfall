@@ -51,6 +51,7 @@ struct Card {
     void (*startDma)() = nullptr; // called at a GFX10 card's HANDOFF, once its page table is in place: bus mastering on. Or null
     uint64_t soundCpu = 0;   // CPU physical address of the registers of the card's HD Audio function, ready to use, or 0. With
                              // it the host window's last kSoundBytes are that function's (WF_CAP_HOST_WINDOW)
+    uint64_t hostKept = 0;   // of the host window, right before those: the host's own, for what the card has to reach
 };
 
 void publish(const Card &card) noexcept;
