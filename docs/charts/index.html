@@ -213,7 +213,7 @@
     qwen4iq2: {
       wrong: [],
       check: ['RX 9070 XT pi5', 'PRO W7700 pi5', 'RX 6700 XT pi5', 'RTX PRO 6000 Max-Q altra',
-        'RTX 3060 pi5', 'RTX A4000 pi5']
+        'RTX A4000 pi5']
     },
     qwen4q4: {
       wrong: [],
@@ -285,9 +285,9 @@
       source: '12 GB card, 2026-12-28, in a USB4 dock, Windfall PR 306, with its clocks held high; vkQuake with PR 334 (170 fps in a window) and Godot with PR 284 on 2026-12-29.' },
     { card: 'RTX 3060', system: 'pi5', geekbench: 68967, gb: 559103,
       llama3b_pp: 1709.0, llama3b_tg: 112.2, llama1b_pp: 4208, llama1b_tg: 165.5,
-      qwen4iq2_pp: [328, 'best of 3 rounds'], qwen4iq2_tg: [39.9, 'best of 3 rounds'], godot: 10, vkquake: 82, blender: [190, '40.4 s, older settings'],
+      qwen4iq2_pp: [328, 'best of 6 rounds'], qwen4iq2_tg: [34.7, 'best of 6 rounds'], godot: 10, vkquake: 82, blender: [809, '9.5 s'], blender_film: [39.0, '107:39 min'],
       h264_enc: 36.3, hevc_enc: 35.2, h264_dec: 39.3, hevc_dec: 43.2,
-      source: '12 GB card, 2026-12-30, PCIe Gen 3 x1, Windfall PR 348 (4814262), clocks held high, GGML_METAL_NVIDIA=1. Qwen4\'s other two rounds gave 213 and 323 tokens/s for prompts and 33.0 and 39.7 for text, probably because its per-layer embeddings stay on the Pi and don\'t fit in its 8 GB of RAM. Games with the desktop drawn by the card: vkQuake is the middle of six runs, Godot reaches 12 fps with FSR 2 instead of MetalFX. Video with ffmpeg 9.1, best of two runs. Blender on automatic clocks with Windfall f847a3b and PR 414 (f0727bf); its first start compiles for 3.5 minutes.' },
+      source: '12 GB card, 2026-12-30, PCIe Gen 3 x1, Windfall PR 348 (4814262), clocks held high, GGML_METAL_NVIDIA=1. Qwen4 again on 2026-12-31 with Windfall c469b9e on automatic clocks, after a check of its text. Its other rounds gave 203 to 327 tokens/s for prompts and 22.4 to 34.7 for text, the slowest right after a restart, probably because its per-layer embeddings stay on the Pi and don\'t fit in its 8 GB of RAM; on 2026-12-29 it wrote up to 39.9, cause unknown. Games with the desktop drawn by the card: vkQuake is the middle of six runs, Godot reaches 12 fps with FSR 2 instead of MetalFX. Video with ffmpeg 9.1, best of two runs. Blender on 2026-12-31 with Windfall c469b9e, automatic clocks and the desktop drawn by the Pi; its first start compiles for 3.5 minutes, the film shot\'s for 21 minutes with up to 14 GB of memory, most of it compressed.' },
     { card: 'RTX 3080 Ti', system: 'm4mini', geekbench: 194893, gb: 565658,
       llama3b_pp: 4368, llama3b_tg: 221.9, llama1b_pp: 11302, llama1b_tg: 319.4,
       qwen4iq2_pp: 999, qwen4iq2_tg: 59.7, godot: 140, vkquake: 524, blender: [2112, '3.6 s'], blender_film: [115.6, '36:19 min'],
