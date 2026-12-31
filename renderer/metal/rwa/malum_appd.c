@@ -106,6 +106,7 @@ static void wake_word(uint32_t *w) { syscall(SYS_futex, w, FUTEX_WAKE, INT_MAX, 
 enum { K_NONE, K_ARENA, K_BUFFER, K_TEXTURE, K_SAMPLER, K_DEPTH, K_COMPUTE, K_RENDER };
 struct obj {
     int kind;
+    uint32_t id;
     struct shm mem;          /* arena */
     uint8_t *p;              /* buffer */
     size_t size;
@@ -183,6 +184,10 @@ struct obj {
 };
 static struct obj **objs;
 static uint32_t n_objs;
+/* The IDs of all buffers and textures that are dirty or drawn over, and of some that no longer are: a game has thousands of
+ * objects, and looking at each after every command buffer took a fifth of the renderer's time */
+static uint32_t *touched, n_touched;
+static uint8_t *is_touched; /* by ID */
 static struct rwa_device *dev;
 static struct ma_ctl *ctl;
 static uint8_t *data;
@@ -231,12 +236,21 @@ static struct obj *put(uint32_t id, int kind) {
         if (!q) return NULL;
         memset(q + n_objs, 0, (n - n_objs) * sizeof *q);
         objs = q;
+        uint32_t *t = realloc(touched, n * sizeof *t); /* each ID is there once at most */
+        if (t) touched = t;
+        uint8_t *is = realloc(is_touched, n);
+        if (is) is_touched = is;
+        if (!t || !is) return NULL;
+        memset(is + n_objs, 0, n - n_objs);
         n_objs = n;
     }
     if (objs[id]) return NULL;
     struct obj *o = objs[id] = calloc(1, sizeof *o);
-    if (o) o->kind = kind;
+    if (o) o->kind = kind, o->id = id;
     return o;
+}
+static void touch(uint32_t id) {
+    if (!is_touched[id]) is_touched[id] = 1, touched[n_touched++] = id;
 }
 static int bad(const char *what) {
     snprintf(why, sizeof why, "%s", what);
@@ -506,7 +520,7 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), touch(o->id), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -680,8 +694,8 @@ static void tex_dirty(struct obj *t) {
     if (r && r->texels && !unpacked(r)) {
         struct obj *b = get(r->memory, K_BUFFER);
         if (r->drawn_in != commands) r->owed = r->dirty, r->drawn_in = commands;
-        r->dirty = 1;
-        if (b && b->buf) b->drawn_over = 1;
+        r->dirty = 1, touch(r->id);
+        if (b && b->buf) b->drawn_over = 1, touch(b->id);
     }
     if (r) free(r->words), r->words = NULL;
 }
@@ -725,27 +739,52 @@ static int linear_out(struct obj *b) {
             rc = settle() || tex_out(r) ? -1 : 0;
             r->owed = 0, r->out_in = commands;
         }
-        if (later) r->dirty = b->drawn_over = 1;
+        if (later) r->dirty = b->drawn_over = 1, touch(r->id), touch(b->id);
     }
     return rc;
 }
+static int by_id(const void *a, const void *b) {
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+/* leaves only those that are dirty or drawn over, in the order of their IDs */
+static void touched_sort(void) {
+    uint32_t n = 0;
+    int sorted = 1;
+    for (uint32_t i = 0; i < n_touched; i++) {
+        const uint32_t id = touched[i];
+        const struct obj *r = objs[id];
+        if (r && (r->dirty || r->drawn_over)) {
+            if (n && touched[n - 1] > id) sorted = 0;
+            touched[n++] = id;
+        } else is_touched[id] = 0;
+    }
+    n_touched = n;
+    if (!sorted) qsort(touched, n, sizeof *touched, by_id);
+}
+/* after a command buffer: which buffers still have newer texels in a texture */
+static void touched_over(void) {
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]], *b = r && r->kind == K_TEXTURE ? get(r->memory, K_BUFFER) : r;
+        if (b && b->kind == K_BUFFER) none_over(b);
+        if (b && b->drawn_over) touch(b->id);
+    }
+}
 static int tex_out_all(void) {
     size_t room = copies ? BACK_BYTES : 0;
-    for (uint32_t i = 1; i < n_objs && room; i++) {
-        struct obj *r = objs[i];
-        size_t n = r && r->kind == K_BUFFER && r->dirty && !r->hidden ? rwa_buffer_out_begin(r->buf, room) : 0;
+    touched_sort();
+    for (uint32_t i = 0; i < n_touched && room; i++) {
+        struct obj *r = objs[touched[i]];
+        size_t n = r->kind == K_BUFFER && r->dirty && !r->hidden ? rwa_buffer_out_begin(r->buf, room) : 0;
         if (n) room -= n, pending = 1;
     }
     int rc = settle(); /* once for all of them */
-    for (uint32_t i = 1; i < n_objs; i++) {
-        struct obj *r = objs[i];
-        if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (r && r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]];
+        if (r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
+        if (r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
     }
-    for (uint32_t i = 1; i < n_objs; i++) {
-        struct obj *r = objs[i];
-        if (r && r->kind == K_BUFFER) none_over(r);
-    }
+    touched_over();
     return rc;
 }
 
@@ -760,9 +799,11 @@ static int out_later(void) {
     if (late_on <= 0) return 0;
     if (!late_may) return now_for(app[late_why < 4 ? late_why : 0], 0);
     if (!pending) return 0;
-    for (uint32_t i = 1; i < n_objs; i++) {
+    touched_sort();
+    for (uint32_t k = 0; k < n_touched; k++) {
+        const uint32_t i = touched[k];
         struct obj *r = objs[i];
-        if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
+        if (!r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
         if (r->kind == K_TEXTURE && stays(r)) continue;
         if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
         if (r->keep && !r->blocks) continue;
@@ -806,10 +847,11 @@ static int out_later(void) {
         count_why(brought, "after the answer", ids[i]);
         if (b) b->late = late_sent;
     }
-    for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_TEXTURE && objs[i]->keep && objs[i]->dirty) objs[i]->dirty = 0, objs[i]->ahead = 1;
-    for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]];
+        if (r && r->kind == K_TEXTURE && r->keep && r->dirty) r->dirty = 0, r->ahead = 1;
+    }
+    touched_over();
     return 1;
 }
 
@@ -3150,7 +3192,7 @@ static int show(const struct ma_show *m) {
 #ifdef WINDFALL_FRAMES_H
         if (!gone) gone = m->how != MA_SHOW_BACK && !tex_in(t) && frame_show(t, &shown);
 #endif
-        if (!gone && t->ahead) t->dirty = 1; /* MA_END reads them back */
+        if (!gone && t->ahead) t->dirty = 1, touch(t->id); /* MA_END reads them back */
         if (gone && t->dirty) t->dirty = 0, t->ahead = 1;
         t->keep = gone && m->how == MA_SHOW_KEEP;
         shown.how = (gone && t->ahead ? MA_SHOWN : 0) | (t->keep ? MA_SHOWN_KEEPS : 0);
