@@ -279,6 +279,23 @@ static void managed_checks(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCompu
         check(ran && !wrong, [NSString stringWithFormat:@"managed buffers, %u floats, changes by the CPU and the GPU in turn "
                                                         @"(%lu wrong)", n, (unsigned long)wrong]);
 
+        /* The same bytes again and again: they count as changed after the GPU overwrote them, and one other byte is seen. */
+        NSUInteger bad[4] = {0};
+        float *const got = d.contents;
+        for (int round = 0; round < 4; ++round) {
+            for (uint32_t k = 0; k < n; ++k) x[k] = (float)(k & 0xffff);
+            if (round == 3) x[n / 3] = -7.0f;
+            [a didModifyRange:NSMakeRange(0, n * 4)];
+            ran &= run(q, ^(id<MTLBlitCommandEncoder> e) {
+                [e copyFromBuffer:a sourceOffset:0 toBuffer:d destinationOffset:0 size:n * 4];
+                if (round == 1) [e fillBuffer:a range:NSMakeRange(n, 64) value:0xff];
+            });
+            for (uint32_t k = 0; k < n; ++k) bad[round] += got[k] != x[k];
+        }
+        check(ran && !bad[0] && !bad[1] && !bad[2] && !bad[3],
+              [NSString stringWithFormat:@"managed buffer of %u floats, sent again with the same bytes (%lu, %lu, %lu, %lu wrong)", n,
+                                         (unsigned long)bad[0], (unsigned long)bad[1], (unsigned long)bad[2], (unsigned long)bad[3]]);
+
         /* a result buffer nobody wrote: the GPU writes part of it, the rest is zeros */
         id<MTLBuffer> r = [dev newBufferWithLength:n * 4 options:MTLResourceStorageModeManaged];
         ran = run(q, ^(id<MTLBlitCommandEncoder> e) {
@@ -1046,6 +1063,106 @@ static void many_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u (%u of %u wrong)%s", X, Y, Z,
                                                         (uint32_t)tg.width, ly, lz, wrong, n, p ? "" : err.description.UTF8String]);
     }
+}
+
+/* Few threadgroups of several SIMD-groups, which an Nvidia card may take apart (paco_nvidia.h, paco_nv_spreads): every thread
+ * still knows its place. The one with a barrier can't be taken apart. */
+static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "#define PLACE uint3 at [[thread_position_in_grid]], uint3 n [[threads_per_grid]], uint3 g [[threadgroup_position_in_grid]],\\\n"
+        "    uint3 l [[thread_position_in_threadgroup]], uint i [[thread_index_in_threadgroup]], uint3 t [[threads_per_threadgroup]],\\\n"
+        "    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]\n"
+        "static void put(device uint4 *b, uint sum, uint3 at, uint3 n, uint3 g, uint3 l, uint i, uint3 t, uint s, uint lane) {\n"
+        "    b[at.x + n.x * (at.y + n.y * at.z)] = uint4(g.x | g.y << 10 | g.z << 20, l.x | l.y << 10 | l.z << 20,\n"
+        "        i | t.x << 11 | t.y << 22, s | lane << 8 | sum << 16); }\n"
+        "kernel void apart(device uint4 *b [[buffer(0)]], PLACE) { put(b, simd_sum(i & 63), at, n, g, l, i, t, s, lane); }\n"
+        "kernel void whole(device uint4 *b [[buffer(0)]], threadgroup uint *m [[threadgroup(0)]], PLACE) {\n"
+        "    m[i] = i; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    put(b, simd_sum(m[t.x * t.y * t.z - 1 - i] & 63), at, n, g, l, i, t, s, lane); }\n";
+    printf("Few threadgroups:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    const MTLSize grid[] = {{40, 160, 1}, {40, 160, 1}, {130, 7, 3}, {60, 90, 5}, {96, 5, 2}, {4096, 64, 1}};
+    const MTLSize local[] = {{8, 32, 1}, {8, 32, 1}, {64, 1, 1}, {16, 8, 4}, {48, 2, 1}, {8, 8, 1}};
+    for (int k = 0; k < 6; ++k) {
+        NSString *const name = k == 1 ? @"whole" : @"apart";
+        id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err] : nil;
+        const uint32_t X = (uint32_t)grid[k].width, Y = (uint32_t)grid[k].height, Z = (uint32_t)grid[k].depth, n = X * Y * Z;
+        const uint32_t lx = (uint32_t)local[k].width, ly = (uint32_t)local[k].height, lz = (uint32_t)local[k].depth;
+        id<MTLBuffer> b = [dev newBufferWithLength:n * 16ul options:MTLResourceStorageModeShared];
+        memset(b.contents, 0xff, n * 16ul);
+        const MTLSize size = grid[k], tg = local[k];
+        const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:b offset:0 atIndex:0];
+            if (k == 1) [e setThreadgroupMemoryLength:1024 atIndex:0];
+            [e dispatchThreads:size threadsPerThreadgroup:tg];
+        });
+        uint32_t wrong = 0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const uint32_t *v = (const uint32_t *)b.contents + 4 * j, x = j % X, y = j / X % Y, z = j / X / Y;
+            const uint32_t gx = x / lx, gy = y / ly, gz = z / lz, px = x % lx, py = y % ly, pz = z % lz;
+            const uint32_t tx = MIN(X - gx * lx, lx), ty = MIN(Y - gy * ly, ly), tz = MIN(Z - gz * lz, lz);
+            const uint32_t i = px + tx * (py + ty * pz), all = tx * ty * tz;
+            uint32_t sum = 0; /* over the SIMD-group; the other kernel reads the threadgroup backwards */
+            for (uint32_t w = i & ~31u; w < all && w < (i & ~31u) + 32; ++w) sum += (k == 1 ? all - 1 - w : w) & 63;
+            wrong += v[0] != (gx | gy << 10 | gz << 20) || v[1] != (px | py << 10 | pz << 20) ||
+                     v[2] != (i | tx << 11 | ty << 22) || v[3] != (i / 32 | (i & 31) << 8 | sum << 16);
+        }
+        check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u, %@ (%u of %u wrong)%s", X, Y, Z, lx, ly, lz,
+                                                        name, wrong, n, p ? "" : err.description.UTF8String]);
+    }
+}
+
+/* A loop that reads buffers into threadgroup memory, waits and computes: an Nvidia card reads the next round's values while it
+ * computes this one's (aco/paco_nak.c, read_ahead_loop). One round, many, and one behind which the buffer ends. */
+static void read_ahead_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void rounds(device const uint4 *a [[buffer(0)]], device const uint *w [[buffer(1)]], constant uint &n [[buffer(2)]],\n"
+        "                   device uint4 *o [[buffer(3)]], threadgroup uint4 *m [[threadgroup(0)]],\n"
+        "                   uint i [[thread_position_in_grid]], uint l [[thread_position_in_threadgroup]]) {\n"
+        "    uint4 s = 0;\n"
+        "    for (uint k = 0; k < n; ++k) {\n"
+        "        m[l] = a[k * 128 + l];\n"
+        "        const uint x = w[k * 128 + l];\n"
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "        s = s * 3 + m[(l + 1) % 128] * x + m[l ^ 64] + k;\n"
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    }\n"
+        "    o[i] = s;\n"
+        "}\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rounds"] error:&err] : nil;
+    const uint32_t rounds[] = {0, 1, 2, 9, 72};
+    uint32_t wrong = 0;
+    BOOL ran = p != nil;
+    for (int t = 0; t < 5 && ran; ++t) {
+        const uint32_t n = rounds[t], count = MAX(n, 1u) * 128;
+        id<MTLBuffer> a = [dev newBufferWithLength:count * 16ul options:MTLResourceStorageModeShared];
+        id<MTLBuffer> w = [dev newBufferWithLength:count * 4ul options:MTLResourceStorageModeShared];
+        id<MTLBuffer> o = [dev newBufferWithLength:256 * 16ul options:MTLResourceStorageModeShared];
+        uint32_t *va = a.contents, *vw = w.contents;
+        for (uint32_t i = 0; i < count * 4; ++i) va[i] = i * 0x9e3779b9u;
+        for (uint32_t i = 0; i < count; ++i) vw[i] = i * 0x85ebca6bu + 7u;
+        ran = run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:a offset:0 atIndex:0];
+            [e setBuffer:w offset:0 atIndex:1];
+            [e setBytes:&n length:4 atIndex:2];
+            [e setBuffer:o offset:0 atIndex:3];
+            [e setThreadgroupMemoryLength:128 * 16 atIndex:0];
+            [e dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        });
+        for (uint32_t j = 0; j < 256 * 4; ++j) {
+            const uint32_t l = j / 4 % 128, c = j % 4;
+            uint32_t s = 0;
+            for (uint32_t k = 0; k < n; ++k)
+                s = s * 3 + va[(k * 128 + (l + 1) % 128) * 4 + c] * vw[k * 128 + l] + va[(k * 128 + (l ^ 64)) * 4 + c] + k;
+            wrong += ((const uint32_t *)o.contents)[j] != s;
+        }
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"rounds that read, wait and compute (%u wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
 
 /* llvm.fshl and llvm.fshr: rotations and shifts across two words */
@@ -2714,6 +2831,8 @@ int main(int argc, char **argv) {
             linked_function_checks(dev, q);
             archive_checks(dev);
             many_groups_checks(dev, q);
+            few_groups_checks(dev, q);
+            read_ahead_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

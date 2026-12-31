@@ -10,7 +10,7 @@
 #
 # Steps, in this order without any: charts geekbench video blender ai. Only by name: animation, big.
 #   charts     llama-bench as in the charts: Llama 3.2 3B and 1B, Qwen4 35B A3B in both sizes (about 60 GB of downloads)
-#   geekbench  Geekbench 7: Metal twice, CPU once. The free version uploads each result to browser.geekbench.com
+#   geekbench  Geekbench 7: Metal twice, CPU once. Each result is uploaded to browser.geekbench.com
 #   video      4K H.264 and HEVC with VideoToolbox (video-bench.sh)
 #   blender    our own scene with Blender 4.2.0's Cycles, on all CPU cores and on the GPU (blender-bench.sh)
 #   animation  a long render: 70 frames of the film "Sprite Fright" on the GPU (blender-bench.sh with ANIMATION=1)
@@ -185,7 +185,8 @@ geekbench() {
     [ -e "done/$name" ] && { echo "$name: done before"; continue; }
     say "$name"; sleep "$REST"
     case $run in cpu) kind="--cpu" ;; *) kind="--gpu Metal" ;; esac
-    watched "$name" "$tool" $kind >"tmp/$name.log" || { cat "$OUT/$name.failed.txt"; continue; }
+    # Geekbench Pro asks whether to upload the result, and without an answer it asks forever, which fills the disk.
+    watched "$name" "$tool" $kind <<<Y >"tmp/$name.log" || { cat "$OUT/$name.failed.txt"; continue; }
     # A claim link lets anyone take the result into their account, so it stays out of the log and the report.
     grep -Eo 'https://[^ ]*claim[^ ]*' "$OUT/$name.txt" | sed "s|^|$name: |" >>"$OUT/claim-links.txt"
     sed -i '' '/claim/d' "$OUT/$name.txt"

@@ -92,6 +92,8 @@ struct Gfx10Screen {
 using Fill = std::function<void(uint64_t vram, uint64_t bytes)>;
 std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill);
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out);
+uint32_t gfx10_monitor_id(const Bus &bus, const Gfx10Vbios &vbios); // of the monitor on the link in use, the same each time; 0 without one
+void gfx10_flush(const Bus &bus); // makes the CPU's writes to VRAM visible to the card
 // What a mirror does with it, on either Navi.
 struct ScreenCalls {
     // Shows pictures of w x h, enlarged to the mode with their shape kept, rows of whole 64 pixels. False: it can't.
@@ -148,6 +150,8 @@ std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, 
 int gfx10_display_status(const Bus &bus);
 int gfx10_display_edid(const Bus &bus, const Gfx10Vbios &vbios);
 int gfx10_display_link(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool on);
+uint32_t gfx10_monitor_id(const Bus &bus, const Gfx10Vbios &vbios);
+void gfx10_flush(const Bus &bus);
 } // namespace navi14
 
 } // namespace windfall::amdgpu

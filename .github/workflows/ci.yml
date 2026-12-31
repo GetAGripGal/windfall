@@ -122,7 +122,7 @@ jobs:
         run: amdgpu/build.sh linux
       - name: Navi 22, 14, 32 and 48 bring-up, power management and video streams
         if: needs.changes.outputs.amd == 'true'
-        run: ci/side_by_side.sh ci/gfx10_sim.sh ci/gfx11_sim.sh ci/gfx12_sim.sh ci/pm_sim.sh ci/video_stream.sh
+        run: ci/side_by_side.sh ci/gfx10_sim.sh ci/gfx11_sim.sh ci/gfx12_sim.sh ci/pm_sim.sh ci/dce11_sim.sh ci/video_stream.sh
       - name: Sound against a simulated HD Audio controller # alone: it plays in real time
         if: needs.changes.outputs.amd == 'true'
         run: ci/hda_sim.sh
@@ -186,6 +186,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/atomics.sh
       - name: Threads that add to one counter
         run: LLVM_CONFIG=llvm-config-21 aco/test/counters.sh
+      - name: Registers that instructions keep for the next one (Nvidia)
+        run: LLVM_CONFIG=llvm-config-21 aco/test/reuse.sh
       - name: Buffer addresses from argument buffers
         run: LLVM_CONFIG=llvm-config-21 aco/test/addresses.sh
       - name: Textures from argument buffers
@@ -194,6 +196,12 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
       - name: Loops with more values than registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/loops.sh
+      - name: Threadgroups that several processors can share
+        run: LLVM_CONFIG=llvm-config-21 aco/test/spread.sh
+      - name: Loops that load everything first
+        run: LLVM_CONFIG=llvm-config-21 aco/test/load_first.sh
+      - name: Loops that read a round ahead
+        run: LLVM_CONFIG=llvm-config-21 aco/test/read_ahead.sh
       - name: Private arrays in scratch memory
         run: LLVM_CONFIG=llvm-config-21 aco/test/scratch.sh
       - name: Which kernels get waves of 64 on RDNA4
