@@ -83,8 +83,7 @@ WF_FORWARDING("MTLAccelerationStructure", "MTLResource")
 @end
 
 static WindfallStructure *new_structure(id device, NSUInteger size) {
-    WindfallStructure *a = (WindfallStructure *)new_buffer_of([WindfallStructure class], device, sizeof(struct wf_rays_head),
-                                                              MTLResourceStorageModePrivate, 0);
+    WindfallStructure *a = (WindfallStructure *)new_part_of([WindfallStructure class], device, sizeof(struct wf_rays_head), 0);
     if (!a) return nil;
     a->_size = size;
     os_unfair_lock_lock(&gPol.gpuLock);
@@ -267,7 +266,7 @@ static const char *rays_build_geometries(struct WfRays *r) {
     /* behind the primitives: what a ray starts in when a kernel gets this structure itself */
     enum { kAlone = 1024 };
     const uint64_t own = wf_rays_room(&p.bytes, kAlone);
-    WindfallBuffer *body = own == UINT64_MAX ? nil : new_buffer(r->to->_device, (NSUInteger)p.bytes.size, MTLResourceStorageModePrivate, 1);
+    WindfallBuffer *body = own == UINT64_MAX ? nil : new_part_of([WindfallBuffer class], r->to->_device, (NSUInteger)p.bytes.size, 1);
     if (!body) {
         free(p.bytes.p);
         return "out of memory";
@@ -358,7 +357,7 @@ static const char *rays_build_instances(struct WfRays *r) {
     const double t0 = now_s();
     if (!wrong) wrong = wf_rays_scene_make(&s, in, r->count);
     if (!wrong) {
-        WindfallBuffer *body = new_buffer(r->to->_device, (NSUInteger)s.bytes.size, MTLResourceStorageModePrivate, 1);
+        WindfallBuffer *body = new_part_of([WindfallBuffer class], r->to->_device, (NSUInteger)s.bytes.size, 1);
         if (!body) wrong = "out of memory";
         else {
             wf_rays_scene_place(&s, vram_mc(body->_offset));

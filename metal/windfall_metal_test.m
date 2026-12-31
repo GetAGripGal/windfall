@@ -675,6 +675,80 @@ static void bfloat_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
     check(multiplied && !wrong, [NSString stringWithFormat:@"simdgroup_matrix 8x8 of bfloat (%u of 64 wrong)%s", wrong, p ? "" : err.description.UTF8String]);
 }
+/* More acceleration structures at once than the driver has blocks of memory (4096), as a scene with many objects needs. Each has a
+ * triangle at a distance of its own, which a ray through its instance has to find. */
+static void many_structures_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    if (!dev.supportsRaytracing) return;
+    enum { N = 4500 };
+    static NSString *const src = @
+        "#include <metal_stdlib>\nusing namespace metal; using namespace metal::raytracing;\n"
+        "kernel void many(instance_acceleration_structure s [[buffer(0)]], device float *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    ray r; r.origin = float3(float(i) * 4.0f + 0.25f, 0.25f, 0.0f); r.direction = float3(0, 0, 1); r.min_distance = 0.0f; r.max_distance = 1e9f;\n"
+        "    intersector<triangle_data, instancing> x; auto h = x.intersect(r, s);\n"
+        "    out[i] = h.type == intersection_type::triangle && h.instance_id == i ? h.distance : -1.0f; }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"many"] error:&err] : nil;
+    id<MTLBuffer> vertices = [dev newBufferWithLength:N * 36ul options:MTLResourceStorageModeShared];
+    id<MTLBuffer> instances = [dev newBufferWithLength:N * sizeof(MTLAccelerationStructureInstanceDescriptor) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out = [dev newBufferWithLength:N * 4ul options:MTLResourceStorageModeShared];
+    float *v = vertices.contents;
+    MTLAccelerationStructureInstanceDescriptor *in = instances.contents;
+    NSMutableArray *all = [NSMutableArray array];
+    id<MTLBuffer> scratch = nil;
+    BOOL ok = p != nil;
+    for (uint32_t first = 0; ok && first < N; first += 500) @autoreleasepool {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+        for (uint32_t i = first; ok && i < first + 500; ++i) {
+            const float corners[9] = {0, 0, 1.0f + i, 1, 0, 1.0f + i, 0, 1, 1.0f + i};
+            memcpy(v + 9 * i, corners, sizeof corners);
+            MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            g.vertexBuffer = vertices, g.vertexBufferOffset = i * 36ul, g.vertexStride = 12, g.triangleCount = 1, g.opaque = YES;
+            MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+            d.geometryDescriptors = @[g];
+            const MTLAccelerationStructureSizes size = [dev accelerationStructureSizesWithDescriptor:d];
+            if (!scratch) scratch = [dev newBufferWithLength:MAX(size.buildScratchBufferSize, 256ul) options:MTLResourceStorageModePrivate];
+            id<MTLAccelerationStructure> a = [dev newAccelerationStructureWithSize:size.accelerationStructureSize];
+            if (!(ok = a != nil)) break;
+            [all addObject:a];
+            [e buildAccelerationStructure:a descriptor:d scratchBuffer:scratch scratchBufferOffset:0];
+            memset(&in[i], 0, sizeof in[i]);
+            for (int k = 0; k < 3; ++k) in[i].transformationMatrix.columns[k].elements[k] = 1;
+            in[i].transformationMatrix.columns[3].elements[0] = 4.0f * i;
+            in[i].options = MTLAccelerationStructureInstanceOptionOpaque, in[i].mask = 0xff, in[i].accelerationStructureIndex = i;
+        }
+        [e endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        ok = ok && cb.status == MTLCommandBufferStatusCompleted;
+    }
+    uint32_t wrong = N;
+    if (ok) {
+        MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
+        d.instancedAccelerationStructures = all, d.instanceCount = N, d.instanceDescriptorBuffer = instances;
+        const MTLAccelerationStructureSizes size = [dev accelerationStructureSizesWithDescriptor:d];
+        id<MTLAccelerationStructure> top = [dev newAccelerationStructureWithSize:size.accelerationStructureSize];
+        id<MTLBuffer> room = [dev newBufferWithLength:MAX(size.buildScratchBufferSize, 256ul) options:MTLResourceStorageModePrivate];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+        [e buildAccelerationStructure:top descriptor:d scratchBuffer:room scratchBufferOffset:0];
+        [e endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        ok = cb.status == MTLCommandBufferStatusCompleted && run_compute(q, ^(id<MTLComputeCommandEncoder> c) {
+            [c setComputePipelineState:p];
+            [c setAccelerationStructure:top atBufferIndex:0];
+            for (id<MTLAccelerationStructure> a in all) [c useResource:a usage:MTLResourceUsageRead];
+            [c setBuffer:out offset:0 atIndex:1];
+            [c dispatchThreads:MTLSizeMake(N, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        });
+        const float *f = out.contents;
+        for (uint32_t i = wrong = 0; i < N; ++i) wrong += !(fabsf(f[i] - (1.0f + i)) <= 0.01f);
+    }
+    check(ok && !wrong, [NSString stringWithFormat:@"%u acceleration structures at once (%lu made, %u rays wrong)%s", N, (unsigned long)all.count, wrong,
+                         p ? "" : err.description.UTF8String]);
+}
 
 /* A buffer of several watched pieces (WindfallBuffer's _pieces): between 60 command buffers the CPU, a system call and the
  * GPU change words of it, sometimes after many that change nothing */
@@ -1076,16 +1150,22 @@ static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         "    b[at.x + n.x * (at.y + n.y * at.z)] = uint4(g.x | g.y << 10 | g.z << 20, l.x | l.y << 10 | l.z << 20,\n"
         "        i | t.x << 11 | t.y << 22, s | lane << 8 | sum << 16); }\n"
         "kernel void apart(device uint4 *b [[buffer(0)]], PLACE) { put(b, simd_sum(i & 63), at, n, g, l, i, t, s, lane); }\n"
+        "kernel void alone(device uint4 *b [[buffer(0)]], uint3 at [[thread_position_in_grid]], uint3 n [[threads_per_grid]],\n"
+        "    uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],\n"
+        "    uint i [[thread_index_in_threadgroup]], uint3 t [[threads_per_threadgroup]]) { put(b, 0, at, n, g, l, i, t, i / 32, i % 32); }\n"
         "kernel void whole(device uint4 *b [[buffer(0)]], threadgroup uint *m [[threadgroup(0)]], PLACE) {\n"
         "    m[i] = i; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
         "    put(b, simd_sum(m[t.x * t.y * t.z - 1 - i] & 63), at, n, g, l, i, t, s, lane); }\n";
     printf("Few threadgroups:\n");
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
-    const MTLSize grid[] = {{40, 160, 1}, {40, 160, 1}, {130, 7, 3}, {60, 90, 5}, {96, 5, 2}, {4096, 64, 1}};
-    const MTLSize local[] = {{8, 32, 1}, {8, 32, 1}, {64, 1, 1}, {16, 8, 4}, {48, 2, 1}, {8, 8, 1}};
-    for (int k = 0; k < 6; ++k) {
-        NSString *const name = k == 1 ? @"whole" : @"apart";
+    const MTLSize grid[] = {{40, 160, 1}, {40, 160, 1}, {130, 7, 3}, {60, 90, 5}, {96, 5, 2}, {4096, 64, 1},
+                            /* "alone": SIMD-groups half full, whole, of another shape than 8 threads wide, and partial threadgroups */
+                            {40, 160, 1}, {80, 320, 1}, {128, 64, 2}, {60, 90, 5}, {43, 150, 1}};
+    const MTLSize local[] = {{8, 32, 1}, {8, 32, 1}, {64, 1, 1}, {16, 8, 4}, {48, 2, 1}, {8, 8, 1},
+                             {8, 32, 1}, {8, 32, 1}, {32, 4, 1}, {16, 8, 4}, {8, 32, 1}};
+    for (int k = 0; k < 11; ++k) {
+        NSString *const name = k == 1 ? @"whole" : k < 6 ? @"apart" : @"alone";
         id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err] : nil;
         const uint32_t X = (uint32_t)grid[k].width, Y = (uint32_t)grid[k].height, Z = (uint32_t)grid[k].depth, n = X * Y * Z;
         const uint32_t lx = (uint32_t)local[k].width, ly = (uint32_t)local[k].height, lz = (uint32_t)local[k].depth;
@@ -1104,14 +1184,62 @@ static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
             const uint32_t gx = x / lx, gy = y / ly, gz = z / lz, px = x % lx, py = y % ly, pz = z % lz;
             const uint32_t tx = MIN(X - gx * lx, lx), ty = MIN(Y - gy * ly, ly), tz = MIN(Z - gz * lz, lz);
             const uint32_t i = px + tx * (py + ty * pz), all = tx * ty * tz;
-            uint32_t sum = 0; /* over the SIMD-group; the other kernel reads the threadgroup backwards */
-            for (uint32_t w = i & ~31u; w < all && w < (i & ~31u) + 32; ++w) sum += (k == 1 ? all - 1 - w : w) & 63;
+            uint32_t sum = 0; /* over the SIMD-group, 0 in "alone"; the other kernel reads the threadgroup backwards */
+            for (uint32_t w = i & ~31u; k < 6 && w < all && w < (i & ~31u) + 32; ++w) sum += (k == 1 ? all - 1 - w : w) & 63;
             wrong += v[0] != (gx | gy << 10 | gz << 20) || v[1] != (px | py << 10 | pz << 20) ||
                      v[2] != (i | tx << 11 | ty << 22) || v[3] != (i / 32 | (i & 31) << 8 | sum << 16);
         }
         check(ran && !wrong, [NSString stringWithFormat:@"%ux%ux%u threads in groups of %ux%ux%u, %@ (%u of %u wrong)%s", X, Y, Z, lx, ly, lz,
                                                         name, wrong, n, p ? "" : err.description.UTF8String]);
     }
+}
+
+/* Small launches in layers: each reads two results of the layer before, at scattered places, so one that starts too early or
+ * sees old values shows. The numbers grow by one per layer. Also that the CPU sees the last layer. */
+static void dependent_launch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void layer(device const uint *a [[buffer(0)]], device const uint *b [[buffer(1)]], device uint *out [[buffer(2)]],\n"
+        "                  constant uint2 &p [[buffer(3)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint at = (i * 40503u + p.y) & (p.x - 1); out[i] = min(a[at], b[at]) + 1; }\n";
+    enum { kLayers = 1000 };
+    printf("Launches that need earlier ones:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> pso = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"layer"] error:&err] : nil;
+    const uint32_t sizes[] = {32, 4096, 262144};
+    for (int s = 0; s < 3; ++s)
+        for (uint32_t width = 1; width <= 3; ++width) {
+            const uint32_t n = sizes[s];
+            NSMutableArray<id<MTLBuffer>> *b = [NSMutableArray array]; /* even layers' results, then odd ones' */
+            for (uint32_t k = 0; k < 2 * width; ++k) {
+                [b addObject:[dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared]];
+                memset(b[k].contents, 0, n * 4ul);
+            }
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            id<MTLComputeCommandEncoder> e = [cb computeCommandEncoderWithDispatchType:width > 1 ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+            if (pso) [e setComputePipelineState:pso];
+            for (uint32_t i = 0; pso && i < kLayers; ++i) {
+                if (i && width > 1) [e memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                const uint32_t from = (i & 1) * width, to = width - from;
+                for (uint32_t k = 0; k < width; ++k) {
+                    const uint32_t p[2] = {n, i * 7919u + k * 31u};
+                    [e setBuffer:b[from + k] offset:0 atIndex:0];
+                    [e setBuffer:b[from + (k + 1) % width] offset:0 atIndex:1];
+                    [e setBuffer:b[to + k] offset:0 atIndex:2];
+                    [e setBytes:p length:sizeof p atIndex:3];
+                    [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                }
+            }
+            [e endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            uint32_t wrong = 0;
+            for (uint32_t k = 0; k < 2 * width; ++k)
+                for (uint32_t i = 0; i < n; ++i) wrong += ((const uint32_t *)b[k].contents)[i] != kLayers - (k >= width);
+            check(pso && cb.status == MTLCommandBufferStatusCompleted && !wrong,
+                  [NSString stringWithFormat:@"%u layers of %u launches of %u threads (%u of %u wrong)%s", kLayers, width, n, wrong,
+                                             2 * width * n, pso ? "" : err.description.UTF8String]);
+        }
 }
 
 /* A loop that reads buffers into threadgroup memory, waits and computes: an Nvidia card reads the next round's values while it
@@ -2893,6 +3021,7 @@ int main(int argc, char **argv) {
             wave_matmul_checks(dev, q);
             warp_matmul_checks(dev, q);
             large_shared_checks(dev, q);
+            many_structures_checks(dev, q);
             indirect_command_checks(dev, q);
             indirect_dispatch_checks(dev, q);
             linked_function_checks(dev, q);
@@ -2900,6 +3029,7 @@ int main(int argc, char **argv) {
             many_groups_checks(dev, q);
             few_groups_checks(dev, q);
             read_ahead_checks(dev, q);
+            dependent_launch_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

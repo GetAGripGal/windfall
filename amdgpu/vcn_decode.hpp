@@ -30,6 +30,7 @@ struct CodedLayout {
     uint32_t sample;                        // bytes
     uint32_t refPitch, refHeight, refLuma;  // a reference, in tiles of 256 bytes: samples, lines, bytes
     uint32_t reference;                     // bytes of each
+    uint64_t references;                    // of all
     uint32_t pitch, output;                 // the shown picture (NV12 or P010): bytes per line, bytes
     uint32_t context;                       // the decoder's own
     uint32_t bitstream;
@@ -37,7 +38,7 @@ struct CodedLayout {
         const uint32_t unit = f.bits > 8 || generation >= 5 ? 64 : 32, width = align(f.width, 16), height = align(f.height, 16);
         sample = f.bits > 8 ? 2 : 1;
         refPitch = align(f.width, unit), refHeight = align(f.height, unit), refLuma = refPitch * refHeight * sample;
-        reference = align(refLuma / 2 * 3, 4096);
+        reference = align(refLuma / 2 * 3, 4096), references = uint64_t(reference) * f.slots;
         pitch = align(f.width * sample, 256);
         output = align(pitch * height / 2 * 3, 4096);
         if (!f.hevc) context = kMaxSlots * align(width / 16 * align(height / 16, 2) * 192, 256);
@@ -122,9 +123,10 @@ public:
 
     Decoder(const CodedFormat &f, uint32_t handle, uint32_t generation = 4)
         : f_(f), l_(f, generation), handle_(handle), tiles_(generation >= 5 ? 1 : 2) {}
+    virtual ~Decoder() = default;
     const CodedLayout &layout() const { return l_; }
 
-    std::vector<uint32_t> begin(const Buffers &b, std::vector<uint32_t> &message) const {
+    virtual std::vector<uint32_t> begin(const Buffers &b, std::vector<uint32_t> &message) const {
         const uint32_t header = 40, bytes = 16;
         message = {header, header + bytes, 1, 0, handle_, 0, /* index: */ 1, header, bytes, 0, codec(), 0, f_.width, f_.height};
         Commands c;
@@ -133,7 +135,7 @@ public:
     }
 
     // Empty: the picture doesn't fit the session.
-    std::vector<uint32_t> frame(const Buffers &b, const Picture &p, std::vector<uint32_t> &message) const {
+    virtual std::vector<uint32_t> frame(const Buffers &b, const Picture &p, std::vector<uint32_t> &message) const {
         const uint8_t *slots = f_.hevc ? p.hevc.slots : p.avc.slots;
         const uint32_t none = f_.hevc ? 0x7f : 0xff, mask = f_.hevc ? 0xff : 0x7f;
         if (p.slot >= f_.slots || p.references > 16 || !p.bytes || p.bytes > l_.bitstream || p.bytes % 128) return {};
@@ -182,8 +184,10 @@ public:
         c.set(BITSTREAM, b.bitstream), c.set(TARGET, b.output);
         return c.ib();
     }
+    // Empty: the block needs no word of it.
+    virtual std::vector<uint32_t> end(const Buffers &, std::vector<uint32_t> &) const { return {}; }
 
-private:
+protected:
     enum Buffer { MESSAGE, TARGET, SESSION, BITSTREAM, CONTEXT, LISTS };
     struct Commands { // the engine, then one rvcn_decode_buffer_t
         std::vector<uint32_t> p = std::vector<uint32_t>(4 + 2 + 33);

@@ -170,6 +170,12 @@ public:
         const kern_return_t error = IOConnectCallScalarMethod(connection_, WF_SEL_SCREEN, &glyph, 1, out, &n);
         if (error != KERN_SUCCESS) fail("the kernel doesn't say what to show (0x%x): is its Windfall new enough?", unsigned(error));
     }
+    // A finished frame in host memory, for the host's second screen (VGA). Width 0: no more
+    bool second_screen(uint64_t handle, uint32_t width, uint32_t height, uint32_t pitch, uint64_t &held) {
+        const uint64_t in[4] = {handle, width | uint64_t(height) << 32, pitch, 0};
+        uint32_t n = 1;
+        return IOConnectCallScalarMethod(connection_, WF_SEL_VGA, in, 4, &held, &n) == KERN_SUCCESS;
+    }
     uint64_t caps() const { return caps_; } // after allow_dma()
     io_connect_t connection() const { return connection_; } // for displays/kernel_host.hpp
     // Commands on a channel that this program gets with its first; and whether the one with that number has run

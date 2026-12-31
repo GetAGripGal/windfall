@@ -58,7 +58,7 @@ bool check_video(Card &c, const windfall::amdgpu::Bus &bus, const std::string &d
             for (uint32_t i = 0; i < l.input; i += 4) put(in + i, (i * 2654435761u + n) & (i % 1024 < 960 ? ~0u : 0)); // zeros too
             put(back + 4, 0);
             if (!v->run(s.encoder->frame(s.b))) return fail("a frame fails");
-            const uint32_t bytes = coded_bytes([&](unsigned i) { return c.vram[(back + 4 * i) / 4]; });
+            const uint32_t bytes = s.encoder->coded_bytes([&](unsigned i) { return c.vram[(back + 4 * i) / 4]; });
             if (!bytes || bytes > l.bitstream) return fail("a frame has no size");
             const auto *p = reinterpret_cast<const uint8_t *>(&c.vram[out / 4]);
             s.out.insert(s.out.end(), p, p + bytes);

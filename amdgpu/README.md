@@ -114,6 +114,7 @@ The agent waits until `gfx-init` has run after each boot, or runs it itself when
 With a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) (Navi) and [polaris_heads.inc](polaris_heads.inc) (Polaris) run the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
 
 - After `windfall desktop on` the card draws into the monitors' buffers itself. Otherwise the Pi's GPU draws, and the card's monitors borrow the displays of the Pi's two HDMI ports, so two is the most.
+- On an Ampere Altra all of macOS's displays are for the card, so it needs `--desktop card`, and the BMC's VGA shows the first one's frames. On December 31, 2026, a Radeon Pro W5500 there drove an LG on DisplayPort and a JetKVM, both at 1920x1080, 60 Hz: separate desktops, another mode on one of them, mirroring, and display sleep worked. A pulled cable, 4K and the other cards are untested there.
 - On a Polaris card the memory clock stays at its highest while several monitors are on, as in Linux, because their vertical blanks don't come at the same time. There is no sound yet.
 - With an older kernel the command exits with status 3 and the login item mirrors as before.
 - The card's monitors stay dark until someone logs in. Sound goes to one monitor.
@@ -204,7 +205,7 @@ What the first card showed:
 
 #### Video encoder and decoder
 
-`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0 on Navi 32, 5.0 on Navi 48) for the first program that asks and shares it over a Unix
+`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0 on Navi 32, 5.0 on Navi 48, UVD 6.3 and VCE 3.4 on Polaris) for the first program that asks and shares it over a Unix
 socket ([video/protocol.hpp](../video/protocol.hpp)). To try it without VideoToolbox, with raw frames:
 
 ```sh
@@ -220,8 +221,14 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
   registers, such as the firmware's address, so the PSP gets the firmware and a list of register values and sets them itself
 - The CPU reads VRAM at about 35 MB/s over the Pi's PCIe, 90 ms for a 1080p picture. So on the Pi the decoder writes its pictures
   straight to RAM, through page table entries that reach only the service's own buffer, and programs get them as shared memory
+- On Polaris, `polaris_video.inc` starts UVD, which decodes both formats and encodes HEVC, and VCE, which encodes H.264.
+  `polaris_codec.hpp` writes their commands. VCE's firmware writes the slice headers itself, so `vcn_encode.hpp` has parameter sets
+  that fit them. The blocks have no page table here and reach only VRAM, so the graphics engine's DMA copies every picture and
+  stream there and back. Pictures to encode go up to 4096x2304, pictures to decode up to 4096x4096
+- Two things that Polaris's blocks don't forgive: with UVD's hardware clock gating on, pictures have small errors, different ones
+  each time; and VCE's TRAP command makes it wait until its interrupt is acknowledged, so there is none here
 - `video_server.cpp` owns every buffer the card writes to, so a program that crashes can't leave it writing into freed VRAM
-- `ci/gfx11_sim.sh` and `ci/gfx12_sim.sh` run all of it against a simulated card and have ffmpeg read the streams; `ci/video_stream.sh` checks the
+- `ci/gfx11_sim.sh`, `ci/gfx12_sim.sh` and `ci/polaris_video_sim.sh` run all of it against simulated cards and have ffmpeg read the streams; `ci/video_stream.sh` checks the
   reading of headers
 
 ### Navi 14 (Radeon Pro W5500)

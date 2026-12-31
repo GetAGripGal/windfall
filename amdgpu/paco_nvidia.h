@@ -35,7 +35,7 @@ static inline uint32_t paco_nv_block_bytes(uint32_t card, uint32_t tableBytes) {
  * each of its warps is launched as a threadgroup of its own, and the kernel works out which one it is. */
 static inline int paco_nv_spreads(const struct paco_header *h, const struct paco_nv_grid *g, const struct wf_nv_dispatch *d) {
     const uint64_t groups = (uint64_t)d->groups[0] * d->groups[1] * d->groups[2];
-    return h->user_sgprs > 1 && groups < g->spread && !memcmp(d->local, h->local, sizeof d->local);
+    return (h->user_sgprs & ~PACO_NV_HALVES) > 1 && groups < g->spread && !memcmp(d->local, h->local, sizeof d->local);
 }
 /* Fills launch `index`'s block, which the card will see at `address`. code: the kernel's address */
 static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, const struct paco_header *h, uint64_t code,
@@ -63,9 +63,14 @@ static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, 
         }
     }
     if (paco_nv_spreads(h, g, &d)) {
-        a.spread = 1;
-        d.groups[0] *= h->user_sgprs; /* fewer than g->spread before */
-        d.local[0] = 32, d.local[1] = d.local[2] = 1;
+        /* Half full, if that makes no more than three or so for each processor (640 for 188, measured): a load then touches
+         * fewer cache lines. */
+        uint32_t warps = h->user_sgprs & ~PACO_NV_HALVES;
+        const uint64_t halves = 2ull * warps * d.groups[0] * d.groups[1] * d.groups[2];
+        if (h->user_sgprs & PACO_NV_HALVES && halves <= g->spread * 5ull / 3) warps *= 2;
+        a.spread = warps;
+        d.groups[0] *= warps; /* fewer than g->spread before */
+        d.local[0] = h->local[0] * h->local[1] * h->local[2] / warps, d.local[1] = d.local[2] = 1;
     }
     a.code_end = code + (uint64_t)h->code_dw * 4u;
     d.code = code;
