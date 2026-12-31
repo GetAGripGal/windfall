@@ -219,7 +219,18 @@ private:
         if (block_->generation() > 3) s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
         else if (!polaris::usable(f)) return printf("Video: %ux%u is larger than this card encodes\n", f.width, f.height), video::Reply{};
         else if (f.hevc) s.encoder = std::make_unique<polaris::HevcEncoder>(f);
-        else s.encoder = std::make_unique<polaris::AvcEncoder>(f, ++handle_, host_.twoPipes);
+        else {
+            unsigned trial = 0; // for the first tests only
+            if (FILE *t = fopen("/tmp/windfall-video-trial", "r")) {
+                if (fscanf(t, "%u", &trial) != 1) trial = 0;
+                fclose(t), printf("Video: trial %u\n", trial);
+            }
+            vcn::Format g = f;
+            if (trial & 2) g.bitrate = g.peak = 0;
+            if (trial & 4) g.preset = 0;
+            if (trial & 8) g.preset = 1;
+            s.encoder = std::make_unique<polaris::AvcEncoder>(g, ++handle_, host_.twoPipes && !(trial & 1));
+        }
         const vcn::Layout &l = s.encoder->layout();
         // Only the card uses the references, and there is little VRAM that the CPU reaches where everything else is in RAM
         bool ok = take(s, vcn::kSessionBytes, false, s.session) && take(s, l.references, host_.everything, s.references) &&
