@@ -1,0 +1,663 @@
+NAK: loops with more values than registers go to memory less often.
+
+- Values that few rounds of a loop use stay in memory from one round to the
+  next, and are only loaded where they are used.
+- Whether a value is stored where it's defined or where it leaves its register
+  depends on how often those blocks run, not only on the loops around them.
+
+--- a/src/nouveau/compiler/nak/spill_values.rs
++++ b/src/nouveau/compiler/nak/spill_values.rs
+@@ -9,9 +9,10 @@
+     NextUseLiveness,
+ };
+ 
+-use compiler::bitset::BitSet;
++use compiler::bitset::{BitSet, IntoBitIndex};
+ use compiler::cfg::CFG;
+-use rustc_hash::{FxHashMap, FxHashSet};
++use compiler::union_find::UnionFind;
++use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+ use std::cell::RefCell;
+ use std::cmp::{max, Ordering, Reverse};
+ use std::collections::BinaryHeap;
+@@ -475,6 +476,464 @@
+     p: FxHashSet<SSAValue>,
+ }
+ 
++/// How often each block runs, roughly: every loop goes round 8 times, and every
++/// branch goes each way equally often, but seldom out of a loop
++fn block_freqs(blocks: &CFG<BasicBlock>) -> Vec<f64> {
++    const ROUNDS: f64 = 8.0;
++    let n = blocks.len();
++    let parent = |h: usize| {
++        blocks
++            .dom_parent_index(h)
++            .and_then(|d| blocks.loop_header_index(d))
++    };
++    let is_in = |b: usize, h: usize| {
++        let mut l = blocks.loop_header_index(b);
++        while let Some(i) = l {
++            if i == h {
++                return true;
++            }
++            l = parent(i);
++        }
++        false
++    };
++
++    // Where each loop leaves to, with the share of each way
++    let mut exits: FxHashMap<usize, Vec<(usize, f64)>> = Default::default();
++    // Runs of each block for one run of the header around it, or of the start
++    let mut freq = vec![0.0; n];
++
++    // What goes on from a block of the loop with header h, or from an inner
++    // loop as a whole
++    fn flow(
++        blocks: &CFG<BasicBlock>,
++        exits: &FxHashMap<usize, Vec<(usize, f64)>>,
++        b: usize,
++        stays: impl Fn(usize) -> bool,
++    ) -> Vec<(usize, f64)> {
++        if let Some(e) = exits.get(&b) {
++            return e.clone();
++        }
++        let succ = blocks.succ_indices(b);
++        let num_stay = succ.iter().filter(|s| stays(**s)).count();
++        let num_leave = succ.len() - num_stay;
++        succ.iter()
++            .map(|s| {
++                let p = if num_stay == 0 || num_leave == 0 {
++                    1.0 / succ.len() as f64
++                } else if stays(*s) {
++                    (1.0 - 1.0 / ROUNDS) / num_stay as f64
++                } else {
++                    1.0 / ROUNDS / num_leave as f64
++                };
++                (*s, p)
++            })
++            .collect()
++    }
++
++    // Blocks are in reverse post-order, so inner loops have later headers
++    let headers: Vec<usize> =
++        (0..n).filter(|b| blocks.is_loop_header(*b)).collect();
++    for h in headers.iter().rev().map(|h| Some(*h)).chain([None]) {
++        let start = h.unwrap_or(0);
++        let mut run = vec![0.0; n - start];
++        run[0] = 1.0;
++        let mut out: Vec<(usize, f64)> = Vec::new();
++        for b in start..n {
++            let f: f64 = run[b - start];
++            // Blocks of inner loops only have what enters at their header
++            if f == 0.0 {
++                continue;
++            }
++            let stays = |s: usize| h.is_none_or(|h| is_in(s, h));
++            for (s, p) in flow(blocks, &exits, b, stays) {
++                if !stays(s) {
++                    out.push((s, f * p));
++                } else if s > b {
++                    run[s - start] += f * p;
++                }
++            }
++            freq[b] = f;
++        }
++        if let Some(h) = h {
++            let sum: f64 = out.iter().map(|o| o.1).sum();
++            for o in out.iter_mut() {
++                o.1 /= sum;
++            }
++            exits.insert(h, out);
++        }
++    }
++
++    // The outermost loops come first here.  The frequency of a header is that
++    // in the loop around it until then.
++    let mut header_runs: FxHashMap<usize, f64> = Default::default();
++    for h in headers {
++        let around = parent(h).map_or(1.0, |p| header_runs[&p]);
++        header_runs.insert(h, around * freq[h] * ROUNDS);
++    }
++    (0..n)
++        .map(|b| match blocks.loop_header_index(b) {
++            Some(h) if h == b => header_runs[&h],
++            Some(h) => header_runs[&h] * freq[b],
++            None => freq[b],
++        })
++        .collect()
++}
++
++/// Decides which values a loop starts each round with in registers
++///
++/// Many of the values that a loop needs are only used on some of the ways
++/// through it.  If there are more than registers, those that make room for
++/// others on most rounds would be loaded again at the end of each round, and
++/// stored again at its start if they are phis.  They are better left in memory
++/// all along and loaded where they are used.
++struct LoopValues {
++    /// The web of each value, by SSA index: all values that phis join have the
++    /// same one
++    web: Vec<u32>,
++    num_webs: usize,
++    freqs: Vec<f64>,
++    /// For each block with several predecessors, the odds that a web is used
++    /// after its start before the end of the round, or that the next round
++    /// wants it in a register, by web
++    odds: FxHashMap<usize, Vec<(u32, f32)>>,
++}
++
++impl LoopValues {
++    fn new(blocks: &CFG<BasicBlock>, file: RegFile) -> LoopValues {
++        let mut uf = UnionFind::<SSAValue, FxBuildHasher>::new();
++        for b_idx in 0..blocks.len() {
++            let Some(op) = blocks[b_idx].phi_dsts() else {
++                continue;
++            };
++            let dsts: FxHashMap<Phi, SSAValue> = op
++                .dsts
++                .iter()
++                .map(|(phi, dst)| (*phi, dst.as_ssa().unwrap()[0]))
++                .collect();
++            for p_idx in blocks.pred_indices(b_idx) {
++                let op = blocks[*p_idx].phi_srcs().unwrap();
++                for (phi, src) in op.srcs.iter() {
++                    let src = src.src_ref.as_ssa().unwrap()[0];
++                    if src.file() == file {
++                        uf.union(src, dsts[phi]);
++                    }
++                }
++            }
++        }
++
++        let mut web = Vec::new();
++        let mut ids: FxHashMap<SSAValue, u32> = Default::default();
++        for b in blocks.iter() {
++            for instr in &b.instrs {
++                instr.for_each_ssa_def(|ssa| {
++                    if ssa.file() == file {
++                        let idx = ssa.into_bit_index();
++                        if idx >= web.len() {
++                            web.resize(idx + 1, u32::MAX);
++                        }
++                        let id = ids.len().try_into().unwrap();
++                        web[idx] = *ids.entry(uf.find(*ssa)).or_insert(id);
++                    }
++                });
++            }
++        }
++        LoopValues {
++            web,
++            num_webs: ids.len(),
++            freqs: block_freqs(blocks),
++            odds: Default::default(),
++        }
++    }
++
++    fn web(&self, ssa: &SSAValue) -> usize {
++        self.web[ssa.into_bit_index()] as usize
++    }
++
++    fn odds_of_use(&self, b_idx: usize, ssa: &SSAValue) -> f64 {
++        let Some(odds) = self.odds.get(&b_idx) else {
++            return 0.0;
++        };
++        let web = self.web(ssa) as u32;
++        match odds.binary_search_by_key(&web, |o| o.0) {
++            Ok(i) => odds[i].1.into(),
++            Err(_) => 0.0,
++        }
++    }
++
++    /// The innermost loop inside of the one with that header (or of none) that
++    /// has the block, or None if the block isn't in the loop
++    fn region(
++        blocks: &CFG<BasicBlock>,
++        header: Option<usize>,
++        b_idx: usize,
++    ) -> Option<Option<usize>> {
++        let mut inner = None;
++        let mut l = blocks.loop_header_index(b_idx);
++        while l != header {
++            inner = l;
++            l = blocks
++                .dom_parent_index(l?)
++                .and_then(|d| blocks.loop_header_index(d));
++        }
++        Some(inner)
++    }
++
++    /// Fills odds for the blocks of a loop, or of what is outside of all loops,
++    /// without those of inner loops
++    fn find_odds(
++        &mut self,
++        blocks: &CFG<BasicBlock>,
++        header: Option<usize>,
++        chosen: &LiveSet,
++        file: RegFile,
++    ) {
++        let next_round: Vec<(u32, f32)> = chosen
++            .iter()
++            .map(|ssa| (self.web(ssa) as u32, 1.0))
++            .collect();
++        let start = header.unwrap_or(0);
++
++        // Inner loops as a whole: what they use, and where they leave to
++        let mut inner_uses: FxHashMap<usize, FxHashSet<u32>> =
++            Default::default();
++        let mut inner_exits: FxHashMap<usize, Vec<usize>> = Default::default();
++        let mut region = vec![None; blocks.len()];
++        for b_idx in start..blocks.len() {
++            region[b_idx] = Self::region(blocks, header, b_idx);
++            if let Some(Some(inner)) = region[b_idx] {
++                let uses = inner_uses.entry(inner).or_default();
++                for instr in &blocks[b_idx].instrs {
++                    if !matches!(&instr.op, Op::PhiSrcs(_)) {
++                        instr.for_each_ssa_use(|ssa| {
++                            if ssa.file() == file {
++                                uses.insert(self.web(ssa) as u32);
++                            }
++                        });
++                    }
++                }
++            }
++        }
++        for b_idx in start..blocks.len() {
++            if let Some(Some(inner)) = region[b_idx] {
++                for s_idx in blocks.succ_indices(b_idx) {
++                    if region[*s_idx] != Some(Some(inner)) {
++                        inner_exits.entry(inner).or_default().push(*s_idx);
++                    }
++                }
++            }
++        }
++
++        let mut at_start: FxHashMap<usize, Vec<(u32, f32)>> =
++            Default::default();
++        // The odds at one point of a block by web, and those that aren't 0
++        let mut odds = vec![0.0_f32; self.num_webs];
++        let mut some: Vec<u32> = Vec::new();
++        for b_idx in (start..blocks.len()).rev() {
++            let inner = match region[b_idx] {
++                Some(None) => None,
++                Some(Some(inner)) if inner == b_idx => Some(inner),
++                _ => continue,
++            };
++            let succ = match inner {
++                Some(inner) => {
++                    inner_exits.get(&inner).map_or(&[][..], |e| &e[..])
++                }
++                None => blocks.succ_indices(b_idx),
++            };
++
++            // Only what stays in the loop counts
++            let num = succ.iter().filter(|s| region[**s].is_some()).count();
++            for s_idx in succ {
++                let next = if Some(*s_idx) == header {
++                    Some(&next_round)
++                } else {
++                    at_start.get(s_idx)
++                };
++                for (web, p) in next.into_iter().flatten() {
++                    let o = &mut odds[*web as usize];
++                    if *o == 0.0 {
++                        some.push(*web);
++                    }
++                    *o += p / num as f32;
++                }
++            }
++
++            let mut set_used = |odds: &mut Vec<f32>, web: u32| {
++                let o = &mut odds[web as usize];
++                if *o == 0.0 {
++                    some.push(web);
++                }
++                *o = 1.0;
++            };
++            if let Some(inner) = inner {
++                for web in &inner_uses[&inner] {
++                    set_used(&mut odds, *web);
++                }
++            } else {
++                for instr in blocks[b_idx].instrs.iter().rev() {
++                    if matches!(&instr.op, Op::PhiSrcs(_) | Op::PhiDsts(_)) {
++                        continue;
++                    }
++                    instr.for_each_ssa_def(|ssa| {
++                        if ssa.file() == file {
++                            odds[self.web(ssa)] = 0.0;
++                        }
++                    });
++                    instr.for_each_ssa_use(|ssa| {
++                        if ssa.file() == file {
++                            set_used(&mut odds, self.web(ssa) as u32);
++                        }
++                    });
++                }
++            }
++
++            // A web can be in some twice, but only the first one finds its odds
++            let mut b_odds = Vec::with_capacity(some.len());
++            for web in some.drain(..) {
++                let p = std::mem::take(&mut odds[web as usize]);
++                if p > 0.01 {
++                    b_odds.push((web, p));
++                }
++            }
++
++            // A block with one predecessor is only needed for that one
++            for s_idx in succ {
++                if *s_idx > b_idx && blocks.pred_indices(*s_idx).len() == 1 {
++                    at_start.remove(s_idx);
++                }
++            }
++            at_start.insert(b_idx, b_odds);
++        }
++        for (b_idx, mut odds) in at_start {
++            // Inner loops come later and choose for themselves
++            if blocks.pred_indices(b_idx).len() > 1 {
++                odds.sort_unstable_by_key(|o| o.0);
++                self.odds.insert(b_idx, odds);
++            }
++        }
++    }
++
++    /// Those of the candidates (the live-in values and phis of the header) that
++    /// are worth a register, the best first
++    fn choose(
++        &self,
++        blocks: &CFG<BasicBlock>,
++        live: &mut NextUseLiveness,
++        header: usize,
++        candidates: &FxHashSet<SSAValue>,
++        file: RegFile,
++        limit: u32,
++    ) -> Vec<SSAValue> {
++        #[derive(Clone, Copy, Default)]
++        struct Web {
++            is_candidate: bool,
++            uses: f64,
++            defs: f64,
++            last: usize,
++        }
++        let mut webs = vec![Web::default(); self.num_webs];
++        for ssa in candidates {
++            webs[self.web(ssa)].is_candidate = true;
++        }
++
++        // The share of the rounds in which only so many of the candidates can
++        // stay in registers
++        let mut room = vec![0.0; limit as usize + 1];
++
++        for b_idx in header..blocks.len() {
++            if !blocks.dominates(header, b_idx) {
++                continue;
++            }
++            let mut l = blocks.loop_header_index(b_idx);
++            while l.is_some_and(|l| l > header) {
++                l = blocks
++                    .dom_parent_index(l.unwrap())
++                    .and_then(|d| blocks.loop_header_index(d));
++            }
++            if l != Some(header) {
++                continue;
++            }
++
++            let freq = self.freqs[b_idx] / self.freqs[header];
++            let bl = live.block_live(blocks, b_idx);
++            // How many registers other values need
++            let mut others = bl
++                .iter_live_in()
++                .filter(|ssa| !webs[self.web(ssa)].is_candidate)
++                .count();
++            let mut max_others = others;
++            let mut killed: FxHashSet<SSAValue> = Default::default();
++            for (ip, instr) in blocks[b_idx].instrs.iter().enumerate() {
++                if !matches!(&instr.op, Op::PhiSrcs(_)) {
++                    instr.for_each_ssa_use(|ssa| {
++                        if ssa.file() == file {
++                            let web = &mut webs[self.web(ssa)];
++                            // Block 0 is never in a loop
++                            if web.last != b_idx {
++                                web.last = b_idx;
++                                web.uses += freq;
++                            }
++                        }
++                    });
++                }
++                let is_phi = matches!(&instr.op, Op::PhiDsts(_));
++                killed.clear();
++                let mut kill = |ssa: &SSAValue| {
++                    if ssa.file() == file
++                        && !webs[self.web(ssa)].is_candidate
++                        && !bl.is_live_after_ip(ssa, ip)
++                    {
++                        killed.insert(*ssa);
++                    }
++                };
++                instr.for_each_ssa_use(&mut kill);
++                instr.for_each_ssa_def(&mut kill);
++                instr.for_each_ssa_def(|ssa| {
++                    if ssa.file() == file {
++                        let web = &mut webs[self.web(ssa)];
++                        if !web.is_candidate {
++                            others += 1;
++                        } else if !is_phi {
++                            web.defs += freq;
++                        }
++                    }
++                });
++                max_others = max(max_others, others);
++                others -= killed.len();
++            }
++            let max_others: u32 = max_others.try_into().unwrap();
++            room[limit.saturating_sub(max_others) as usize] += freq;
++        }
++
++        // A value that isn't used in the loop may be used after it
++        let mut best: Vec<(f64, bool, SSAValue)> = candidates
++            .iter()
++            .map(|ssa| {
++                let web = &webs[self.web(ssa)];
++                (web.uses + web.defs + 0.125, web.defs > 0.0, *ssa)
++            })
++            .collect();
++        best.sort_by(|a, b| {
++            b.0.total_cmp(&a.0).then(a.2.idx().cmp(&b.2.idx()))
++        });
++
++        // As many as there are already have to make room this often
++        let mut chosen = Vec::new();
++        for (gain, changes, ssa) in best {
++            if chosen.len() >= limit as usize {
++                break;
++            }
++            let leaves: f64 = room[..=chosen.len()].iter().sum();
++            let leaves = leaves.min(1.0);
++            let cost = if changes { 2.0 * leaves } else { leaves };
++            if gain >= cost {
++                chosen.push(ssa);
++            }
++        }
++        chosen
++    }
++}
++
+ fn spill_values<S: Spill>(
+     func: &mut Function,
+     file: RegFile,
+@@ -534,6 +993,13 @@
+         }
+     }
+ 
++    let mut loop_values =
++        (file == RegFile::GPR).then(|| LoopValues::new(blocks, file));
++
++    if let Some(loop_values) = &mut loop_values {
++        loop_values.find_odds(blocks, None, &LiveSet::new(), file);
++    }
++
+     let mut spill = SpillCache::new(&mut func.ssa_alloc, spill);
+     let mut spilled_phis: BitSet<Phi> = BitSet::new();
+ 
+@@ -541,6 +1007,28 @@
+     let mut ssa_state_out: Vec<SSAState> = Vec::new();
+ 
+     for b_idx in 0..blocks.len() {
++        let loop_w = match &mut loop_values {
++            Some(loop_values) if blocks.is_loop_header(b_idx) => {
++                let bl = live.block_live(blocks, b_idx);
++                let mut i_b = FxHashSet::from_iter(bl.iter_live_in().cloned());
++                if let Some(phi) = blocks[b_idx].phi_dsts() {
++                    for (_, dst) in phi.dsts.iter() {
++                        let ssa = dst.as_ssa().unwrap()[0];
++                        if ssa.file() == file {
++                            i_b.insert(ssa);
++                        }
++                    }
++                }
++                let w = LiveSet::from_iter(
++                    loop_values
++                        .choose(blocks, &mut live, b_idx, &i_b, file, limit),
++                );
++                loop_values.find_odds(blocks, Some(b_idx), &w, file);
++                Some(w)
++            }
++            _ => None,
++        };
++
+         let bl = live.block_live(blocks, b_idx);
+ 
+         let preds = blocks.pred_indices(b_idx).to_vec();
+@@ -573,6 +1061,8 @@
+             }
+             debug_assert!(w.count(file) <= limit);
+             w
++        } else if let Some(w) = loop_w {
++            w
+         } else if blocks.is_loop_header(b_idx) {
+             let mut i_b: FxHashSet<SSAValue> =
+                 FxHashSet::from_iter(bl.iter_live_in().cloned());
+@@ -629,25 +1119,49 @@
+         } else {
+             let phi_dst_map = &phi_dst_maps[b_idx];
+ 
++            // How often the block is entered from each
++            let pred_freqs: Vec<f64> = preds
++                .iter()
++                .map(|p| loop_values.as_ref().map_or(1.0, |l| l.freqs[*p]))
++                .collect();
++            let all_freq: f64 = pred_freqs.iter().sum();
++
+             struct SSAPredInfo {
+                 num_preds: usize,
++                // and with it only there
++                freq: f64,
++                unsaved: f64,
++                is_phi: bool,
+                 next_use: usize,
+             }
+             let mut live: FxHashMap<SSAValue, SSAPredInfo> = Default::default();
+ 
+-            for p_idx in &preds {
++            for (p_idx, p_freq) in preds.iter().zip(&pred_freqs) {
+                 let phi_src_map = &phi_src_maps[*p_idx];
+ 
+                 for mut ssa in ssa_state_out[*p_idx].w.iter().cloned() {
+-                    if let Some(phi) = phi_src_map.get_phi(&ssa) {
++                    let unsaved = if ssa_state_out[*p_idx].s.contains(&ssa) {
++                        0.0
++                    } else {
++                        *p_freq
++                    };
++                    let phi = phi_src_map.get_phi(&ssa);
++                    if let Some(phi) = phi {
+                         ssa = *phi_dst_map.get_dst_ssa(phi).unwrap();
+                     }
+ 
+                     if let Some(next_use) = bl.first_use(&ssa) {
+                         live.entry(ssa)
+-                            .and_modify(|e| e.num_preds += 1)
++                            .and_modify(|e| {
++                                e.num_preds += 1;
++                                e.freq += *p_freq;
++                                e.unsaved += unsaved;
++                            })
+                             .or_insert_with(|| SSAPredInfo {
+                                 num_preds: 1,
++                                freq: *p_freq,
++                                unsaved,
++                                is_phi: phi.is_some(),
+                                 next_use: next_use,
+                             });
+                     }
+@@ -658,6 +1172,19 @@
+             let mut some = BinaryHeap::new();
+ 
+             for (ssa, info) in live.drain() {
++                let keep = loop_values.as_ref().is_none_or(|l| {
++                    // Either it's loaded where it's missing, and if a phi
++                    // makes it a new value, stored when it has to leave
++                    // later.  Or it's stored where that wasn't done yet, and
++                    // loaded where it's used.
++                    let odds = l.odds_of_use(b_idx, &ssa);
++                    let load = 1.0 - info.freq / all_freq;
++                    let store = if info.is_phi { 1.0 - odds } else { 0.0 };
++                    load + store <= odds + info.unsaved / all_freq + 1e-6
++                });
++                if !keep {
++                    continue;
++                }
+                 if info.num_preds == preds.len() {
+                     // This one is in all the input sets
+                     w.insert(ssa);
+@@ -703,9 +1230,10 @@
+             // never been spilled so we need to make sure everything live-in
+             // which isn't in W is included in the spill set so that it gets
+             // properly spilled when we spill across CF edges.
+-            if blocks.is_loop_header(b_idx) {
++            // So does the choice where paths meet.
++            if blocks.is_loop_header(b_idx) || loop_values.is_some() {
+                 for ssa in bl.iter_live_in() {
+-                    if !w.contains(ssa) {
++                    if !w.contains(ssa) && !spill.is_const(ssa) {
+                         s.insert(*ssa);
+                     }
+                 }
+@@ -1086,11 +1614,6 @@
+     }
+ }
+ 
+-/// How often a block runs, roughly
+-fn block_weight(blocks: &CFG<BasicBlock>, b_idx: usize) -> u64 {
+-    8_u64.pow(blocks.loop_depth(b_idx).min(12) as u32)
+-}
+-
+ /// The register and its place in memory if this is a store of spill_values
+ fn as_store(instr: &Instr) -> Option<(SSAValue, SSAValue)> {
+     let Op::Copy(op) = &instr.op else {
+@@ -1108,12 +1631,13 @@
+ /// storing it in each place that needs a register, which can be in a loop
+ /// around many of them, and on each path that joins one with a store.
+ fn spill_at_defs(blocks: &mut CFG<BasicBlock>) {
+-    let mut cost: FxHashMap<SSAValue, (SSAValue, u64)> = Default::default();
++    let freqs = block_freqs(blocks);
++    let mut cost: FxHashMap<SSAValue, (SSAValue, f64)> = Default::default();
+     for b_idx in 0..blocks.len() {
+-        let weight = block_weight(blocks, b_idx);
++        let weight = freqs[b_idx];
+         for instr in &blocks[b_idx].instrs {
+             if let Some((ssa, mem)) = as_store(instr) {
+-                cost.entry(ssa).or_insert((mem, 0)).1 += weight;
++                cost.entry(ssa).or_insert((mem, 0.0)).1 += weight;
+             }
+         }
+     }
+@@ -1127,7 +1651,7 @@
+     };
+     let mut at_def: FxHashSet<SSAValue> = Default::default();
+     for b_idx in 0..blocks.len() {
+-        let weight = block_weight(blocks, b_idx);
++        let weight = freqs[b_idx];
+         for instr in &blocks[b_idx].instrs {
+             if !is_load(instr) {
+                 instr.for_each_ssa_def(|ssa| {

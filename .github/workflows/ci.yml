@@ -192,8 +192,12 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/handles.sh
       - name: Spilled registers
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
+      - name: Loops with more values than registers
+        run: LLVM_CONFIG=llvm-config-21 aco/test/loops.sh
       - name: Private arrays in scratch memory
         run: LLVM_CONFIG=llvm-config-21 aco/test/scratch.sh
+      - name: Which kernels get waves of 64 on RDNA4
+        run: LLVM_CONFIG=llvm-config-21 aco/test/waves.sh
       - name: Structs with an array
         run: LLVM_CONFIG=llvm-config-21 aco/test/structs.sh
       - name: Code that large kernels fetch ahead
