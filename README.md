@@ -244,7 +244,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Blender's Cycles <sup>10</sup></td>
       <td>Untested</td>
       <td>Untested</td>
-      <td>Untested</td>
+      <td>✅</td>
       <td>Untested</td>
       <td>Untested</td>
       <td>✅</td>
@@ -335,7 +335,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti ran two on the card and one on the Pi's own port. So did the Radeon Pro W5500; other AMD Navi cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
 
-8. <sub>The Radeon Pro W5500 runs at its slow boot clocks. On the Ampere Altra it has run only Metal compute so far ([#404](https://github.com/geerlingguy/windfall/pull/404)).</sub>
+8. <sub>The Radeon Pro W5500 starts at its slow boot clocks, because its power controller stops with the card's own settings. With the lowest voltage raised to 900 mV by hand it ran at 1,800 MHz on the Ampere Altra, where it has run only Metal compute so far ([#404](https://github.com/geerlingguy/windfall/pull/404)).</sub>
 
 9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
 
