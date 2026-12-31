@@ -16,7 +16,7 @@ count() { # card, setting, what: how many instructions of the kernel have it
     env $2 "$ROOT/windfall-aco" --gfx "$1" --air "$OUT/reuse.air" --kernel matrix --local 64,1,1 --disasm -o "$OUT/k.paco" 2>&1 |
         tr -d '\0' | grep -Ec "$3" || true
 }
-check() { if [ "$2" "$3" "$4" ]; then echo "$1: PASS"; else echo "$1: FAIL ($2 $3 $4)"; FAILED=1; fi; }
+check() { if test "$2" "$3" "$4"; then echo "$1: PASS"; else echo "$1: FAIL ($2 $3 $4)"; FAILED=1; fi; }
 check "sm120 keeps shared factors" "$(count sm120 A=1 ' reuse=')" -ge 5
 check "never without the warp's turn" "$(count sm120 A=1 ' reuse=[01]*$')" = 0
 check "WINDFALL_NO_REUSE" "$(count sm120 WINDFALL_NO_REUSE=1 ' reuse=| keep')" = 0
