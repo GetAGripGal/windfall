@@ -323,7 +323,7 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | RX 9070 XT, M4 Mac mini | 3772 | 2.0 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |
-| RTX 3080 Ti, Raspberry Pi 5 | 983 | 7.8 s |
+| RTX 3080 Ti, Raspberry Pi 5 | 1114 | 6.9 s |
 | M5 Ultra Mac Studio's CPU, 36 cores | 964 | 8.0 s |
 | M4 Max Mac Studio's CPU, 16 cores | 325 | 23.6 s |
 | RTX A4000, Ampere Altra, with older settings | 280 | 27.4 s |
