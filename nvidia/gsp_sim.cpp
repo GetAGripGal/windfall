@@ -25,6 +25,7 @@
 #include "parallel.hpp"
 #include "../video/client.hpp"
 #include "windfall_ahead.h"
+#include "second_screen.hpp"
 #include "windfall_desktop.h"
 
 #include <algorithm>
@@ -2367,6 +2368,98 @@ void run_host_monitors(const Files &files) {
     printf("%-36s %s\n", current, "as it should be");
 }
 
+// The host's second screen (the Altra's VGA), for frames that the card draws
+void run_second_screen(const Files &files) {
+    current = "the host's second screen";
+    Card card(NONE, files);
+    card.load = files.load;
+    card.unload = files.unload;
+    const PciInfo pci{0x50000000, 0x280000000000, 0x280400000000, card_id(), 0x12345678, 0xa1, 0x300};
+    Gsp gsp(card, pci, files.fw, gb ? Bytes() : read_rom(card));
+    constexpr uint64_t kBus = 0x1234600000, kHandle = 0x7000000, kStep = 32 * M;
+    Bytes ram(16 * M);
+    uint64_t pending = 0;
+    uint32_t pushes = 0, ran = 0, shown = 0, stops = 0, holds = 0, buffers = 0, given[2] = {};
+    uint64_t front = 0, before = 0; // handles: the frame given last, and the one that the host may still read
+    Mirror::Drawn drawn{true};
+    bool refuses = false;
+    try {
+        gsp.start();
+        Compute compute(card, gsp, gsp.static_info());
+        compute.start(WF_NV_MAX_CHANNELS);
+        const uint64_t pictures = compute.show_area(4 * kStep, 4096, true).pictures;
+        Channel channel;
+        channel.push = [&](uint64_t entry) { CHECK(!pending); pending = entry; return uint64_t(++pushes); };
+        channel.done = [&](uint64_t n) { return n <= ran; };
+        const auto run = [&] {
+            if (!pending) return;
+            std::vector<uint32_t> c(pending >> 42);
+            card.gpu(std::exchange(pending, 0) & ((1ull << 40) - 1), c.data(), c.size() * 4);
+            CHECK(c.size() == kCopyBeginDwords + kCopyDwords);
+            const uint32_t *const p = &c[kCopyBeginDwords];
+            const uint64_t from = uint64_t(p[1]) << 32 | p[2], to = uint64_t(p[3]) << 32 | p[4];
+            CHECK(!(card.walk(to) & 0x40)); // the card may write there
+            Bytes row(p[7]);
+            for (uint32_t y = 0; y < p[8]; y++) card.gpu(from + uint64_t(y) * p[5], row.data(), row.size()), card.gpu(to + uint64_t(y) * p[6], row.data(), row.size(), true);
+            ran++;
+        };
+        windfall::displays::SecondScreen::Host host;
+        host.drawn = [&] { return drawn; };
+        host.holds = [&](uint32_t slots) { holds = slots; };
+        host.allocate = [&](uint64_t bytes, uint64_t &handle, uint64_t &bus) { CHECK(bytes <= ram.size()); return handle = kHandle, bus = kBus, buffers++, true; };
+        host.release = [&](uint64_t handle) { CHECK(handle == kHandle && !front); buffers--; };
+        host.show = [&](uint64_t handle, uint32_t w, uint32_t h, uint32_t, uint64_t &held) {
+            if (!w) return front = before = 0, stops++, true;
+            if (refuses) return false;
+            CHECK(handle != front && handle != before);
+            held = before = front, front = handle, given[0] = w, given[1] = h, shown++;
+            return true;
+        };
+        windfall::displays::SecondScreen screen(std::make_unique<Copier>(compute, card, channel, true), host);
+        compute.share(0x90000000, card.windowMemory.size(), 3 * M);
+        card.pieces[kBus] = {ram.data(), ram.size()};
+        const auto draw = [&](uint32_t slot, uint32_t w, uint32_t h, uint32_t seed) {
+            for (const uint32_t y : {0u, h - 1}) card.set_vram<uint32_t>(pictures + (slot - 1) * kStep + uint64_t(y) * ((w + 63) / 64 * 256) + w * 4 - 4, seed + y);
+            drawn = {true, slot, w, h};
+        };
+        const auto shows = [&](uint32_t w, uint32_t h, uint32_t seed) {
+            for (const uint32_t y : {0u, h - 1}) {
+                uint32_t v;
+                memcpy(&v, &ram[front - kHandle + uint64_t(y) * ((w * 4 + 255) & ~255u) + w * 4 - 4], 4);
+                if (v != seed + y) return false;
+            }
+            return given[0] == w && given[1] == h;
+        };
+        const auto ticks = [&](int n) { for (int i = 0; i < n; i++) screen.tick(pictures, kStep), run(); };
+        ticks(16);
+        CHECK(!shown && !buffers);
+        for (uint32_t n = 0; n < 12; n++) { // each frame once, and its buffer stays held
+            draw(1 + n % 3, 1280, 720, n << 16);
+            ticks(16);
+            if (shown != n + 1 || !shows(1280, 720, n << 16) || holds != 1u << n % 3) bad("frame %u isn't on the second screen", n);
+        }
+        draw(4, 800, 600, 50 << 16); // another mode
+        ticks(16);
+        CHECK(shows(800, 600, 50 << 16) && buffers == 1 && stops == 1);
+        drawn = {};
+        ticks(16);
+        CHECK(stops == 2 && !front && !holds);
+        draw(1, 800, 600, 51 << 16);
+        ticks(16);
+        CHECK(shows(800, 600, 51 << 16));
+        refuses = true;
+        draw(2, 800, 600, 52 << 16);
+        ticks(32);
+        CHECK(stops == 3 && !holds && shown == 14);
+        compute.stop();
+    } catch (const Error &e) {
+        bad("%s", e.what());
+    }
+    card.full = true;
+    CHECK(gsp.stop());
+    printf("%-36s %s\n", current, "as it should be");
+}
+
 // The Pi 5's own display on it: the card copies the picture and the pointer out of the host's RAM
 void run_mirror(const Files &files) {
     current = "the host's display";
@@ -3130,6 +3223,7 @@ int main(int argc, char **argv) {
                 for (const bool events : {true, false}) run_screens(events ? "two displays" : "two displays, no events", files, events);
                 run_rates(files);
                 run_host_monitors(files);
+                run_second_screen(files);
             }
             return printf(problems ? "%d problems\n" : "all good\n", problems), problems ? 1 : 0;
         }
@@ -3159,6 +3253,7 @@ int main(int argc, char **argv) {
             run_screens("two displays, no events", files, false);
             run_rates(files);
             run_host_monitors(files);
+            run_second_screen(files);
             run_display("display engine hangs", DISPLAY_HANGS, "no answer to new settings after 2 s", files);
         };
         if (only.empty() || only == "--pi5") { // the Altra's caches are asked by every card, the Pi's aren't

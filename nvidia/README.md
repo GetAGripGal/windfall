@@ -131,6 +131,7 @@ in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchm
 | `../displays/screen.cpp`, `screen.hpp` | The macOS desktop on them |
 | `../displays/mirror.cpp`, `mirror.hpp` | The same for a host that draws it itself, into RAM (the Pi 5): the card's copy engine fetches each picture |
 | `../displays/screens.cpp`, `screens.hpp` | Several monitors, each with a display of the host's |
+| `../displays/second_screen.cpp`, `second_screen.hpp` | The first display's frames in host memory, for a second screen that the host's CPU fills (the Altra's VGA) |
 | `../displays/host_monitors.cpp`, `host_monitors.hpp` | The way back: frames that the card drew, for monitors on the host's own ports |
 | `sensors.cpp`, `sensors.hpp` | Power, temperature and clocks, and the file that `monitor` reads |
 | `rm_abi.hpp` | The firmware's calls for all of that |
@@ -341,7 +342,7 @@ Without a monitor, or when it is pulled out, `serve` looks for the next one, on 
 name, modes and sound. On December 29, 2026, an RTX A2000 in a Pi 5 went from a monitor on one Mini DisplayPort connector to
 another in about 2 seconds, and then to an HDMI device behind a passive adapter, without a restart.
 
-Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: the Pi 5 with a Pectin that has it) and `--monitor any`:
+Several monitors at once, on a host with a display for each (`WF_CAP_DISPLAYS`: the Pi 5 with a Pectin that has it, and macos-on-ampere's kext) and `--monitor any`:
 `../displays/screens.cpp` gives each monitor one of macOS's displays, with a head, a picture and a pointer of its own, so System Settings
 arranges or mirrors them. A new monitor gets the first free display. An unplugged one takes its display along after about two seconds,
 which leaves time to move the cable to another port; the last one's display stays and waits. All displays share one pool of buffers,
@@ -353,13 +354,16 @@ four of 32 MiB for each display, and the renderer never draws into one that a mo
 - **The Pi's own GPU draws it**: the card's monitors borrow the displays of the Pi's two HDMI ports, at one resolution each, and the card copies their pictures.
 - **Monitors on the Pi's own ports** while the card draws the desktop: the card's copy engine writes each finished frame into the hidden one of
   Pectin's two buffers for that port (`../displays/host_monitors.cpp`), and Pectin shows it.
+- **The Altra's VGA** (`WF_CAP_VGA`): none of its displays has a picture in RAM, so all four are for the card's monitors and need `--desktop card`. The
+  copy engine also writes the first display's newest frame to host memory (`../displays/second_screen.cpp`), and the kext puts it on the VGA with the pointer.
 
 On December 29, 2026, an RTX 3060 in a Pi 5 drove a JetKVM on HDMI at 1920x1080, 60 Hz, and an MSI G241 on DisplayPort at 1920x1080, 144 Hz, with a desktop
 on each. Changing the MSI to 60 Hz and back left the other picture alone. A day later an EDID emulator on another DisplayPort and a monitor on the Pi's own
 HDMI port joined them, four displays in all, which System Settings arranged. The JetKVM lost its power and came back meanwhile, and the MSI kept its picture. The emulator, moved to another DisplayPort, came back in the same place.
 A fourth monitor on the card and one on the Pi's second HDMI port have only run in the simulator so far (`gsp_sim --screens`).
 
-Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector, several at once on the Altra.
+Not done: HDMI above 340 MHz (4K at 60 Hz needs scrambling), several monitors on one DisplayPort connector.
+Several monitors at once on the Altra have only run in the simulator with an Nvidia card; a Radeon Pro W5500 has run two there.
 
 Sound plays on the RTX PRO 6000 in the Altra: heard from macOS on December 29, 2026, 48 kHz stereo over DisplayPort at 4K60.
 An RTX A2000 and an RTX A4000 played there too, on the same day and monitor. On an RTX A2000 in a Pi 5

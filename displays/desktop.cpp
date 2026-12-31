@@ -114,24 +114,42 @@ Desktop::Desktop(Heads &heads, const Allocate &allocate, Kernel &kernel, uint64_
     uint64_t out[2] = {};
     kernel.display(WF_DISPLAY_COUNT, 0, nullptr, out);
     first_ = drawn && out[0] > out[1] ? uint32_t(out[1]) : 0;
-    count_ = uint32_t(std::clamp<uint64_t>((first_ ? out[0] : out[1]) - first_, 1, WF_DISPLAYS));
+    own_ = first_ || !out[1];
+    count_ = uint32_t(std::clamp<uint64_t>((own_ ? out[0] : out[1]) - first_, 1, WF_DISPLAYS));
     screens_ = std::make_unique<Screens>(heads, allocate, count_, [this](uint32_t i, const Screen &s) { return mirrors_.at(i)->screen_host(s); }, Screen::Any,
-                                         std::min(first_, Frames::kHostPorts) * HostMonitors::kBuffers);
+                                         std::min(first_, Frames::kHostPorts) * HostMonitors::kBuffers + (caps & WF_CAP_VGA ? SecondScreen::kBuffers : 0));
 }
-void Desktop::open(const Copiers &make) {
-    for (uint32_t i = 0; i < count_; i++) mirrors_.push_back(make_mirror(make(false), kernel_, caps_, size_, frames_, int(first_ + i), i, first_ > 0));
+Desktop::~Desktop() {
+    if (second_) second_->stop();
+    frames_.close();
+}
+void Desktop::open(const Copiers &make, const SecondScreen::Host *second) {
+    for (uint32_t i = 0; i < count_; i++) mirrors_.push_back(make_mirror(make(false), kernel_, caps_, size_, frames_, int(first_ + i), i, own_));
     std::vector<std::unique_ptr<Copier>> writers;
     for (uint32_t i = 0; i < std::min(first_, Frames::kHostPorts); i++) writers.push_back(make(true));
     if (first_) hostMonitors_ = make_host_monitors(std::move(writers), kernel_, frames_);
+    if (!second || first_ || !(caps_ & WF_CAP_VGA)) return;
+    SecondScreen::Host host = *second;
+    host.drawn = [this] {
+        Mirror::View v;
+        const int other = frames_.follows(0);
+        return look_at(kernel_, other >= 0 ? other : 0, v) ? frames_.drawn(v.surface) : Mirror::Drawn{true};
+    };
+    host.holds = [this](uint32_t slots) { frames_.hold(WF_DISPLAYS, slots); };
+    second_ = std::make_unique<SecondScreen>(make(true), host);
 }
 void Desktop::tick() {
     screens_->tick();
     if (hostMonitors_ && frames_.file) hostMonitors_->tick(uint64_t(screens_->vram_mib()) << 20, uint64_t(screens_->buffer_mib()) << 20);
+    if (second_ && frames_.file) second_->tick(uint64_t(screens_->vram_mib()) << 20, uint64_t(screens_->buffer_mib()) << 20);
+    // macOS cleans up /private/tmp once its clock is set, and a new renderer has to find the file
+    if (++ticks_ % 1024 == 0 && frames_.file && access(WF_DESKTOP_PATH, F_OK)) frames_.close(), tried_ = false;
     if (!tried_ && (hostMonitors_ || screens_->lit())) tried_ = true, frames_.open(screens_->vram_mib(), screens_->buffer_mib(), screens_->buffers());
 }
 void Desktop::end() {
     printf("%u frames on the card's monitors\n", screens_->frames());
     if (hostMonitors_) printf("%" PRIu64 " frames on the host's own monitors\n", hostMonitors_->copies());
+    if (second_) second_->stop(), printf("%" PRIu64 " frames on the host's second screen\n", second_->copies());
     for (const auto &m : mirrors_) printf("%" PRIu64 " pictures copied\n", m->copies());
     frames_.close();
 }
