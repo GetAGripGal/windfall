@@ -31,6 +31,7 @@
  *  - Completion is polled; no interrupts.
  */
 #include "gfx8.hpp"
+#include "card_lock.hpp"
 #include "pm/windfall_pm.h"
 #include "paco.h"
 #include "windfall_gfx10_pm4.h"
@@ -424,7 +425,7 @@ bool load_firmware(const char *dir, const char *chip, const char *block, Firmwar
         fprintf(stderr, "%s: header sizes do not match the file (%zu bytes)\n", fw.name.c_str(), d.size());
         return false;
     }
-    if (ipMajor != 8 && !strstr(block, "smc")) {
+    if (ipMajor != 8 && !strstr(block, "smc") && strcmp(block, "uvd") && strcmp(block, "vce")) {
         fprintf(stderr, "%s: built for IP version %u, not GFX8\n", fw.name.c_str(), ipMajor);
         return false;
     }
@@ -1230,6 +1231,7 @@ constexpr uint32_t kTargetAndCurrentProfileIndex = 0xc0200014;
 constexpr uint16_t kPpsmcGetCurrPkgPwr = 0x282;  // smu7_ppsmc.h PPSMC_MSG_GetCurrPkgPwr
 
 bool dpm_running(const Bus &bus) {
+    const CardLock lock; // the SMC's registers are an index and its data
     Gpu g{bus};
     // After a cold power-on SMC RAM holds random bits, so the flags alone can
     // claim DPM is up while the SMC still runs its boot ROM. Messages sent to
@@ -1241,6 +1243,7 @@ bool dpm_running(const Bus &bus) {
 
 // PPSMC_MSG_MCLKDPM_SetEnabledMask (smu7_ppsmc.h), as powerplay sends it to force a level.
 bool dpm_memory_levels(const Bus &bus, uint32_t mask) {
+    const CardLock lock;
     Gpu g{bus};
     return smc_msg(g, 0x146, mask);
 }
@@ -1878,5 +1881,7 @@ int run_checks(Gpu &g, Ring &ring, const Kernel &k, const Check &check) {
     return failures ? 1 : 0;
 }
 } // namespace
+
+#include "polaris_video.inc"
 
 } // namespace windfall::amdgpu

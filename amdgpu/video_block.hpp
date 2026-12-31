@@ -25,13 +25,14 @@ inline void discard_cache(const volatile void *at, uint64_t bytes) {
 #endif
 }
 // The card's video block, running its firmware until this object goes; for one process at a time.
+enum class VideoWork { Decode, EncodeH264, EncodeHevc }; // a card before VCN has an engine for each
 struct VideoBlock {
     virtual ~VideoBlock() = default;
     // Runs one buffer of commands (vcn_encode.hpp) to its end; false: it did not come to one, and the block is stuck.
-    virtual bool run(const std::vector<uint32_t> &ib) = 0;
+    virtual bool run(const std::vector<uint32_t> &ib, VideoWork what = VideoWork::Decode) = 0;
     virtual uint64_t address(uint64_t offset) const = 0; // the card's for this offset in VRAM
     virtual uint32_t interface() const = 0;              // the minor version of the firmware's encoder
-    virtual uint32_t generation() const = 0;             // of VCN: 4 or 5
+    virtual uint32_t generation() const = 0;             // of VCN: 4 or 5; 3: UVD 6.3 and VCE 3.4 (polaris_codec.hpp)
     // Lets the block reach these pieces, instead of earlier ones, and returns the address where they follow each other; 0:
     // it can't. The last 4 KiB are its own. When run() comes back, what the commands wrote there has arrived.
     virtual uint64_t share(const std::vector<HostMemory> &pieces) = 0;
