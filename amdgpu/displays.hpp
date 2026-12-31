@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The copy engine for the desktop on several monitors (displays/): the graphics ring's CP DMA, on GFX10 to GFX12, whose command
+// The copy engine for the desktop on several monitors (displays/): the graphics ring's CP DMA, on GFX8 and GFX10 to GFX12, whose command
 // buffers run without a page table. It reads the host's framebuffers where they are, and writes finished frames there.
 #pragma once
 #include "card.hpp"
@@ -17,6 +17,7 @@ struct CopyRing {
     std::function<uint32_t(const uint32_t *commands, uint32_t dwords, uint32_t place)> submit; // place: whose command buffer. Its fence, 0: refused
     std::function<bool(uint32_t fence)> done;
     std::function<uint64_t()> now_us;
+    bool l2 = true;     // through the L2 cache, which submissions invalidate and write back; on Polaris straight to memory
 };
 constexpr uint32_t kCopyDwords = 32768; // room for a 4K picture whose rows go one by one
 constexpr uint32_t most_copy(bool gfx11) { return gfx11 ? (32u << 10) - 64 : 1u << 20; } // Mesa's si_cp_dma.c: GFX11 and later take less than 32 KiB
@@ -47,8 +48,8 @@ private:
     void add(uint32_t source, uint64_t from, uint64_t to, uint32_t bytes) { // DMA_DATA, ENGINE ME
         if (c_.size() + 7 + 8 > kCopyDwords) displays::fail("too many rows for one copy");
         last_ = c_.size();
-        // Both through L2, which submissions invalidate and write back
-        c_.insert(c_.end(), {3u << 30 | 5u << 16 | 0x50u << 8, 3u << 20 | source << 29, uint32_t(from), uint32_t(from >> 32), uint32_t(to), uint32_t(to >> 32), bytes});
+        const uint32_t memory = ring_.l2 ? 3 : 0;
+        c_.insert(c_.end(), {3u << 30 | 5u << 16 | 0x50u << 8, memory << 20 | (source == 3 ? memory : source) << 29, uint32_t(from), uint32_t(from >> 32), uint32_t(to), uint32_t(to >> 32), bytes});
     }
     const CopyRing &ring_;
     std::vector<uint32_t> c_;

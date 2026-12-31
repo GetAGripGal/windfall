@@ -1649,6 +1649,16 @@ int ac_drm_bo_alloc(ac_drm_device *dev, struct amdgpu_bo_alloc_request *req, ac_
    }
    if (!in_gtt && !in_vram)
       in_vram = gtt && vram_alloc(dev, HEAP_VRAM, req->alloc_size, req->phys_alignment, &offset);
+   /* The small share of a small window (Polaris on the Pi 5) is full: above it, what Mesa doesn't have to map */
+   if (!in_gtt && !in_vram && !gtt && dev->high_size && !(req->preferred_heap & AMDGPU_GEM_DOMAIN_GTT) &&
+       !(req->flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) && req->alloc_size >= (64u << 10)) {
+      in_vram = vram_alloc(dev, HEAP_HIGH, req->alloc_size, req->phys_alignment, &offset);
+      static bool above;
+      if (in_vram && !above) {
+         above = true;
+         LOG("the VRAM that the CPU reaches is full: smaller buffers go above it too (told once)\n");
+      }
+   }
    /* A full card: host memory, as Linux does. Only where the CPU's caches are snooped is there enough of it. Large buffers
     * leave an eighth: with nothing left for a list of descriptors, Mesa ends the process. */
    if (!in_gtt && !in_vram && (gtt || !dev->gtt_size || !(dev->caps & CAP_COHERENT) ||
