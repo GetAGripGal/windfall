@@ -70,19 +70,30 @@ fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
 An indirect dispatch waits for the work before it, because the CPU reads the
 threadgroup counts.
 
-Ray tracing in kernels uses the ray tracing cores of Nvidia's RTX cards
-(`ray_tracing.h`): acceleration structures of triangles and bounding boxes,
-instances, refits, compaction, intersectors, and intersection function tables
-with functions that the pipeline links. The CPU builds the trees (`rays.h`), in
-the format the cores read, and `compiler/air_rays_nv.cpp` puts the questions to
-the cores into the kernels. It fails with a message for curves, motion and
-intersection queries. `test_rays.sh` checks trees and kernels without a card,
-and `renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns
-it off, and `WINDFALL_RAYS_LOG=1` with `WINDFALL_TRACE=1` prints what is built.
-Tested on an RTX PRO 6000 (4.2 billion rays a second into a million triangles)
-and an RTX 3080 Ti (2.7 billion). Blender 4.2's Cycles renders the benchmark
-scene of `docs/charts` in 2.0 s instead of 2.6 s on the RTX PRO 6000
-(`CYCLES_METALRT=1`, with MetalRT set to on in Blender's preferences).
+Ray tracing in kernels uses the ray tracing hardware of Nvidia's RTX cards and of
+RDNA4 cards (`ray_tracing.h`): acceleration structures of triangles, bounding
+boxes and curves, instances, motion of primitives and instances, refits,
+compaction, intersectors, and intersection function tables with functions that
+the pipeline links. The CPU builds the trees in the format the card reads (`rays.h`, `rays_amd.h`), and
+`compiler/air_rays_nv.cpp` puts the questions to the hardware into the kernels.
+It fails with a message for intersection queries, and for motion in kernels that
+ask for world space data.
+
+The hardware knows no curves and no motion. A curve, or a triangle that moves, is
+a box to it, and the kernel tests what is inside (`compiler/ray_shapes.c`; run
+`compiler/ray_shapes.sh` after a change). Curves have no end caps. Kernels that say
+they meet no curves have none of this code.
+
+`test_rays.sh` checks trees and kernels without a card, and
+`renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns ray
+tracing off, and `WINDFALL_RAYS_LOG=1` prints what is built. For Blender's Cycles set `CYCLES_METALRT=1`, and MetalRT to on in
+Blender's preferences. The benchmark scene of `docs/charts`:
+
+| Card | Rays a second, a million triangles | Without | With |
+|:--|---:|---:|---:|
+| RTX PRO 6000 | 4.2 billion | 2.6 s | 2.0 s |
+| RTX 3080 Ti | 2.7 billion | | |
+| RX 9070 XT | 2.2 billion | 2.0 s | 1.6 s |
 
 ## Design notes
 
@@ -131,10 +142,18 @@ scene of `docs/charts` in 2.0 s instead of 2.6 s on the RTX PRO 6000
   first. Pipelines of one kernel that are made at the same time wait for the first one's code. A new build of the plug-in
   compiles everything again. `WINDFALL_KERNEL_CACHE=0` turns this off, and a path there names another directory. It is safe
   to delete.
-- **RDNA4 runs waves of 32 threads**, the size of Metal's SIMD-groups, except for kernels with matrix instructions. There the
-  compiler also merges neighboring accesses to large private arrays, and adds to a shared counter once per wave instead of once
-  per thread. The memory for private arrays is cut to fit each kernel, so that one with small arrays gets more waves. No other card has run it. `WINDFALL_WAVE=32`, `WINDFALL_PASSES=3` and `WINDFALL_SCRATCH_CUT=1` turn it on for RDNA1 to 3;
-  64, 0 and 0 turn it off on RDNA4.
+- **RDNA4 runs waves of 32 or 64 threads**, as it suits the kernel. Metal's SIMD-groups have 32, and large kernels with many
+  branches are faster with that. Small ones mostly wait for memory, and with 64 twice as many threads can wait. So a kernel is
+  compiled for 32, and again for 64 if it takes at most 48 vector registers and 2 KB of code, and its threadgroups have more than
+  32 threads. Kernels with matrix instructions always get 64. `WINDFALL_WAVE=32` or `64` sets it for all.
+  `WINDFALL_WAVE_TRIAL=1` with `WINDFALL_PROFILE=gpu-sizes` runs each kernel both ways by chance and prints the times, and
+  `WINDFALL_STATS=1` prints what each kernel is made of.
+- **Private arrays on RDNA4** of more than 32 words are in scratch memory, but those of up to 128 words stay in registers if the
+  kernel's loops name nearly all elements instead of calculating an index, as unrolled matrix loops do. The compiler merges
+  neighboring accesses to those in scratch memory, which is cut to fit each kernel, so that one with small arrays gets more waves.
+- **Counters on RDNA4:** threads that add to one shared counter do it once per wave instead of once per thread.
+- No other AMD card has run these. `WINDFALL_WAVE=32`, `WINDFALL_PASSES=3` and `WINDFALL_SCRATCH_CUT=1` turn them on for RDNA1 to 3;
+  64, 0 and 0 turn them off on RDNA4.
 - **Large kernels fetch their code ahead on RDNA4.** Cycles' largest kernel has far more code than a pair of cores can keep in its
   instruction cache, and nearly half of its fetches had to wait. Kernels with more than 32 KB of code now ask for the next 6 lines of
   64 bytes as they go (`mesa/patches/aco-code-prefetch.patch`). `WINDFALL_CODE_PREFETCH=n` asks for another number, 0 for none.

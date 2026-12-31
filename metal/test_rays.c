@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: MIT
- * Ray tracing for Nvidia cards on the CPU: random scenes built by rays.h, and Metal's kernels as the compiler changes them
+ * Ray tracing for Nvidia cards and RDNA4 on the CPU: random scenes built by rays.h, and Metal's kernels as the compiler changes them
  * (air_rays_nv.cpp), with a model of the ray tracing cores that they ask. The answers are compared with a search in double precision that
  * looks at every triangle and box (renderer/test/app_rays.h). Built and run by test_rays.sh.
- *   test_rays SEED ROUNDS
+ *   test_rays SEED ROUNDS            Nvidia
+ *   test_rays SEED ROUNDS ENTRIES    RDNA4, with stacks of so many entries: 16 on the card, fewer to test what happens when they are full
  *
  * The model of the cores follows that of SexOS (crates/sex-satin/tests/cores, MIT), made from what an RTX 3070 answers.
  */
@@ -13,6 +14,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define RAY_SHAPES_HOST
+#define dot shape_dot /* others have these names too */
+#define cross shape_cross
+#define at shape_at
+#include "../compiler/ray_shapes.c"
+#undef dot
+#undef cross
+#undef at
 #include "rays.h"
 #include "malum_app_proto.h"
 
@@ -152,6 +161,140 @@ void session(struct answer *a, __m128i q00, __m128i q04, __m128i q05, __m128i q0
         a->to[1] = _mm_loadu_si128((void *)root);
     }
 }
+/* ---- RDNA4's ray accelerators, as Mesa's RADV uses them ---- */
+static uint32_t amd_bits(const uint32_t *w, uint32_t at, uint32_t n) {
+    uint64_t x = w[at / 32];
+    if (at / 32 < 31) x |= (uint64_t)w[at / 32 + 1] << 32;
+    return (uint32_t)(x >> (at & 31) & ((1ull << n) - 1));
+}
+/* whether the ray goes through child `c` of a grid, and where its middle is */
+static int amd_box(const uint32_t *start, uint32_t exponents, const uint32_t *c, const double *o, const double *d, double most, double *middle) {
+    const uint32_t q[6] = {c[0] & 4095, c[0] >> 12 & 4095, c[1] & 4095, c[1] >> 12 & 4095, c[2] & 4095, c[2] >> 12 & 4095};
+    if (q[0] > q[3]) return 0; /* no child */
+    double t0 = 0, t1 = INFINITY;
+    int out = 0;
+    for (int k = 0; k < 3; k++) {
+        const double step = ldexp(1, (int)(exponents >> (8 * k) & 255) - 127 - 12), from = dfloat(start[k]);
+        const double lo = from + q[k] * step - o[k], hi = from + (q[3 + k] + 1) * step - o[k];
+        if (d[k] == 0) out |= lo > 0 || hi < 0;
+        else t0 = fmax(t0, fmin(lo / d[k], hi / d[k])), t1 = fmin(t1, fmax(lo / d[k], hi / d[k]));
+    }
+    *middle = t0 + t1; /* whatever the ray's length is: RADV relies on the same order when it comes back to a node */
+    return !out && t0 <= t1 + 1e-6 * fabs(t1) && t0 <= most;
+}
+static void amd_triangle(const float (*c)[3], const double *o, const double *d, uint32_t number, uint32_t *to) {
+    seen_triangles++;
+    to[0] = 0x7f800000u; /* past it */
+    double v[3][3], x[3];
+    for (int k = 0; k < 9; k++) v[k / 3][k % 3] = (double)c[k / 3][k % 3] - o[k % 3];
+    ttu_cross(v[2], v[0], x);
+    const double b1 = ttu_dot(d, x);
+    ttu_cross(v[0], v[1], x);
+    const double b2 = ttu_dot(d, x);
+    ttu_cross(v[1], v[2], x);
+    const double b0 = ttu_dot(d, x), sum = b0 + b1 + b2;
+    if (sum == 0 || !(fmin(fmin(b0, b1), b2) >= 0 || fmax(fmax(b0, b1), b2) <= 0)) return;
+    to[0] = bits_of((b0 * ttu_dot(v[0], d) + b1 * ttu_dot(v[1], d) + b2 * ttu_dot(v[2], d)) / sum / ttu_dot(d, d));
+    to[1] = bits_of(fabs(b1 / sum)), to[2] = bits_of(fabs(b2 / sum)) | 1u << 31, to[3] = number << 1 | (sum > 0);
+}
+struct amd_answer { __m128i m[5]; };
+void ray_node(struct amd_answer *a, __m128i base, __m128i origin, __m128i direction, uint32_t node) __asm__("air2nir.ray_node");
+void ray_node(struct amd_answer *a, __m128i base, __m128i origin, __m128i direction, uint32_t node) {
+    uint32_t b[4], ow[4], dw[4], r[16];
+    _mm_storeu_si128((void *)b, base), _mm_storeu_si128((void *)ow, origin), _mm_storeu_si128((void *)dw, direction);
+    double o[3], d[3];
+    for (int k = 0; k < 3; k++) o[k] = dfloat(ow[k]), d[k] = dfloat(dw[k]), r[10 + k] = ow[k], r[13 + k] = dw[k];
+    sessions++;
+    const uint64_t root = ((uint64_t)b[1] << 32 | b[0]) & ((1ull << 54) - 1);
+    const uint32_t *w = (const void *)(uintptr_t)((root + (node & ~15u)) << 3), kind = node & 15;
+    assert(!((uintptr_t)w & 127));
+    for (int k = 0; k < 10; k++) r[k] = 0xdeadbeefu;
+    if (kind == 5) {
+        seen_nodes++;
+        assert(w[7] == 0x7f);
+        uint32_t inner = w[0], leaf = w[1], n = 0;
+        double middle[8];
+        for (int k = 0; k < 8; k++) r[k] = 0xffffffffu;
+        for (uint32_t i = 0; i <= w[6] >> 28; i++) {
+            const uint32_t *c = w + 8 + 3 * i, is = c[2] >> 24 & 15;
+            double at;
+            const uint32_t id = (is == 5 ? inner : leaf) | is;
+            *(is == 5 ? &inner : &leaf) += (c[2] >> 28) * 16;
+            if (!(c[1] >> 24 & b[2]) || !amd_box(w + 3, w[6], c, o, d, dfloat(b[3]), &at)) continue;
+            uint32_t k = n++;
+            for (; k && middle[k - 1] > at; k--) middle[k] = middle[k - 1], r[k] = r[k - 1];
+            middle[k] = at, r[k] = id;
+        }
+    } else if (kind == 6) {
+        double in_o[3], in_d[3], at;
+        for (int k = 0; k < 3; k++) {
+            in_o[k] = dfloat(w[4 * k + 3]), in_d[k] = 0;
+            for (int m = 0; m < 3; m++) in_o[k] += dfloat(w[4 * k + m]) * o[m], in_d[k] += dfloat(w[4 * k + m]) * d[m];
+            r[10 + k] = bits_of(in_o[k]), r[13 + k] = bits_of(in_d[k]);
+        }
+        assert(w[19] >> 28 == 0 && w[22] >> 24 == 5);
+        r[2] = w[12], r[3] = w[13], r[6] = w[15];
+        r[7] = amd_box(w + 16, w[19], w + 20, in_o, in_d, dfloat(b[3]), &at) ? 5 : 0xffffffffu;
+    } else {
+        assert(!kind);
+        uint32_t at = 52;
+        assert(amd_bits(w, 28, 3) == 0 && amd_bits(w, 42, 10) == 704 && amd_bits(w, 995, 1));
+        float v[6][3];
+        for (int k = 0; k < 18; k++, at += 32) {
+            const uint32_t x = amd_bits(w, at, 32);
+            memcpy(&v[k / 3][k % 3], &x, 4);
+        }
+        uint32_t c[6];
+        for (uint32_t k = 0; k < 3; k++) c[k] = amd_bits(w, 1012 + 4 * k, 4), c[3 + k] = amd_bits(w, 998 + 4 * k, 4);
+        if (c[0] == 15) {
+            assert(c[1] == 15 && !amd_bits(w, 0, 20));
+            r[1] = 1u << 31, r[3] = amd_bits(w, 704, 28) << 1;
+        } else {
+            assert(amd_bits(w, 0, 20) == 0x7fff);
+            r[4] = 0x7f800000u;
+            const float one[3][3] = {{v[c[0]][0], v[c[0]][1], v[c[0]][2]}, {v[c[1]][0], v[c[1]][1], v[c[1]][2]}, {v[c[2]][0], v[c[2]][1], v[c[2]][2]}};
+            const float two[3][3] = {{v[c[3]][0], v[c[3]][1], v[c[3]][2]}, {v[c[4]][0], v[c[4]][1], v[c[4]][2]}, {v[c[5]][0], v[c[5]][1], v[c[5]][2]}};
+            r[1] = r[2] = r[5] = r[6] = 0;
+            amd_triangle(one, o, d, amd_bits(w, 704, 28), r);
+            if (c[3] | c[4] | c[5]) amd_triangle(two, o, d, amd_bits(w, 732, 28), r + 4);
+        }
+    }
+    a->m[0] = _mm_loadu_si128((void *)r), a->m[1] = _mm_loadu_si128((void *)(r + 4)), a->m[2] = _mm_setr_epi32((int)r[8], (int)r[9], 0, 0);
+    a->m[3] = _mm_setr_epi32((int)r[10], (int)r[11], (int)r[12], 0), a->m[4] = _mm_setr_epi32((int)r[13], (int)r[14], (int)r[15], 0);
+}
+/* The stack: how many entries (5 bits), how many of them are from outside of the instance (5), where the oldest is (4) */
+static uint32_t amd_stack[16], amd_room = 16, amd_lost;
+uint32_t ray_stack_start(void) __asm__("air2nir.ray_stack_start");
+uint32_t ray_stack_start(void) { return 3u << 15; }
+__m128i ray_stack(uint32_t s, uint32_t last, __m128i lo, __m128i hi) __asm__("air2nir.ray_stack");
+__m128i ray_stack(uint32_t s, uint32_t last, __m128i lo, __m128i hi) {
+    enum { HAS_BLAS = 1 << 29, OVERFLOW_ = 1 << 30 };
+    uint32_t in[8], use[8], n = 0, count = s & 31, outer = s >> 5 & 31, first = s >> 10 & 15, flags = s & 0xe0000000u;
+    assert((s & 0x1fffffff) >> 15 == 3);
+    _mm_storeu_si128((void *)in, lo), _mm_storeu_si128((void *)(in + 4), hi);
+    if (flags >> 31) flags &= OVERFLOW_;
+    int on = last == 0xffffffffu;
+    for (int i = 0; i < 8; i++) {
+        if (in[i] == 0xfffffff9u) n = 0, on = 1;
+        else if (in[i] == 0xffffffffu) continue;
+        else if (on) use[n++] = in[i];
+        else on = in[i] == last;
+    }
+    if (n && use[0] == 5) flags |= HAS_BLAS, outer = count;
+    for (uint32_t i = n; i-- > 1;) {
+        assert(use[i] != 0xdeadbeefu);
+        if (count == amd_room) first = (first + 1) & 15, count--, outer -= outer != 0, flags |= OVERFLOW_, amd_lost++;
+        amd_stack[(first + count++) & 15] = use[i];
+    }
+    uint32_t next = n ? use[0] : 0xffffffffu;
+    if (!n) {
+        if (flags & HAS_BLAS && count == outer && count) flags |= 1u << 31;
+        if (count) next = amd_stack[(first + --count) & 15];
+        else if (!(flags & OVERFLOW_)) next = 0xfffffffeu;
+    }
+    assert(next != 0xdeadbeefu);
+    return _mm_setr_epi32((int)(flags | 3u << 15 | first << 10 | outer << 5 | count), (int)next, 0, 0);
+}
 /* AIR's own functions that the kernels call */
 typedef float v4 __attribute__((vector_size(16)));
 float air_dot(v4 a, v4 b) __asm__("air.dot.v3f32");
@@ -225,8 +368,11 @@ static struct wf_rays_head *alone(uint32_t shape) {
 }
 static uint32_t soup_or_mesh(uint32_t i) { return i & 1 ? MESH : SOUP; }
 
+#include "test_moving.h"
+
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc < 3) return 2;
+    if (argc > 3) wf_rays_amd = 1, amd_room = (uint32_t)atoi(argv[3]); /* RDNA4, with stacks of so many entries */
     setvbuf(stdout, NULL, _IOLBF, 0);
     srand((unsigned)atoi(argv[1]));
     const int rounds = atoi(argv[2]);
@@ -276,6 +422,8 @@ int main(int argc, char **argv) {
                    now.geometry_cull, now.opacity_cull, now.opacity, now.mask, now.any);
         }
     }
+    failed += m_test(4 * rounds);
+    if (wf_rays_amd) printf("stacks of %u: %u entries lost; ", amd_room, amd_lost);
     printf("seed %s: %llu questions to the cores, %.1f nodes and %.1f triangles each: %s\n", argv[1], (unsigned long long)sessions,
            (double)seen_nodes / sessions, (double)seen_triangles / sessions, failed ? "FAIL" : "PASS");
     return failed != 0;
