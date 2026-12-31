@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # RX 580: attention kernel (fa_gcn.metal), buffer loads and loop-invariant loads, one by one. Automatic clocks, installs nothing.
-# Usage: bash r24.sh PACKAGE_DIR LLAMA_DIR [checks|speed|profile]   (LLAMA_DIR: patched checkout with its build in build/)
+# Usage: bash r24.sh PACKAGE_DIR LLAMA_DIR [checks|text|speed|profile]   (LLAMA_DIR: patched checkout with its build in build/)
 W=$1; L=$2; PART=${3:-checks}
 O=~/llm-speed/r24; mkdir -p $O && cd "$L" || exit 1
 B=$W/WindfallMetal.bundle
@@ -34,6 +34,17 @@ checks)
   for v in base fa all; do
     run 2-text-$v.log "failed" "${!v}" build/bin/llama-simple -m $M3 -ngl 99 -n 150 "The history of the Raspberry Pi began"
     grep -a "The history" -A12 $O/2-text-$v.log | head -14
+  done ;;
+text) # prompts long enough for the attention kernel, about 700 and 3000 tokens
+  for n in 2500 11000; do
+    P="$(head -c $n docs/build.md)
+
+In summary, this document explains"
+    for v in base fa all; do
+      run 5-text-$n-$v.log "failed|error" "${!v}" build/bin/llama-simple -m $M3 -ngl 99 -n 120 "$P"
+      grep -ac "flash_attn_ext_gcn" $O/5-text-$n-$v.log
+      grep -a "In summary, this document explains" -A12 $O/5-text-$n-$v.log | head -14
+    done
   done ;;
 speed)
   for t in a b; do for v in base fa buf licm all chunk norm; do
