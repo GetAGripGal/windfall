@@ -99,8 +99,19 @@
 </main>
 <script>
 (function () {
+  // What the geometric mean is made of: the benchmarks that most cards and computers have. Only an entry of RESULTS with all of them
+  // gets a mean, because means of different sets can't be compared. It is calculated below RESULTS, relative to `base`.
+  var GEOMEAN = {
+    base: 'Built-in GPU m4mini',
+    of: ['geekbench', 'llama3b_pp', 'llama3b_tg', 'llama1b_pp', 'llama1b_tg', 'qwen4iq2_pp', 'qwen4iq2_tg', 'blender',
+      'h264_enc', 'hevc_enc', 'h264_dec', 'hevc_dec']
+  };
+
   // Every chart, in page order, under the section before it. A chart shows each entry of RESULTS that has its key.
   var CHARTS = [
+    { section: 'Overall', id: 'overall' },
+    { key: 'geomean', title: 'Geometric Mean', unit: 'M4 Mac mini\'s GPU = 1', digits: 2,
+      note: GEOMEAN.of.length + ' results: Geekbench, Llama 3.2 3B and 1B, Qwen4 IQ2_XXS, Blender and 4K video, where all were measured. No games: the CPU or display often limits them.' },
     { section: 'Compute', id: 'compute' },
     { key: 'geekbench', title: 'Geekbench 7 Metal', unit: 'score',
       note: 'Geekbench 7.1.2, best run of each card. "Average" is Geekbench\'s average for the chip\'s largest GPU; the faded end starts at the average for its smaller GPU.' },
@@ -345,6 +356,13 @@
       source: 'Average from the same page.' }
   ];
 
+  // The geometric mean of each complete entry's results, each divided by the base's.
+  var base = RESULTS.find(function (r) { return r.card + ' ' + r.system === GEOMEAN.base; });
+  RESULTS.forEach(function (r) {
+    if (!GEOMEAN.of.every(function (k) { return value(r, k) > 0; })) return;
+    r.geomean = Math.exp(GEOMEAN.of.reduce(function (sum, k) { return sum + Math.log(value(r, k) / value(base, k)); }, 0) / GEOMEAN.of.length);
+  });
+
   var GHOST = '#545454';  // the faded end of a built-in GPU's bar, in the PNGs
   var FOOTER = 'Data: github.com/geerlingguy/windfall (docs/charts)';
   var CARD_ORDER = Object.keys(CARDS), SYSTEM_ORDER = Object.keys(SYSTEMS), VENDOR_ORDER = Object.keys(VENDORS);
@@ -357,6 +375,7 @@
   }
   function value(r, key) { var v = r[key]; return Array.isArray(v) ? v[0] : v; }
   function recheck(r, key) {
+    if (key === 'geomean') return GEOMEAN.of.map(function (k) { return recheck(r, k); }).find(Boolean);
     var lists = RECHECK[key.replace(/_.*/, '')] || {};
     return Object.keys(lists).find(function (k) { return lists[k].indexOf(r.card + ' ' + r.system) >= 0; });
   }
@@ -377,7 +396,8 @@
     for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
     return { max: top, ticks: ticks };
   }
-  function fmt(v) { return v.toLocaleString('en-US', { maximumFractionDigits: v < 100 ? 1 : 0 }); }
+  // digits: always this many decimals.
+  function fmt(v, digits) { return v.toLocaleString('en-US', { minimumFractionDigits: digits || 0, maximumFractionDigits: digits || (v < 100 ? 1 : 0) }); }
   function tick(v) {
     return v.toLocaleString('en-US', v >= 10000 ? { notation: 'compact', maximumFractionDigits: 1 } : {});
   }
@@ -386,7 +406,7 @@
   function build(m, sort, which) {
     var rows = RESULTS.filter(function (r) { return value(r, m.key) > 0; }).map(function (r) {
       var v = value(r, m.key);
-      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v), remark: remark(r, m.key), smaller: m.key === 'geekbench' ? r.smaller : 0 };
+      return { card: r.card, system: r.system, vendor: CARDS[r.card], value: v, text: fmt(v, m.digits), remark: remark(r, m.key), smaller: m.key === 'geekbench' ? r.smaller : 0 };
     });
     if (!rows.length) return null;
     if (which === 'fastest') rows = rows.filter(function (r) {
@@ -437,7 +457,7 @@
     grid.appendChild(axis);
     fig.appendChild(grid);
     fig.appendChild(el('p', 'note', c.m.note));
-    if (RECHECK[c.m.key.replace(/_.*/, '')]) {
+    if (RECHECK[c.m.key.replace(/_.*/, '')] || (c.m.key === 'geomean' && c.rows.some(function (r) { return r.remark; }))) {
       var why = el('p', 'note', 'Rechecking: a driver bug may have fed the model wrong weights. '), issue = el('a', null, 'Issue 382');
       issue.href = RECHECK_ISSUE; why.appendChild(issue); fig.appendChild(why);
     }
@@ -609,7 +629,8 @@
       ['Llama 3.2 3B', pair('llama3b')], ['Llama 3.2 1B', pair('llama1b')],
       ['Qwen4 IQ2_XXS', pair('qwen4iq2')], ['Qwen4 Q4_K_M', pair('qwen4q4')], ['Qwen3-Next IQ3_XXS', pair('qwen3next')],
       ['Godot, fps', plain('godot')], ['vkQuake, fps', plain('vkquake')], ['Blender, samples/min', plain('blender')],
-      ['4K H.264, encode / decode fps', pair('h264', '_enc', '_dec')], ['4K HEVC, encode / decode fps', pair('hevc', '_enc', '_dec')]
+      ['4K H.264, encode / decode fps', pair('h264', '_enc', '_dec')], ['4K HEVC, encode / decode fps', pair('hevc', '_enc', '_dec')],
+      ['Geometric mean', function (r, td) { if (r.geomean) td.textContent = fmt(r.geomean, 2) + (recheck(r, 'geomean') ? ' *' : ''); }]
     ];
     columns.forEach(function (c) { var th = el('th', null, c[0]); th.scope = 'col'; head.appendChild(th); });
     RESULTS.forEach(function (r) { var tr = body.insertRow(); columns.forEach(function (c) { c[1](r, tr.insertCell()); }); });
