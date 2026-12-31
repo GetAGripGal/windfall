@@ -168,7 +168,10 @@ static int fire(id<MTLCommandBuffer> c, id<MTLComputeCommandEncoder> e, const ch
 static uint32_t soup_or_mesh(uint32_t i) { return i & 1 ? MESH : SOUP; }
 
 static int in_arguments(uint8_t *mem) {
-    id<MTLArgumentEncoder> a = [[lib newFunctionWithName:@"scene"] newArgumentEncoderWithBufferIndex:0];
+    MTLArgumentDescriptor *what = [MTLArgumentDescriptor argumentDescriptor], *where = [MTLArgumentDescriptor argumentDescriptor];
+    what.index = 0, what.dataType = MTLDataTypeInstanceAccelerationStructure;
+    where.index = 1, where.dataType = MTLDataTypePointer, where.access = MTLArgumentAccessReadWrite;
+    id<MTLArgumentEncoder> a = [dev newArgumentEncoderWithArguments:@[what, where]];
     id<MTLBuffer> scene = [dev newBufferWithLength:a.encodedLength options:MTLResourceStorageModeShared];
     if (!a || !scene) return puts("no argument encoder"), 1;
     [a setArgumentBuffer:scene offset:0];
