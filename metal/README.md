@@ -70,6 +70,16 @@ fill one, and `executeCommandsInBuffer:indirectBuffer:` isn't supported.
 An indirect dispatch waits for the work before it, because the CPU reads the
 threadgroup counts.
 
+Ray tracing in kernels uses the ray tracing cores of Nvidia's RTX cards
+(`ray_tracing.h`): acceleration structures of triangles and bounding boxes,
+instances, refits, compaction, intersectors, and intersection function tables
+with functions that the pipeline links. The CPU builds the trees (`rays.h`), in
+the format the cores read, and `compiler/air_rays_nv.cpp` puts the questions to
+the cores into the kernels. It fails with a message for curves, motion and
+intersection queries. `test_rays.sh` checks trees and kernels without a card,
+and `renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns
+it off, and `WINDFALL_RAYS_LOG=1` prints what is built. Not run on a card yet.
+
 ## Design notes
 
 - **Host copies of shared buffers.** The VRAM aperture is device memory to the
