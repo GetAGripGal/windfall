@@ -131,11 +131,13 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
 #undef EACH
 }
 
-// macOS's displays on both (displays/desktop.hpp), over a kernel that has two displays with a picture in RAM and four for the card
+// macOS's displays on both (displays/desktop.hpp), over a kernel that has two displays with a picture in RAM and four for the card (the Pi 5), or only four (the Altra)
 struct FakeKernel final : windfall::displays::Kernel {
     std::map<uint32_t, wf_display> there; // the card's displays that macOS has
     std::map<uint32_t, uint32_t> width;   // that it runs them at, instead of their first mode's
     unsigned gone = 0;
+    const uint32_t inRam;
+    explicit FakeKernel(uint32_t ram) : inRam(ram) {}
     bool off = false;                     // macOS turned them off
     uint32_t scanout(uint64_t out[8], int display) override {
         const auto at = there.find(uint32_t(display));
@@ -150,25 +152,26 @@ struct FakeKernel final : windfall::displays::Kernel {
     windfall::displays::HostMonitors::Answer target(uint32_t, uint64_t *) override { return windfall::displays::HostMonitors::Answer::NoMonitor; }
     bool flip(uint32_t, uint32_t) override { return false; }
     void display(uint64_t what, uint64_t n, const wf_display *d, uint64_t out[2]) override {
-        if (what == WF_DISPLAY_COUNT) out[0] = 6, out[1] = 2;
+        if (what == WF_DISPLAY_COUNT) out[0] = inRam + 4, out[1] = inRam;
         if (what == WF_DISPLAY_MODES) there[uint32_t(n)] = *d;
         if (what == WF_DISPLAY_GONE) there.erase(uint32_t(n)), ++gone;
     }
 };
-bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
+bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios, uint32_t inRam) {
     using namespace windfall::amdgpu;
     const auto fail = [](const char *what) { return printf("SIM: the desktop on two monitors: %s\n", what), false; };
     c.dp = DpMonitor(Card::edid()), c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12;
     const auto heads = NAVI(heads)(bus, dir, vbios, [](uint64_t, uint64_t) {});
     if (!heads) return fail("no display engine");
-    FakeKernel kernel;
+    FakeKernel kernel(inRam);
+    const uint32_t a = inRam, b = inRam + 1; // macOS's displays on the monitors
     unsigned copies = 0;
     CopyRing ring{kFbMc, most_copy(DCN32), [&](const uint32_t *, uint32_t, uint32_t) { return ++copies; }, [](uint32_t) { return true; }, [] { return uint64_t(0); }};
     windfall::displays::Desktop desktop(*heads, [](uint64_t pictures, uint64_t) { return windfall::displays::Area{4ull << 30, (4ull << 30) + pictures}; },
                                         kernel, WF_CAP_DISPLAY | WF_CAP_DISPLAYS | WF_CAP_SCANOUT, true);
     uint32_t place = 0;
     desktop.open([&](bool) { return std::make_unique<Copier>(ring, place++); });
-    if (place != 6) return fail("the copiers");
+    if (place != 4 + inRam) return fail("the copiers");
 #define EACH(block, name, i) (REG(DMU, block##0_##name) + (i) * (REG(DMU, block##1_##name) - REG(DMU, block##0_##name)))
     const auto runs = [&](uint32_t pipe) { return c.reg[EACH(OTG, OTG_CONTROL, pipe)] >> 16 & 1; };
     const auto wide = [&](uint32_t pipe) { return c.reg[EACH(OTG, OTG_H_BLANK_START_END, pipe)] & 0xffff; };
@@ -179,9 +182,9 @@ bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
         }
     };
     ticks(4096);
-    if (desktop.lit() != 3 || kernel.there.size() != 2 || !kernel.there.count(2) || !kernel.there.count(3) || !runs(0) || !runs(1) || !c.dp.receives()) return fail("they don't come");
+    if (desktop.lit() != 3 || kernel.there.size() != 2 || !kernel.there.count(a) || !kernel.there.count(b) || !runs(0) || !runs(1) || !c.dp.receives()) return fail("they don't come");
     const uint32_t before = wide(1); // another mode for the second
-    kernel.width[3] = 1280;
+    kernel.width[b] = 1280;
     ticks(64);
     if (wide(1) == before || !runs(0) || !c.dp.receives()) return fail("a mode of its own");
     kernel.off = true, ticks(64);
@@ -191,7 +194,7 @@ bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
     ticks(12000); // longer than a monitor may take to wake
     c.dp.plugged = false, c.dp.forget(), c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0;
     ticks(4096);
-    if (kernel.gone != 1 || kernel.there.count(2) || !kernel.there.count(3) || runs(0) || !runs(1)) return fail("a cable that is pulled");
+    if (kernel.gone != 1 || kernel.there.count(a) || !kernel.there.count(b) || runs(0) || !runs(1)) return fail("a cable that is pulled");
     c.dp.plugged = true, c.reg[REG(DMU, HPD0_DC_HPD_INT_STATUS)] = 0x12;
     ticks(4096);
     if (kernel.there.size() != 2 || !runs(0) || !runs(1) || !c.dp.receives()) return fail("a cable that comes back");
@@ -199,4 +202,7 @@ bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
     heads->hide(0), heads->hide(1);
     return !runs(0) && !runs(1) && !c.dp.problems;
 #undef EACH
+}
+bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, const windfall::amdgpu::Gfx10Vbios &vbios) {
+    return check_desktop(c, bus, dir, vbios, 2) && check_desktop(c, bus, dir, vbios, 0);
 }
