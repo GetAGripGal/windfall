@@ -497,8 +497,27 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)};
       }
 
+      static void show(const char *why, const Value *v)
+      {
+         std::string t;
+         raw_string_ostream(t) << *v;
+         fprintf(stderr, "%s %.300s\n", why, t.c_str());
+      }
+      unsigned told = 0;
+      void tell(Value *v, const Span &s, const char *why)
+      {
+         if (s.lo || s.hi != whole.hi || !getenv("WINDFALL_SIZES") || told++ > 7)
+            return;
+         show(why, v);
+         if (auto *u = dyn_cast<User>(v))
+            for (Use &o : u->operands())
+               if (at.count(o) && isa<Instruction>(o))
+                  show("   of", o);
+      }
       void note(Value *v, Ptr p)
       {
+         if (!p.exact)
+            tell(v, p.in, "WHOLE");
          auto it = at.find(v);
          if (it == at.end()) {
             at.insert({v, p});
@@ -669,6 +688,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                   s = {(uint64_t)p.off, (uint64_t)(p.off + bytes)};
                if (!is_beyond(s) && s.hi > whole.hi)
                   return false;
+               tell(u, s, "WHOLE by its use");
                uses.push_back({&use, s});
                if (s.hi > s.lo && !is_beyond(s))
                   spans.push_back(s);
@@ -722,6 +742,9 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             p.from = alignDown(p.s.lo, a->getAlign().value()); /* so that every address keeps its alignment */
             p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
             p.a->setAlignment(a->getAlign());
+            p.a->setName(Twine("part_") + Twine(whole.hi) + "_" + Twine(p.s.lo) + "_" + Twine(p.s.hi));
+            if (getenv("WINDFALL_SIZES"))
+               fprintf(stderr, "PART %llu to %llu\n", (unsigned long long)p.s.lo, (unsigned long long)p.s.hi);
          }
          const auto pointer = [&](Instruction *before, int64_t off, uint64_t inside) -> Value * {
             const Part *p = &parts[0];
@@ -812,6 +835,20 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       fam.invalidate(f, PreservedAnalyses::none());
       fam.invalidate(f, SROAPass(SROAOptions::PreserveCFG).run(f, fam));
       SCCPPass().run(f, fam);
+      if (getenv("WINDFALL_SIZES"))
+         for (Instruction &i : f.getEntryBlock())
+            if (isa<AllocaInst>(i)) {
+               Split::show("LEFT", &i);
+               unsigned n = 0;
+               for (User *u : i.users())
+                  if (!isa<LoadInst>(u) && n++ < 5)
+                     Split::show("   by", u);
+            }
+      if (const char *path = getenv("WINDFALL_LL")) {
+         std::error_code e;
+         raw_fd_ostream o(path, e);
+         o << f;
+      }
       return PreservedAnalyses::none();
    }
 };
