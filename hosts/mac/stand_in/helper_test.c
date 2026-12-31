@@ -113,7 +113,8 @@ int main(int argc, char **argv) {
 
     // Of the 255 MiB each takes 200: the driver has to hear of each one's end
     for (int i = 0; i < 5; i++) {
-        EXPECT("a program that is killed", WTERMSIG(ends(again("keeps", 0))), SIGKILL);
+        const int status = ends(again("keeps", 0));
+        EXPECT("a program that is killed", WTERMSIG(status), SIGKILL);
         usleep(200000);
     }
     io_connect_t many[10];
