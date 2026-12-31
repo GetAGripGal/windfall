@@ -152,24 +152,75 @@ spread_warps(nir_shader *s)
    return no ? 0 : threads / 32;
 }
 
-/* The threadgroup and the thread's place in it, from what the card counts. data: spread_warps */
+/* Whether the kernel might tell which threads share a warp, as SIMD-group functions and matrix instructions do, and samples
+ * that take their level from the threads beside. If not, a warp may hold 16 threads, and others than those that follow each
+ * other. Only what each thread does by itself is listed: anything new keeps its warps. Asked before anything here uses them. */
+static bool
+sees_warps(nir_builder *b, nir_instr *instr, void *data)
+{
+   (void)b;
+   if (instr->type == nir_instr_type_tex)
+      *(bool *)data |= nir_tex_instr_has_implicit_derivative(nir_instr_as_tex(instr));
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+   switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+   case nir_intrinsic_load_global:
+   case nir_intrinsic_load_global_constant:
+   case nir_intrinsic_store_global:
+   case nir_intrinsic_global_atomic:
+   case nir_intrinsic_global_atomic_swap:
+   case nir_intrinsic_load_ubo:
+   case nir_intrinsic_ldc_nv:
+   case nir_intrinsic_load_scratch:
+   case nir_intrinsic_store_scratch:
+   case nir_intrinsic_load_workgroup_id:
+   case nir_intrinsic_load_local_invocation_id:
+   case nir_intrinsic_load_num_workgroups:
+      break;
+   default:
+      *(bool *)data = true;
+   }
+   return false;
+}
+
+struct split {
+   unsigned warps; /* of 32 threads, 0: it can't be taken apart */
+   bool free;      /* !sees_warps */
+};
+
+/* The threadgroup and the thread's place in it, from what the card counts. data: struct split */
 static bool
 add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
-   const unsigned warps = *(const unsigned *)data;
+   const struct split *split = data;
+   const unsigned warps = split->warps;
    const bool local = in->intrinsic == nir_intrinsic_load_local_invocation_id;
    if (in->intrinsic != nir_intrinsic_load_workgroup_id && !(local && warps))
       return false;
    b->cursor = nir_after_instr(&in->instr);
-   nir_def *spread = warps ? nir_ine_imm(b, paco_nak_argument(b, 1, 32, nir_imm_int(b, offsetof(struct paco_nv_args, spread))), 0) : NULL;
+   /* How many warps the threadgroup is in: 0 as it is, or `warps`, or twice that, half full */
+   nir_def *count = warps ? paco_nak_argument(b, 1, 32, nir_imm_int(b, offsetof(struct paco_nv_args, spread))) : NULL;
+   nir_def *spread = warps ? nir_ine_imm(b, count, 0) : NULL, *half = warps && split->free ? nir_ugt_imm(b, count, warps) : NULL;
    if (local) {
       const uint16_t *size = b->shader->info.workgroup_size;
-      nir_def *warp = nir_umod_imm(b, nir_channel(b, nir_load_workgroup_id(b), 0), warps);
-      nir_def *index = nir_ior(b, nir_ishl_imm(b, warp, 5), nir_load_subgroup_invocation(b)), *id[3];
+      nir_def *group = nir_channel(b, nir_load_workgroup_id(b), 0), *lane = nir_load_subgroup_invocation(b);
+      nir_def *warp = nir_umod_imm(b, group, warps), *first = nir_ishl_imm(b, warp, 5);
+      if (half) {
+         warp = nir_bcsel(b, half, nir_umod_imm(b, group, 2 * warps), warp);
+         first = nir_bcsel(b, half, nir_ishl_imm(b, warp, 4), first);
+      }
+      nir_def *index = nir_ior(b, first, lane), *id[3];
       nir_def *row = nir_udiv_imm(b, index, size[0]);
       id[0] = nir_umod_imm(b, index, size[0]);
       id[1] = nir_umod_imm(b, row, size[1]);
       id[2] = nir_udiv_imm(b, row, size[1]);
+      if (half && size[0] == 8 && size[1] % 8 == 0 && size[2] == 1) {
+         /* Blocks of 4x8 or 4x4 threads instead of 8x4 or 8x2: a load takes the longer the more cache lines a warp reads
+          * with it, and in a matrix product those are a line for each row and each column of the block. */
+         nir_def *down = nir_ushr_imm(b, warp, 1);
+         id[0] = nir_ior(b, nir_iand_imm(b, lane, 3), nir_ishl_imm(b, nir_iand_imm(b, warp, 1), 2));
+         id[1] = nir_ior(b, nir_ushr_imm(b, lane, 2), nir_bcsel(b, half, nir_ishl_imm(b, down, 2), nir_ishl_imm(b, down, 3)));
+      }
       for (unsigned i = 0; i < 3; i++)
          id[i] = nir_bcsel(b, spread, nir_u2uN(b, id[i], in->def.bit_size), nir_channel(b, &in->def, i));
       nir_def *all = nir_vec3(b, id[0], id[1], id[2]);
@@ -178,8 +229,12 @@ add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
    }
    nir_def *first = paco_nak_argument(b, 3, 32, nir_imm_int(b, offsetof(struct paco_nv_args, first)));
    nir_def *at = &in->def;
-   if (warps)
-      at = nir_vector_insert_imm(b, at, nir_bcsel(b, spread, nir_udiv_imm(b, nir_channel(b, at, 0), warps), nir_channel(b, at, 0)), 0);
+   if (warps) {
+      nir_def *x = nir_channel(b, at, 0), *whole = nir_udiv_imm(b, x, warps);
+      if (half)
+         whole = nir_bcsel(b, half, nir_udiv_imm(b, x, 2 * warps), whole);
+      at = nir_vector_insert_imm(b, at, nir_bcsel(b, spread, whole, x), 0);
+   }
    nir_def *id = nir_iadd(b, at, nir_u2uN(b, nir_trim_vector(b, first, in->def.num_components), in->def.bit_size));
    nir_def_rewrite_uses_after(&in->def, id);
    return true;
@@ -1003,8 +1058,11 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
-   unsigned warps = spread_warps(s);
-   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &warps);
+   struct split split = {.warps = spread_warps(s)};
+   bool sees = paco_gfx() != PACO_SM120; /* not measured on older cards */
+   nir_shader_instructions_pass(s, sees_warps, nir_metadata_all, &sees);
+   split.free = !sees;
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &split);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    struct small_integers small = {.range = _mesa_pointer_hash_table_create(NULL)};
    NIR_PASS(_, s, nir_shader_alu_pass, convert_small_integers, nir_metadata_control_flow, &small);
@@ -1065,7 +1123,7 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    h->rsrc1 = bin->info.num_control_barriers;
    h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
-   h->user_sgprs = h->rsrc1 || h->lds_bytes ? 0 : warps;
+   h->user_sgprs = h->rsrc1 || h->lds_bytes ? 0 : split.warps | (split.warps && split.free ? PACO_NV_HALVES : 0);
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
    out->code = malloc(bin->code_size + tables);
    if (out->code) {

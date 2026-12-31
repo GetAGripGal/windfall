@@ -40,6 +40,8 @@
 /* GFX8 and 10, kernels that need scratch memory only (paco_header.user_sgprs says so): behind those, two more with its
  * address, as the start of a buffer descriptor */
 #define PACO_SCRATCH_SGPRS 2u
+/* In paco_header.user_sgprs, beside how many warps of 32 threads a threadgroup can be taken apart into: 16 threads a warp are fine too */
+#define PACO_NV_HALVES (1u << 30)
 #define PACO_WAVE32 (1u << 31) /* in paco_header.user_sgprs: waves of 32 lanes instead of 64 (GFX10 on; CS_W32_EN) */
 #define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
@@ -55,7 +57,7 @@ struct paco_nv_args {
    uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
    uint32_t grid[3], zero1;   /* and in threads */
    uint32_t first[3];         /* this launch's first threadgroup */
-   uint32_t spread;           /* 1: each warp was launched as a threadgroup of its own (paco_header.user_sgprs) */
+   uint32_t spread;           /* not 0: each warp was launched as a threadgroup of its own, that many for a real one (paco_header.user_sgprs) */
    uint64_t code_end;         /* the kernel's constant tables are the last bytes of its code */
    uint32_t zero3[2];
 };
