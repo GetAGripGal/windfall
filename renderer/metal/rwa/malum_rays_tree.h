@@ -317,7 +317,7 @@ static int rays_threads(uint32_t count) {
     return count < 3000 ? 1 : 8;
 }
 /* the hierarchy over the refs, reordered; its nodes' number, 0 when out of memory */
-static uint32_t rays_hierarchy(struct rays_ref *refs, uint32_t count, uint32_t leaf, struct air_rays_node **out) {
+__attribute__((unused)) static uint32_t rays_hierarchy(struct rays_ref *refs, uint32_t count, uint32_t leaf, struct air_rays_node **out) {
     const size_t most = count > 2 ? count : 2;
     struct air_rays_node *loose = malloc(most * sizeof *loose), *nodes = malloc(most * sizeof *nodes);
     if (loose && nodes) {
