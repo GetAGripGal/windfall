@@ -102,6 +102,7 @@ start_once() {
         WINDFALL_ROM="$rom" "$HERE/windfall-amdgpu" gfx-init --fw "$HERE/firmware" --card "$HERE/gpu.card" "$@"
         return
     fi
+    : >"$NVIDIA_LOG" # as in `start`
     nohup "$HERE/windfall-nvidia" serve "$HERE/firmware-nvidia" "$@" >"$NVIDIA_LOG" 2>&1 </dev/null &
     tool=$!
     for _ in $(seq 120); do
@@ -228,6 +229,7 @@ start)
         fi
     fi
     get_firmware
+    : >"$KEEPER_LOG" # before the loop below reads it: the last start's log says that the card is running, too
     nohup "$HERE/windfall-keeper" "$HERE/windfall-mac" ${args[@]+"${args[@]}"} >"$KEEPER_LOG" 2>&1 </dev/null &
     pid=$!
     while kill -0 "$pid" 2>/dev/null && ! grep -q 'keeper: the card is running' "$KEEPER_LOG"; do sleep 0.5; done
