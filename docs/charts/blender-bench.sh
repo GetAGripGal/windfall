@@ -60,7 +60,12 @@ fetch_shot() {
   for from in $SHOT_FROM; do
     [ ! -s "$zip" ] || break
     echo "Downloading the shot from $from"
-    if curl -fL --retry 3 -sS -o "$zip.part" "$from/$SHOT"; then mv "$zip.part" "$zip"; fi
+    # A connection that breaks off goes on where it was.
+    for _ in 1 2 3 4 5; do
+      if curl -fL -C - -sS -o "$zip.part" "$from/$SHOT"; then mv "$zip.part" "$zip"; break; fi
+      [ -s "$zip.part" ] || break
+      sleep 3
+    done
   done
   [ -s "$zip" ] || { echo "No download worked. Open ${SHOT_FROM%% *}/$SHOT in a browser, save it as $zip and start again." >&2; exit 1; }
   [ "$(shasum -a 256 "$zip" | cut -d' ' -f1)" = "$SHOT_SUM" ] || { echo "$zip has the wrong checksum. Delete it and start again." >&2; exit 1; }

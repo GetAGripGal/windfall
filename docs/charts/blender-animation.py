@@ -15,7 +15,9 @@ VERSION = "4.2.0"
 WIDTH, HEIGHT = 2048, 858  # the film's
 SAMPLES = 16
 FIRST, LAST = 101, 170  # the whole shot
-CHECK_FRAME, CHECK_SAMPLES, CHECK_PERCENT, CHECK_LIMIT = 136, 8, 50, 3.0  # another seed differs by 14, another frame by 10
+CHECK_FRAME, CHECK_SAMPLES, CHECK_PERCENT, CHECK_LIMIT = 136, 8, 50, 5.5
+# The ground is a little brighter on every GPU than on the CPU: an M4 and an RTX PRO 6000 both differ by 4.6, and agree with each other.
+# Another seed differs by 14, another frame by 10.
 
 folder, what, _, name = (sys.argv[sys.argv.index("--") + 1:] + [""])[:4]
 
