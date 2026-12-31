@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Windfall on a stock Apple silicon Mac, with the card in a Thunderbolt or USB4 dock. Beside it: Windfall.app,
 # windfall-amdgpu, windfall-nvidia, windfall-keeper, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
-#   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery)
+#   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery), or sign.sh first
 #   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580.
 #                                  A program stays in the background: it stops the card before the Mac sleeps or restarts, and keeps
 #                                  the Mac from sleeping by itself. --sleep yes: only while programs use the card
@@ -32,6 +32,7 @@ VIDEO_SOCKET=/tmp/org.windfall.video.sock
 GUARD=org.windfall.mac.keeper
 die() { echo "$*" >&2; exit 1; }
 sip_off() { csrutil status | grep -q 'status: disabled'; }
+signed() { [ -f "$HERE/Windfall.app/Contents/Library/SystemExtensions/org.windfall.mac.driver.dext/embedded.provisionprofile" ]; } # sign.sh
 
 # shellcheck source=card.sh
 source "$HERE/card.sh"
@@ -42,6 +43,19 @@ nvidia_tool() { # not with pgrep: a Mac that shuts down ends the service behind 
     case "$(ps -o command= -p "$pid" 2>/dev/null)" in *"$HERE/windfall-nvidia serve "*) echo "$pid" ;; *) return 1 ;; esac
 }
 keeper() { pgrep -f "^$HERE/windfall-keeper "; }
+
+# macOS drops the library without a word then
+takes_library() { # PROGRAM
+    local file flags
+    ! sip_off || return 0
+    file=$(command -v "$1") || return 0
+    flags=$(codesign -dv "$file" 2>&1) || return 0 # not signed: it does
+    case "$flags" in *'(runtime)'*|*,runtime*|*runtime,*) ;; *) return 0 ;; esac
+    flags=$(codesign -d --entitlements - --xml "$file" 2>/dev/null) || true
+    case "$flags" in *cs.allow-dyld-environment-variables*cs.disable-library-validation*|*cs.disable-library-validation*cs.allow-dyld-environment-variables*) return 0 ;; esac
+    echo "Note: with System Integrity Protection on, macOS keeps the card out of $1 (hardened runtime). A copy with another signature
+takes it: README.md, \"With SIP on\"" >&2
+}
 
 fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
     local sum name to="$HERE/$2"
@@ -179,7 +193,7 @@ case "${1:-}" in
 install)
     [ "$(uname -m)" = arm64 ] || die "Windfall needs an Apple silicon Mac"
     [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] || die "Windfall's Metal device needs macOS 26 or later"
-    sip_off || die "macOS loads this extension only with System Integrity Protection off.
+    sip_off || signed || die "macOS loads this extension only with System Integrity Protection off, unless you sign it yourself (sign.sh).
 Shut down, hold the power button until the startup options appear, open Options > Utilities > Terminal, run
 'csrutil disable' and restart. Turn it back on the same way with 'csrutil enable' after './windfall-mac uninstall'."
     [ ! -d /Applications/TinyGPU.app ] ||
@@ -249,6 +263,7 @@ test)
     ;;
 run)
     [ $# -ge 2 ] || die "usage: $0 run PROGRAM [ARGUMENTS]"
+    takes_library "$2"
     DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
 draw)
@@ -270,6 +285,7 @@ draw)
             nohup "$renderer" --apps >/tmp/windfall-3d.log 2>&1 </dev/null &
         sleep 1
     fi
+    takes_library "$2"
     WINDFALL_3D=1 DYLD_INSERT_LIBRARIES="$HERE/windfall-metal-devices.dylib" exec "${@:2}"
     ;;
 video)
@@ -282,6 +298,7 @@ video)
         for _ in $(seq 50); do [ ! -S "$VIDEO_SOCKET" ] || break; sleep 0.1; done
         [ -S "$VIDEO_SOCKET" ] || { cat "$VIDEO_LOG" >&2; die "The video service did not start"; }
     fi
+    takes_library "$2"
     # A sandboxed app, or its helper, reaches only a socket in its own container
     case "$2" in
     *.app/Contents/MacOS/*)
@@ -353,7 +370,7 @@ status)
     ;;
 uninstall)
     [ -d "$APP" ] || die "$APP is not there"
-    [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN"
+    [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN" || echo "$PLUGIN stays: macOS protects it while System Integrity Protection is on" >&2
     "$APP/Contents/MacOS/Windfall" uninstall
     rm -rf "$APP"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."

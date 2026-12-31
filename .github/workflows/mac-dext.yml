@@ -39,6 +39,8 @@ jobs:
         run: hosts/mac/test_keeper.sh
       - name: What it is signed for
         run: codesign -d --entitlements - build/mac/Windfall.app/Contents/Library/SystemExtensions/*.dext
+      - name: Signing it with a certificate and profiles (made-up ones)
+        run: hosts/mac/test_sign.sh
       - name: Does macOS take it, up to the click that allows it?
         run: |
           sudo cp -R build/mac/Windfall.app /Applications/

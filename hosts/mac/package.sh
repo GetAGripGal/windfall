@@ -23,7 +23,7 @@ xcrun clang -arch arm64 -arch arm64e -mmacosx-version-min=26.0 -O2 -Wall -Wextra
 "$HERE/build_keeper.sh" "$OUT/windfall-keeper"
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror -fobjc-arc -framework ApplicationServices -framework Foundation \
     "$HERE/old_displays.m" -o "$OUT/windfall-old-displays"
-cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/card.sh" "$HERE/README.md" "$PROJECT/LICENSE" \
+cp "$PROJECT/build/windfall-metal/windfall-metal-test" "$HERE/windfall-mac" "$HERE/sign.sh" "$HERE/card.sh" "$HERE/README.md" "$PROJECT/LICENSE" \
     "$PROJECT/LICENSE-MIT" "$PROJECT/ACKNOWLEDGMENTS.md" "$HERE/firmware-nvidia.sha256" "$HERE/firmware-nvidia-gb202.sha256" "$OUT/"
 # What is linked into the programs, with its license
 mkdir "$OUT/licenses"
