@@ -776,7 +776,7 @@ index 0fe5027..8ef34ab 100644
 +
  }  // namespace ggml_metal_tuning
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index bcd70c7..7368aaf 100644
+index bcd70c7..55ca056 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -9,6 +9,8 @@
@@ -788,7 +788,37 @@ index bcd70c7..7368aaf 100644
  #include <mutex>
  #include <string>
  
-@@ -775,7 +777,8 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
+@@ -346,10 +348,19 @@ static size_t ggml_backend_metal_buffer_type_shared_get_alignment(ggml_backend_b
+     GGML_UNUSED(buft);
+ }
+ 
++// weights go to a card in blocks of up to 4 GiB: kernels that reach further need 64-bit offsets, which are slower there.
++// A larger tensor still gets a block of its own
++static size_t ggml_backend_metal_block_size(ggml_metal_device_t dev) {
++    const ggml_metal_device_props * props = ggml_metal_device_get_props(dev);
++    const size_t most = (size_t) 4 << 30;
++
++    return props->is_card && props->max_buffer_size > most ? most : props->max_buffer_size;
++}
++
+ static size_t ggml_backend_metal_buffer_type_shared_get_max_size(ggml_backend_buffer_type_t buft) {
+     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)buft->device->context;
+ 
+-    return ggml_metal_device_get_props(ctx_dev)->max_buffer_size;
++    return ggml_backend_metal_block_size(ctx_dev);
+ }
+ 
+ static size_t ggml_backend_metal_buffer_type_shared_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+@@ -427,7 +438,7 @@ static size_t ggml_backend_metal_buffer_type_private_get_alignment(ggml_backend_
+ static size_t ggml_backend_metal_buffer_type_private_get_max_size(ggml_backend_buffer_type_t buft) {
+     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)buft->device->context;
+ 
+-    return ggml_metal_device_get_props(ctx_dev)->max_buffer_size;
++    return ggml_backend_metal_block_size(ctx_dev);
+ }
+ 
+ static size_t ggml_backend_metal_buffer_type_private_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+@@ -775,7 +786,8 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
      props->caps = {
          /* .async                 = */ true,
          /* .host_buffer           = */ false,
@@ -798,7 +828,7 @@ index bcd70c7..7368aaf 100644
          /* .events                = */ true,
          /* .mmap_support          = */ true,
          /* .fast_async_host_input = */ false,
-@@ -1100,6 +1103,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
+@@ -1100,6 +1112,8 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
          const char * env = getenv("GGML_METAL_DEVICES");
          if (env) {
              g_devices = atoi(env);

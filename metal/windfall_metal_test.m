@@ -1120,6 +1120,54 @@ static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Small launches in layers: each reads two results of the layer before, at scattered places, so one that starts too early or
+ * sees old values shows. The numbers grow by one per layer. Also that the CPU sees the last layer. */
+static void dependent_launch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void layer(device const uint *a [[buffer(0)]], device const uint *b [[buffer(1)]], device uint *out [[buffer(2)]],\n"
+        "                  constant uint2 &p [[buffer(3)]], uint i [[thread_position_in_grid]]) {\n"
+        "    const uint at = (i * 40503u + p.y) & (p.x - 1); out[i] = min(a[at], b[at]) + 1; }\n";
+    enum { kLayers = 1000 };
+    printf("Launches that need earlier ones:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> pso = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"layer"] error:&err] : nil;
+    const uint32_t sizes[] = {32, 4096, 262144};
+    for (int s = 0; s < 3; ++s)
+        for (uint32_t width = 1; width <= 3; ++width) {
+            const uint32_t n = sizes[s];
+            NSMutableArray<id<MTLBuffer>> *b = [NSMutableArray array]; /* even layers' results, then odd ones' */
+            for (uint32_t k = 0; k < 2 * width; ++k) {
+                [b addObject:[dev newBufferWithLength:n * 4ul options:MTLResourceStorageModeShared]];
+                memset(b[k].contents, 0, n * 4ul);
+            }
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            id<MTLComputeCommandEncoder> e = [cb computeCommandEncoderWithDispatchType:width > 1 ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+            if (pso) [e setComputePipelineState:pso];
+            for (uint32_t i = 0; pso && i < kLayers; ++i) {
+                if (i && width > 1) [e memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                const uint32_t from = (i & 1) * width, to = width - from;
+                for (uint32_t k = 0; k < width; ++k) {
+                    const uint32_t p[2] = {n, i * 7919u + k * 31u};
+                    [e setBuffer:b[from + k] offset:0 atIndex:0];
+                    [e setBuffer:b[from + (k + 1) % width] offset:0 atIndex:1];
+                    [e setBuffer:b[to + k] offset:0 atIndex:2];
+                    [e setBytes:p length:sizeof p atIndex:3];
+                    [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                }
+            }
+            [e endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            uint32_t wrong = 0;
+            for (uint32_t k = 0; k < 2 * width; ++k)
+                for (uint32_t i = 0; i < n; ++i) wrong += ((const uint32_t *)b[k].contents)[i] != kLayers - (k >= width);
+            check(pso && cb.status == MTLCommandBufferStatusCompleted && !wrong,
+                  [NSString stringWithFormat:@"%u layers of %u launches of %u threads (%u of %u wrong)%s", kLayers, width, n, wrong,
+                                             2 * width * n, pso ? "" : err.description.UTF8String]);
+        }
+}
+
 /* A loop that reads buffers into threadgroup memory, waits and computes: an Nvidia card reads the next round's values while it
  * computes this one's (aco/paco_nak.c, read_ahead_loop). One round, many, and one behind which the buffer ends. */
 static void read_ahead_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
@@ -2839,6 +2887,7 @@ int main(int argc, char **argv) {
             many_groups_checks(dev, q);
             few_groups_checks(dev, q);
             read_ahead_checks(dev, q);
+            dependent_launch_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

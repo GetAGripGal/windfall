@@ -96,7 +96,7 @@ public:
             paco_nv_block(block.data(), address(at), i, &k.h, k.address, &g, table.data(), tableBytes);
             write(at, block.data(), size);
             uint32_t launch[WF_NV_LAUNCH_DWORDS];
-            commands_.insert(commands_.end(), launch, launch + wf_nv_launch(launch, address(at)));
+            commands_.insert(commands_.end(), launch, launch + wf_nv_launch(k.h.gfx, launch, address(at)));
         }
     }
     void texture_tables(uint64_t headers, uint32_t headerCount, uint64_t samplers, uint32_t samplerCount) { // from the next submission on

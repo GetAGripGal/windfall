@@ -1516,6 +1516,7 @@ static int scratch_reserve(uint32_t waveBytes) {
     return 1;
 }
 static const char *gCheckName; /* of the kernel being launched, for nv_check */
+static int gAppKernel; /* the launch is a kernel of an app: all its buffers and textures are in VRAM. Copies also write to the Mac's memory. */
 /* batch_dispatch on an Nvidia card. Returns the first launch's binding table. */
 static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const uint32_t *entries, uint32_t tableBytes,
                              const uint32_t groups[3], const uint32_t partial[3]) {
@@ -1541,6 +1542,7 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
     for (uint64_t i = 0, n = paco_nv_launches(&g); i < n; ++i) {
         const uint64_t at = vram_mc(gSlotArena[gSlot] + gBatch.arena);
         paco_nv_block(block, at, i, h, vram_mc(code), &g, entries, tableBytes);
+        if (gAppKernel) wf_nv_qmd_stays(h->gfx, block);
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) {
             if (!gBatch.arena) gCheck[gSlot].launches = 0;
             typeof(gCheck[0].launch[0]) *l = &gCheck[gSlot].launch[gCheck[gSlot].launches];
@@ -1553,7 +1555,7 @@ static uint64_t batch_launch(uint64_t code, const struct paco_header *h, const u
         }
         arena_put(block, bytes);
         if (nv_check_on() && gCheck[gSlot].launches < kCheckLaunches) ++gCheck[gSlot].launches;
-        gBatch.n += wf_nv_launch(gBatch.dw + gBatch.n, at);
+        gBatch.n += wf_nv_launch(h->gfx, gBatch.dw + gBatch.n, at);
         if (!table) table = at + wf_nv_qmd_dwords(h->gfx) * 4u + sizeof(struct paco_nv_args);
     }
     return table;
@@ -4523,8 +4525,10 @@ static int record_dispatch(const WfOp *op) {
     }
     gDispatchConcurrent = overlap;
     gCheckName = d->pso->_name;
+    gAppKernel = 1;
     ((struct WfDispatch *)d)->tableMc = batch_dispatch(d->variant->codeOffset, &d->variant->h, table, d->images, d->groups, partial);
     gCheckName = NULL;
+    gAppKernel = 0;
     gDispatchConcurrent = 0;
     return 1;
 }

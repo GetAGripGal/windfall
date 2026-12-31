@@ -122,11 +122,11 @@ static inline uint32_t wf_nv_scratch(uint32_t *p, uint64_t address, uint64_t byt
 }
 /* Starts the launch described at address, which is a multiple of 256 */
 #define WF_NV_LAUNCH_DWORDS 4u
-static inline uint32_t wf_nv_launch(uint32_t *p, uint64_t address) {
+static inline uint32_t wf_nv_launch(uint32_t card, uint32_t *p, uint64_t address) {
     p[0] = wf_nv_method(WF_NV_COMPUTE, 0x02b4, 1); /* SEND_PCAS_A */
     p[1] = (uint32_t)(address >> 8);
     p[2] = wf_nv_method(WF_NV_COMPUTE, 0x02c0, 1); /* SEND_SIGNALING_PCAS2_B: fetch it and go */
-    p[3] = 3;
+    p[3] = card == WF_NV_CARD_BLACKWELL ? 10 : 3; /* 10 starts to fetch what the launch needs right away. Older cards know it too: not tried */
     return WF_NV_LAUNCH_DWORDS;
 }
 
@@ -172,6 +172,11 @@ static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
     uint32_t i = 0;
     while (i < 5 && kKiB[i] * 1024u < bytes) i++;
     return kKiB[i] / 4u + 1u;
+}
+/* What the launch writes stays in the card's memory: a fence still shows it to the CPU, but the launch after it needn't wait
+ * for that. Blackwell only; not tried on older cards (their bits 369:368). */
+static inline void wf_nv_qmd_stays(uint32_t card, uint32_t *q) {
+    if (card == WF_NV_CARD_BLACKWELL) q[624 / 32] &= ~(3u << 624 % 32);
 }
 /* The description of a launch (QMD version 3, Blackwell 5), as Mesa's nak_fill_qmd makes it: wf_nv_qmd_dwords() of them */
 static inline void wf_nv_qmd(uint32_t card, uint32_t *q, const struct wf_nv_dispatch *d) {
