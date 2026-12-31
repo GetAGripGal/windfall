@@ -200,6 +200,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/spread.sh
       - name: Loops that load everything first
         run: LLVM_CONFIG=llvm-config-21 aco/test/load_first.sh
+      - name: Loops that read a round ahead
+        run: LLVM_CONFIG=llvm-config-21 aco/test/read_ahead.sh
       - name: Private arrays in scratch memory
         run: LLVM_CONFIG=llvm-config-21 aco/test/scratch.sh
       - name: Which kernels get waves of 64 on RDNA4
