@@ -62,8 +62,8 @@ jobs:
           name: windfall-extension
           path: build/mac/Windfall.app
   package:
-    needs: [test, extension] # the long job, so only once the quick ones pass. A draft gets it if it changes hosts/mac, others when they are ready for review
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || needs.test.outputs.mac == 'true'
+    needs: [test, extension] # the long job, so only once the quick ones pass. A draft gets it if it changes hosts/mac, others once they are ready for review
+    if: github.event_name != 'pull_request' || (needs.test.outputs.mac == 'true' && github.event.action != 'ready_for_review') || (needs.test.outputs.mac != 'true' && !github.event.pull_request.draft)
     runs-on: macos-26
     timeout-minutes: 40
     steps:
