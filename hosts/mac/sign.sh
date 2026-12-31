@@ -25,7 +25,7 @@ read_profile() { # NAME FILE BUNDLE_ID NEEDED_ENTITLEMENT...
     *) die "$file is for $(get "$name" Entitlements:com.apple.application-identifier), not for $id" ;;
     esac
     for key in "$@"; do
-        get "$name" "Entitlements:$key" >/dev/null || die "$file lacks $key: switch it on for $id in Apple's portal, then make a new profile"
+        get "$name" "Entitlements:$key" >/dev/null || die "$file lacks $key: switch it on for the App ID $id in Apple's portal, then make a new profile"
     done
     get "$name" ProvisionedDevices >"$TMP/devices" || return 0 # none: for any Mac
     udid=$(system_profiler SPHardwareDataType | sed -n 's/.*Provisioning UDID: //p')
@@ -44,6 +44,10 @@ plutil -create xml1 "$ENTITLEMENTS"
 echo '{"com.apple.developer.system-extension.install":true}' | plutil -convert xml1 -o "$TMP/app-entitlements.plist" -
 
 case "$IDENTITY" in "Developer ID"*) STAMP=--timestamp ;; *) STAMP=--timestamp=none ;; esac
+# macOS replaces an installed driver only with one of another version (build.sh)
+BUILD="$(($(date +%s) / 86400 - 20000)).$(date -u +%-H.%-M)"
+plutil -replace CFBundleVersion -string "$BUILD" "$DEXT/Info.plist"
+plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
 cp "$2" "$DEXT/embedded.provisionprofile"
 cp "$3" "$APP/Contents/embedded.provisionprofile"
 xattr -cr "$APP"

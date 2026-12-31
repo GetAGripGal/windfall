@@ -15,7 +15,7 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 The [latest release](https://github.com/geerlingguy/windfall/releases/latest) has `windfall-mac.tar.gz`. `hosts/mac/package.sh` builds it
 on a Mac with Xcode, and the "Mac extension" workflow has one for each change as an artifact (a zip around the tar.gz). Pushing a tag such as
 `v0.1.1` has the workflow publish a release with that version. The extension is signed ad hoc, and macOS loads such a driver only with System
-Integrity Protection (SIP) off. Leave SIP off only for the test:
+Integrity Protection (SIP) off, unless you [sign it yourself](#with-sip-on). Leave SIP off only for the test:
 
 1. Shut the Mac down, hold the power button until the startup options appear, then Options, Utilities, Terminal:
    `csrutil disable`, and restart.
@@ -29,6 +29,43 @@ Integrity Protection (SIP) off. Leave SIP off only for the test:
 
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
 `csrutil status` should say `enabled`.
+
+## With SIP on
+
+**Untested with a card.** macOS loads a driver extension with SIP on if it is signed with an Apple Developer account and has a provisioning profile that
+allows it. A paid account can make one for its own Macs without asking Apple. Others can't use such a build:
+[issue 321](https://github.com/geerlingguy/windfall/issues/321) has what a release for everyone needs.
+
+In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources):
+
+1. Certificates: "Apple Development", if you have none. Its private key has to be in the keychain of the Mac you sign on.
+2. Devices: add the Mac that has the card, platform macOS. `system_profiler SPHardwareDataType | grep Provisioning` on it prints its ID.
+3. Identifiers: two App IDs with explicit bundle IDs.
+   - `org.windfall.mac` with "System Extension".
+   - `org.windfall.mac.driver` with "DriverKit (development)", "DriverKit PCI (development)" and "DriverKit Allow Any UserClient (development)".
+4. Profiles: "macOS App Development" for `org.windfall.mac`, and "DriverKit App Development" for `org.windfall.mac.driver`, both with the certificate and the
+   Mac from above. A profile doesn't learn of later changes to its App ID: make a new one then.
+
+Bundle IDs are unique across all accounts, so `org.windfall.mac` works for one account only. For another one, replace it in `hosts/mac` and build the package yourself.
+
+Then, in the package's folder. This needs no Xcode, and can be done on another Mac:
+
+```sh
+./sign.sh "Apple Development" ~/Downloads/DRIVER.provisionprofile ~/Downloads/APP.provisionprofile
+```
+
+If the Mac has a Windfall driver that was installed with SIP off, run `./windfall-mac uninstall` before you turn SIP on. After that, install and start as above.
+The profiles hold your name and your Macs' IDs, and so does the signed `Windfall.app`: don't publish them. They expire after a year.
+
+What to expect with SIP on, from Apple's documentation, macOS's code and a test of the loading on a Mac with SIP on (macOS 26.7.3, no card):
+
+| | With SIP on |
+|---|---|
+| `start`, `test`, `desktop`, `monitor` | Should work once the driver is signed |
+| `run`, `draw` and `video` with programs without the hardened runtime: llama.cpp, vkQuake, Homebrew's ffmpeg and HandBrakeCLI | Should work: such programs load the library. ffmpeg did in the test |
+| The same with hardened apps: Geekbench 7, Blender, HandBrake's app | No: macOS leaves the library out without a word. A copy with another signature takes it, as for [Chess](#3d-unfinished), but whether these three then run is untested. An app that allows both `DYLD` variables and other makers' libraries works as it is |
+| `list on`, the card in every app's list | No. macOS protects `/Library/GPUBundles` and lets only its own service write there, which takes nothing but Apple's and Nvidia's plug-ins |
+| [The whole desktop](../mac-desktop/README.md) drawn by the card | No. WindowServer loads no library from outside |
 
 ## An Nvidia card
 
@@ -260,6 +297,7 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
   with `windfall-mac` on a Mac without a card.
 - [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
 - [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
+- [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
 - [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it.
