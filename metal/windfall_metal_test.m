@@ -1242,6 +1242,76 @@ static void dependent_launch_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
         }
 }
 
+/* A launch that reads what thousands of threadgroups before it added up with atomics, like the histograms of Geekbench's RAW test:
+ * on Blackwell the last ones were still on their way when the reader started, if the first launch started it (WINDFALL_CHAIN=1). Two command buffers at
+ * a time, so that the second one's commands arrive while the first one's launches run. */
+static void late_atomics_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void clear(device uint *h [[buffer(0)]], uint i [[thread_position_in_grid]]) { h[i] = 0; }\n"
+        "kernel void count(device const uint *a [[buffer(0)]], device atomic_uint *h [[buffer(1)]], constant uint &seed [[buffer(2)]],\n"
+        "                  threadgroup atomic_uint *t [[threadgroup(0)]], uint i [[thread_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {\n"
+        "    if (l < 256) atomic_store_explicit(&t[l], 0, memory_order_relaxed);\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    atomic_fetch_add_explicit(&t[(a[i & 0xfffff] + seed) & 255], 1, memory_order_relaxed);\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    if (l < 256) atomic_fetch_add_explicit(&h[l], atomic_load_explicit(&t[l], memory_order_relaxed), memory_order_relaxed);\n"
+        "}\n"
+        "kernel void sum(device const uint *h [[buffer(0)]], device uint *o [[buffer(1)]], constant uint &at [[buffer(2)]],\n"
+        "                threadgroup uint *t [[threadgroup(0)]], uint i [[thread_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {\n"
+        "    t[l] = h[i];\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    if (l) return;\n"
+        "    uint s = 0;\n"
+        "    for (uint k = 0; k < 128; ++k) s += t[k];\n"
+        "    o[at * 2 + i / 128] = s;\n"
+        "}\n";
+    enum { kRounds = 1000, kGroups = 8192 };
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p[3] = {nil, nil, nil};
+    NSArray<NSString *> *names = @[@"clear", @"count", @"sum"];
+    for (int k = 0; lib && k < 3; ++k) p[k] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[k]] error:&err];
+    const BOOL built = p[0] && p[1] && p[2];
+    id<MTLBuffer> a = [dev newBufferWithLength:4u << 20 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> h = [dev newBufferWithLength:1024 options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> o = [dev newBufferWithLength:kRounds * 8 options:MTLResourceStorageModeShared];
+    for (uint32_t i = 0; i < 1u << 20; ++i) ((uint32_t *)a.contents)[i] = i * 0x9e3779b9u >> 24;
+    memset(o.contents, 0, kRounds * 8);
+    id<MTLCommandBuffer> cb = nil;
+    for (uint32_t i = 0; built && i < kRounds;) {
+        cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+        for (const uint32_t to = i + 4; i < to; ++i) {
+            [e setBuffer:h offset:0 atIndex:0];
+            [e setComputePipelineState:p[0]];
+            [e dispatchThreadgroups:MTLSizeMake(8, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+            [e setComputePipelineState:p[1]];
+            [e setBuffer:a offset:0 atIndex:0];
+            [e setBuffer:h offset:0 atIndex:1];
+            [e setBytes:&i length:4 atIndex:2];
+            [e setThreadgroupMemoryLength:1024 atIndex:0];
+            [e dispatchThreadgroups:MTLSizeMake(kGroups, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+            [e setComputePipelineState:p[2]];
+            [e setBuffer:h offset:0 atIndex:0];
+            [e setBuffer:o offset:0 atIndex:1];
+            [e setBytes:&i length:4 atIndex:2];
+            [e setThreadgroupMemoryLength:512 atIndex:0];
+            [e dispatchThreadgroups:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        }
+        [e endEncoding];
+        [cb commit];
+        if (!(i / 4 & 1)) [cb waitUntilCompleted];
+    }
+    [cb waitUntilCompleted];
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < kRounds; ++i) {
+        const uint32_t *s = (const uint32_t *)o.contents + i * 2;
+        wrong += s[0] + s[1] != kGroups * 512u;
+    }
+    check(built && cb.status == MTLCommandBufferStatusCompleted && !wrong,
+          [NSString stringWithFormat:@"%u sums of what %u threadgroups counted (%u wrong)%s", kRounds, kGroups, wrong, built ? "" : err.description.UTF8String]);
+}
+
 /* A loop that reads buffers into threadgroup memory, waits and computes: an Nvidia card reads the next round's values while it
  * computes this one's (aco/paco_nak.c, read_ahead_loop). One round, many, and one behind which the buffer ends. */
 static void read_ahead_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
@@ -3030,6 +3100,7 @@ int main(int argc, char **argv) {
             few_groups_checks(dev, q);
             read_ahead_checks(dev, q);
             dependent_launch_checks(dev, q);
+            late_atomics_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

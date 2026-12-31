@@ -174,17 +174,20 @@ static inline uint32_t wf_nv_shared_step(uint32_t bytes) {
     while (i < 5 && kKiB[i] * 1024u < bytes) i++;
     return kKiB[i] / 4u + 1u;
 }
-/* What the launch writes stays in the card's memory: a fence still shows it to the CPU, but the launch after it needn't wait
+/* What the launch writes stays in the card's memory: a fence still shows it to the CPU, but a launch after it needn't wait
  * for that. Blackwell only; not tried on older cards (their bits 369:368). */
 static inline void wf_nv_qmd_stays(uint32_t card, uint32_t *q) {
     if (card == WF_NV_CARD_BLACKWELL) q[624 / 32] &= ~(3u << 624 % 32);
 }
 /* Blackwell: a launch can start up to WF_NV_STARTS others itself when it is done, without a command. As q's k-th, it starts the
- * one at address: right away, or, if that waits for several launches (wf_nv_qmd_awaits), once the last of them is done. */
+ * one at address: right away, or, if that waits for several launches (wf_nv_qmd_awaits), once the last of them is done. A launch
+ * without a flush at its end (wf_nv_qmd_stays) is done while its last atomics are still on their way to the card's memory. Commands
+ * that wait see to those, a launch it starts doesn't, so it gets a flush as far as that memory. */
 #define WF_NV_STARTS 2u
 static inline void wf_nv_qmd_starts(uint32_t *q, uint32_t k, uint64_t address, uint32_t several) {
     q[10] |= (1u | (several ? 4u : 1u) << 1 | 1u << 4) << (16 + 8 * k); /* enable, DECREMENT_DEPENDENCE or SCHEDULE, prefetch */
     q[12 + k] = (uint32_t)(address >> 8);
+    if (!(q[624 / 32] >> 624 % 32 & 3u)) q[624 / 32] |= 3u << 624 % 32; /* L1_MEMBAR */
 }
 static inline void wf_nv_qmd_starts_none(uint32_t *q) { q[10] &= ~0x1f1f0000u; }
 /* What such launches start: it sees what they wrote. launches: how many it waits for; 0: a command starts it after all. The card
