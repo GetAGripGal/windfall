@@ -96,19 +96,24 @@ move_payloads(Module &m)
          Function *callee = call ? dyn_cast<Function>(call->getCalledOperand()) : nullptr;
          if (!callee || !callee->isIntrinsic() || callee->getFunctionType() == call->getFunctionType())
             continue;
-         SmallVector<Intrinsic::IITDescriptor, 8> table;
          SmallVector<Type *, 4> over;
+#if LLVM_VERSION_MAJOR >= 23
+         if (Intrinsic::isSignatureValid(callee->getIntrinsicID(), call->getFunctionType(), over))
+#else
+         SmallVector<Intrinsic::IITDescriptor, 8> table;
          Intrinsic::getIntrinsicInfoTableEntries(callee->getIntrinsicID(), table);
          ArrayRef<Intrinsic::IITDescriptor> rest = table;
          if (Intrinsic::matchIntrinsicSignature(call->getFunctionType(), rest, over) == Intrinsic::MatchIntrinsicTypes_Match)
+#endif
             call->setCalledFunction(Intrinsic::getOrInsertDeclaration(&m, callee->getIntrinsicID(), over));
       }
    }
    for (Function *f : old) {
       /* what is left are the module's lists of its functions, and calls from kernels, which there are none of */
       if (f->isUsedByMetadata()) {
+         Value *to = map[f]; /* the next line can take the entry away: the map follows its keys */
          f->replaceNonMetadataUsesWith(PoisonValue::get(f->getType()));
-         ValueAsMetadata::handleRAUW(f, map[f]);
+         ValueAsMetadata::handleRAUW(f, to);
       } else {
          f->replaceAllUsesWith(PoisonValue::get(f->getType()));
       }
@@ -870,10 +875,15 @@ mf_air_rays(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf
    };
    if (!find_judges(m, air, air_size, linked, linked_count, judges, why))
       return fail();
+   std::vector<std::string> names;
+   for (const Judge &j : judges)
+      names.push_back(j.f->getName().str());
    move_payloads(m);
-   for (Judge &j : judges) /* they are new functions now */
-      if (const MDNode *n = intersection_node(m, j.f->getName()))
-         j.f = m.getFunction(n->getOperand(0) ? cast<ValueAsMetadata>(n->getOperand(0))->getValue()->getName() : "");
+   for (size_t i = 0; i < names.size(); ++i) /* they are new functions now */
+      if (!(judges[i].f = m.getFunction(names[i]))) {
+         why = names[i] + ": lost";
+         return fail();
+      }
 
    /* one walk for each kind of call and size of the payload */
    Text t;
