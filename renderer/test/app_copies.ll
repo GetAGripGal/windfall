@@ -2247,3 +2247,62 @@ define { <4 x float>, float, i32 } @marked(<4 x float> %p) {
 !64 = !{!"air.stencil", !"air.arg_type_name", !"uint", !"air.arg_name", !"s"}
 !65 = !{!66}
 !66 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+;;; few
+; fragment float4 few(float4 p [[position]], texture2d<float> t0, sampler s0) { return {t0.sample(s0, {0.375, 0.5}).x, 0, 0, 1}; }
+declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+define <4 x float> @few(<4 x float> %p, ptr addrspace(1) %t0, ptr addrspace(2) %s0) {
+  %r0 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t0, ptr addrspace(2) %s0, <2 x float> <float 0.375, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %c0 = extractvalue { <4 x float>, i8 } %r0, 0
+  %x0 = extractelement <4 x float> %c0, i64 0
+  %m0 = fmul float %x0, 1.0
+  %a0 = fadd float 0.0, %m0
+  %o = insertelement <4 x float> <float undef, float 0.0, float 0.0, float 1.0>, float %a0, i64 0
+  ret <4 x float> %o
+}
+!air.fragment = !{!60}
+!60 = !{ptr @few, !61, !63}
+!61 = !{!62}
+!62 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!63 = !{!70, !71, !72}
+!70 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+!71 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t0"}
+!72 = !{i32 2, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s0"}
+;;; many
+; the same of textures 0, 1, 2 and 5, 1 to 4 times, with samplers 0, 1, 0 and 1
+declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+define <4 x float> @many(<4 x float> %p, ptr addrspace(1) %t0, ptr addrspace(1) %t1, ptr addrspace(1) %t2, ptr addrspace(1) %t5, ptr addrspace(2) %s0, ptr addrspace(2) %s1) {
+  %r0 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t0, ptr addrspace(2) %s0, <2 x float> <float 0.375, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %c0 = extractvalue { <4 x float>, i8 } %r0, 0
+  %x0 = extractelement <4 x float> %c0, i64 0
+  %m0 = fmul float %x0, 1.0
+  %a0 = fadd float 0.0, %m0
+  %r1 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t1, ptr addrspace(2) %s1, <2 x float> <float 0.375, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %c1 = extractvalue { <4 x float>, i8 } %r1, 0
+  %x1 = extractelement <4 x float> %c1, i64 0
+  %m1 = fmul float %x1, 2.0
+  %a1 = fadd float %a0, %m1
+  %r2 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t2, ptr addrspace(2) %s0, <2 x float> <float 0.375, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %c2 = extractvalue { <4 x float>, i8 } %r2, 0
+  %x2 = extractelement <4 x float> %c2, i64 0
+  %m2 = fmul float %x2, 3.0
+  %a2 = fadd float %a1, %m2
+  %r3 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t5, ptr addrspace(2) %s1, <2 x float> <float 0.375, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %c3 = extractvalue { <4 x float>, i8 } %r3, 0
+  %x3 = extractelement <4 x float> %c3, i64 0
+  %m3 = fmul float %x3, 4.0
+  %a3 = fadd float %a2, %m3
+  %o = insertelement <4 x float> <float undef, float 0.0, float 0.0, float 1.0>, float %a3, i64 0
+  ret <4 x float> %o
+}
+!air.fragment = !{!60}
+!60 = !{ptr @many, !61, !63}
+!61 = !{!62}
+!62 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!63 = !{!70, !71, !72, !73, !74, !75, !76}
+!70 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+!71 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t0"}
+!72 = !{i32 2, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t1"}
+!73 = !{i32 3, !"air.texture", !"air.location_index", i32 2, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t2"}
+!74 = !{i32 4, !"air.texture", !"air.location_index", i32 5, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t5"}
+!75 = !{i32 5, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s0"}
+!76 = !{i32 6, !"air.sampler", !"air.location_index", i32 1, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s1"}
