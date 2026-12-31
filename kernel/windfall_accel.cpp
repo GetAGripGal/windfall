@@ -95,6 +95,7 @@ struct Accel {
 #endif
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
     uint64_t hostPa, hostBytes;
+    uint64_t hostKept; // its last bytes, which no client gets
     uint64_t soundCpu; // its memory is kSoundBytes behind the host window
 #if WF_HOST_PIECES
     const IOAddressRange *hostPieces;
@@ -185,7 +186,7 @@ IOReturn alloc(Accel *a, const void *client, uint64_t bytes, uint64_t flags, uin
     uint64_t lo = high ? a->vramBytes : a->clientOffset;
     uint64_t hi = high ? (vramEnd > lo + kTopReserve ? vramEnd - kTopReserve : lo) : lo + a->clientBytes;
 #if WF_HOST_CAPS & WF_CAP_HOST_WINDOW
-    if (flags & WF_ALLOC_HOST) lo = WF_HOST_OFFSET, hi = WF_HOST_OFFSET + a->hostBytes;
+    if (flags & WF_ALLOC_HOST) lo = WF_HOST_OFFSET, hi = WF_HOST_OFFSET + a->hostBytes - a->hostKept;
 #endif
 #if WF_NVIDIA
     if (flags & WF_ALLOC_HOST) lo += a->hostTaken;
@@ -1447,6 +1448,7 @@ void publish(const Card &card) noexcept {
     a->hostPa = card.hostPa;
     a->hostBytes = card.hostBytes;
     if (card.soundCpu && a->hostBytes > kSoundBytes) a->soundCpu = card.soundCpu, a->hostBytes -= kSoundBytes;
+    a->hostKept = card.hostKept < a->hostBytes ? card.hostKept : 0;
 #if WF_HOST_PIECES
     a->hostPieces = card.hostPieces;
     a->hostPieceCount = card.hostPieceCount;

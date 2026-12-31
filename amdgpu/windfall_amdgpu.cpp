@@ -3530,6 +3530,7 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
         uint64_t window[4] = {};
         n = 4;
         const bool vga = caps & WF_CAP_VGA && caps & WF_CAP_HOST_WINDOW && IOConnectCallScalarMethod(g_accel, WF_SEL_HOST, nullptr, 0, window, &n) == KERN_SUCCESS && window[1];
+        if (caps & WF_CAP_VGA) ring.hostFrom = vga ? window[0] : 0, ring.hostTo = vga ? window[0] + window[1] : 0; // the Altra: only this window
         second.allocate = [&](uint64_t bytes, uint64_t &handle, uint64_t &address) {
             const uint64_t want[2] = {bytes, WF_ALLOC_HOST};
             uint32_t count = 1;

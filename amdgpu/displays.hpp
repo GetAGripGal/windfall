@@ -18,6 +18,7 @@ struct CopyRing {
     std::function<bool(uint32_t fence)> done;
     std::function<uint64_t()> now_us;
     bool l2 = true;     // through the L2 cache, which submissions invalidate and write back; on Polaris straight to memory
+    uint64_t hostFrom = 0, hostTo = ~uint64_t(0); // the host's RAM that the card reaches: on the Pi all of it. Other addresses would stop the card
 };
 constexpr uint32_t kCopyDwords = 32768; // room for a 4K picture whose rows go one by one
 constexpr uint32_t most_copy(bool gfx11) { return gfx11 ? (32u << 10) - 64 : 1u << 20; } // Mesa's si_cp_dma.c: GFX11 and later take less than 32 KiB
@@ -60,7 +61,8 @@ class Copier final : public displays::Copier {
 public:
     Copier(const CopyRing &ring, uint32_t place) : ring_(ring), commands_(ring), place_(place) {}
     uint64_t vram(uint64_t offset) const override { return ring_.fbMc + offset; }
-    uint64_t host(Host what, uint64_t bus, uint64_t size) override { // gfx-init lets the card reach all of the host's RAM
+    uint64_t host(Host what, uint64_t bus, uint64_t size) override {
+        if (bus < ring_.hostFrom || size > ring_.hostTo - ring_.hostFrom || bus - ring_.hostFrom > ring_.hostTo - ring_.hostFrom - size) return 0;
         return bus && size && size <= (what == Host::Pointer ? kMostPointer : kMostPicture) ? bus : 0;
     }
     void rows(uint64_t from, uint32_t fromPitch, uint64_t to, uint32_t toPitch, uint32_t bytes, uint32_t count) override {

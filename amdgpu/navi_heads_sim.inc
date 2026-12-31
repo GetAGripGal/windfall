@@ -167,6 +167,12 @@ bool check_desktop(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, c
     const uint32_t a = inRam, b = inRam + 1; // macOS's displays on the monitors
     unsigned copies = 0;
     CopyRing ring{kFbMc, most_copy(DCN32), [&](const uint32_t *, uint32_t, uint32_t) { return ++copies; }, [](uint32_t) { return true; }, [] { return uint64_t(0); }};
+    CopyRing window = ring;
+    window.hostFrom = 0x80000000, window.hostTo = 0x90000000;
+    Copier reads(window, 0);
+    using Host = windfall::displays::Copier::Host;
+    if (!reads.host(Host::Pointer, 0x8fff0000, 0x10000) || reads.host(Host::Pointer, 0x8fff0000, 0x10001) || reads.host(Host::Pointer, 0x7ffff000, 0x2000) ||
+        reads.host(Host::Pointer, 0x80150bf8000, 0x10000)) return fail("host memory that the card doesn't reach");
     windfall::displays::Desktop desktop(*heads, [](uint64_t pictures, uint64_t) { return windfall::displays::Area{4ull << 30, (4ull << 30) + pictures}; },
                                         kernel, WF_CAP_DISPLAY | WF_CAP_DISPLAYS | WF_CAP_SCANOUT, true);
     uint32_t place = 0;
