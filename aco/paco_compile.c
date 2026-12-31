@@ -2012,6 +2012,9 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .address32_hi = g_info.address32_hi,
       /* GFX12 only. In Cycles' shade_surface 6 lines were best: 4 and 8 are close, 16 push out code that is still needed. */
       .code_prefetch = setting("WINDFALL_CODE_PREFETCH", 6),
+      /* Measured on RDNA4 only: shade_surface takes 829 ms of a render with room for 6 waves (240 registers), 845 with 7, 892 with 256
+       * registers, and much more from 10 waves on. */
+      .min_waves = setting("WINDFALL_MIN_WAVES", g_info.gfx_level >= GFX12 ? 6 : 0),
    };
    struct aco_shader_info si = {
       .hw_stage = AC_HW_COMPUTE_SHADER,

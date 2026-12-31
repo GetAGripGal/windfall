@@ -55,4 +55,13 @@ PY
         FAILED=1
     fi
 done
+# RDNA4: spill rather than have fewer than 6 waves (aco-min-waves.patch)
+export WINDFALL_WAVE=32
+for run in "0 256" " 240" "8 192"; do
+    waves=${run% *} most=${run#* }
+    got=$(env ${waves:+WINDFALL_MIN_WAVES="$waves"} "$ROOT/windfall-aco" --gfx 12 --air "$OUT/spills.air" --kernel reverse --local 64,1,1 -o "$OUT/k.paco" 2>&1 |
+        sed -n 's/.* \([0-9]*\) VGPRs.*/\1/p')
+    if [ "$got" = "$most" ]; then echo "registers for ${waves:-the usual} waves: PASS"
+    else echo "registers for ${waves:-the usual} waves: FAIL, $got instead of $most"; FAILED=1; fi
+done
 exit "$FAILED"
