@@ -1606,15 +1606,11 @@ uint32_t monitor_id(const Bus &bus, const Gfx10Vbios &vbios) {
 Gfx10Screen screen_of(const Gpu &g, uint32_t pipe, uint32_t hpd) {
     const uint32_t size = g.rd(DCN_REG(HUBP, DCSURF_PRI_VIEWPORT_DIMENSION, pipe));
     const auto active = [&](uint32_t startEnd) { return (startEnd & 0x7fff) - (startEnd >> 16 & 0x7fff); };
-    const uint32_t perPixel = g.rd(DCN_REG(HUBPREQ, REF_FREQ_TO_PIX_FREQ, pipe)); // cycles of the hub's timer, 2.19
-    const uint32_t div = std::max(g.rd(REG(DMU, DCHUBBUB_GLOBAL_TIMER_CNTL)) & 0xf, 1u);
-    const uint64_t pixels = uint64_t((g.rd(DCN_REG(OTG, OTG_H_TOTAL, pipe)) & 0x7fff) + 1) * ((g.rd(DCN_REG(OTG, OTG_V_TOTAL, pipe)) & 0x7fff) + 1);
     return {pipe, hpd, size & 0xffff, size >> 16, (g.rd(DCN_REG(HUBPREQ, DCSURF_SURFACE_PITCH, pipe)) & 0x3fff) + DCN32,
            active(g.rd(DCN_REG(OTG, OTG_H_BLANK_START_END, pipe))), active(g.rd(DCN_REG(OTG, OTG_V_BLANK_START_END, pipe))),
-           perPixel >> 3,
+           g.rd(DCN_REG(HUBPREQ, REF_FREQ_TO_PIX_FREQ, pipe)) >> 3, // from 2.19
            g.mc(kScanout), uint64_t(g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, pipe))) << 32 |
-                               g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, pipe)),
-           perPixel ? uint32_t(std::lround(100e6 / div * (1u << 19) / perPixel / double(pixels))) : 0};
+                               g.rd(DCN_REG(HUBPREQ, DCSURF_PRIMARY_SURFACE_ADDRESS, pipe))};
 }
 bool screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) {
     Gpu g(bus);
