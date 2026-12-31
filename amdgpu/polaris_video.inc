@@ -64,7 +64,7 @@ enum : uint32_t {
     mmVCE_UENC_REG_CLOCK_GATING = 0x81f0,
     mmVCE_UENC_CLOCK_GATING_2 = 0x8210,
     mmVCE_UENC_DMA_DCLK_CTRL = 0x8390,
-    mmVCE_SYS_INT_EN = 0x8540, // then SYS_INT_STATUS
+    mmVCE_SYS_INT_EN = 0x8540,
     mmVCE_LMI_CTRL2 = 0x859d,
     mmVCE_LMI_CTRL = 0x85a6,
     mmVCE_LMI_STATUS = 0x85a7,
@@ -137,9 +137,7 @@ public:
             if (what == VideoWork::EncodeHevc && !ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // HEVC_ENC_CMD_IB_VM
             else if (!ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB_VM
             // FENCE, END. No TRAP: VCE waits until somebody acknowledges the interrupt.
-            p.insert(p.end(), {3, uint32_t(to), uint32_t(to >> 32), fence});
-            if (g_videoTrial & 32) p.push_back(4);
-            p.push_back(1);
+            p.insert(p.end(), {3, uint32_t(to), uint32_t(to >> 32), fence, 1});
             p.resize((p.size() + 63) & ~size_t(63)); // 0 is NO_OP
         }
         uint32_t &wptr = engines_[n].wptr;
@@ -163,8 +161,6 @@ public:
 private:
     struct Engine {
         uint32_t wptr = 0, fence = 0;
-        uint32_t runs = 0, waited = 0, late = 0; // TEMPORARY, with longest
-        uint64_t longest = 0;
     };
     static constexpr uint64_t ring(VideoWork what) { return kVideoRings + uint32_t(what) * kVideoRingDwords * 4; }
     // VCE's registers answer to one of its pipes. Short: the index is everybody's.
@@ -178,29 +174,13 @@ private:
         g_.wr(regs, uint32_t(g_.mc(at))), g_.wr(regs + 1, uint32_t(g_.mc(at) >> 32)), g_.wr(regs + 2, kVideoRingDwords);
     }
 
-    // The fence can overtake the last bytes of a picture: until the block has written everything
-    void settle(VideoWork what) {
-        if (what == VideoWork::EncodeH264 && g_videoTrial & 32) {
-            uint32_t got = 0;
-            for (int i = 0; i < 1000 && !(got & 8); ++i) vce([&] { got = g_.rd(mmVCE_SYS_INT_EN + 1); });
-            vce([&] { g_.wr(mmVCE_SYS_INT_EN + 1, 8); });
-            printf("  trap 0x%x\n", got);
-        }
-        if (g_videoTrial & 512) sleep_us(3000);
-        if (g_videoTrial & 16) return;
-        const uint64_t from = now_us();
-        uint32_t status = 0, first = 0, n = 0;
-        do {
+    // The decoder's fence can come a few us before its last writes
+    void settle(VideoWork what) const {
+        uint32_t status = 0;
+        for (const uint64_t from = now_us(); (status & LMI_WRITES_CLEAN) != LMI_WRITES_CLEAN && now_us() - from < 5000;) {
             if (what == VideoWork::EncodeH264) vce([&] { status = g_.rd(mmVCE_LMI_STATUS); });
             else status = g_.rd(mmUVD_LMI_STATUS);
-            if (!n++) first = status;
-        } while ((status & LMI_WRITES_CLEAN) != LMI_WRITES_CLEAN && now_us() - from < 5000);
-        Engine &e = engines_[uint32_t(what)];
-        const uint64_t took = now_us() - from;
-        const bool late = (status & LMI_WRITES_CLEAN) != LMI_WRITES_CLEAN;
-        e.waited += n > 1, e.late += late, e.longest = std::max(e.longest, took), ++e.runs;
-        if (e.runs <= 3 || (late && e.late <= 3)) printf("  settle %u: status 0x%x, then 0x%x after %llu us\n", uint32_t(what), first, status, static_cast<unsigned long long>(took));
-        if (e.runs % 60 == 0) printf("  settle %u: %u runs, %u waited, %u late, longest %llu us\n", uint32_t(what), e.runs, e.waited, e.late, static_cast<unsigned long long>(e.longest)), fflush(stdout);
+        }
     }
 
     // The SMC raises the blocks' clocks and voltage. The levels it may use: the highest, as Linux has it.
@@ -225,12 +205,10 @@ private:
         }
     }
 
-    // The gates open and closed by software only: else the memory interface can stop with writes left (uvd_v6_0_set_clockgating_state)
+    // The gates open, and moved by software only: the hardware's own way damages pictures (uvd_v6_0_set_clockgating_state)
     void uvd_clocks_on() const {
-        printf("  UVD: gates 0x%x 0x%x, control 0x%x 0x%x\n", g_.rd(mmUVD_CGC_GATE), g_.rd(mmUVD_SUVD_CGC_GATE), g_.rd(mmUVD_CGC_CTRL), g_.rd(mmUVD_SUVD_CGC_CTRL)); // TEMPORARY
         g_.mask(mmUVD_SUVD_CGC_GATE, 0, 0x1fff);
         g_.wr(mmUVD_CGC_GATE, 0);
-        if (g_videoTrial & 256) return;
         g_.mask(mmUVD_CGC_CTRL, 0xfffff802 /* all *_MODE */ | 0x7fc, 1 | 1u << 2 | 4u << 6); // DYN_CLOCK_MODE, CLK_GATE_DLY_TIMER, CLK_OFF_DELAY
         g_.mask(mmUVD_SUVD_CGC_CTRL, 0x1f, 0);
         constexpr uint32_t kCgcMemCtrl = 0xc0;
@@ -300,7 +278,7 @@ private:
         return true;
     }
 
-    // All its clocks on, or the first picture never ends (vce_v3_0_set_clockgating_state). After the start, which sets some of them.
+    // All its clocks on (vce_v3_0_set_clockgating_state). After the start, which sets some of them.
     void vce_clocks_on() const {
         vce([&] {
             g_.mask(mmVCE_CLOCK_GATING_A, 0xff, 4u << 4); // the delays for on and off
@@ -311,7 +289,7 @@ private:
             g_.mask(mmVCE_UENC_CLOCK_GATING_2, 1u << 16, 2);
             g_.mask(mmVCE_UENC_REG_CLOCK_GATING, 0, 0x37f);
             g_.mask(mmVCE_UENC_DMA_DCLK_CTRL, 0, 0xf);
-            if (!(g_videoTrial & 64)) g_.mask(mmVCE_RB_ARB_CTRL, 1u << 16, 0);
+            g_.mask(mmVCE_RB_ARB_CTRL, 1u << 16, 0);
         });
     }
 
@@ -334,8 +312,7 @@ private:
             uint32_t offset = 256, reg = mmVCE_VCPU_CACHE_OFFSET0;
             for (const uint32_t bytes : {kVceFirmwareBytes, kVceStackBytes, kVceDataBytes}) g_.wr(reg++, offset), g_.wr(reg++, bytes), offset += bytes;
             g_.mask(mmVCE_LMI_CTRL2, 1u << 8, 0);
-            g_.mask(mmVCE_SYS_INT_EN, 1u << 3, g_videoTrial & 32 ? 1u << 3 : 0); // TRAP_INTERRUPT_EN
-            g_.wr(mmVCE_SYS_INT_EN + 1, 1u << 3);
+            g_.mask(mmVCE_SYS_INT_EN, 1u << 3, 0); // TRAP_INTERRUPT_EN
             g_.mask(mmVCE_STATUS, 0, 1);
             g_.mask(mmVCE_VCPU_CNTL, 0x200001, 1);
             g_.mask(mmVCE_SOFT_RESET, 1, 0);
@@ -355,7 +332,6 @@ private:
         vce([&] { g_.mask(mmVCE_STATUS, 1, 0); });
         if (!ok) return printf("  VCE's firmware does not start\n"), report(), false;
         vce_clocks_on();
-        report();
         return true;
     }
 
@@ -393,15 +369,6 @@ private:
         uint32_t v[5] = {};
         vce([&] { v[0] = g_.rd(mmVCE_STATUS), v[1] = g_.rd(mmVCE_VCPU_CNTL), v[2] = g_.rd(mmVCE_SOFT_RESET), v[3] = g_.rd(mmVCE_RB_BASE_LO + 3), v[4] = g_.rd(mmVCE_RB_BASE_LO + 4); });
         printf("  VCE: status 0x%x, processor 0x%x, reset 0x%x, ring 0x%x of 0x%x\n", v[0], v[1], v[2], v[3], v[4]);
-        // TEMPORARY: its gates, its clock's divider (CG_ECLK_CNTL, STATUS; and UVD's), faults of the memory's page tables
-        uint32_t c[8] = {}, k = 0;
-        vce([&] { for (const uint32_t at : {mmVCE_CLOCK_GATING_A, mmVCE_CLOCK_GATING_B, mmVCE_UENC_CLOCK_GATING, mmVCE_UENC_REG_CLOCK_GATING, mmVCE_UENC_CLOCK_GATING_2, mmVCE_UENC_DMA_DCLK_CTRL, mmVCE_RB_ARB_CTRL, mmVCE_LMI_STATUS}) c[k++] = g_.rd(at); });
-        uint32_t trap[2] = {};
-        vce([&] { trap[0] = g_.rd(mmVCE_SYS_INT_EN), trap[1] = g_.rd(mmVCE_SYS_INT_EN + 1); });
-        printf("  VCE: interrupts 0x%x, 0x%x\n", trap[0], trap[1]);
-        printf("  VCE: gates 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x, arbiter 0x%x, memory 0x%x\n", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
-        printf("  eclk 0x%x 0x%x, dclk 0x%x 0x%x, vclk 0x%x 0x%x; faults 0x%x 0x%x at 0x%x 0x%x, client 0x%x 0x%x\n", smc_rd(g_, 0xc05000ac), smc_rd(g_, 0xc05000b0), smc_rd(g_, 0xc050009c), smc_rd(g_, 0xc05000a0),
-               smc_rd(g_, 0xc05000a4), smc_rd(g_, 0xc05000a8), g_.rd(0x536), g_.rd(0x537), g_.rd(0x53e), g_.rd(0x53f), g_.rd(0x538), g_.rd(0x539)), fflush(stdout);
     }
 
     Gpu g_;

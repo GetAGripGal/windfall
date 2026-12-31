@@ -14,7 +14,6 @@ struct HostMemory {
     bool operator==(const HostMemory &) const = default;
 };
 // Before the CPU reads what the card wrote there: the Pi's PCIe doesn't snoop the caches.
-inline unsigned g_videoTrial = 0; // TEMPORARY
 inline void discard_cache(const volatile void *at, uint64_t bytes) {
 #ifdef __aarch64__
     const uintptr_t end = uintptr_t(at) + bytes;
