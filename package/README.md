@@ -142,8 +142,8 @@ bundle says that it is a game: games that went looking for the fastest card pick
 does so has to be named, or started with `WINDFALL_SYSTEM=0`. `WINDFALL_SYSTEM=1` shows the device to any program.
 
 Each app gets a renderer of its own, which logs to `/var/log/windfall.log` ("app 123: ready on ..."). On Navi cards it has
-up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 64 and 512 MiB, and up to 16 MiB of the
-Pi's RAM. An app for which there isn't enough left is drawn by the Pi's GPU: beside the desktop's 160 MiB, there is room
+up to 256 MiB of the VRAM that the CPU reaches and 2 GiB of the rest, on Polaris 80 MiB and 1 GiB, and up to 16 MiB of the
+Pi's RAM. An app for which there isn't enough left is drawn by the Pi's GPU: beside the desktop's 160 MiB (96 on Polaris), there is room
 for about two apps on a Navi card and one on a Polaris card with a 256 MiB window. So name the ones that need it rather
 than all.
 
