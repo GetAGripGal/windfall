@@ -23,10 +23,12 @@ static id rays_o(id o, const char *name) {
     return o && [o respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(o, s) : nil;
 }
 
-/* WINDFALL_RAYTRACING=0: apps are told that the card has none */
+/* WINDFALL_RAYTRACING=0: apps are told that the card has none; 1: that it has. Without it, only Blackwell has: it hasn't run on an
+ * Ampere card yet, and a wrong question to the cores can hang a card. */
 static BOOL rays_supported(void) {
     static int on = -1;
-    if (on < 0) on = !getenv("WINDFALL_RAYTRACING") || atoi(getenv("WINDFALL_RAYTRACING"));
+    const char *e = getenv("WINDFALL_RAYTRACING");
+    if (on < 0) on = e ? atoi(e) != 0 : gPol.blackwell;
     return on && gPol.nvidia;
 }
 

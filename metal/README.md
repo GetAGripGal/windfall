@@ -78,7 +78,8 @@ the format the cores read, and `compiler/air_rays_nv.cpp` puts the questions to
 the cores into the kernels. It fails with a message for curves, motion and
 intersection queries. `test_rays.sh` checks trees and kernels without a card,
 and `renderer/test/app_rays_mac.m` through Metal. `WINDFALL_RAYTRACING=0` turns
-it off, and `WINDFALL_RAYS_LOG=1` prints what is built. Tested on an
+it off, `WINDFALL_RAYTRACING=1` turns it on for the RTX 30 series and its
+professional cards, where it hasn't run yet, and `WINDFALL_RAYS_LOG=1` prints what is built. Tested on an
 RTX PRO 6000: 4.2 billion rays a second into a million triangles, and Blender
 4.2's Cycles renders the benchmark scene of `docs/charts` in 2.0 s instead of
 2.6 s (`CYCLES_METALRT=1`, with MetalRT set to on in Blender's preferences).
