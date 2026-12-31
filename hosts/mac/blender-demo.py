@@ -41,12 +41,15 @@ def finished(*_):
 
 
 def canceled(*_):
+    say("render canceled")
     now.update(state="ready")
 
 
 def lines():
     """text and its height in pixels; Blender tells no sample count to scripts while it renders in its window"""
     size = f"Cycles, 1920 x 1080, {samples} samples"
+    if "took" not in now:  # Blender's window can stand still for it
+        size += ". The first render compiles Cycles: minutes"
     if now["state"] == "running":
         return (now["gpu"], 44), (f"{time.monotonic() - now['start']:.1f} s", 96), (size, 34)
     if now["state"] == "done":
