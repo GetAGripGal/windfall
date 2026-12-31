@@ -28,7 +28,7 @@ constexpr uint32_t kVersion = 4, kSlots = 3; // pictures of one stream that may 
 
 enum Shared : uint32_t { NOTHING = 0, PICTURES = 1, EVERYTHING = 2 }; // PICTURES: the program can only read them
 enum What : uint32_t { OPEN = 1, ENCODE = 2, OPEN_DECODER = 3, DECODE = 4, DOOR = 5 }; // one of the OPENs comes first, and once
-// DOOR, only `windfall-amdgpu video`, from its own user: a path of kDoorBytes follows, and the service listens there too, until it ends
+// DOOR, from the service's own user: a path of kDoorBytes follows, and the service listens there too, until it ends
 struct Request {
     uint32_t version = kVersion, what = 0;
     uint32_t slot = 0, key = 0; // which buffers; ENCODE: whether it has to be a key frame

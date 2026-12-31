@@ -733,8 +733,8 @@ void serve(CardBus &bus, Gsp &gsp, const StaticInfo &info, bool fast, std::optio
             return true;
         };
         memory.release = [&bus](const VideoMemory::Piece &p) { bus.release(p.handle); };
-        service = std::make_unique<VideoService>(*engines, memory, windfall::video::kSocket);
-        printf("%zu video decoders and %zu encoders at %s\n", engines->decoders(), engines->encoders(), windfall::video::kSocket), fflush(stdout);
+        service = std::make_unique<VideoService>(*engines, memory, windfall::video::socket_path());
+        printf("%zu video decoders and %zu encoders at %s\n", engines->decoders(), engines->encoders(), windfall::video::socket_path()), fflush(stdout);
     });
     std::string error;
     size_t lost = 0;

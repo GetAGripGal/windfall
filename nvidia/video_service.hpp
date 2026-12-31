@@ -4,6 +4,7 @@
 #include "video.hpp"
 
 #include <list>
+#include <mutex>
 #include <thread>
 
 namespace windfall::nvidia {
@@ -20,15 +21,21 @@ private:
         std::thread thread{};
         explicit Peer(int f) : fd(f) {}
     };
+    struct Door {
+        std::string path;
+        int fd;
+    };
     void listen();
+    bool open_door(const std::string &path);
+    void close_doors();
     void stream(int fd);
     void encode(int fd, const vcn::Format &format);
     void decode(int fd, const vcn::CodedFormat &format);
 
     VideoEngines &engines_;
     const VideoMemory &memory_;
-    const std::string path_;
-    int listener_ = -1;
+    std::mutex doorMutex_;
+    std::vector<Door> doors_; // where it listens; the first is the service's own, others are in the containers of sandboxed apps
     std::atomic<bool> quit_{false};
     std::atomic<uint32_t> streams_{0}; // so far: which engines the next one takes
     std::list<Peer> peers_;
