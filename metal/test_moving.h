@@ -61,6 +61,17 @@ static void m_geometry(struct wf_rays_geometry_in *g, int kind, int moves) { /* 
         g->boxes = 1, g->stride = 32;
     }
 }
+/* whether an instance is pressed nearly flat at some time: what is met in there depends on the last bits of single precision */
+static int m_flat(const float *m, uint32_t keys) {
+    for (uint32_t at = 0; at <= 16 * (keys - 1); at++) {
+        const uint32_t key = at / 16 < keys - 1 ? at / 16 : keys - 1, next = key + 1 < keys ? key + 1 : key;
+        double c[3][3], x[3];
+        for (int k = 0; k < 9; k++) c[k / 3][k % 3] = m[12 * key + k] + (m[12 * next + k] - m[12 * key + k]) * (at - 16. * key) / 16;
+        ttu_cross(c[0], c[1], x);
+        if (fabs(ttu_dot(x, c[2])) < .1) return 1;
+    }
+    return 0;
+}
 static int m_make(struct wf_rays_shape *s, uint32_t i) {
     struct wf_rays_primitive p;
     const char *wrong = wf_rays_primitive_make(&p, m_shape[i].g, m_shape[i].count);
@@ -100,9 +111,11 @@ static struct m_hit m_search(const struct m_ray *r, float time, const struct m_s
                 uint32_t is = 0;
                 float to[3] = {0};
                 if (g->boxes) {
-                    double o[3], b = 0, a = 0, c = -m_balls[p][3] * (double)m_balls[p][3];
-                    for (int k = 0; k < 3; k++) o[k] = (double)ray[k] - m_balls[p][k] - (k ? 0 : time), a += (double)ray[3 + k] * ray[3 + k], b += o[k] * ray[3 + k], c += o[k] * o[k];
-                    const double e = b * b - a * c, x = (-b - sqrt(fmax(e, 0))) / a;
+                    /* in single precision, as app_motion.metal does it */
+                    float o[3], b = 0, a = 0, c = 0;
+                    for (int k = 0; k < 3; k++) o[k] = ray[k] - m_balls[p][k] - (k ? 0 : time), a += ray[3 + k] * ray[3 + k], b += o[k] * ray[3 + k], c += o[k] * o[k];
+                    c -= m_balls[p][3] * m_balls[p][3];
+                    const float e = b * b - a * c, x = (-b - sqrtf(fmaxf(e, 0))) / a;
                     if (e >= 0 && x >= r->tmin && x < t) is = 2, to[0] = (float)x;
                 } else {
                     struct rays_box b;
@@ -144,8 +157,9 @@ static int m_test(int rounds) {
             *in = (struct wf_rays_instance_in){.mask = rnd(4) ? 255 : 1u << rnd(12), .user_id = 100 + i, .shape = &shapes_[rnd(M_SHAPES)]};
             if (moves && rnd(2)) in->states = m_states();
             float *m = calloc(M_KEYS, 48);
-            for (int k = 0; k < 12 * M_KEYS; k++)
+            do for (int k = 0; k < 12 * M_KEYS; k++)
                 m[k] = k >= 12 ? m[k - 12] + f(-.2, .2) * (k % 12 >= 9 ? 5 : 1) : k >= 9 ? f(-6, 6) : (k % 4 ? 0 : 1) + f(-.6, .6);
+            while (m_flat(m, in->states.count > 1 ? in->states.count : 1));
             memcpy(in->to_world, m, 48);
             in->moves = m;
         }
