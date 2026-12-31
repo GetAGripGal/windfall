@@ -130,8 +130,10 @@ it off, and `WINDFALL_RAYS_LOG=1` prints what is built. Not run on a card yet.
 - **RDNA4 runs waves of 32 threads**, the size of Metal's SIMD-groups, except for kernels with matrix instructions. There the
   compiler also merges neighboring accesses to large private arrays, and adds to a shared counter once per wave instead of once
   per thread. The memory for private arrays is cut to fit each kernel, so that one with small arrays gets more waves. No other card has run it. `WINDFALL_WAVE=32`, `WINDFALL_PASSES=3` and `WINDFALL_SCRATCH_CUT=1` turn it on for RDNA1 to 3;
-  64, 0 and 0 turn it off on RDNA4. Compiled kernels on disk don't tell the two compiler settings apart: give each choice its own
-  `WINDFALL_KERNEL_CACHE` path.
+  64, 0 and 0 turn it off on RDNA4.
+- **Large kernels fetch their code ahead on RDNA4.** Cycles' largest kernel has far more code than a pair of cores can keep in its
+  instruction cache, and nearly half of its fetches had to wait. Kernels with more than 32 KB of code now ask for the next 6 lines of
+  64 bytes as they go (`mesa/patches/aco-code-prefetch.patch`). `WINDFALL_CODE_PREFETCH=n` asks for another number, 0 for none.
 - **Textures are linear on AMD cards** (tiled on Nvidia's, see `nvidia/README.md`). `aco/paco_texture.c` lays a texture out as rows of
   texels, so the copy kernel can fill and read it, and makes the descriptor the
   GPU's image instructions use. The pixel format is in the descriptor, so a
