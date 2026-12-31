@@ -4054,6 +4054,12 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     if (800 / sgprs < waves) waves = 800 / sgprs;
     if (waves > 10) waves = 10;
     NSUInteger max = (NSUInteger)waves * 4 * 64;
+    if (v->h.user_sgprs & PACO_WAVE32) {
+        /* RDNA: 2 SIMDs per CU, at most 16 waves each, 1024 VGPRs for waves of 32 (Navi 48: 1536, given out in 24) */
+        const uint32_t step = gPol.gfx12 ? 24 : 16, file = gPol.gfx12 ? 1536 : 1024;
+        const uint32_t fit = file / ((vgprs + step - 1) / step * step);
+        max = (NSUInteger)(fit > 16 ? 16 : fit) * 2 * 32;
+    }
     if (max > 1024) max = 1024;
     if (descMax && descMax < max) max = descMax;
     p->_maxThreads = max;
