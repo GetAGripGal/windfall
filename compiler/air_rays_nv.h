@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: MIT
+ * air_rays_nv: Metal's ray tracing calls in compute kernels, for Nvidia's ray tracing cores. */
+#ifndef AIR_RAYS_NV_H
+#define AIR_RAYS_NV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+struct mf_air_linked_function;
+struct LLVMOpaqueModule; /* what an LLVMModuleRef points to */
+
+/* The question to the cores, which air2nir turns into nir_ttu_op_bundle_nv. Its arguments and results: see there */
+#define MF_AIR_RAY_SESSION "air2nir.ray_session"
+
+/* Replaces the module's calls of air.intersect with walks through the scene that ask the cores and call the intersection
+ * functions among `linked`, which are numbered from 1 on. `air`: the bitcode that the module was read from. */
+bool mf_air_rays(struct LLVMOpaqueModule *mod, const void *air, size_t air_size, const struct mf_air_linked_function *linked,
+                 unsigned linked_count, char *err, size_t err_size);
+#ifdef __cplusplus
+}
+#endif
+#endif

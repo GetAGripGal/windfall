@@ -27,7 +27,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 MESA_LIBS=($(cat "$PROJECT/build/windfall-aco/mesa.libs"))
-LLVM_LIBS=($("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
+LLVM_LIBS=($("$LLVM_CONFIG" --link-static --libs core bitreader asmparser linker ipo instcombine scalaropts transformutils analysis target))
 xcrun clang -arch arm64 -O2 -c "$PROJECT/compiler/mfcs_zstd_stubs.c" -o "$OUT/zstd_stubs.o"
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -I"$PROJECT/amdgpu" -I"$PROJECT/aco" \
     -I"$("$LLVM_CONFIG" --includedir)" \

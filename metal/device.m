@@ -2816,13 +2816,13 @@ static BOOL host_range_writable(const void *p, uint64_t n) {
 
 /* preferHigh: GPU-only VRAM above the aperture first (private buffers, big
  * or read-only host-backed ones), else the aperture first. */
-static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+static WindfallBuffer *new_buffer_of(Class kind, id device, NSUInteger length, NSUInteger options, int preferHigh) {
     if (!length || !gPol.ready) return nil;
     const uint64_t alloc = ((uint64_t)length + kAlign - 1) & ~(uint64_t)(kAlign - 1);
     uint64_t offset = 0;
     int high = 0;
     if (!heap_alloc_any(alloc, preferHigh, &offset, &high)) return nil;
-    WindfallBuffer *b = [[WindfallBuffer alloc] init];
+    WindfallBuffer *b = [[kind alloc] init];
     b->_device = [device retain];
     b->_length = length;
     b->_allocLength = alloc;
@@ -2841,6 +2841,9 @@ static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger optio
     managed_init(b);
     b->_unread = b->_host && !b->_managed && unread_on();
     return b;
+}
+static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
+    return new_buffer_of([WindfallBuffer class], device, length, options, preferHigh);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3371,8 +3374,9 @@ WF_FORWARDING("MTLHeap", "MTLAllocation")
 /* ------------------------------------------------------------------------- */
 /* Command queue, command buffer, blit encoder                               */
 /* ------------------------------------------------------------------------- */
-typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync } WfOpKind;
+typedef enum { OpFill, OpCopy, OpCopyRows, OpCopyPlane, OpDispatch, OpSync, OpRays } WfOpKind;
 struct WfDispatch;
+struct WfRays;
 typedef struct {
     WfOpKind kind;
     WindfallBuffer *dst, *src; /* retained */
@@ -3381,8 +3385,16 @@ typedef struct {
     struct paco_plane_side dstSide, srcSide; /* OpCopyPlane, also with rows and length */
     uint8_t value;
     struct WfDispatch *dispatch; /* OpDispatch: owned */
+    struct WfRays *rays; /* OpRays: owned; with dst where it writes a size (ray_tracing.h) */
 } WfOp;
 static void free_dispatch(struct WfDispatch *d);
+static void free_rays(struct WfRays *r);
+static void rays_mark_op(const WfOp *op);
+static void rays_prepare_op(const WfOp *op);
+static int rays_record_op(const WfOp *op);
+static BOOL rays_supported(void);
+static BOOL rays_only(const WfOp *ops, uint32_t count);
+static void rays_ahead(const WfOp *ops, uint32_t count);
 
 @class WindfallCommandBuffer;
 @interface WindfallCommandQueue : NSObject {
@@ -3395,6 +3407,7 @@ static void free_dispatch(struct WfDispatch *d);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    uint64_t _otherSeq; /* the last one that may do more than build acceleration structures */
     uint32_t _pendingFence; /* its last commit that didn't count as completed at once (late_add); under gpuLock */
     /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
     pthread_mutex_t _handlerLock;
@@ -4761,6 +4774,10 @@ WF_FORWARDING("MTLIndirectCommandBuffer", "MTLResource")
 static void mark_reads(const WfOp *op) {
     const uint64_t gen = gPol.commitGen;
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_mark_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         if (op->dispatch->args) op->dispatch->args->_readGen = gen;
         EACH_SLOT(s, op->dispatch->slots)
@@ -4775,6 +4792,10 @@ static void mark_reads(const WfOp *op) {
 }
 static void prepare_op(const WfOp *op) {
     if (op->kind == OpSync) return;
+    if (op->kind == OpRays) {
+        rays_prepare_op(op);
+        return;
+    }
     if (op->kind == OpDispatch) {
         prepare_dispatch(op);
         return;
@@ -4786,6 +4807,7 @@ static void prepare_op(const WfOp *op) {
 /* Adds one operation to the batch. Holds gpuLock. */
 static int record_op(const WfOp *op) {
     if (op->kind == OpDispatch) return record_dispatch(op);
+    if (op->kind == OpRays) return rays_record_op(op);
     if (op->kind == OpSync) return 1; /* finish_op */
     if (op->kind == OpFill) {
         const uint64_t at = op->dst->_offset + op->dstOffset;
@@ -4822,7 +4844,7 @@ static void finish_op(const WfOp *op) {
         managed_read_back(op->dst);
         return;
     }
-    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : "(blit copy)";
+    gFinishName = op->kind == OpDispatch ? op->dispatch->pso->_name : op->kind == OpFill ? "(blit fill)" : op->kind == OpRays ? "(acceleration structure)" : "(blit copy)";
     if (op->kind == OpDispatch) {
         EACH_SLOT(s, op->dispatch->slots) [op->dispatch->buf[s] finishCommit];
         EACH_USED(i, op->dispatch) [op->dispatch->used->_item[i].buf finishCommit];
@@ -4863,6 +4885,8 @@ static void print_op(uint32_t i, const WfOp *op) {
                 op->kind == OpCopy ? 1 : op->rows);
     } else if (op->kind == OpSync) {
         fprintf(stderr, "[WindfallMetal]  op %u synchronize VRAM 0x%llx\n", i, (unsigned long long)op->dst->_offset);
+    } else if (op->kind == OpRays) {
+        fprintf(stderr, "[WindfallMetal]  op %u acceleration structure\n", i);
     } else {
         const struct WfDispatch *d = op->dispatch;
         fprintf(stderr, "[WindfallMetal]  op %u %s grid %ux%ux%u local %ux%ux%u\n", i, d->pso->_name, d->groups[0],
@@ -5073,11 +5097,18 @@ static int op_needs_finish(const WfOp *op) {
 }
 
 /* the command buffer's turn on its queue: wait for every one enqueued before it */
-static void queue_take_seq(WindfallCommandBuffer *cb) {
+/* `final`: it's being committed, nothing is added to it anymore. Returns whether it, and those before it that aren't done, only
+ * build acceleration structures. */
+static BOOL queue_take_seq(WindfallCommandBuffer *cb, BOOL final) {
     WindfallCommandQueue *q = cb->_queue;
     pthread_mutex_lock(&q->_orderLock);
-    if (!cb->_seq) cb->_seq = ++q->_lastSeq;
+    if (!cb->_seq) {
+        cb->_seq = ++q->_lastSeq;
+        if (!final || !rays_only(cb->_ops, cb->_opCount)) q->_otherSeq = cb->_seq;
+    }
+    const BOOL only = q->_otherSeq <= q->_doneSeq;
     pthread_mutex_unlock(&q->_orderLock);
+    return only;
 }
 static void queue_wait_turn(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
@@ -5255,6 +5286,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
         [_ops[i].dst release];
         [_ops[i].src release];
         free_dispatch(_ops[i].dispatch);
+        free_rays(_ops[i].rays);
     }
     free(_ops);
     [_completedHandlers release];
@@ -5371,7 +5403,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
 }
 - (void)enqueue {
     if (_status != MTLCommandBufferStatusNotEnqueued) return;
-    queue_take_seq(self);
+    queue_take_seq(self, NO);
     _status = MTLCommandBufferStatusEnqueued;
 }
 /* Shared events, by the CPU: signaled once the card is done with the whole command buffer, and waited for before any of it.
@@ -5417,9 +5449,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
  * (deferred below): then its fence and the thread for its handlers complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
-    queue_take_seq(self);
+    const BOOL ahead = queue_take_seq(self, YES);
     _status = MTLCommandBufferStatusCommitted;
     [self retain];
+    if (ahead && !_encodeFailed && ![_waits count]) rays_ahead(_ops, _opCount);
     queue_wait_turn(self);
     [self waitForEvents];
     _status = MTLCommandBufferStatusScheduled;
@@ -5461,6 +5494,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
             prof_add(_ops[i].kind == OpDispatch ? _ops[i].dispatch->pso->_name
                      : _ops[i].kind == OpFill   ? "(blit fill)"
                      : _ops[i].kind == OpSync   ? "(synchronize)"
+                     : _ops[i].kind == OpRays   ? "(acceleration structure)"
                                                 : "(blit copy)",
                      now_s() - p0);
         }
@@ -5756,7 +5790,7 @@ static int wf_for_this_process(void) {
 - (BOOL)supportsFamily:(MTLGPUFamily)family { return family == MTLGPUFamilyCommon1; }
 - (BOOL)supportsFeatureSet:(NSUInteger)fs { (void)fs; return NO; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1; }
-- (BOOL)supportsRaytracing { return NO; }
+- (BOOL)supportsRaytracing { return rays_supported(); }
 - (BOOL)supportsFunctionPointers { return NO; }
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supports32BitFloatFiltering { return YES; }
@@ -6020,3 +6054,5 @@ static int is_private(NSUInteger options) {
  * raising. */
 WF_FORWARDING("MTLDevice", "MTLDeviceSPI")
 @end
+
+#include "ray_tracing.h"
