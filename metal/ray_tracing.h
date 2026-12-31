@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Metal ray tracing in compute kernels: acceleration structures, the encoder that builds them, and intersection function tables.
- * Included by device.m. For Nvidia cards: the CPU builds what their ray tracing cores read (rays.h), when the command buffer
+ * Included by device.m. For Nvidia cards and RDNA4: the CPU builds what their ray tracing units read (rays.h, rays_amd.h), when the command buffer
  * comes to it, and compiler/air_rays_nv.cpp makes the kernels that ask the cores.
  *
  * A structure is a small buffer that never moves, the struct wf_rays_head, and its memory proper (the body), which each build makes
@@ -23,11 +23,11 @@ static id rays_o(id o, const char *name) {
     return o && [o respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(o, s) : nil;
 }
 
-/* WINDFALL_RAYTRACING=0: apps are told that the card has none */
+/* WINDFALL_RAYTRACING=0: apps are told that the card has none. RDNA4 only has it with 1 so far */
 static BOOL rays_supported(void) {
     static int on = -1;
-    if (on < 0) on = !getenv("WINDFALL_RAYTRACING") || atoi(getenv("WINDFALL_RAYTRACING"));
-    return on && gPol.nvidia;
+    if (on < 0) on = getenv("WINDFALL_RAYTRACING") ? atoi(getenv("WINDFALL_RAYTRACING")) : gPol.nvidia;
+    return on && (gPol.nvidia || gPol.gfx12);
 }
 
 /* ---- acceleration structures ---- */
@@ -307,6 +307,7 @@ static void rays_prepare_op(const WfOp *op) {
 static int rays_record_op(const WfOp *op) {
     struct WfRays *r = op->rays;
     const char *wrong = NULL;
+    wf_rays_amd = !gPol.nvidia;
     @autoreleasepool {
         if (r->kind == RaysPrimitive) wrong = rays_build_geometries(r);
         else if (r->kind == RaysInstance) wrong = rays_build_instances(r);
