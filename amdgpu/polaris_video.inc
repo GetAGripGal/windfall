@@ -24,6 +24,7 @@ enum : uint32_t {
     mmUVD_LMI_RBC_RB_64BIT_BAR_HIGH = 0x3c68,
     mmUVD_LMI_RBC_RB_64BIT_BAR_LOW = 0x3c69,
     mmUVD_SEMA_CNTL = 0x3d00,
+    mmUVD_CTX_INDEX = 0x3d28, // then CTX_DATA
     mmUVD_CGC_GATE = 0x3d2a,
     mmUVD_CGC_CTRL = 0x3d2c,
     mmUVD_GP_SCRATCH4 = 0x3d38,
@@ -177,6 +178,7 @@ private:
 
     // The fence can overtake the last bytes of a picture: until the block has written everything
     void settle(VideoWork what) {
+        if (g_videoTrial & 512) sleep_us(3000);
         if (g_videoTrial & 16) return;
         const uint64_t from = now_us();
         uint32_t status = 0, first = 0, n = 0;
@@ -213,6 +215,20 @@ private:
             smc_msg(g_, b.mask, 1u << (levels - 1));
             smc_msg(g_, b.enable, 0, false);
         }
+    }
+
+    // The gates open and closed by software only: else the memory interface can stop with writes left (uvd_v6_0_set_clockgating_state)
+    void uvd_clocks_on() const {
+        printf("  UVD: gates 0x%x 0x%x, control 0x%x 0x%x\n", g_.rd(mmUVD_CGC_GATE), g_.rd(mmUVD_SUVD_CGC_GATE), g_.rd(mmUVD_CGC_CTRL), g_.rd(mmUVD_SUVD_CGC_CTRL)); // TEMPORARY
+        g_.mask(mmUVD_SUVD_CGC_GATE, 0, 0x1fff);
+        g_.wr(mmUVD_CGC_GATE, 0);
+        if (g_videoTrial & 256) return;
+        g_.mask(mmUVD_CGC_CTRL, 0xfffff802 /* all *_MODE */ | 0x7fc, 1 | 1u << 2 | 4u << 6); // DYN_CLOCK_MODE, CLK_GATE_DLY_TIMER, CLK_OFF_DELAY
+        g_.mask(mmUVD_SUVD_CGC_CTRL, 0x1f, 0);
+        constexpr uint32_t kCgcMemCtrl = 0xc0;
+        g_.wr(mmUVD_CTX_INDEX, kCgcMemCtrl);
+        const uint32_t v = g_.rd(mmUVD_CTX_INDEX + 1);
+        g_.wr(mmUVD_CTX_INDEX, kCgcMemCtrl), g_.wr(mmUVD_CTX_INDEX + 1, v | 0xfff);
     }
 
     bool start_uvd(uint32_t image) const {
@@ -257,6 +273,7 @@ private:
         g_.mask(mmUVD_MASTINT_EN, 0, 1u << 1 | 1u << 2);
         g_.mask(mmUVD_STATUS, 2u << 1, 0);
 
+        uvd_clocks_on();
         const uint64_t decode = g_.mc(ring(VideoWork::Decode));
         constexpr uint32_t kNoFetch = 1u << 16;
         const uint32_t control = 12 /* log2 of the bytes */ | 1u << 8 | 1u << 24 | 1u << 28; // RB_BLKSZ, RB_NO_UPDATE, RB_RPTR_WR_EN

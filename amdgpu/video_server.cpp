@@ -202,6 +202,12 @@ private:
 
     bool ready() { // with the lock
         if (stuck_ || streams_ >= 16) return false;
+        unsigned trial = 0; // for the first tests only
+        if (FILE *t = fopen("/tmp/windfall-video-trial", "r")) {
+            if (fscanf(t, "%u", &trial) != 1) trial = 0;
+            fclose(t), printf("Video: trial %u\n", trial);
+        }
+        windfall::amdgpu::g_videoTrial = trial;
         if (!block_ && !(block_ = host_.start())) return printf("Video: the block does not start\n"), false;
         last_ = Clock::now();
         return true;
@@ -215,12 +221,6 @@ private:
     video::Reply open(Stream &s, const vcn::Format &f) {
         const std::scoped_lock lock(inputMutex_, ramMutex_, mutex_);
         if (!ready()) return {};
-        unsigned trial = 0; // for the first tests only
-        if (FILE *t = fopen("/tmp/windfall-video-trial", "r")) {
-            if (fscanf(t, "%u", &trial) != 1) trial = 0;
-            fclose(t), printf("Video: trial %u\n", trial);
-        }
-        windfall::amdgpu::g_videoTrial = trial;
         s.work = f.hevc ? VideoWork::EncodeHevc : VideoWork::EncodeH264;
         if (block_->generation() > 3) s.encoder = std::make_unique<vcn::Encoder>(f, block_->interface(), block_->generation());
         else if (!polaris::usable(f)) return printf("Video: %ux%u is larger than this card encodes\n", f.width, f.height), video::Reply{};
