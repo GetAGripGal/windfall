@@ -3550,7 +3550,24 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
         displays::KernelHost kernel(g_accel);
         displays::Desktop desktop(*heads, allocate, kernel, caps, g_cardDraws, size);
         uint32_t place = 0;
-        desktop.open([&](bool) { return std::make_unique<amd::Copier>(ring, place++); });
+        displays::SecondScreen::Host second; // through the host window, which the card reaches at window[0]
+        uint64_t window[4] = {};
+        n = 4;
+        const bool vga = caps & WF_CAP_VGA && caps & WF_CAP_HOST_WINDOW && IOConnectCallScalarMethod(g_accel, WF_SEL_HOST, nullptr, 0, window, &n) == KERN_SUCCESS && window[1];
+        second.allocate = [&](uint64_t bytes, uint64_t &handle, uint64_t &address) {
+            const uint64_t want[2] = {bytes, WF_ALLOC_HOST};
+            uint32_t count = 1;
+            if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, want, 2, &handle, &count) != KERN_SUCCESS) return false;
+            address = window[0] + (handle - WF_HOST_OFFSET);
+            return true;
+        };
+        second.release = [](uint64_t handle) { IOConnectCallScalarMethod(g_accel, WF_SEL_FREE, &handle, 1, nullptr, nullptr); };
+        second.show = [](uint64_t handle, uint32_t width, uint32_t height, uint32_t pitch, uint64_t &held) {
+            const uint64_t frame[4] = {handle, width | uint64_t(height) << 32, pitch, 0};
+            uint32_t count = 1;
+            return IOConnectCallScalarMethod(g_accel, WF_SEL_VGA, frame, 4, &held, &count) == KERN_SUCCESS;
+        };
+        desktop.open([&](bool) { return std::make_unique<amd::Copier>(ring, place++); }, vga ? &second : nullptr);
         printf("%s draws macOS's displays\n", g_cardDraws ? "the card" : "the host's GPU"), fflush(stdout);
         const uint64_t begin = ring.now_us();
         while (!dmadesk::g_quit && (seconds <= 0 || double(ring.now_us() - begin) < seconds * 1e6)) desktop.tick(), usleep(1000);
@@ -3562,7 +3579,7 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
     }
     return 0;
 #else
-    return printf("displays is for a Pi 5\n"), kNoDisplays;
+    return printf("displays is for a Pi 5 or an Altra\n"), kNoDisplays;
 #endif
 }
 
