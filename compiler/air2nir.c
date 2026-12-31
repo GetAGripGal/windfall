@@ -7419,7 +7419,7 @@ mf_air_private_named_words(uint32_t most)
 }
 
 /* Private arrays of up to g_private_named_words, with at least four accesses at a fixed place for each one with a run-time index.
- * Those in loops count, if there are any: filling an array takes many too, but only once. */
+ * Only those in loops count: filling an array takes many too, but only once. */
 static void
 find_named_arrays(nir_shader *s, struct set *found)
 {
@@ -7427,11 +7427,13 @@ find_named_arrays(nir_shader *s, struct set *found)
    nir_foreach_function_temp_variable(var, impl) {
       if (!glsl_type_is_array(var->type) || glsl_get_aoa_size(var->type) > g_private_named_words)
          continue;
-      unsigned fixed[2] = {0}, calculated[2] = {0}; /* outside of loops, in them */
+      unsigned fixed = 0, calculated = 0;
       nir_foreach_block(block, impl) {
          bool in_loop = false;
          for (nir_cf_node *n = block->cf_node.parent; n && !in_loop; n = n->parent)
             in_loop = n->type == nir_cf_node_loop;
+         if (!in_loop)
+            continue;
          nir_foreach_instr(instr, block) {
             if (instr->type != nir_instr_type_intrinsic)
                continue;
@@ -7442,13 +7444,12 @@ find_named_arrays(nir_shader *s, struct set *found)
             if (nir_deref_instr_get_variable(deref) != var)
                continue;
             if (nir_deref_instr_has_indirect(deref))
-               calculated[in_loop]++;
+               calculated++;
             else
-               fixed[in_loop]++;
+               fixed++;
          }
       }
-      const bool loops = fixed[1] || calculated[1];
-      if ((calculated[0] || calculated[1]) && fixed[loops] >= 4 * calculated[loops])
+      if (fixed && fixed >= 4 * calculated)
          _mesa_set_add(found, var);
    }
 }
