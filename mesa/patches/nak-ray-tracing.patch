@@ -1,0 +1,755 @@
+NAK: one question to the ray tracing cores (TTU) as one instruction, ttu_op_bundle_nv.
+
+After "nak/sm120: add TTU instructions and encodings" and "nak/nir: lower ray queries
+to SM120 TTU operations" by ltntpxl (Mesa merge request 43624, MIT). Different here:
+- The bundle gets its scoreboards as a whole, before it's written out, so that nothing
+  waits inside of the session. TTUOPEN waits for every access before it.
+- Question and answer never share registers.
+- Also for shader model 8.6, whose encoding lacks bit 109, with a NOP after TTUOPEN.
+- A kernel that spills keeps enough registers for a bundle.
+
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+index a1b6af9..12454cf 100644
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -1151,6 +1151,7 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_load_global_transpose_amd:
+    case nir_intrinsic_load_deref_transpose_amd:
+    case nir_intrinsic_load_global_tr_amd:
++   case nir_intrinsic_ttu_op_bundle_nv:
+       is_divergent = true;
+       break;
+ 
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index 1c69db1..8605e69 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3042,6 +3042,18 @@ intrinsic("subgroup_barrier_index_intel", dest_comp=1, src_comp=[],
+           bit_sizes=[32], indices=[BASE])
+ 
+ # NVIDIA-specific intrinsics
++
++# One complete SM120 TTU operation bundle.  The first seven sources are the
++# unique vec4 payloads for input slots 0x00, 0x04, 0x05, 0x08, 0x10, 0x18,
++# and 0x19.  Slot 0x20 reuses the slot 0x10 payload.  The last source is the
++# corresponding vec8 of lane predicates.
++#
++# Each 64-bit destination component represents one output GPR pair. Components
++# 0..11 contain the two pairs from slots 0x38, 0x3c, 0x3d, 0x32, 0x31, and 0x30;
++# components 12..15 are unused padding required by NIR's vector-size rules.
++intrinsic("ttu_op_bundle_nv", src_comp=[4, 4, 4, 4, 4, 4, 4, 8],
++          dest_comp=16, bit_sizes=[64])
++
+ # src[] = { index, offset }.
+ intrinsic("ldc_nv", dest_comp=0, src_comp=[1, 1],
+           indices=[BASE, ACCESS, ALIGN_MUL, ALIGN_OFFSET],
+diff --git a/src/nouveau/compiler/nak/assign_regs.rs b/src/nouveau/compiler/nak/assign_regs.rs
+index c02146b..ad2dbcb 100644
+--- a/src/nouveau/compiler/nak/assign_regs.rs
++++ b/src/nouveau/compiler/nak/assign_regs.rs
+@@ -856,6 +856,12 @@ fn instr_assign_regs_file(
+         }
+     }
+ 
++    // The answers of the ray tracing cores must not share registers with the
++    // question: an instruction in a bundle can't wait for the ones before it.
++    if matches!(instr.op, Op::TtuOpBundle(_)) {
++        vec_dsts_map_to_killed_srcs = false;
++    }
++
+     if vec_dsts_map_to_killed_srcs {
+         let mut vra = VecRegAllocator::new(ra);
+         instr_remap_srcs_file(instr, &mut vra);
+@@ -1495,7 +1501,14 @@ impl Shader<'_> {
+             && matches!(self.info.stage, ShaderStageInfo::Compute(_))
+             && !DEBUG.spill()
+         {
+-            max_gprs = min(max_gprs, 32 - hw_reserved_gprs);
++            // A question to the ray tracing cores and its answer alone take 52.
++            let rays = f.blocks.iter().any(|b| {
++                b.instrs
++                    .iter()
++                    .any(|i| matches!(i.op, Op::TtuOpBundle(_)))
++            });
++            let enough = if rays { 64 } else { 32 };
++            max_gprs = min(max_gprs, enough - hw_reserved_gprs);
+         }
+ 
+         if total_gprs > max_gprs {
+diff --git a/src/nouveau/compiler/nak/calc_instr_deps.rs b/src/nouveau/compiler/nak/calc_instr_deps.rs
+index e5f49b5..ab545d4 100644
+--- a/src/nouveau/compiler/nak/calc_instr_deps.rs
++++ b/src/nouveau/compiler/nak/calc_instr_deps.rs
+@@ -1055,7 +1055,7 @@ fn calc_delays(f: &mut Function, sm: &ShaderModelInfo) -> u64 {
+         for (ip, i) in b.instrs.iter_mut().enumerate() {
+             let delay = cycles[ip] - cycles.get(ip + 1).copied().unwrap_or(0);
+             let delay: u8 = delay.try_into().expect("Delay overflow");
+-            i.deps.delay = delay.max(MIN_INSTR_DELAY);
++            i.deps.delay = i.deps.delay.max(delay.max(MIN_INSTR_DELAY));
+         }
+     }
+ 
+@@ -1145,10 +1145,14 @@ impl Shader<'_> {
+ 
+         if DEBUG.serial() {
+             self.assign_deps_serial();
++            for f in &mut self.functions {
++                f.lower_ttu_op_bundles(self.sm);
++            }
+         } else {
+             let mut min_num_static_cycles = 0u64;
+             for f in &mut self.functions {
+                 assign_barriers(f, self.sm);
++                f.lower_ttu_op_bundles(self.sm);
+                 min_num_static_cycles += calc_delays(f, self.sm);
+             }
+ 
+diff --git a/src/nouveau/compiler/nak/from_nir.rs b/src/nouveau/compiler/nak/from_nir.rs
+index 90f5274..a4c9b22 100644
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -2624,6 +2624,35 @@ impl<'a> ShaderFromNir<'a> {
+ 
+                 self.set_dst(&intrin.def, b.bmov_to_gpr(bar_out.into()).into());
+             }
++            nir_intrinsic_ttu_op_bundle_nv => {
++                let gpr_srcs = std::array::from_fn(|i| {
++                    let data = self.get_ssa(srcs[i / 2].as_def());
++                    debug_assert_eq!(data.len(), 4);
++                    let c = (i % 2) * 2;
++                    Src::from(SSARef::from([data[c], data[c + 1]]))
++                });
++                let predicates = self.get_ssa(srcs[7].as_def());
++                debug_assert_eq!(predicates.len(), 8);
++                let pred_srcs = std::array::from_fn(|i| {
++                    Src::from(Pred::from(predicates[i]))
++                });
++
++                let mut nir_dst = Vec::with_capacity(32);
++                let bundle_dsts = std::array::from_fn(|_| {
++                    let pair = b.alloc_ssa_vec(RegFile::GPR, 2);
++                    nir_dst.extend_from_slice(&pair);
++                    Dst::from(pair)
++                });
++                /* ttu_op_bundle_nv uses a vec16<u64> because NIR has no vec12.
++                 * Materialize the four unused 64-bit components as undef.
++                 */
++                for _ in 12..16 {
++                    nir_dst.push(b.undef());
++                    nir_dst.push(b.undef());
++                }
++                self.set_ssa(&intrin.def, nir_dst);
++                b.push_op(OpTtuOpBundle::new(gpr_srcs, pred_srcs, bundle_dsts));
++            }
+             nir_intrinsic_bar_sync_nv => {
+                 let src = self.get_src(&srcs[0]);
+ 
+diff --git a/src/nouveau/compiler/nak/ir.rs b/src/nouveau/compiler/nak/ir.rs
+index cdcee2b..35ac3b8 100644
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -7059,6 +7059,143 @@ impl DisplayOp for OpMemBar {
+ }
+ impl_display_for_op!(OpMemBar);
+ 
++/// Physical TTU instructions created when [`OpTtuOpBundle`] is expanded after
++/// optimization, scheduling, and register allocation.
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpTtuOpen {}
++
++impl DisplayOp for OpTtuOpen {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "ttuopen")
++    }
++}
++impl_display_for_op!(OpTtuOpen);
++
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpTtuMacroFuse {}
++
++impl DisplayOp for OpTtuMacroFuse {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "ttumacrofuse")
++    }
++}
++impl_display_for_op!(OpTtuMacroFuse);
++
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpTtuStore {
++    #[src_type(GPR)]
++    pub pairs: [Src; 2],
++    pub slot: u8,
++}
++
++impl DisplayOp for OpTtuStore {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(
++            f,
++            "ttust q[{:#04x}] {} {}",
++            self.slot, self.pairs[0], self.pairs[1]
++        )
++    }
++}
++impl_display_for_op!(OpTtuStore);
++
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpTtuGo {}
++
++impl DisplayOp for OpTtuGo {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "ttugo")
++    }
++}
++impl_display_for_op!(OpTtuGo);
++
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpTtuLoad {
++    #[dst_type(Vec)]
++    pub pairs: [Dst; 2],
++    pub slot: u8,
++    pub close: bool,
++}
++
++impl DisplayOp for OpTtuLoad {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "ttuld")?;
++        if self.close {
++            write!(f, ".close")?;
++        }
++        write!(
++            f,
++            " {} {} q[{:#04x}]",
++            self.pairs[0], self.pairs[1], self.slot
++        )
++    }
++}
++impl_display_for_op!(OpTtuLoad);
++
++/// Complete TTU operation bundle (SM80 on).
++///
++/// This virtual operation is the optimization- and allocation-level
++/// representation of the known-working operation sequence.  Keeping all
++/// inputs, predicates, and outputs on one operation preserves the sequence
++/// through generic passes and keeps every operand live until expansion.
++///
++/// `gpr_srcs` contains 14 GPR-pair sources and `pred_srcs` contains eight
++/// predicate sources.
++/// `dsts` contains the 12 GPR-pair destinations of the six output transfers.
++#[repr(C)]
++#[derive(SrcsAsSlice)]
++pub struct OpTtuOpBundle {
++    #[src_type(GPR)]
++    gpr_srcs: [Src; 14],
++    #[src_type(Pred)]
++    pred_srcs: [Src; 8],
++    dsts: [Dst; 12],
++}
++
++impl OpTtuOpBundle {
++    pub fn new(
++        gpr_srcs: [Src; 14],
++        pred_srcs: [Src; 8],
++        dsts: [Dst; 12],
++    ) -> Self {
++        Self {
++            gpr_srcs,
++            pred_srcs,
++            dsts,
++        }
++    }
++
++    pub fn into_parts(self) -> ([Src; 14], [Src; 8], [Dst; 12]) {
++        (self.gpr_srcs, self.pred_srcs, self.dsts)
++    }
++}
++
++impl DstsAsSlice for OpTtuOpBundle {
++    fn dsts_as_slice(&self) -> &[Dst] {
++        &self.dsts
++    }
++
++    fn dsts_as_mut_slice(&mut self) -> &mut [Dst] {
++        &mut self.dsts
++    }
++
++    fn dst_types(&self) -> DstTypeList {
++        DstTypeList::Uniform(DstType::Vec)
++    }
++}
++
++impl DisplayOp for OpTtuOpBundle {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "ttu.op.bundle")
++    }
++}
++impl_display_for_op!(OpTtuOpBundle);
++
+ #[repr(C)]
+ #[derive(SrcsAsSlice, DstsAsSlice)]
+ pub struct OpBClear {
+@@ -8173,6 +8310,11 @@ pub enum Op {
+     LdTram(Box<OpLdTram>),
+     CCtl(Box<OpCCtl>),
+     MemBar(Box<OpMemBar>),
++    TtuOpen(Box<OpTtuOpen>),
++    TtuMacroFuse(Box<OpTtuMacroFuse>),
++    TtuStore(Box<OpTtuStore>),
++    TtuGo(Box<OpTtuGo>),
++    TtuLoad(Box<OpTtuLoad>),
+     BClear(Box<OpBClear>),
+     BMov(Box<OpBMov>),
+     Break(Box<OpBreak>),
+@@ -8209,6 +8351,7 @@ pub enum Op {
+     Swap(Box<OpSwap>),
+     ParCopy(Box<OpParCopy>),
+     RegOut(Box<OpRegOut>),
++    TtuOpBundle(Box<OpTtuOpBundle>),
+     Out(Box<OpOut>),
+     OutFinal(Box<OpOutFinal>),
+     Nanosleep(Box<OpNanosleep>),
+@@ -8349,7 +8492,13 @@ impl Op {
+             | Op::Ipa(_)
+             | Op::CCtl(_)
+             | Op::LdTram(_)
+-            | Op::MemBar(_) => false,
++            | Op::MemBar(_)
++            | Op::TtuOpen(_)
++            | Op::TtuMacroFuse(_)
++            | Op::TtuStore(_)
++            | Op::TtuGo(_)
++            | Op::TtuLoad(_)
++            | Op::TtuOpBundle(_) => false,
+ 
+             // Control-flow ops
+             Op::BClear(_)
+@@ -8423,6 +8572,9 @@ impl Op {
+                 | Op::Bra(_)
+                 | Op::Nanosleep(_)
+                 | Op::Exit(_)
++                | Op::TtuOpen(_)
++                | Op::TtuMacroFuse(_)
++                | Op::TtuGo(_)
+         )
+     }
+ 
+@@ -8537,7 +8689,13 @@ impl Op {
+             | Op::Ipa(_)
+             | Op::CCtl(_)
+             | Op::LdTram(_)
+-            | Op::MemBar(_) => false,
++            | Op::MemBar(_)
++            | Op::TtuOpen(_)
++            | Op::TtuMacroFuse(_)
++            | Op::TtuStore(_)
++            | Op::TtuGo(_)
++            | Op::TtuLoad(_)
++            | Op::TtuOpBundle(_) => false,
+ 
+             // Control-flow ops
+             Op::BClear(_)
+@@ -8945,6 +9103,12 @@ impl Instr {
+             | Op::Atom(_)
+             | Op::CCtl(_)
+             | Op::MemBar(_)
++            | Op::TtuOpen(_)
++            | Op::TtuMacroFuse(_)
++            | Op::TtuStore(_)
++            | Op::TtuGo(_)
++            | Op::TtuLoad(_)
++            | Op::TtuOpBundle(_)
+             | Op::Kill(_)
+             | Op::Nop(_)
+             | Op::BSync(_)
+@@ -9085,6 +9249,11 @@ impl Instr {
+             | Op::LdTram(_)
+             | Op::CCtl(_)
+             | Op::MemBar(_)
++            | Op::TtuOpen(_)
++            | Op::TtuMacroFuse(_)
++            | Op::TtuStore(_)
++            | Op::TtuGo(_)
++            | Op::TtuLoad(_)
+             | Op::BClear(_)
+             | Op::BMov(_)
+             | Op::Break(_)
+@@ -9124,7 +9293,8 @@ impl Instr {
+             | Op::Out(_)
+             | Op::OutFinal(_)
+             | Op::Nanosleep(_)
+-            | Op::Annotate(_) => false,
++            | Op::Annotate(_)
++            | Op::TtuOpBundle(_) => false,
+         }
+     }
+ }
+diff --git a/src/nouveau/compiler/nak/lib.rs b/src/nouveau/compiler/nak/lib.rs
+index ed09e24..824bccd 100644
+--- a/src/nouveau/compiler/nak/lib.rs
++++ b/src/nouveau/compiler/nak/lib.rs
+@@ -12,6 +12,7 @@ mod legalize;
+ mod liveness;
+ mod lower_copy_swap;
+ mod lower_par_copies;
++mod lower_ttu_op_bundle;
+ mod opt_bar_prop;
+ mod opt_copy_prop;
+ mod opt_crs;
+diff --git a/src/nouveau/compiler/nak/lower_ttu_op_bundle.rs b/src/nouveau/compiler/nak/lower_ttu_op_bundle.rs
+new file mode 100644
+index 0000000..f32e42d
+--- /dev/null
++++ b/src/nouveau/compiler/nak/lower_ttu_op_bundle.rs
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: MIT
++
++//! Expand the ray query meta-op into a session with the ray tracing cores.
++
++use crate::ir::*;
++
++/*
++ * The order of these descriptors is the operand order of
++ * nir_ttu_op_bundle_nv and OpTtuOpBundle.  Slot values name TTU-internal
++ * transfer locations; they are not register numbers or memory offsets.
++ */
++struct StoreDesc {
++    slot: u8,
++    src: usize,
++}
++
++const STORES: [StoreDesc; 8] = [
++    StoreDesc { slot: 0x00, src: 0 }, // primary control
++    StoreDesc { slot: 0x04, src: 1 }, // ray origin and tmin
++    StoreDesc { slot: 0x05, src: 2 }, // ray direction and tmax
++    StoreDesc { slot: 0x08, src: 3 }, // secondary control
++    StoreDesc { slot: 0x10, src: 4 }, // continuation group 0
++    StoreDesc { slot: 0x18, src: 5 }, // continuation group 1
++    StoreDesc { slot: 0x19, src: 6 }, // continuation group 2
++    StoreDesc { slot: 0x20, src: 4 }, // root node
++];
++
++struct LoadDesc {
++    slot: u8,
++    close: bool,
++}
++
++const LOADS: [LoadDesc; 6] = [
++    // Continuation groups 0, 1, and 2
++    LoadDesc {
++        slot: 0x38,
++        close: false,
++    },
++    LoadDesc {
++        slot: 0x3c,
++        close: false,
++    },
++    LoadDesc {
++        slot: 0x3d,
++        close: false,
++    },
++    // Instance and SBT metadata
++    LoadDesc {
++        slot: 0x32,
++        close: false,
++    },
++    // Metadata context
++    LoadDesc {
++        slot: 0x31,
++        close: false,
++    },
++    // Event payload and bundle close
++    LoadDesc {
++        slot: 0x30,
++        close: true,
++    },
++];
++
++fn src_to_pred(src: Src) -> Pred {
++    assert!(src.src_ref.is_predicate());
++    let (pred_ref, base_inv) = match src.src_ref {
++        SrcRef::True => (PredRef::None, false),
++        SrcRef::False => (PredRef::None, true),
++        SrcRef::Reg(reg) => (PredRef::Reg(reg), false),
++        _ => panic!("invalid TTU predicate"),
++    };
++    let modifier_inv = match src.src_mod {
++        SrcMod::None => false,
++        SrcMod::BNot => true,
++        _ => panic!("invalid TTU predicate modifier"),
++    };
++    Pred {
++        pred_ref,
++        pred_inv: base_inv ^ modifier_inv,
++    }
++}
++
++impl Function {
++    /// Writes out each bundle as
++    ///
++    ///    TTUOPEN
++    ///    TTUMACROFUSE            that keeps what follows together
++    ///    8 x @predicate TTUST    question
++    ///    TTUGO
++    ///    6 x TTULD               answer, the last one closes the session
++    ///
++    /// No other instruction may come in between, and nothing after TTUOPEN may
++    /// wait for a scoreboard.  So this runs after the scoreboards are assigned
++    /// to the bundle as a whole: TTUOPEN does its waiting, all TTUST signal
++    /// that the question's registers are read, all TTULD that the answer is
++    /// there.  calc_delays() keeps the fixed delays set here.
++    pub fn lower_ttu_op_bundles(&mut self, sm: &ShaderModelInfo) {
++        let sm = sm.sm();
++        self.map_instrs(|instr, _| {
++            let Op::TtuOpBundle(bundle) = instr.op else {
++                return [instr].into();
++            };
++            assert!(instr.pred.is_true());
++            let deps = instr.deps;
++            let (gpr_srcs, pred_srcs, dsts) = bundle.into_parts();
++
++            let mut gpr_srcs = gpr_srcs.into_iter();
++            let pairs: [(Src, Src); 7] = std::array::from_fn(|_| {
++                (gpr_srcs.next().unwrap(), gpr_srcs.next().unwrap())
++            });
++            let predicates: [Pred; 8] = pred_srcs.map(src_to_pred);
++
++            fn make_instr(op: impl Into<Op>, delay: u8) -> Instr {
++                let mut instr = Instr::new(op);
++                instr.deps.set_delay(delay);
++                instr
++            }
++            let mut out: Vec<Instr> = Vec::with_capacity(18);
++            let mut open = make_instr(OpTtuOpen {}, 6);
++            // As Nvidia's compiler: every earlier access has to be done
++            open.deps.add_wt_bar_mask(0x3f);
++            out.push(open);
++            if sm < 120 {
++                out.push(make_instr(OpNop { label: None }, 1));
++            }
++            out.push(make_instr(OpTtuMacroFuse {}, 4));
++            for (desc, predicate) in STORES.iter().zip(predicates) {
++                let (pair_a, pair_b) = pairs[desc.src].clone();
++                let mut part = make_instr(
++                    OpTtuStore {
++                        pairs: [pair_a, pair_b],
++                        slot: desc.slot,
++                    },
++                    1,
++                );
++                part.pred = predicate;
++                if let Some(bar) = deps.rd_bar() {
++                    part.deps.set_rd_bar(bar);
++                }
++                out.push(part);
++            }
++            out.push(make_instr(OpTtuGo {}, 1));
++
++            for (desc, pairs) in LOADS.iter().zip(dsts.chunks_exact(2)) {
++                let mut part = make_instr(
++                    OpTtuLoad {
++                        pairs: [pairs[0].clone(), pairs[1].clone()],
++                        slot: desc.slot,
++                        close: desc.close,
++                    },
++                    if desc.close { 2 } else { 1 },
++                );
++                if let Some(bar) = deps.wr_bar() {
++                    part.deps.set_wr_bar(bar);
++                }
++                out.push(part);
++            }
++            out.into()
++        });
++    }
++}
+diff --git a/src/nouveau/compiler/nak/opt_instr_sched_common.rs b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
+index c3d224f..86f1eb3 100644
+--- a/src/nouveau/compiler/nak/opt_instr_sched_common.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
+@@ -184,6 +184,14 @@ pub fn side_effect_type(op: &Op) -> SideEffect {
+         | Op::LdTram(_)
+         | Op::MemBar(_) => SideEffect::Memory,
+ 
++        // Both representations access the same ordered TTU state.
++        Op::TtuOpen(_)
++        | Op::TtuMacroFuse(_)
++        | Op::TtuStore(_)
++        | Op::TtuGo(_)
++        | Op::TtuLoad(_)
++        | Op::TtuOpBundle(_) => SideEffect::Memory,
++
+         // Matrix ops
+         Op::Imma(_) | Op::Hmma(_) | Op::Movm(_) => SideEffect::None,
+ 
+@@ -318,7 +326,8 @@ pub fn estimate_variable_latency(sm: &ShaderModelInfo, op: &Op) -> u32 {
+         | Op::Ipa(_)
+         | Op::CCtl(_)
+         | Op::LdTram(_)
+-        | Op::MemBar(_) => 32,
++        | Op::MemBar(_)
++        | Op::TtuOpBundle(_) => 32,
+ 
+         // Control-flow ops
+         Op::WarpSync(_) => 16,
+diff --git a/src/nouveau/compiler/nak/sm120_instr_latencies.rs b/src/nouveau/compiler/nak/sm120_instr_latencies.rs
+index 4c5a67f..6e45a31 100644
+--- a/src/nouveau/compiler/nak/sm120_instr_latencies.rs
++++ b/src/nouveau/compiler/nak/sm120_instr_latencies.rs
+@@ -154,6 +154,7 @@ fn op_reg_latency(op: &Op, reader: bool, op_reg_idx: usize) -> RegLatencySM100 {
+         //CCtl.i,c are coupled
+         Op::CCtl(_) => DecoupledAgu,
+         Op::MemBar(_) => Decoupled,
++        Op::TtuStore(_) | Op::TtuLoad(_) | Op::TtuOpBundle(_) => Decoupled,
+         Op::SuLd(_) => Decoupled,
+         Op::SuSt(_) => Decoupled,
+         Op::SuAtom(_) => Decoupled,
+@@ -209,6 +210,7 @@ fn op_pred_latency(op: &Op) -> PredLatencySM100 {
+ 
+         Op::Vote(_) => DispDualAlu,
+         Op::Match(_) => Decoupled,
++        Op::TtuStore(_) | Op::TtuLoad(_) | Op::TtuOpBundle(_) => Decoupled,
+         _ => {
+             panic!("Illegal op in sm120 pred latency {}", op);
+         }
+diff --git a/src/nouveau/compiler/nak/sm70_encode.rs b/src/nouveau/compiler/nak/sm70_encode.rs
+index 71254e0..b5a2dfe 100644
+--- a/src/nouveau/compiler/nak/sm70_encode.rs
++++ b/src/nouveau/compiler/nak/sm70_encode.rs
+@@ -277,7 +277,6 @@ impl SM70Encoder<'_> {
+     }
+ 
+     fn set_pred(&mut self, pred: &Pred) {
+-        assert!(!pred.is_false());
+         self.set_pred_reg(
+             12..15,
+             match pred.pred_ref {
+@@ -4074,6 +4073,82 @@ impl SM70Op for OpMemBar {
+     }
+ }
+ 
++impl SM70Op for OpTtuOpen {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, e: &mut SM70Encoder<'_>) {
++        assert!(e.sm >= 80);
++        e.set_opcode(0x3d0);
++        e.set_bit(72, true);
++        e.set_bit(109, e.sm >= 120);
++    }
++}
++
++impl SM70Op for OpTtuMacroFuse {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, e: &mut SM70Encoder<'_>) {
++        assert!(e.sm >= 80);
++        e.set_opcode(0x9d4);
++        e.set_field(40..48, 0x0f_u8);
++    }
++}
++
++impl SM70Op for OpTtuStore {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, e: &mut SM70Encoder<'_>) {
++        assert!(e.sm >= 80);
++        e.set_opcode(0x3d1);
++        e.set_bit(109, e.sm >= 120);
++        e.set_reg_src(32..40, &self.pairs[1]);
++        e.set_field(44..52, self.slot);
++        e.set_reg_src(64..72, &self.pairs[0]);
++    }
++}
++
++impl SM70Op for OpTtuGo {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, e: &mut SM70Encoder<'_>) {
++        assert!(e.sm >= 80);
++        e.set_opcode(0x3d3);
++        e.set_bit(109, e.sm >= 120);
++    }
++}
++
++impl SM70Op for OpTtuLoad {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, e: &mut SM70Encoder<'_>) {
++        assert!(e.sm >= 80);
++        e.set_opcode(0x3d2);
++        e.set_bit(109, e.sm >= 120);
++
++        let Dst::Reg(pair_a) = self.pairs[0] else {
++            panic!("TTULD pair A must be a register");
++        };
++        let Dst::Reg(pair_b) = self.pairs[1] else {
++            panic!("TTULD pair B must be a register");
++        };
++        assert!(pair_a.comps() == 2 && pair_b.comps() == 2);
++
++        e.set_reg(16..24, pair_b);
++        e.set_field(44..52, self.slot);
++        e.set_reg(64..72, pair_a);
++        e.set_field(81..84, 7_u8);
++        e.set_bit(74, self.close); // .CLOSE
++    }
++}
++
++impl SM70Op for OpTtuOpBundle {
++    fn legalize(&mut self, _b: &mut LegalizeBuilder) {}
++
++    fn encode(&self, _e: &mut SM70Encoder<'_>) {
++        unreachable!("TTU operation bundle must be lowered before encoding");
++    }
++}
++
+ impl SM70Encoder<'_> {
+     fn get_rel_offset(&mut self, label: &Label) -> i64 {
+         let ip = u64::try_from(self.ip).unwrap();
+@@ -4755,6 +4830,12 @@ macro_rules! sm70_op_match {
+             Op::LdTram($x) => $y,
+             Op::CCtl($x) => $y,
+             Op::MemBar($x) => $y,
++            Op::TtuOpen($x) => $y,
++            Op::TtuMacroFuse($x) => $y,
++            Op::TtuStore($x) => $y,
++            Op::TtuGo($x) => $y,
++            Op::TtuLoad($x) => $y,
++            Op::TtuOpBundle($x) => $y,
+             Op::BClear($x) => $y,
+             Op::BMov($x) => $y,
+             Op::Break($x) => $y,
+@@ -4828,6 +4909,7 @@ pub fn encode_sm70_shader(sm: &ShaderModel70, s: &Shader<'_>) -> Vec<u32> {
+                 labels: &labels,
+                 inst: [0_u32; 4],
+             };
++
+             instr.op.encode(&mut e);
+             e.set_pred(&instr.pred);
+             e.set_instr_deps(&instr.deps);
+diff --git a/src/nouveau/compiler/nak/sm80_instr_latencies.rs b/src/nouveau/compiler/nak/sm80_instr_latencies.rs
+index 1cfc1ba..9b58ff5 100644
+--- a/src/nouveau/compiler/nak/sm80_instr_latencies.rs
++++ b/src/nouveau/compiler/nak/sm80_instr_latencies.rs
+@@ -238,6 +238,7 @@ impl RegLatencySM80 {
+             //CCtl.i,c are coupled
+             Op::CCtl(_) => DecoupledAgu,
+             Op::MemBar(_) => Decoupled,
++            Op::TtuStore(_) | Op::TtuLoad(_) | Op::TtuOpBundle(_) => Decoupled,
+             Op::SuLd(_) => Decoupled,
+             Op::SuSt(_) => Decoupled,
+             Op::SuAtom(_) => Decoupled,
+@@ -897,6 +898,9 @@ impl PredLatencySM80 {
+ 
+             Op::Vote(_) => PredLatencySM80::Disp_Alu,
+             Op::Match(_) => PredLatencySM80::Decoupled,
++            Op::TtuStore(_) | Op::TtuLoad(_) | Op::TtuOpBundle(_) => {
++                PredLatencySM80::Decoupled
++            }
+             _ => {
+                 panic!("Illegal op in sm80 pred latency {}", op);
+             }
