@@ -805,7 +805,7 @@ void Compute::run(const Shader &s, const std::vector<uint64_t> &constants, uint3
     bus_.sync(p, kCode + bytes);
     std::vector<uint32_t> c;
     append(c, WF_NV_BARRIER_DWORDS, [](uint32_t *p) { wf_nv_barrier(p, 1); });
-    append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(p, launch_.address); });
+    append(c, WF_NV_LAUNCH_DWORDS, [&](uint32_t *p) { wf_nv_launch(blackwell() ? WF_NV_CARD_BLACKWELL : WF_NV_CARD, p, launch_.address); });
     submit(channels_[0], c);
 }
 
