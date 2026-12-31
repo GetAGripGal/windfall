@@ -73,13 +73,27 @@ What works with SIP on. ✅ ran on that MacBook Air; the rest is from Apple's do
 | | With SIP on |
 |---|---|
 | `install`, `start`, `test` | ✅ All checks pass |
-| `desktop`, `monitor` | Should work: they only talk to the driver |
+| `desktop`, a second display on the card | ✅ 1920x1080 at 60 Hz on DisplayPort, at 58 to 60 fps while most of it moves |
+| `monitor` | Should work: it only talks to the driver |
 | `run` with llama.cpp | ✅ `llama-server` writes 292 tokens/s with Llama 3.2 3B Q4_K_M, over a 1,449-token answer |
-| `run`, `draw` and `video` with other programs without the hardened runtime: vkQuake, Homebrew's ffmpeg and HandBrakeCLI | Should work: such programs load the library. ffmpeg loaded a test library |
+| `draw` with vkQuake | ✅ 286 fps in a window at 1920x1080 |
+| Geekbench 7 | ✅ As a copy with another signature (below): [356,362](https://browser.geekbench.com/v7/gpu/565537) in Metal, against 357,621 on an M4 mini with SIP off |
+| `run`, `draw` and `video` with other programs without the hardened runtime, such as Homebrew's ffmpeg and HandBrakeCLI | Should work: such programs load the library. ffmpeg loaded a test library |
 | Blender 4.2 with Cycles on the card | ✅ As a copy with another signature, which [`blender-demo.sh`](blender-demo.sh) makes. The Mac's own GPU draws the window. 1,024 samples of our scene take 7.1 s |
-| Hardened apps as they are: Geekbench 7, Blender, HandBrake's app | No: macOS leaves the library out without a word. A copy with another signature takes it, if it is signed before its first start. Untested for Geekbench 7 and HandBrake. An app that allows both `DYLD` variables and other makers' libraries works as it is |
+| Hardened apps as they are: Geekbench 7, Blender, HandBrake's app | No: macOS leaves the library out without a word. A copy with another signature takes it. Untested for HandBrake. An app that allows both `DYLD` variables and other makers' libraries works as it is |
 | `list on`, the card in every app's list | No. macOS protects `/Library/GPUBundles` and lets only its own service write there, which takes nothing but Apple's and Nvidia's plug-ins |
 | [The whole desktop](../mac-desktop/README.md) drawn by the card | No. WindowServer loads no library from outside |
+
+To give a copy of an app another signature, do it before the copy's first start, because macOS can refuse the change later. Sign each program in it: `codesign --deep`
+alone leaves out those in `Resources`, and Geekbench 7 has the one that computes there. In a new folder with the copy:
+
+```sh
+APP="Geekbench 7.app"
+xattr -cr "$APP"
+find "$APP/Contents" -type f | while IFS= read -r f; do if file -b "$f" | grep -q Mach-O; then codesign --force --sign - "$f"; fi; done
+codesign --force --deep --sign - "$APP"
+WINDFALL_DEFAULT_DEVICE=1 PACKAGE/windfall-mac run "$PWD/$APP/Contents/Resources/geekbench7" --gpu-list
+```
 
 ## An Nvidia card
 
