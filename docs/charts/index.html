@@ -165,9 +165,9 @@
     { key: 'blender_film', title: 'Blender Cycles Film Shot', unit: 'frames per hour',
       note: 'Blender 4.2.0, 70 frames of "Sprite Fright" by the Blender Studio (CC-BY 4.0), 2048x858, 16 samples, and the whole shot in minutes. A long run, for faster GPUs.' },
     { key: 'godot', title: 'Godot Third-Person Shooter Demo', unit: 'fps',
-      note: '1280x720 window, no vsync. One CPU core is the limit with AMD cards; with the RTX 3060 on the M4 Mac mini it is mostly the card.' },
+      note: '1280x720 window, no vsync. One CPU core is the limit with AMD cards. "Older test": the demo\'s own level with MetalFX, which draws over four times as much per frame.' },
     { key: 'vkquake', title: 'vkQuake', unit: 'fps',
-      note: '1920x1080, full screen, no vsync. On the M4 mini, the Nvidia cards drew straight to their own monitor. On the Altra, macOS allows two pictures per refresh of a 60 Hz monitor.' },
+      note: '1920x1080, full screen, no vsync. On the M4 mini, the Nvidia cards drew straight to their own monitor. The Altra\'s older tests used the shareware demo and stopped at two pictures per refresh, 120 fps.' },
     { section: 'Video Acceleration', id: 'video-acceleration' },
     { key: 'h264_enc', title: '4K H.264 Encoding', unit: 'fps',
       note: 'ffmpeg, 3840x2160, 20 Mbit/s asked for. Cards and Macs use their video block through VideoToolbox, CPUs x264 (medium).' },
@@ -212,12 +212,12 @@
   var RECHECK = {
     qwen4iq2: {
       wrong: [],
-      check: ['RX 9070 XT altra', 'RX 9070 XT pi5', 'PRO W7700 pi5', 'RX 6700 XT pi5', 'RTX PRO 6000 Max-Q altra',
+      check: ['RX 9070 XT pi5', 'PRO W7700 pi5', 'RX 6700 XT pi5', 'RTX PRO 6000 Max-Q altra',
         'RTX 3060 pi5', 'RTX A4000 pi5']
     },
     qwen4q4: {
       wrong: [],
-      check: ['RX 9070 XT altra', 'PRO W7700 altra', 'RX 6700 XT altra', 'RX 580 altra', 'RTX PRO 6000 Max-Q altra', 'RTX 3060 altra', 'RTX A2000 altra']
+      check: ['PRO W7700 altra', 'RX 6700 XT altra', 'RX 580 altra', 'RTX PRO 6000 Max-Q altra', 'RTX 3060 altra', 'RTX A2000 altra']
     }
   };
   // A result is a number, or [number, 'remark'] to show a remark beside it. gb: the result's number on browser.geekbench.com/v7/gpu/.
@@ -232,11 +232,11 @@
     { card: 'RX 9070 XT', system: 'm4both',
       qwen3next_pp: 464.73, qwen3next_tg: 41.44,
       source: '2026-12-30, in a USB4 dock, Windfall 952bfca, GGML_METAL_BF16=1, 23 of 49 layers on the card. A prompt of 2048 tokens: 563 tokens/s. The larger Q3_K_M (38 GB) runs too: 403 and 35.4.' },
-    { card: 'RX 9070 XT', system: 'altra', geekbench: 161493, gb: 554977,
-      llama3b_pp: 2598.04, llama3b_tg: 190.36, llama1b_pp: 7539.11, llama1b_tg: 282.30,
-      qwen4iq2_pp: 1431.69, qwen4iq2_tg: 88.89, qwen4q4_pp: 124.63, qwen4q4_tg: 18.41,
-      h264_enc: [61, 'other clip'], hevc_enc: [47, 'other clip'], hevc_dec: [80, 'other clip'],
-      source: '2026-12-28, Windfall 75aa7a6, macOS on 128 CPUs. llama-bench with -t 8, except -t 24 for Qwen4 UD-Q4_K_M: its default of 128 threads writes up to 30% slower. Video on 2026-12-25 (Windfall PR 170), before video-bench.sh, with another 4K clip.' },
+    { card: 'RX 9070 XT', system: 'altra', geekbench: 171612, gb: 565702,
+      llama3b_pp: 2744.83, llama3b_tg: 211.77, llama1b_pp: 7391.02, llama1b_tg: 311.91,
+      qwen4iq2_pp: 1277.68, qwen4iq2_tg: 91.66, qwen4q4_pp: 125.00, qwen4q4_tg: 18.74, godot: 39.7, vkquake: [278, 'another build'], blender: [4195, '1.8 s'],
+      h264_enc: 93.3, hevc_enc: 67.3, h264_dec: 112.7, hevc_dec: 62.8,
+      source: '2026-12-31, Windfall fa684fa5, PCIe Gen 4 x16, macOS on 128 CPUs, memory clock held high. Llama with GGML_METAL_ADD_NORM=1 and GGML_METAL_CHUNK=44, and -t 8, because the default of 128 threads writes up to 30% slower. Qwen4 after a check of its text, IQ2_XXS with GGML_METAL_BF16=1. Its first IQ2_XXS run after a restart read prompts at only 437 tokens/s. Q4_K_M with -ncmoe 33 -t 24; the other run gave 104.74 and 18.29. vkQuake is our 1.38 built on the Altra, not the build that the Macs ran.' },
     { card: 'RX 9070 XT', system: 'pi5', geekbench: 134044, gb: 554714,
       llama3b_pp: 2436.79, llama3b_tg: 159.19, llama1b_pp: 6524.81, llama1b_tg: 217.07,
       qwen4iq2_pp: 706.05, qwen4iq2_tg: 55.32,
@@ -266,7 +266,7 @@
     { card: 'RTX PRO 6000 Max-Q', system: 'altra', geekbench: 282359, gb: 563276,
       llama3b_pp: 8081.63, llama3b_tg: 345.81, llama1b_pp: 19733.93, llama1b_tg: 451.03,
       qwen4iq2_pp: 2030.70, qwen4iq2_tg: 84.24, qwen4q4_pp: [2014.29, 'all on card'], qwen4q4_tg: [84.30, 'all on card'],
-      godot: 16, vkquake: [119, '120 fps limit'], blender: [5447, '1.4 s, older settings'],
+      godot: [16, 'older test'], vkquake: [119, '120 fps limit, older test'], blender: [5447, '1.4 s, older settings'],
       h264_enc: 86.4, hevc_enc: 93.2, h264_dec: 125.3, hevc_dec: 170.4,
       source: 'Blackwell, 96 GB, 2026-12-29, Windfall PR 284, Geekbench on 2026-12-31 (bc79b7a) with the clocks held high (262,208 on 2026-12-28), llama-bench (-t 8) with them on automatic and, for Qwen4, GGML_METAL_BF16=1. Llama 3.1 70B Q4_K_M: 439.9 and 29.5 tokens/s, at the card\'s 300 W limit. Video with Windfall PR 315 (0afa55f), ffmpeg 8.0.4 and the clocks held high; the card itself could decode about 210 (H.264) and 418 (HEVC) pictures a second. In Godot the card is about 20% busy: one Altra core is much slower than one of the M4. Blender on 2026-12-31 (PR 455, 423d748) with the clocks held high and rays traced by the RT cores, 3773 without them; its first start took 69 s, with compiling.' },
     { card: 'RTX PRO 6000 Max-Q', system: 'm4mini', geekbench: 357621, gb: 564747,
@@ -301,12 +301,12 @@
     { card: 'RTX A4000', system: 'altra', geekbench: 109244, gb: 558872,
       llama3b_pp: 2480.47, llama3b_tg: 138.15, llama1b_pp: 6398.33, llama1b_tg: 213.80,
       qwen4iq2_pp: [585.98, 'best of 2 runs'], qwen4iq2_tg: [45.51, 'best of 2 runs'], qwen4q4_pp: [121.38, 'best of 2 runs'], qwen4q4_tg: [18.69, 'best of 2 runs'],
-      godot: 16, vkquake: [118.9, '120 fps limit'], blender: [280, '27.4 s, older settings'],
+      godot: [16, 'older test'], vkquake: [118.9, '120 fps limit, older test'], blender: [280, '27.4 s, older settings'],
       h264_enc: 79.3, hevc_enc: 71.3, h264_dec: 98.2, hevc_dec: 144.7,
       source: '16 GB, 2026-12-29, PCIe Gen 4 x16, Windfall 2d62a9b, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 140 W limit. Qwen4 again on 2026-12-30 with Windfall PR 379 (06565bf), after a check of its text. IQ2_XXS with its per-layer embeddings on the CPU and GGML_METAL_BF16=1; the other run gave 322.54 tokens/s for prompts and 42.67 for text, cause unknown. Q4_K_M with -ncmoe 33 -t 24; the other run gave 104.65 and 18.31. Godot ran once. Blender on 2026-12-30 with PRs 397 and 426; its first start took 60 s, with compiling.' },
     { card: 'RTX A2000', system: 'altra', geekbench: 70070, gb: 558718,
       llama3b_pp: 1201.71, llama3b_tg: 95.73, llama1b_pp: 3183.37, llama1b_tg: 151.20,
-      qwen4q4_pp: 96.82, qwen4q4_tg: 17.03, godot: 15, vkquake: [117.2, '120 fps limit'],
+      qwen4q4_pp: 96.82, qwen4q4_tg: 17.03, godot: [15, 'older test'], vkquake: [117.2, '120 fps limit, older test'],
       h264_enc: 79.9, hevc_enc: 71.9, h264_dec: 89.8, hevc_dec: 132.9,
       source: '12 GB, 2026-12-29, PCIe Gen 4 x16, Windfall 2d62a9b, clocks held high, GGML_METAL_NVIDIA=1. The card runs Llama at its 70 W limit about half of the time. Qwen4 with -ncmoe 33 -t 24. Qwen4 and Godot ran once.' },
     { card: 'RTX A2000', system: 'm4mini', geekbench: 77418, gb: 559022,
@@ -328,7 +328,7 @@
       source: '8 GB card, 2026-12-31, Windfall master with PR 430 (3c71735), at 1800 MHz. This card needs a higher lowest engine voltage than its own table has: 750 mV for llama-bench (-t 8), 900 mV for Blender (31.9 s with 750). At its boot clocks (300 MHz) Blender took 201.6 s. One run each.' },
     { card: 'RX 580', system: 'altra', geekbench: 49889, gb: 558371,
       llama3b_pp: 424.86, llama3b_tg: 63.89, llama1b_pp: 1236.53, llama1b_tg: 126.41,
-      qwen4q4_pp: 81.17, qwen4q4_tg: 14.37, godot: 15, vkquake: [117.5, '120 fps limit'],
+      qwen4q4_pp: 81.17, qwen4q4_tg: 14.37, godot: [15, 'older test'], vkquake: [117.5, '120 fps limit, older test'],
       source: '8 GB card, 2026-12-29, Windfall master with PR 340 (2a0942b); Geekbench with the memory clock held high, 37221 (558358) on automatic. Godot (14 to 16 fps) and vkQuake ran once, on a 60 Hz monitor on the card. Qwen4 is from 2026-12-22, Windfall 9a44558.' },
     { card: 'RX 580', system: 'pi5', geekbench: 25659, gb: 563610,
       llama3b_pp: 495.9, llama3b_tg: 67.5, llama1b_pp: 1381, llama1b_tg: 121.1, godot: 8.5, vkquake: 91, blender: [379, '20.3 s'],
