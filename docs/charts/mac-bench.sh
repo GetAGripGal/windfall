@@ -325,25 +325,31 @@ quake_run() {
   while line=$(cat "$log" "$out" | tr -d '\r' | grep -aE '[0-9]+ frames +[0-9.]+ seconds +[0-9.]+ fps' | head -1); [ -z "$line" ]; do
     if [ $left -le 0 ] || ! kill -0 $pid 2>/dev/null; then
       kill $pid 2>/dev/null; wait $pid 2>/dev/null
-      echo "vkQuake gave no result:"; tail -20 "$out"; return 1
+      echo "$name: vkQuake gave no result:"; tail -20 "$out"; return 1
     fi
     sleep 1; left=$((left - 1))
   done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
   size=$(cat "$out" "$log" | grep -aoE 'swapchain images with size \([0-9]+, [0-9]+\)' | tail -1 | grep -oE '[0-9]+, [0-9]+')
   echo "$name: $line, drawn at ${size:-an unknown size}"
+  [ "$size" = "1920, 1080" ]
 }
 
 quake_runs() {
-  local run scale width height status=0
+  local run scale width height good=0 status=0
   read -r width height scale _ <<<"$(screen)"
-  for run in warm-up 1 2 3; do
-    quake_run "Full screen, run $run" -fullscreen -width 1920 -height 1080 +vid_desktopfullscreen 1 || { status=1; break; }
+  # Over Screen Sharing it sometimes opens a window instead, which isn't comparable.
+  for run in warm-up 1 2 3 4 5 6; do
+    if quake_run "Full screen, run $run" -fullscreen -width 1920 -height 1080 +vid_desktopfullscreen 1; then
+      [ $run = warm-up ] || good=$((good + 1))
+    else echo "  That run doesn't count: it wasn't 1920x1080."; fi
+    [ $good -lt 3 ] || break
   done
-  # The window's size is in points.
+  [ $good -ge 3 ] || { echo "Fewer than three full-screen runs count."; status=1; }
+  # The window's size is in points. On a 1920x1080 screen it's less high, because of the menu bar.
   case ${scale:-1} in 2) width=960 height=540 ;; *) width=1920 height=1080 ;; esac
   for run in warm-up 1 2 3; do
-    quake_run "In a window, run $run" -window -width $width -height $height || { status=1; break; }
+    quake_run "In a window, run $run" -window -width $width -height $height
   done
   echo "Settings: $(cat "$HOME/Library/Application Support/vkQuake/qconsole.log" | tr -d '\r' | grep -aoE '"(vid_fsaa|r_ssao|r_oit|r_rtshadows)" is "[^"]*"' | tr '\n' ' ')"
   return $status
