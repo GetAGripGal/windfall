@@ -129,8 +129,9 @@ Blender's preferences. The benchmark scene of `docs/charts`:
 - On an Nvidia card a dispatch of few threadgroups goes out by SIMD-groups, so that more of the card works on it, where the
   kernel has no barrier and no threadgroup memory (`WINDFALL_SPREAD=0`: never; another number: below that many threadgroups).
 - With `WINDFALL_CHAIN=1`, on a Blackwell card a dispatch that needs earlier ones is started by those, without a wait in the commands, if no more than two
-  dispatches need them: 1.2 us from one small dispatch to the next instead of 1.7. It's off without that: llama.cpp's
-  texts are right with it, but Geekbench 7's RAW test computes a wrong picture.
+  dispatches need them: 1.2 us from one small dispatch to the next instead of 1.7, before those
+  dispatches flushed their atomics as they must (`late_atomics_checks` in the test program). It's off by default, because little is left of
+  the gain: 1.3% more text from Llama 3.2 3B, none from Qwen3-Next, 0.3% in Geekbench 7 (2026-12-31, one run each).
 - **All of VRAM, not just the aperture.** The CPU sees only the first
   256 MiB of VRAM through the BAR. Private buffers, host-backed buffers over
   32 MiB and read-only client memory (a mmap'd model file) live in the VRAM
