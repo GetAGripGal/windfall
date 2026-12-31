@@ -4,6 +4,8 @@
     Blender -b --factory-startup --python shapes.py -- DIR cpu            the CPU's pictures
     Blender -b --factory-startup --python shapes.py -- DIR NAME [SCENE..] a GPU's, by a part of its name, compared with them
 
+SHAPES_LIKE=DIR compares with the pictures of another GPU there instead. Hair needs that: in Cycles it looks a little different on
+every GPU than on the CPU, on Apple's too (0.6 of 255), and moving hair with ray tracing hardware very different (3.9).
 SHAPES_RT=1 turns ray tracing hardware on (Cycles needs CYCLES_METALRT=1 too on a card)."""
 import math
 import os
@@ -226,11 +228,13 @@ for make in SCENES:
     bpy.data.images["Render Result"].save_render(picture)
     text = ""
     if what != "cpu":
-        apart = numpy.abs(pixels(picture) - pixels(picture.replace("-gpu.png", "-cpu.png"))) * 255
+        like = os.environ.get("SHAPES_LIKE")
+        other = os.path.join(like, os.path.basename(picture)) if like else picture.replace("-gpu.png", "-cpu.png")
+        apart = numpy.abs(pixels(picture) - pixels(other)) * 255
         bad = float((apart > 32).mean()) * 100
         ok = apart.mean() < 0.5 and bad < 0.1
         wrong += not ok
-        text = f", {apart.mean():.3f} of 255 from the CPU's, {bad:.3f}% of the values by more than 32: {'PASS' if ok else 'FAIL'}"
+        text = f", {apart.mean():.3f} of 255 from {"the other GPU" if like else "the CPU"}'s, {bad:.3f}% of the values by more than 32: {'PASS' if ok else 'FAIL'}"
     print(f"[shapes] {make.__name__}: {took:.2f} s{text}", flush=True)
 time.sleep(2)  # Blender can abort when it quits right after a render on a card
 sys.exit(1 if wrong else 0)
