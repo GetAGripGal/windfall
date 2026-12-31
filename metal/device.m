@@ -2567,7 +2567,7 @@ static uint32_t gBackCount;
 static BOOL back_on(void) {
     static int on = -1;
     if (on < 0) on = !getenv("WINDFALL_BACK") || atoi(getenv("WINDFALL_BACK")); /* 0: off (A/B) */
-    return on && gHost.cpu && !nv_check_on();
+    return on && gPol.nvidia && gHost.cpu && !nv_check_on(); /* not tried on an AMD card */
 }
 static BOOL back_marker(uint32_t seq) {
     const uint32_t *m = (const uint32_t *)(uintptr_t)(gHost.cpu + gHost.bytes);
