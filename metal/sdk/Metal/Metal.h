@@ -90,6 +90,32 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer>);
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset;
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset;
 @end
+typedef struct { float elements[3]; } MTLPackedFloat3;
+typedef struct { MTLPackedFloat3 columns[4]; } MTLPackedFloat4x3;
+enum { MTLAccelerationStructureInstanceOptionOpaque = 4 };
+typedef struct {
+    MTLPackedFloat4x3 transformationMatrix;
+    uint32_t options, mask, intersectionFunctionTableOffset, accelerationStructureIndex;
+} MTLAccelerationStructureInstanceDescriptor;
+@interface MTLAccelerationStructureDescriptor : NSObject
++ (instancetype)descriptor;
+@end
+@interface MTLAccelerationStructureTriangleGeometryDescriptor : NSObject
++ (instancetype)descriptor;
+@property(nonatomic, retain) id<MTLBuffer> vertexBuffer;
+@property(nonatomic) NSUInteger vertexBufferOffset, vertexStride, triangleCount;
+@property(nonatomic) BOOL opaque;
+@end
+@interface MTLPrimitiveAccelerationStructureDescriptor : MTLAccelerationStructureDescriptor
+@property(nonatomic, retain) NSArray *geometryDescriptors;
+@end
+@interface MTLInstanceAccelerationStructureDescriptor : MTLAccelerationStructureDescriptor
+@property(nonatomic, retain) NSArray *instancedAccelerationStructures;
+@property(nonatomic) NSUInteger instanceCount;
+@property(nonatomic, retain) id<MTLBuffer> instanceDescriptorBuffer;
+@end
+@protocol MTLAccelerationStructure <MTLResource>
+@end
 @protocol MTLComputePipelineState <NSObject>
 @property (readonly) BOOL supportIndirectCommandBuffers;
 @property (readonly) NSUInteger maxTotalThreadsPerThreadgroup;
@@ -139,12 +165,18 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (void)concurrentDispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
 - (void)setBarrier;
 @end
+@protocol MTLAccelerationStructureCommandEncoder <MTLCommandEncoder>
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)structure descriptor:(MTLAccelerationStructureDescriptor *)descriptor
+                     scratchBuffer:(id<MTLBuffer>)scratch scratchBufferOffset:(NSUInteger)offset;
+@end
 @protocol MTLIndirectCommandBuffer <NSObject>
 @property (readonly) NSUInteger size;
 - (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index;
 - (void)resetWithRange:(NSRange)range;
 @end
 @protocol MTLComputeCommandEncoder <MTLCommandEncoder>
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index;
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage;
 - (void)memoryBarrierWithScope:(MTLBarrierScope)scope;
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range;
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset
@@ -170,6 +202,7 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 @end
 
 @protocol MTLCommandBuffer <NSObject>
+- (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder;
 @property (readonly) MTLCommandBufferStatus status;
 @property (readonly) NSError *error;
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder;
@@ -185,6 +218,9 @@ typedef NS_ENUM(NSUInteger, MTLIndirectCommandType) {
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences;
 @end
 @protocol MTLDevice <NSObject>
+@property(readonly) BOOL supportsRaytracing;
+- (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor;
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size;
 @property (readonly) NSString *name;
 @property (readonly) uint64_t recommendedMaxWorkingSetSize;
 @property (readonly) NSUInteger maxBufferLength;

@@ -8,5 +8,6 @@ exports:
     symbols: [ _MTLCommandBufferErrorDomain, _MTLLibraryErrorDomain, _MTLCopyAllDevices, _MTLCreateSystemDefaultDevice ]
     objc-classes: [ _MTLDevice, MTLTextureDescriptor, MTLSamplerDescriptor, MTLHeapDescriptor, MTLBinaryArchiveDescriptor, MTLComputePipelineDescriptor,
                     MTLLinkedFunctions, MTLArgumentDescriptor, MTLCompileOptions, MTLIndirectCommandBufferDescriptor, MTLStitchedLibraryDescriptor, MTLFunctionStitchingGraph,
-                    MTLFunctionStitchingInputNode, MTLFunctionStitchingFunctionNode ]
+                    MTLFunctionStitchingInputNode, MTLFunctionStitchingFunctionNode,
+                    MTLAccelerationStructureTriangleGeometryDescriptor, MTLPrimitiveAccelerationStructureDescriptor, MTLInstanceAccelerationStructureDescriptor ]
 ...
