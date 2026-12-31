@@ -37,9 +37,9 @@ for k in range(1, COUNT + 1):  # if (v > 7k) { 24 values; store one, keep one }
              f"  %v{k} = phi i32 [ {a}, %h{k} ], [ %x{k}_23, %t{k} ]", f"  br label %{f'h{k + 1}' if k < COUNT else 'end'}"]
 code += ["end:"] + [f"  store i32 %w{HELD - 1 - k}, ptr addrspace(1) %p{k}, align 4" for k in range(HELD)]
 code += [f"  store i32 %v{COUNT}, ptr addrspace(1) %b0, align 4", "  ret void", "}"]
-listed = source[at:].replace("!16, !17}", "!16, !17, !18}", 1)
+listed = source[at:].replace("!18, !19}", "!18, !19, !20}", 1)
 assert listed != source[at:]
-open(sys.argv[2], "w").write(source[:at] + "\n".join(code) + "\n" + listed + "\n!18 = !{ptr @large, !10, !11}\n")
+open(sys.argv[2], "w").write(source[:at] + "\n".join(code) + "\n" + listed + "\n!20 = !{ptr @large, !10, !11}\n")
 PY
 "$BIN/llvm-as" "$OUT/large$held.ll" -o "$OUT/large$held.air"
 done
