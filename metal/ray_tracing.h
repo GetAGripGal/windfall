@@ -18,6 +18,14 @@ static BOOL rays_yes(id o, const char *name) {
     const SEL s = sel_registerName(name);
     return o && [o respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(o, s);
 }
+static uint32_t rays_u32(id o, const char *name) {
+    const SEL s = sel_registerName(name);
+    return o && [o respondsToSelector:s] ? ((uint32_t (*)(id, SEL))objc_msgSend)(o, s) : 0;
+}
+static float rays_f(id o, const char *name, float otherwise) {
+    const SEL s = sel_registerName(name);
+    return o && [o respondsToSelector:s] ? ((float (*)(id, SEL))objc_msgSend)(o, s) : otherwise;
+}
 static id rays_o(id o, const char *name) {
     const SEL s = sel_registerName(name);
     return o && [o respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(o, s) : nil;
@@ -98,8 +106,13 @@ struct WfRays {
     BOOL wide;                    /* RaysSize: 64 bits */
     uint32_t count;               /* geometries, or instances */
     struct wf_rays_geometry_in *geometry;
-    struct { struct rays_source vertices, indices, transform, data; } *sources;
-    struct rays_source instances;
+    struct {
+        struct rays_source vertices, indices, transform, data, radii;
+        struct rays_source *moves; /* of what moves, instead of vertices and radii: the vertices of each state, then the radii */
+        uint32_t n_moves, n_points; /* n_points: a curve's control points, as the app counts them */
+    } *sources;
+    struct rays_source instances, matrices; /* matrices: of instances that move */
+    uint32_t n_matrices, matrix_stride;
     uint32_t type, stride;
     NSArray *list; /* the structures that instances name by index */
     BOOL direct;   /* the CPU's copies are read without looking again (rays_ahead) */
@@ -114,10 +127,14 @@ static void free_rays(struct WfRays *r) {
         [r->sources[i].indices.b release];
         [r->sources[i].transform.b release];
         [r->sources[i].data.b release];
+        [r->sources[i].radii.b release];
+        for (uint32_t k = 0; k < r->sources[i].n_moves; ++k) [r->sources[i].moves[k].b release];
+        free(r->sources[i].moves);
     }
     free(r->sources);
     free(r->geometry);
     [r->instances.b release];
+    [r->matrices.b release];
     [r->list release];
     [r->to release];
     [r->from release];
@@ -132,12 +149,14 @@ static BOOL rays_on_host(WindfallBuffer *b) {
     return b->_writtenGen != gPol.commitGen || b->_writtenEnd <= b->_writtenStart;
 }
 static void rays_each_source(struct WfRays *r, void (*f)(WindfallBuffer *)) {
-    if (r->kind == RaysInstance) f(r->instances.b);
+    if (r->kind == RaysInstance) f(r->instances.b), f(r->matrices.b);
     for (uint32_t i = 0; r->sources && i < r->count; ++i) {
         f(r->sources[i].vertices.b);
         f(r->sources[i].indices.b);
         f(r->sources[i].transform.b);
         f(r->sources[i].data.b);
+        f(r->sources[i].radii.b);
+        for (uint32_t k = 0; k < r->sources[i].n_moves; ++k) f(r->sources[i].moves[k].b);
     }
 }
 static void rays_mark(WindfallBuffer *b) {
@@ -175,8 +194,13 @@ static int rays_give(WindfallStructure *a, WindfallBuffer *body, NSArray *below,
 }
 /* The tree of a primitive structure, in the CPU's memory. Holds gpuLock, unless r->direct. */
 static const char *rays_make(struct WfRays *r) {
-    void **copies = calloc(4 * (size_t)r->count + 1, sizeof *copies);
-    const char *wrong = copies ? NULL : "out of memory";
+    size_t moves = 0; /* and all geometries' copies before them */
+    for (uint32_t i = 0; i < r->count; ++i) moves += r->sources[i].n_moves;
+    void **copies = calloc(5 * (size_t)r->count + moves + 1, sizeof *copies);
+    const uint8_t **states = calloc(moves + 1, sizeof *states);
+    const size_t n_copies = 5 * (size_t)r->count + moves;
+    size_t move = 0;
+    const char *wrong = copies && states ? NULL : "out of memory";
     for (uint32_t i = 0; i < r->count && !wrong; ++i) {
         struct wf_rays_geometry_in *g = &r->geometry[i];
         if (!g->count) continue;
@@ -185,25 +209,51 @@ static const char *rays_make(struct WfRays *r) {
         if (!g->boxes && !rays_format(g->format, &kind, &components, &bytes)) wrong = "vertices in a format they can't have";
         if (!g->stride) g->stride = bytes;
         struct rays_source at = r->sources[i].vertices;
-        const uint64_t room = at.b && at.b->_length > at.at ? at.b->_length - at.at : 0;
-        g->vertex_count = room >= bytes ? (room - bytes) / g->stride + 1 : 0;
+        uint32_t radius_bytes = 4;
+        if (g->curves && (!rays_format(g->radius_format, &kind, &components, &radius_bytes) || components != 1)) {
+            if (g->radius_format != 28) wrong = "radii in a format that isn't supported";
+            radius_bytes = 4;
+        }
+        if (!g->radius_stride) g->radius_stride = radius_bytes;
+        const uint32_t keys = g->states.count > 1 ? g->states.count : 1;
+        g->vertex_count = UINT64_MAX;
+        for (uint32_t k = 0; k < keys * (g->curves ? 2 : 1); ++k) { /* as many as are in all of the buffers */
+            const struct rays_source from = keys > 1 ? r->sources[i].moves[k] : k ? r->sources[i].radii : at;
+            const uint32_t size = k < keys ? bytes : radius_bytes, stride = k < keys ? g->stride : g->radius_stride;
+            const uint64_t room = from.b && from.b->_length > from.at ? from.b->_length - from.at : 0;
+            g->vertex_count = MIN(g->vertex_count, room >= size ? (room - size) / stride + 1 : (uint64_t)0);
+        }
+        if (g->points && g->vertex_count > r->sources[i].n_points) g->vertex_count = r->sources[i].n_points;
+        const uint64_t used = g->boxes ? g->count : g->vertex_count;
         if (g->boxes ? g->vertex_count < g->count : !g->vertex_count) wrong = "a buffer that is too short";
-        else g->vertices = rays_read(at, (uint64_t)g->stride * ((g->boxes ? g->count : g->vertex_count) - 1) + bytes, &copies[4 * i], r->direct);
-        if (r->sources[i].indices.b && !wrong && !(g->indices = rays_read(r->sources[i].indices, 3ull * g->count * (g->wide ? 4 : 2), &copies[4 * i + 1], r->direct)))
+        else if (keys == 1) {
+            g->vertices = rays_read(at, (uint64_t)g->stride * (used - 1) + bytes, &copies[5 * i], r->direct);
+            if (g->curves && !(g->radii = rays_read(r->sources[i].radii, (uint64_t)g->radius_stride * (used - 1) + radius_bytes, &copies[5 * i + 4], r->direct)))
+                wrong = "radii that can't be read";
+        } else {
+            g->moves = states + move;
+            for (uint32_t k = 0; k < r->sources[i].n_moves && !wrong; ++k, ++move)
+                if (!(states[move] = rays_read(r->sources[i].moves[k], k < keys ? (uint64_t)g->stride * (used - 1) + bytes : (uint64_t)g->radius_stride * (used - 1) + radius_bytes,
+                                               &copies[5 * (size_t)r->count + move], r->direct)))
+                    wrong = "a state that can't be read";
+            g->vertices = g->moves[0];
+        }
+        if (r->sources[i].indices.b && !wrong && !(g->indices = rays_read(r->sources[i].indices, (g->curves ? 1ull : 3ull) * g->count * (g->wide ? 4 : 2), &copies[5 * i + 1], r->direct)))
             wrong = "indices that can't be read";
-        if (r->sources[i].transform.b && !wrong && !(g->transform = (const float *)(const void *)rays_read(r->sources[i].transform, 48, &copies[4 * i + 2], r->direct)))
+        if (r->sources[i].transform.b && !wrong && !(g->transform = (const float *)(const void *)rays_read(r->sources[i].transform, 48, &copies[5 * i + 2], r->direct)))
             wrong = "a matrix that can't be read";
         if (r->sources[i].data.b && g->data_size && !wrong) {
             if (!g->data_stride) g->data_stride = g->data_size;
-            if (!(g->data = rays_read(r->sources[i].data, (uint64_t)g->data_stride * (g->count - 1) + g->data_size, &copies[4 * i + 3], r->direct)))
+            if (!(g->data = rays_read(r->sources[i].data, (uint64_t)g->data_stride * (g->count - 1) + g->data_size, &copies[5 * i + 3], r->direct)))
                 wrong = "primitives' data that can't be read";
         }
         if (!wrong && !g->vertices) wrong = "vertices that can't be read";
     }
     if (!wrong) wrong = wf_rays_primitive_make(&r->primitive, r->geometry, r->count);
     r->made = !wrong;
-    for (uint32_t i = 0; copies && i < 4 * r->count; ++i) free(copies[i]);
+    for (size_t i = 0; copies && i < n_copies; ++i) free(copies[i]);
     free(copies);
+    free(states);
     return wrong;
 }
 static const char *rays_build_geometries(struct WfRays *r) {
@@ -232,6 +282,7 @@ static const char *rays_build_geometries(struct WfRays *r) {
     if (!wrong && alone.bytes.size > kAlone) wrong = "no room for its own instance";
     if (!wrong) {
         wf_rays_scene_place(&alone, address + own);
+        shape.alone = alone.head.root;
         memcpy(p.bytes.p + own, alone.bytes.p, alone.bytes.size);
         const double t1 = now_s();
         if (!private_write(body, 0, p.bytes.p, (p.bytes.size + 7) & ~7ull) ||
@@ -258,24 +309,44 @@ static WindfallStructure *structure_at(uint64_t address) {
     return a;
 }
 static const char *rays_build_instances(struct WfRays *r) {
-    /* MTLAccelerationStructureInstanceDescriptorType: default, user ID, motion, indirect */
-    static const uint32_t kBytes[] = {64, 68, 0, 72};
-    if (r->type > 3 || !kBytes[r->type]) return "instances that move aren't supported";
+    /* MTLAccelerationStructureInstanceDescriptorType: default, user ID, motion, indirect, indirect motion. The last two begin with a matrix
+     * that the ones with motion have elsewhere. */
+    static const uint32_t kBytes[] = {64, 68, 44, 72, 52};
+    if (r->type > 4) return "instances of an unknown kind";
+    const BOOL moves = r->type == 2 || r->type == 4, indirect = r->type > 2;
+    const uint32_t matrix = moves ? 0 : 48;
     const uint32_t bytes = kBytes[r->type], stride = r->stride ? r->stride : bytes;
     void *copy = NULL;
     const uint8_t *at = r->count ? rays_read(r->instances, (uint64_t)stride * (r->count - 1) + bytes, &copy, NO) : NULL;
     struct wf_rays_instance_in *in = calloc((size_t)r->count + 1, sizeof *in);
-    const char *wrong = !in ? "out of memory" : r->count && !at ? "instances that can't be read" : NULL;
+    void *matrices_copy = NULL;
+    float *matrices = NULL;
+    if (moves && r->n_matrices) {
+        const uint8_t *from = rays_read(r->matrices, (uint64_t)r->matrix_stride * (r->n_matrices - 1) + 48, &matrices_copy, NO);
+        matrices = from ? malloc((size_t)r->n_matrices * 48) : NULL;
+        for (uint32_t i = 0; matrices && i < r->n_matrices; ++i) memcpy(matrices + 12 * (size_t)i, from + (size_t)r->matrix_stride * i, 48);
+        free(matrices_copy);
+    }
+    const char *wrong = !in ? "out of memory" : r->count && !at ? "instances that can't be read"
+                        : moves && r->count && !matrices ? "matrices that can't be read" : NULL;
     NSMutableArray *below = [[NSMutableArray alloc] init];
     const NSUInteger n = [r->list count];
     WindfallStructure *last = nil;
     for (uint32_t i = 0; i < r->count && !wrong; ++i) {
-        uint32_t w[6] = {0}; /* options, mask, table offset, then index and user ID, or user ID and structure */
-        memcpy(in[i].to_world, at + (size_t)stride * i, 48);
-        memcpy(w, at + (size_t)stride * i + 48, bytes - 48);
+        uint32_t w[13] = {0}; /* options, mask, table offset, then index and user ID, or user ID and structure; then the motion */
+        if (matrix) memcpy(in[i].to_world, at + (size_t)stride * i, 48);
+        memcpy(w, at + (size_t)stride * i + matrix, bytes - matrix);
         in[i].options = w[0], in[i].mask = w[1], in[i].table_offset = w[2];
-        in[i].user_id = r->type == 3 ? w[3] : r->type == 1 ? w[4] : 0;
-        WindfallStructure *of = r->type == 3 ? structure_at((uint64_t)w[5] << 32 | w[4]) : w[3] < n ? [r->list objectAtIndex:w[3]] : nil;
+        in[i].user_id = indirect ? w[3] : r->type ? w[4] : 0;
+        if (moves) {
+            const uint32_t *m = w + (indirect ? 6 : 5); /* first matrix, how many, the borders, start, end */
+            if (!m[1] || m[0] >= r->n_matrices || m[1] > r->n_matrices - m[0]) continue;
+            memcpy(in[i].to_world, matrices + 12 * (size_t)m[0], 48);
+            in[i].moves = matrices + 12 * (size_t)m[0];
+            in[i].states = (struct wf_rays_states){.count = m[1], .vanish = (m[2] ? WF_RAYS_VANISH_BEFORE : 0) | (m[3] ? WF_RAYS_VANISH_AFTER : 0)};
+            memcpy(&in[i].states.start, &m[4], 4), memcpy(&in[i].states.end, &m[5], 4);
+        }
+        WindfallStructure *of = indirect ? structure_at((uint64_t)w[5] << 32 | w[4]) : w[3] < n ? [r->list objectAtIndex:w[3]] : nil;
         if (!of || (id)of == (id)[NSNull null] || !of->_body) continue;
         in[i].shape = &of->_shape;
         if (of != last && [below indexOfObjectIdenticalTo:of->_body] == NSNotFound) [below addObject:of->_body];
@@ -302,6 +373,7 @@ static const char *rays_build_instances(struct WfRays *r) {
         free(s.bytes.p);
     }
     [below release];
+    free(matrices);
     free(in);
     free(copy);
     return wrong;
@@ -322,8 +394,9 @@ static void rays_ahead(const WfOp *ops, uint32_t count) {
         os_unfair_lock_lock(&gPol.gpuLock);
         BOOL here = YES;
         for (uint32_t k = 0; k < r->count; ++k) {
-            WindfallBuffer *const from[] = {r->sources[k].vertices.b, r->sources[k].indices.b, r->sources[k].transform.b, r->sources[k].data.b};
-            for (int s = 0; s < 4; ++s) here = here && (!from[s] || rays_on_host(from[s]));
+            WindfallBuffer *const from[] = {r->sources[k].vertices.b, r->sources[k].indices.b, r->sources[k].transform.b, r->sources[k].data.b, r->sources[k].radii.b};
+            for (int s = 0; s < 5; ++s) here = here && (!from[s] || rays_on_host(from[s]));
+            for (uint32_t s = 0; s < r->sources[k].n_moves; ++s) here = here && (!r->sources[k].moves[s].b || rays_on_host(r->sources[k].moves[s].b));
         }
         os_unfair_lock_unlock(&gPol.gpuLock);
         if (!here) continue;
@@ -376,6 +449,12 @@ static int rays_record_op(const WfOp *op) {
 static struct rays_source rays_source(id desc, const char *buffer, const char *offset) {
     return (struct rays_source){[rays_o(desc, buffer) retain], rays_u(desc, offset, 0)};
 }
+/* the buffers of what moves: an array of MTLMotionKeyframeData, one for each state. NO if there are fewer */
+static BOOL rays_states(struct rays_source *to, NSArray *list, uint32_t count) {
+    if ([list count] < count) return NO;
+    for (uint32_t i = 0; i < count; ++i) to[i] = rays_source([list objectAtIndex:i], "buffer", "offset");
+    return YES;
+}
 @implementation WindfallRaysEncoder
 - (void)dealloc {
     [_label release];
@@ -412,12 +491,23 @@ static struct rays_source rays_source(id desc, const char *buffer, const char *o
         r->list = [rays_o(desc, "instancedAccelerationStructures") retain];
         if (rays_o(desc, "instanceCountBuffer")) return [self refuse:r why:"a number of instances in a buffer isn't supported"];
         if (rays_u(desc, "instanceTransformationMatrixLayout", 0)) return [self refuse:r why:"row-major matrices aren't supported"];
-        if (r->type > 1 && r->type != 3) return [self refuse:r why:"instances that move aren't supported"];
+        if (r->type > 4) return [self refuse:r why:"instances of an unknown kind"];
+        if (r->type == 2 || r->type == 4) {
+            if (rays_u(desc, "motionTransformType", 0)) return [self refuse:r why:"motion in components isn't supported"];
+            r->matrices = rays_source(desc, "motionTransformBuffer", "motionTransformBufferOffset");
+            r->n_matrices = r->matrices.b ? (uint32_t)rays_u(desc, "motionTransformCount", 0) : 0;
+            r->matrix_stride = (uint32_t)rays_u(desc, "motionTransformStride", 0);
+            if (!r->matrix_stride) r->matrix_stride = 48;
+        }
         [_cb addOp:(WfOp){.kind = OpRays, .rays = r}];
         return;
     }
     NSArray *list = rays_o(desc, "geometryDescriptors");
-    if (rays_u(desc, "motionKeyframeCount", 0) > 1) return [self refuse:r why:"geometry that moves isn't supported"];
+    struct wf_rays_states states = {.count = (uint32_t)rays_u(desc, "motionKeyframeCount", 0)};
+    if (states.count > 1) {
+        states.vanish = (rays_u32(desc, "motionStartBorderMode") ? WF_RAYS_VANISH_BEFORE : 0) | (rays_u32(desc, "motionEndBorderMode") ? WF_RAYS_VANISH_AFTER : 0);
+        states.start = rays_f(desc, "motionStartTime", 0), states.end = rays_f(desc, "motionEndTime", 1);
+    }
     r->kind = RaysPrimitive;
     r->count = (uint32_t)[list count];
     r->geometry = calloc((size_t)r->count + 1, sizeof *r->geometry);
@@ -425,23 +515,54 @@ static struct rays_source rays_source(id desc, const char *buffer, const char *o
     for (uint32_t i = 0; i < r->count; ++i) {
         id g = [list objectAtIndex:i];
         struct wf_rays_geometry_in *to = &r->geometry[i];
-        to->boxes = [g respondsToSelector:sel_registerName("boundingBoxBuffer")];
-        if (!to->boxes && ![g respondsToSelector:sel_registerName("vertexBuffer")]) {
+        /* what moves has other classes, with an array of buffers */
+        const BOOL boxes = [g respondsToSelector:sel_registerName("boundingBoxBuffers")], curves = [g respondsToSelector:sel_registerName("controlPointBuffers")],
+                   triangles = [g respondsToSelector:sel_registerName("vertexBuffers")], moves = boxes || curves || triangles;
+        to->boxes = boxes || [g respondsToSelector:sel_registerName("boundingBoxBuffer")];
+        to->curves = curves || [g respondsToSelector:sel_registerName("controlPointBuffer")];
+        if (!to->boxes && !to->curves && !triangles && ![g respondsToSelector:sel_registerName("vertexBuffer")]) {
             fprintf(stderr, "WindfallMetal: %s\n", object_getClassName(g));
-            return [self refuse:r why:"only triangles and boxes are supported"];
+            return [self refuse:r why:"only triangles, boxes and curves are supported"];
         }
         to->opaque = rays_yes(g, "opaque");
-        to->count = (uint32_t)rays_u(g, to->boxes ? "boundingBoxCount" : "triangleCount", 0);
-        to->stride = (uint32_t)rays_u(g, to->boxes ? "boundingBoxStride" : "vertexStride", 0);
+        to->count = (uint32_t)rays_u(g, to->boxes ? "boundingBoxCount" : to->curves ? "segmentCount" : "triangleCount", 0);
+        to->stride = (uint32_t)rays_u(g, to->boxes ? "boundingBoxStride" : to->curves ? "controlPointStride" : "vertexStride", 0);
         to->table_offset = (uint32_t)rays_u(g, "intersectionFunctionTableOffset", 0);
         to->data_stride = (uint32_t)rays_u(g, "primitiveDataStride", 0);
         to->data_size = (uint32_t)rays_u(g, "primitiveDataElementSize", 0);
         r->sources[i].data = rays_source(g, "primitiveDataBuffer", "primitiveDataBufferOffset");
-        r->sources[i].vertices = to->boxes ? rays_source(g, "boundingBoxBuffer", "boundingBoxBufferOffset") : rays_source(g, "vertexBuffer", "vertexBufferOffset");
+        if (moves) {
+            const uint32_t n = states.count ? states.count : 1;
+            struct rays_source *all = r->sources[i].moves = calloc(2 * (size_t)n, sizeof *all);
+            r->sources[i].n_moves = to->curves ? 2 * n : n;
+            if (!rays_states(all, rays_o(g, boxes ? "boundingBoxBuffers" : curves ? "controlPointBuffers" : "vertexBuffers"), n) ||
+                (curves && !rays_states(all + n, rays_o(g, "radiusBuffers"), n)))
+                return [self refuse:r why:"fewer buffers than states"];
+            if (n > 1) {
+                to->states = states;
+            } else { /* it stays where it is after all */
+                r->sources[i].vertices = all[0], r->sources[i].radii = all[1];
+                r->sources[i].n_moves = 0;
+            }
+        } else {
+            r->sources[i].vertices = to->boxes ? rays_source(g, "boundingBoxBuffer", "boundingBoxBufferOffset")
+                                     : to->curves ? rays_source(g, "controlPointBuffer", "controlPointBufferOffset") : rays_source(g, "vertexBuffer", "vertexBufferOffset");
+            if (to->curves) r->sources[i].radii = rays_source(g, "radiusBuffer", "radiusBufferOffset");
+        }
         if (to->boxes) continue;
-        to->format = (uint32_t)rays_u(g, "vertexFormat", 30);
+        to->format = (uint32_t)rays_u(g, to->curves ? "controlPointFormat" : "vertexFormat", 30);
         to->wide = rays_u(g, "indexType", 0) == 1;
         r->sources[i].indices = rays_source(g, "indexBuffer", "indexBufferOffset");
+        if (to->curves) { /* their ends are open, whatever curveEndCaps says */
+            to->flat = rays_u(g, "curveType", 0) == 1;
+            to->basis = (uint32_t)rays_u(g, "curveBasis", 0);
+            to->points = (uint32_t)rays_u(g, "segmentControlPointCount", 0);
+            to->radius_format = (uint32_t)rays_u(g, "radiusFormat", 28), to->radius_stride = (uint32_t)rays_u(g, "radiusStride", 0);
+            r->sources[i].n_points = (uint32_t)rays_u(g, "controlPointCount", 0);
+            if (to->points < 2 || to->points > 4 || to->basis > 3 || (to->basis == 2) != (to->points == 2) || (to->basis == 1 && to->points != 4))
+                return [self refuse:r why:"curves with a number of control points that their basis can't have"];
+            continue;
+        }
         r->sources[i].transform = rays_source(g, "transformationMatrixBuffer", "transformationMatrixBufferOffset");
         if (r->sources[i].transform.b && rays_u(g, "transformationMatrixLayout", 0))
             return [self refuse:r why:"row-major matrices aren't supported"];
@@ -676,7 +797,7 @@ WF_FORWARDING("MTLIntersectionFunctionTable", "MTLResource")
     return (MTLSizeAndAlign){[self accelerationStructureSizesWithDescriptor:desc].accelerationStructureSize, 256};
 }
 - (BOOL)supportsRaytracingFromRender { return NO; }
-- (BOOL)supportsPrimitiveMotionBlur { return NO; }
+- (BOOL)supportsPrimitiveMotionBlur { return rays_supported(); }
 @end
 @implementation WindfallHeap (Rays) /* they get memory of their own */
 - (id)newAccelerationStructureWithSize:(NSUInteger)size { return [_device newAccelerationStructureWithSize:size]; }

@@ -14,6 +14,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define RAY_SHAPES_HOST
+#define dot shape_dot /* others have these names too */
+#define cross shape_cross
+#define at shape_at
+#include "../compiler/ray_shapes.c"
+#undef dot
+#undef cross
+#undef at
 #include "rays.h"
 #include "malum_app_proto.h"
 
@@ -360,6 +368,8 @@ static struct wf_rays_head *alone(uint32_t shape) {
 }
 static uint32_t soup_or_mesh(uint32_t i) { return i & 1 ? MESH : SOUP; }
 
+#include "test_moving.h"
+
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     if (argc > 3) wf_rays_amd = 1, amd_room = (uint32_t)atoi(argv[3]); /* RDNA4, with stacks of so many entries */
@@ -412,6 +422,7 @@ int main(int argc, char **argv) {
                    now.geometry_cull, now.opacity_cull, now.opacity, now.mask, now.any);
         }
     }
+    failed += m_test(4 * rounds);
     if (wf_rays_amd) printf("stacks of %u: %u entries lost; ", amd_room, amd_lost);
     printf("seed %s: %llu questions to the cores, %.1f nodes and %.1f triangles each: %s\n", argv[1], (unsigned long long)sessions,
            (double)seen_nodes / sessions, (double)seen_triangles / sessions, failed ? "FAIL" : "PASS");

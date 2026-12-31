@@ -153,7 +153,7 @@ struct Judge {
    Function *f;
    unsigned number; /* in tables */
    enum { TRIANGLE, BOX, CURVE } kind;
-   bool instancing;
+   bool instancing, motion;
    int64_t payload; /* bytes; -1: it takes none */
    const MDNode *args, *results;
 };
@@ -220,10 +220,7 @@ find_judges(Module &m, const void *air, size_t air_size, const struct mf_air_lin
       for (unsigned k = 4; k < n->getNumOperands(); k++) {
          const StringRef tag = text(n->getOperand(k));
          j.instancing |= tag == "air.instancing";
-         if (tag == "air.primitive_motion" || tag == "air.instance_motion") {
-            why = name + ": motion isn't supported";
-            return false;
-         }
+         j.motion |= tag == "air.primitive_motion" || tag == "air.instance_motion";
       }
       if (!j.f || !j.results || !j.args) {
          why = name + ": can't read what it takes and gives";
@@ -301,6 +298,7 @@ argument(Text &t, const Judge &j, const MDNode *a, unsigned id, std::string &val
       {"air.world_space_direction", "<3 x float>", "%d"}, {"air.origin", "<3 x float>", "%object.o"},
       {"air.direction", "<3 x float>", "%object.d"}, {"air.barycentric_coord", "<2 x float>", "%c.uv"},
       {"air.front_facing", "i1", "%c.front"}, {"air.opaque_primitive", "i1", "%c.opaque"}, {"air.payload", "ptr", "%payload"},
+      {"air.curve_parameter", "float", "%c.curve"}, {"air.time", "float", "%time"},
    };
    for (const auto &k : known) {
       if (kind != k.kind)
@@ -383,7 +381,67 @@ call_judge(Text &t, const Judge &j, std::string &why)
    return true;
 }
 
+/* what is in the boxes that stand for curves and for what moves */
+const char SHAPES[] =
+#include "ray_shapes.inc"
+   ;
+
+/* Stores six floats, a ray's origin and direction */
+void
+store_ray(Text &t, const char *to, const char *name, const char *o, const char *d, unsigned lanes)
+{
+   for (unsigned i = 0; i < 6; i++) {
+      t("  %%%s.%u = extractelement <%u x float> %s, i32 %u", name, i, lanes, i < 3 ? o : d, i % 3);
+      t("  %%%s.at%u = getelementptr inbounds float, ptr %s, i64 %u", name, i, to, i);
+      t("  store float %%%s.%u, ptr %%%s.at%u, align 4", name, i, name, i);
+   }
+}
+
 #include "air_rays_amd.h"
+
+/* The ray in the space of what it met, %NAME.o and %NAME.d */
+void
+object_ray(Text &t, const std::string &n, bool moves)
+{
+   const char *name = n.c_str();
+   if (g_amd) { /* the card has moved it there */
+      for (const char *v : {"o", "d"}) {
+         t("  %%%s.%s.i = load <4 x i32>, ptr %%w.%s", name, v, v);
+         t("  %%%s.%s.4 = bitcast <4 x i32> %%%s.%s.i to <4 x float>", name, v, name, v);
+         t("  %%%s.%s = shufflevector <4 x float> %%%s.%s.4, <4 x float> undef, <3 x i32> <i32 0, i32 1, i32 2>", name, v, name, v);
+      }
+      return;
+   }
+   t("  %%%s.rows.at = getelementptr inbounds i8, ptr addrspace(1) %%record, i64 %d", name, (int)offsetof(struct wf_rays_record, to_object));
+   for (unsigned r = 0; r < 3; r++) {
+      t("  %%%s.row%u.at = getelementptr inbounds <4 x float>, ptr addrspace(1) %%%s.rows.at, i64 %u", name, r, name, r);
+      t("  %%%s.row%u = load <4 x float>, ptr addrspace(1) %%%s.row%u.at, align 16", name, r, name, r);
+   }
+   for (const char *v : {"o", "d"}) {
+      for (unsigned r = 0; r < 3; r++) {
+         std::string last;
+         for (unsigned k = 0; k < 3; k++) {
+            t("  %%%s.m.%s%u%u = extractelement <4 x float> %%%s.row%u, i32 %u", name, v, r, k, name, r, k);
+            t("  %%%s.x.%s%u%u = extractelement <3 x float> %%%s, i32 %u", name, v, r, k, v, k);
+            t("  %%%s.p.%s%u%u = fmul float %%%s.m.%s%u%u, %%%s.x.%s%u%u", name, v, r, k, name, v, r, k, name, v, r, k);
+            if (k)
+               t("  %%%s.q.%s%u%u = fadd contract float %s, %%%s.p.%s%u%u", name, v, r, k, last.c_str(), name, v, r, k);
+            last = "%" + n + (k ? ".q." : ".p.") + v + std::to_string(r) + std::to_string(k);
+         }
+         if (*v == 'o') {
+            t("  %%%s.m.o%u3 = extractelement <4 x float> %%%s.row%u, i32 3", name, r, name, r);
+            t("  %%%s.q.o%u3 = fadd float %s, %%%s.m.o%u3", name, r, last.c_str(), name, r);
+            last = "%" + n + ".q.o" + std::to_string(r) + "3";
+         }
+         const std::string base = "%" + n + (moves ? ".still." : ".") + v;
+         const std::string before = r ? base + "." + std::to_string(r) : "undef";
+         const std::string to = r == 2 ? base : base + "." + std::to_string(r + 1);
+         t("  %s = insertelement <3 x float> %s, float %s, i32 %u", to.c_str(), before.c_str(), last.c_str(), r);
+      }
+      if (moves) /* that of the session within an instance (%ask) */
+         t("  %%%s.%s = select i1 %%inside, <3 x float> %%now.%s, <3 x float> %%%s.still.%s", name, v, v, name, v);
+   }
+}
 
 const char BASE[] = "{ i32, float, i32, i32, ptr addrspace(1)";
 
@@ -393,24 +451,31 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
 {
    const StringRef cn = callee.getName();
    const bool instancing = cn.contains(".instancing"), triangle_data = cn.contains(".triangle_data"),
-              curve_data = cn.contains(".curve_data"), world = cn.contains(".world_space_data"), wide = cn.contains(".extended_limits");
+              curve_data = cn.contains(".curve_data"), world = cn.contains(".world_space_data"), wide = cn.contains(".extended_limits"),
+              moves = cn.contains(".instance_motion"), motion = moves || cn.contains(".primitive_motion");
    (void)wide; /* the limits here are the same with and without */
    SmallVector<StringRef, 8> tags;
    cn.substr(strlen("air.intersect")).split(tags, '.', -1, false);
    for (StringRef tag : tags)
-      if (tag != "instancing" && tag != "triangle_data" && tag != "curve_data" && tag != "world_space_data" && tag != "extended_limits") {
+      if (tag != "instancing" && tag != "triangle_data" && tag != "curve_data" && tag != "world_space_data" && tag != "extended_limits" &&
+          tag != "primitive_motion" && tag != "instance_motion") {
          why = "an intersector with " + tag.str() + " isn't supported";
          return false;
       }
+   if (moves && world) {
+      why = "the transforms of instances that move aren't supported";
+      return false;
+   }
    const std::string rt = type_name(callee.getReturnType());
-   /* origin, direction, min, max, structure, [mask], table, payload, its size, winding, cull mode, geometry cull mode, opacity
+   /* origin, direction, min, max, structure, [mask], [time], table, payload, its size, winding, cull mode, geometry cull mode, opacity
     * cull mode, forced opacity, geometry types, two that are -1, 0, any, [one that is false] */
    std::string args = "<3 x float> %o, <3 x float> %d, float %tmin, float %tmax, ptr addrspace(1) %as, ";
    args += instancing ? "i32 %mask, " : "";
+   args += motion ? "float %time, " : "";
    args += "ptr addrspace(1) %table, ptr %payload, i64 %payload.size, i32 %winding, i32 %cull, i32 %geometry.cull, "
            "i32 %opacity.cull, i32 %forced, i32 %types, i32 %x0, i32 %x1, i32 %x2, i1 %any";
    args += instancing ? ", i1 %x3" : "";
-   const unsigned expected = instancing ? 20 : 18;
+   const unsigned expected = (instancing ? 20 : 18) + motion;
    if (callee.arg_size() != expected || rt.compare(0, sizeof BASE - 1, BASE)) {
       why = cn.str() + ": not in the form known";
       return false;
@@ -426,6 +491,24 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    for (const char *v : {"front", "ok", "on"})
       t("  %%v.%s = alloca i1", v);
    t("  %%v.uv = alloca <2 x float>");
+   if (motion || curve_data) {
+      for (const char *v : {"ray", "world", "met"})
+         t("  %%v.%s = alloca [6 x float], align 4", v);
+      store_ray(t, "%v.world", "world", "%o", "%d", 3);
+      if (!motion)
+         t("  %%time = fadd float 0.0, 0.0");
+      t("  %%types.curve.0 = and i32 %%types, 4");
+      t("  %%types.curve = icmp ne i32 %%types.curve.0, 0");
+   }
+   if (moves && !g_amd) { /* a session within an instance: its number, its ray, and where the one around it goes on */
+      t("  %%w.in = alloca i32");
+      t("  %%w.first = alloca i1");
+      t("  %%w.ray = alloca [6 x float], align 4");
+      for (const char *v : {"back0", "back1", "back2"})
+         t("  %%w.%s = alloca <4 x i32>", v);
+      t("  store i32 0, ptr %%w.in");
+      t("  store i1 true, ptr %%w.first");
+   }
    for (const char *v : {"type", "prim", "geom", "inst", "user", "asked"})
       t("  store i32 0, ptr %%v.%s", v);
    t("  store i1 false, ptr %%v.front");
@@ -443,7 +526,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  br i1 %%as.none, label %%over, label %%set");
 
    if (g_amd) {
-      amd_walk(t, instancing);
+      amd_walk(t, instancing, moves);
    } else {
    t("set:");
    t("  %%root = load <2 x i32>, ptr addrspace(1) %%as, align 8");
@@ -523,14 +606,43 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("ask:");
    t("  %%now.t = load float, ptr %%v.best");
    t("  %%now.i = bitcast float %%now.t to i32");
-   t("  %%s5 = insertelement <4 x i32> %%d.4, i32 %%now.i, i32 3");
+   const char *in = moves ? "in." : "";
+   if (moves) {
+      t("  %%in = load i32, ptr %%w.in");
+      t("  %%inside = icmp ne i32 %%in, 0");
+      for (const char *v : {"o", "d"}) {
+         t("  %%in.%s.at = getelementptr inbounds float, ptr %%w.ray, i64 %u", v, *v == 'o' ? 0 : 3);
+         for (unsigned i = 0; i < 3; i++) {
+            t("  %%in.%s.at%u = getelementptr inbounds float, ptr %%in.%s.at, i64 %u", v, i, v, i);
+            t("  %%in.%s.%u = load float, ptr %%in.%s.at%u, align 4", v, i, v, i);
+            t("  %%in.%s.v%u = insertelement <3 x float> %s, float %%in.%s.%u, i32 %u", v, i, i ? (i == 1 ? *v == 'o' ? "%in.o.v0" : "%in.d.v0" : *v == 'o' ? "%in.o.v1" : "%in.d.v1") : "undef", v, i, i);
+         }
+         t("  %%now.%s = select i1 %%inside, <3 x float> %%in.%s.v2, <3 x float> %%%s", v, v, v);
+         t("  %%now.%s.i = bitcast <3 x float> %%now.%s to <3 x i32>", v, v);
+         t("  %%in.%s.4 = shufflevector <3 x i32> %%now.%s.i, <3 x i32> undef, <4 x i32> <i32 0, i32 1, i32 2, i32 3>", v, v);
+      }
+      t("  %%in.s4 = insertelement <4 x i32> %%in.o.4, i32 %%tmin.i, i32 3");
+      /* what is within was let through by the ray's mask already */
+      for (const char *c : {"c0", "c8"}) {
+         t("  %%in.%s.x = or i32 %%%s.x, %u", c, c, 0xff000000u);
+         t("  %%in.%s.1 = insertelement <4 x i32> %%%s.w, i32 %%in.%s.x, i32 0", c, c, c);
+         t("  %%in.%s.2 = insertelement <4 x i32> %%in.%s.1, i32 %u, i32 2", c, c, 0xff0000u);
+         t("  %%in.%s.w = select i1 %%inside, <4 x i32> %%in.%s.2, <4 x i32> %%%s.w", c, c, c);
+      }
+   }
+   t("  %%s5 = insertelement <4 x i32> %%%sd.4, i32 %%now.i, i32 3", in);
    for (const char *v : {"at0", "at1", "at2"})
       t("  %%%s = load <4 x i32>, ptr %%v.%s", v, v);
    t("  %%asked = load i32, ptr %%v.asked");
-   t("  %%first = icmp eq i32 %%asked, 0");
+   if (moves) {
+      t("  %%first = load i1, ptr %%w.first");
+      t("  store i1 false, ptr %%w.first");
+   } else {
+      t("  %%first = icmp eq i32 %%asked, 0");
+   }
    const char *session = "{ <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32> }";
-   t("  %%a = call %s @%s(<4 x i32> %%c0.w, <4 x i32> %%s4, <4 x i32> %%s5, <4 x i32> %%c8.w, <4 x i32> %%at0, <4 x i32> %%at1, "
-     "<4 x i32> %%at2, i1 %%first)", session, MF_AIR_RAY_SESSION);
+   t("  %%a = call %s @%s(<4 x i32> %%%sc0.w, <4 x i32> %%%ss4, <4 x i32> %%s5, <4 x i32> %%%sc8.w, <4 x i32> %%at0, <4 x i32> %%at1, "
+     "<4 x i32> %%at2, i1 %%first)", session, MF_AIR_RAY_SESSION, in, in, in);
    const char *answers[] = {"to0", "to1", "to2", "place", "hit"};
    for (unsigned i = 0; i < 5; i++)
       t("  %%%s = extractvalue %s %%a, %u", answers[i], session, i);
@@ -552,7 +664,22 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%done.2 = icmp ugt i32 %%asked, 65535");
    t("  %%done.3 = or i1 %%done.0, %%done.1");
    t("  %%done = or i1 %%done.3, %%done.2");
-   t("  br i1 %%done, label %%over, label %%met");
+   t("  br i1 %%done, label %%%s, label %%met", moves ? "within" : "over");
+   if (moves) {
+      t("within:"); /* out of the instance, if it's one, and on with the session around it */
+      t("  br i1 %%inside, label %%back.out, label %%over");
+      t("back.out:");
+      for (unsigned i = 0; i < 3; i++)
+         t("  %%back%u = load <4 x i32>, ptr %%w.back%u\n  store <4 x i32> %%back%u, ptr %%v.at%u", i, i, i, i);
+      t("  store i32 0, ptr %%w.in");
+      t("  %%back.0 = extractelement <4 x i32> %%back0, i32 0");
+      t("  %%back.1 = extractelement <4 x i32> %%back0, i32 1");
+      t("  %%back.any = or i32 %%back.0, %%back.1");
+      t("  %%back.on = icmp ne i32 %%back.any, 0");
+      t("  %%back.go = xor i1 %%done.2, true");
+      t("  %%back.yes = and i1 %%back.on, %%back.go");
+      t("  br i1 %%back.yes, label %%ask, label %%over");
+   }
    t("met:");
    t("  %%tri.0 = icmp ult i32 %%what, 64");
    t("  %%tri.1 = icmp eq i32 %%what, 81");
@@ -568,7 +695,12 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    /* what it is */
    t("which:");
    t("  %%place1 = extractelement <4 x i32> %%place, i32 1");
-   t("  %%c.inst = add i32 %%place1, -1");
+   if (moves && !g_amd) {
+      t("  %%c.at = select i1 %%inside, i32 %%in, i32 %%place1");
+      t("  %%c.inst = add i32 %%c.at, -1");
+   } else {
+      t("  %%c.inst = add i32 %%place1, -1");
+   }
    t("  %%c.inst.w = zext i32 %%c.inst to i64");
    t("  %%record = getelementptr inbounds [%u x i8], ptr addrspace(1) %%records, i64 %%c.inst.w", (unsigned)sizeof(struct wf_rays_record));
    t("  %%record.0 = load <4 x i32>, ptr addrspace(1) %%record, align 16");
@@ -580,6 +712,30 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%record.1 = load <2 x i32>, ptr addrspace(1) %%record.1.at, align 8");
    t("  %%c.count = extractelement <2 x i32> %%record.1, i32 0");
    t("  %%c.gflags.0 = extractelement <2 x i32> %%record.1, i32 1");
+   if (moves && !g_amd) { /* the box of an instance that moves: the ray goes on within it, with a session of its own */
+      t("  %%c.moving.0 = and i32 %%c.flags, %u", WF_RAYS_MOVING);
+      t("  %%c.moving.1 = icmp ne i32 %%c.moving.0, 0");
+      t("  %%c.outside = xor i1 %%inside, true");
+      t("  %%c.moving = and i1 %%c.moving.1, %%c.outside");
+      t("  br i1 %%c.moving, label %%go.in, label %%is.what");
+      t("go.in:");
+      t("  %%go.ok.0 = call i32 @air2nir.ray_moved(ptr addrspace(1) %%record, float %%time, ptr %%v.world, ptr %%w.ray)");
+      t("  %%go.ok = icmp ne i32 %%go.ok.0, 0");
+      t("  br i1 %%go.ok, label %%go.on, label %%ask");
+      t("go.on:");
+      for (unsigned i = 0; i < 3; i++)
+         t("  store <4 x i32> %%to%u, ptr %%w.back%u", i, i);
+      t("  store i32 %%place1, ptr %%w.in");
+      t("  store i1 true, ptr %%w.first");
+      t("  %%go.root.at = getelementptr inbounds i8, ptr addrspace(1) %%record, i64 %d", (int)(offsetof(struct wf_rays_record, motion) + offsetof(struct wf_rays_motion, root)));
+      t("  %%go.root = load <2 x i32>, ptr addrspace(1) %%go.root.at, align 8");
+      t("  %%go.at0 = shufflevector <2 x i32> %%go.root, <2 x i32> zeroinitializer, <4 x i32> <i32 0, i32 1, i32 2, i32 3>");
+      t("  store <4 x i32> %%go.at0, ptr %%v.at0");
+      for (const char *v : {"at1", "at2"})
+         t("  store <4 x i32> zeroinitializer, ptr %%v.%s", v);
+      t("  br label %%ask");
+      t("is.what:");
+   }
    t("  br i1 %%tri, label %%is.tri, label %%is.box");
    t("is.tri:");
    t("  %%tri.prim = and i32 %%hit0, 268435455");
@@ -608,9 +764,9 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  br label %%sort");
    t("sort:");
    t("  %%flat = phi i32 [ %%tri.prim, %%is.tri ], [ %%box.prim, %%is.box ]");
-   t("  %%c.t = phi float [ %%tri.t, %%is.tri ], [ %%now.t, %%is.box ]");
-   t("  %%c.uv = phi <2 x float> [ %%tri.uv, %%is.tri ], [ zeroinitializer, %%is.box ]");
-   t("  %%c.front.0 = phi i1 [ %%tri.front, %%is.tri ], [ false, %%is.box ]");
+   t("  %%s.t = phi float [ %%tri.t, %%is.tri ], [ %%now.t, %%is.box ]");
+   t("  %%s.uv = phi <2 x float> [ %%tri.uv, %%is.tri ], [ zeroinitializer, %%is.box ]");
+   t("  %%s.front = phi i1 [ %%tri.front, %%is.tri ], [ false, %%is.box ]");
    t("  %%c.many = icmp ugt i32 %%c.count, 1");
    t("  br i1 %%c.many, label %%geometries, label %%sorted");
    /* the last geometry that starts at or before it */
@@ -646,13 +802,64 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%c.geom = phi i32 [ 0, %%sort ], [ %%lo.1, %%found ]");
    t("  %%c.offset = phi i32 [ %%c.offset.0, %%sort ], [ %%g.offset, %%found ]");
    t("  %%c.gflags = phi i32 [ %%c.gflags.0, %%sort ], [ %%g2, %%found ]");
+   if (motion || curve_data) { /* a box that stands for something else: whether the ray meets that */
+      t("  %%shape.f = and i32 %%c.gflags, %u", WF_RAYS_GEOMETRY_SHAPES);
+      t("  %%shape.0 = icmp ne i32 %%shape.f, 0");
+      t("  %%shape.1 = xor i1 %%tri, true");
+      t("  %%shape = and i1 %%shape.0, %%shape.1");
+      t("  %%hw.kind.0 = select i1 %%tri, i32 1, i32 2");
+      t("  br i1 %%shape, label %%shape.may, label %%known");
+      t("shape.may:"); /* a kernel that says it meets no curves has nothing of this in it */
+      t("  br i1 %s, label %%shape.look, label %%ask", motion ? "true" : "%types.curve");
+      t("shape.look:");
+      object_ray(t, "met", moves);
+      store_ray(t, "%v.ray", "met.w", "%met.o", "%met.d", 3);
+      t("  %%shape.list.at = getelementptr inbounds i8, ptr addrspace(1) %%record, i64 %d", (int)offsetof(struct wf_rays_record, geometries));
+      t("  %%shape.list = load ptr addrspace(1), ptr addrspace(1) %%shape.list.at, align 8");
+      t("  %%shape.g.w = zext i32 %%c.geom to i64");
+      t("  %%shape.g = getelementptr inbounds [%u x i8], ptr addrspace(1) %%shape.list, i64 %%shape.g.w", (unsigned)sizeof(struct wf_rays_geometry));
+      t("  %%shape.is = call i32 @air2nir.ray_shape(ptr addrspace(1) %%shape.g, i32 %%c.prim, float %%time, ptr %%v.ray, float %%tmin, float %%now.t, ptr %%v.met)");
+      t("  %%shape.kind = and i32 %%shape.is, 3");
+      t("  %%shape.curve = icmp eq i32 %%shape.kind, %u", WF_RAYS_HIT_CURVE);
+      t("  %%shape.none = icmp eq i32 %%shape.kind, 0");
+      t("  %%types.curve.no = xor i1 %%types.curve, true");
+      t("  %%shape.odd = and i1 %%shape.curve, %%types.curve.no");
+      t("  %%shape.out = or i1 %%shape.none, %%shape.odd");
+      t("  br i1 %%shape.out, label %%ask, label %%shape.met");
+      t("shape.met:");
+      for (unsigned i = 0; i < 3; i++) {
+         t("  %%shape.at%u = getelementptr inbounds float, ptr %%v.met, i64 %u", i, i);
+         t("  %%shape.v%u = load float, ptr %%shape.at%u, align 4", i, i);
+      }
+      t("  %%shape.uv.0 = insertelement <2 x float> undef, float %%shape.v1, i32 0");
+      t("  %%shape.uv = insertelement <2 x float> %%shape.uv.0, float %%shape.v2, i32 1");
+      t("  %%shape.front.f = and i32 %%shape.is, %u", WF_RAYS_HIT_FRONT);
+      t("  %%shape.front = icmp ne i32 %%shape.front.f, 0");
+      t("  br label %%known");
+      t("known:");
+      t("  %%c.kind = phi i32 [ %%hw.kind.0, %%sorted ], [ %%shape.kind, %%shape.met ]");
+      t("  %%c.t = phi float [ %%s.t, %%sorted ], [ %%shape.v0, %%shape.met ]");
+      t("  %%c.uv = phi <2 x float> [ %%s.uv, %%sorted ], [ %%shape.uv, %%shape.met ]");
+      t("  %%c.front.0 = phi i1 [ %%s.front, %%sorted ], [ %%shape.front, %%shape.met ]");
+      t("  %%c.curve = extractelement <2 x float> %%c.uv, i32 0");
+   } else {
+      t("  br label %%known");
+      t("known:");
+      t("  %%c.t = phi float [ %%s.t, %%sorted ]");
+      t("  %%c.uv = phi <2 x float> [ %%s.uv, %%sorted ]");
+      t("  %%c.front.0 = phi i1 [ %%s.front, %%sorted ]");
+      t("  %%c.kind = select i1 %%tri, i32 1, i32 2");
+   }
+   t("  %%c.tri = icmp eq i32 %%c.kind, 1");
+   t("  %%c.box = icmp eq i32 %%c.kind, 2");
+   t("  %%c.solid = xor i1 %%c.box, true");
    /* whether it counts as opaque, and what the settings leave out */
    t("  %%i.ccw.f = and i32 %%c.flags, %u", WF_RAYS_FRONT_CCW);
    t("  %%i.ccw = icmp ne i32 %%i.ccw.f, 0");
    t("  %%r.ccw = icmp ne i32 %%winding, 0");
    t("  %%ccw = or i1 %%i.ccw, %%r.ccw");
    t("  %%c.front.1 = xor i1 %%c.front.0, %%ccw");
-   t("  %%c.front = and i1 %%c.front.1, %%tri");
+   t("  %%c.front = and i1 %%c.front.1, %%c.tri");
    t("  %%i.opaque.f = and i32 %%c.flags, %u", WF_RAYS_OPAQUE);
    t("  %%i.opaque = icmp ne i32 %%i.opaque.f, 0");
    t("  %%i.clear.f = and i32 %%c.flags, %u", WF_RAYS_NON_OPAQUE);
@@ -665,7 +872,8 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%c.opaque = or i1 %%opaque.2, %%forced.opaque");
    t("  %%o.cull = select i1 %%c.opaque, i32 1, i32 2");
    t("  %%out.0 = icmp eq i32 %%o.cull, %%opacity.cull");
-   t("  %%g.bit = select i1 %%tri, i32 1, i32 2");
+   t("  %%g.bit.0 = select i1 %%c.box, i32 2, i32 4");
+   t("  %%g.bit = select i1 %%c.tri, i32 1, i32 %%g.bit.0");
    t("  %%g.cull = and i32 %%g.bit, %%geometry.cull");
    t("  %%out.1 = icmp ne i32 %%g.cull, 0");
    t("  %%f.cull = select i1 %%c.front, i32 1, i32 2");
@@ -673,7 +881,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%i.keep.f = and i32 %%c.flags, %u", WF_RAYS_NO_CULL);
    t("  %%i.keep = icmp eq i32 %%i.keep.f, 0");
    t("  %%out.2b = and i1 %%out.2a, %%i.keep");
-   t("  %%out.2 = and i1 %%out.2b, %%tri");
+   t("  %%out.2 = and i1 %%out.2b, %%c.tri");
    if (instancing) {
       t("  %%m.a = and i32 %%c.mask, %%mask");
       t("  %%m.b = icmp eq i32 %%m.a, 0");
@@ -686,22 +894,22 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%out = or i1 %%out.a, %%out.b");
    t("  br i1 %%out, label %%ask, label %%judge");
 
-   /* Opaque triangles count; everything else has a function, if there is a table. A box without one is never hit. */
+   /* Opaque triangles and curves count; everything else has a function, if there is a table. A box without one is never hit. */
    t("judge:");
-   t("  store i1 %%tri, ptr %%v.ok");
+   t("  store i1 %%c.solid, ptr %%v.ok");
    t("  store i1 true, ptr %%v.on");
    t("  store float %%c.t, ptr %%v.t");
-   t("  %%sure = and i1 %%c.opaque, %%tri");
+   t("  %%sure = and i1 %%c.opaque, %%c.solid");
    t("  %%sure.1 = or i1 %%sure, %%table.none");
    std::vector<const Judge *> fit;
    bool object = false;
    for (const Judge &j : judges) {
       const size_t colon = name.rfind(':');
       const long long size = strtoll(name.c_str() + colon + 1, nullptr, 10);
-      if (j.instancing != instancing || (j.payload >= 0 && j.payload != size))
+      if (j.instancing != instancing || j.motion != motion || (j.payload >= 0 && j.payload != size))
          continue;
-      if (j.kind == Judge::CURVE)
-         continue; /* there are no curves in structures yet */
+      if (j.kind == Judge::CURVE && !curve_data)
+         continue;
       fit.push_back(&j);
       for (const MDOperand &a : j.args->operands())
          if (auto *an = dyn_cast_or_null<MDNode>(a); an && an->getNumOperands() > 1)
@@ -716,38 +924,25 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
       t("  %%entries = getelementptr inbounds i8, ptr addrspace(1) %%table, i64 %u", WF_RAYS_TABLE_ENTRIES);
       t("  %%entry.at = getelementptr inbounds i32, ptr addrspace(1) %%entries, i64 %%entry.n");
       t("  %%entry = load i32, ptr addrspace(1) %%entry.at, align 4");
-      if (object) { /* the ray in the object's space */
-         t("  %%rows.at = getelementptr inbounds i8, ptr addrspace(1) %%record, i64 %d", (int)offsetof(struct wf_rays_record, to_object));
-         for (unsigned r = 0; r < 3; r++) {
-            t("  %%row%u.at = getelementptr inbounds <4 x float>, ptr addrspace(1) %%rows.at, i64 %u", r, r);
-            t("  %%row%u = load <4 x float>, ptr addrspace(1) %%row%u.at, align 16", r, r);
-         }
-         for (const char *v : {"o", "d"}) {
-            for (unsigned r = 0; r < 3; r++) {
-               std::string last;
-               for (unsigned k = 0; k < 3; k++) {
-                  t("  %%m.%s%u%u = extractelement <4 x float> %%row%u, i32 %u", v, r, k, r, k);
-                  t("  %%x.%s%u%u = extractelement <3 x float> %%%s, i32 %u", v, r, k, v, k);
-                  t("  %%p.%s%u%u = fmul float %%m.%s%u%u, %%x.%s%u%u", v, r, k, v, r, k, v, r, k);
-                  if (k)
-                     t("  %%q.%s%u%u = fadd contract float %s, %%p.%s%u%u", v, r, k, last.c_str(), v, r, k);
-                  last = std::string(k ? "%q." : "%p.") + v + std::to_string(r) + std::to_string(k);
-               }
-               if (*v == 'o') {
-                  t("  %%m.o%u3 = extractelement <4 x float> %%row%u, i32 3", r, r);
-                  t("  %%q.o%u3 = fadd float %s, %%m.o%u3", r, last.c_str(), r);
-                  last = "%q.o" + std::to_string(r) + "3";
-               }
-               const std::string before = r ? std::string("%object.") + v + "." + std::to_string(r) : "undef";
-               const std::string to = r == 2 ? std::string("%object.") + v : std::string("%object.") + v + "." + std::to_string(r + 1);
-               t("  %s = insertelement <3 x float> %s, float %s, i32 %u", to.c_str(), before.c_str(), last.c_str(), r);
-            }
-         }
+      if (object)
+         object_ray(t, "object", moves);
+      /* the curves' apart: a kernel that says it meets none has none of them in it */
+      if (curve_data) {
+         t("  %%c.is.curve.0 = icmp eq i32 %%c.kind, 3");
+         t("  %%c.is.curve = and i1 %%c.is.curve.0, %%types.curve");
+         t("  br i1 %%c.is.curve, label %%table.curves, label %%table.others");
       }
-      std::string sw = "  switch i32 %entry, label %judged [";
-      for (const Judge *j : fit)
-         sw += " i32 " + std::to_string(j->number) + ", label %judge." + std::to_string(j->number);
-      t.s += sw + " ]\n";
+      for (const bool curves : {false, true}) {
+         if (curves && !curve_data)
+            break;
+         if (curve_data)
+            t("table.%s:", curves ? "curves" : "others");
+         std::string sw = "  switch i32 %entry, label %judged [";
+         for (const Judge *j : fit)
+            if ((j->kind == Judge::CURVE) == curves)
+               sw += " i32 " + std::to_string(j->number) + ", label %judge." + std::to_string(j->number);
+         t.s += sw + " ]\n";
+      }
       for (const Judge *j : fit)
          if (!call_judge(t, *j, why)) {
             why = j->f->getName().str() + ": " + why;
@@ -760,8 +955,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%j.t = load float, ptr %%v.t");
    t("  br i1 %%ok, label %%counts, label %%next");
    t("counts:");
-   t("  %%kind = select i1 %%tri, i32 1, i32 2");
-   t("  store i32 %%kind, ptr %%v.type");
+   t("  store i32 %%c.kind, ptr %%v.type");
    for (const char *v : {"prim", "geom", "inst", "user"})
       t("  store i32 %%c.%s, ptr %%v.%s", v, v);
    t("  store float %%j.t, ptr %%v.best");
@@ -773,7 +967,14 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%to0.any = or i32 %%to0.0, %%to0.1");
    t("  %%left = icmp ne i32 %%to0.any, 0");
    t("  %%again = and i1 %%on, %%left");
-   t("  br i1 %%again, label %%ask, label %%over");
+   if (moves && !g_amd) {
+      t("  %%again.out = and i1 %%on, %%inside");
+      t("  br i1 %%again, label %%ask, label %%next.out");
+      t("next.out:");
+      t("  br i1 %%again.out, label %%back.out, label %%over");
+   } else {
+      t("  br i1 %%again, label %%ask, label %%over");
+   }
 
    t("over:");
    auto *st = cast<StructType>(callee.getReturnType());
@@ -793,6 +994,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%e.t = select i1 %%e.none, float 0x7FF0000000000000, float %%e.best"); /* as on an Apple GPU */
    t("  %%e.uv = load <2 x float>, ptr %%v.uv");
    t("  %%e.front = load i1, ptr %%v.front");
+   t("  %%e.curve = extractelement <2 x float> %%e.uv, i32 0");
    /* the data of the primitive, and the transforms; they cost nothing when the kernel doesn't use them */
    t("  %%w.met = icmp ne i32 %%e.type, 0");
    t("  br i1 %%w.met, label %%more.about, label %%give");
@@ -838,7 +1040,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    if (triangle_data)
       good = good && put("<2 x float>", "%e.uv") && put("i1", "%e.front");
    if (curve_data)
-      good = good && put("float", "0.0");
+      good = good && put("float", "%e.curve");
    if (world) /* columns of both transforms */
       for (unsigned m = 0; m < 2; m++)
          for (unsigned k = 0; k < 4; k++)
@@ -906,8 +1108,10 @@ mf_air_rays(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf
    struct Change { CallInst *call; std::string to; };
    std::vector<Change> changes;
    std::vector<std::string> made;
+   bool shapes = false;
    for (Function *f : callees) {
-      const unsigned size_at = f->getName().contains(".instancing") ? 8 : 7;
+      const unsigned size_at = 7 + f->getName().contains(".instancing") + f->getName().contains("_motion");
+      shapes |= f->getName().contains("_motion") || f->getName().contains(".curve_data");
       for (User *u : f->users()) {
          auto *call = dyn_cast<CallInst>(u);
          auto *size = call && call->arg_size() > size_at ? dyn_cast<ConstantInt>(call->getArgOperand(size_at)) : nullptr;
@@ -944,7 +1148,7 @@ mf_air_rays(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf
    for (size_t at = 0; (at = t.s.find("define internal", at)) != std::string::npos; at += 6)
       t.s.replace(at, strlen("define internal"), "define");
    SMDiagnostic wrong;
-   std::unique_ptr<Module> walks = parseAssemblyString(head + t.s, wrong, m.getContext());
+   std::unique_ptr<Module> walks = parseAssemblyString(head + t.s + (shapes ? SHAPES : ""), wrong, m.getContext());
    if (!walks) {
       why = "line " + std::to_string(wrong.getLineNo()) + " of the walk: " + wrong.getMessage().str() + ": " + wrong.getLineContents().str();
       return fail();

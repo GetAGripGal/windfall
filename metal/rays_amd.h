@@ -90,6 +90,7 @@ struct wf_amd_leaves {
     const uint32_t *numbers;  /* the primitives'; NULL: instances */
     const struct wf_rays_instance_in *in; /* of instance prim / 2, which of its roots: prim & 1 */
     const uint8_t *bits;      /* the instances' masks */
+    const struct rays_box *moving; /* what the instances that move go through, in the world */
 };
 static int wf_amd_leaf_children(const struct air_rays_node *n) {
     return n->child0 != AIR_RAYS_NO_CHILD && n->child1 != AIR_RAYS_NO_CHILD && n->child0 & AIR_RAYS_IS_LEAF && n->child1 & AIR_RAYS_IS_LEAF;
@@ -131,10 +132,11 @@ static void wf_amd_write(void *with, int part, uint32_t first, uint32_t end) {
             w[12] = (uint32_t)tree_at, w[13] = (uint32_t)(tree_at >> 32);
             w[14] = leaves[i][2];
             w[15] = a / 2 | (uint32_t)from->bits[a / 2] << 24;
-            const struct wf_amd_grid g = wf_amd_grid(&in->shape->box);
+            const struct rays_box *box = r.flags & WF_RAYS_MOVING ? &from->moving[a / 2] : &in->shape->box;
+            const struct wf_amd_grid g = wf_amd_grid(box);
             memcpy(w + 16, g.start, 12);
             w[19] = g.exponents;
-            wf_amd_child_words(w + 20, &g, &in->shape->box, WF_AMD_BOX, 0, 0xff);
+            wf_amd_child_words(w + 20, &g, box, WF_AMD_BOX, 0, 0xff);
             for (int k = 1; k < 4; k++) wf_amd_no_child(w + 20 + 3 * k);
         }
         memcpy(j->p + j->to + (uint64_t)i * WF_AMD_NODE, w, sizeof w);

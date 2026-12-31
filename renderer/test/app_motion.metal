@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Rays that meet curves and things that move. app_motion.ll is what Apple's compiler makes of it:
-//   xcrun metal -std=metal3.1 -O2 -S -emit-llvm app_motion.metal -o app_motion.ll
+//   xcrun metal -std=metal3.1 -O2 -c -emit-llvm app_motion.metal -o app_motion.air && llvm-dis app_motion.air -o app_motion.ll
+// with "captures(none)" as nocapture and the lifetime intrinsics with a size, for LLVM 21
 #include <metal_stdlib>
 #include <metal_raytracing>
 using namespace metal;

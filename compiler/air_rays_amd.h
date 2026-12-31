@@ -17,7 +17,7 @@ amd_slots(Text &t)
    t("  %%w.base = alloca <2 x i32>");
 }
 void
-amd_walk(Text &t, bool instancing)
+amd_walk(Text &t, bool instancing, bool moves)
 {
    const unsigned none = 0xffffffffu, end = 0xfffffffeu, skip = 0xfffffff9u, root = 5, no_instance = 0xfffffffeu;
    t("set:");
@@ -165,8 +165,37 @@ amd_walk(Text &t, bool instancing)
    t("  store i32 %%node, ptr %%w.parent");
    t("  br label %%push");
    t("instance:");
+   t("  %%in.place = and i32 %%got6, 16777215");
    t("  %%past = icmp eq i32 %%got7, %u", none);
-   t("  br i1 %%past, label %%instance.past, label %%instance.in");
+   if (moves) { /* The card has tested the box of all that it goes through, in the world's space. Here the ray gets into the instance's. */
+      t("  br i1 %%past, label %%instance.past, label %%instance.how");
+      t("instance.how:");
+      t("  %%in.place.w = zext i32 %%in.place to i64");
+      t("  %%in.record = getelementptr inbounds [%u x i8], ptr addrspace(1) %%records, i64 %%in.place.w", (unsigned)sizeof(struct wf_rays_record));
+      t("  %%in.flags.at = getelementptr inbounds i8, ptr addrspace(1) %%in.record, i64 %d", (int)offsetof(struct wf_rays_record, flags));
+      t("  %%in.flags = load i32, ptr addrspace(1) %%in.flags.at, align 4");
+      t("  %%in.moving.0 = and i32 %%in.flags, %u", WF_RAYS_MOVING);
+      t("  %%in.moving = icmp ne i32 %%in.moving.0, 0");
+      t("  br i1 %%in.moving, label %%instance.moves, label %%instance.in");
+      t("instance.moves:");
+      t("  %%in.ok.0 = call i32 @air2nir.ray_moved(ptr addrspace(1) %%in.record, float %%time, ptr %%v.world, ptr %%v.ray)");
+      t("  %%in.ok = icmp ne i32 %%in.ok.0, 0");
+      t("  br i1 %%in.ok, label %%instance.moved, label %%instance.past");
+      t("instance.moved:");
+      for (const char *v : {"o", "d"}) {
+         std::string last = "zeroinitializer";
+         for (unsigned i = 0; i < 3; i++) {
+            t("  %%in.%s%u.at = getelementptr inbounds i32, ptr %%v.ray, i64 %u", v, i, i + (*v == 'o' ? 0 : 3));
+            t("  %%in.%s%u = load i32, ptr %%in.%s%u.at, align 4", v, i, v, i);
+            t("  %%in.%s%u.v = insertelement <4 x i32> %s, i32 %%in.%s%u, i32 %u", v, i, last.c_str(), v, i, i);
+            last = std::string("%in.") + v + std::to_string(i) + ".v";
+         }
+         t("  store <4 x i32> %s, ptr %%w.%s", last.c_str(), v);
+      }
+      t("  br label %%instance.in");
+   } else {
+      t("  br i1 %%past, label %%instance.past, label %%instance.in");
+   }
    t("instance.past:");
    t("  store <4 x i32> %%o.4, ptr %%w.o");
    t("  store <4 x i32> %%d.4, ptr %%w.d");
@@ -175,7 +204,6 @@ amd_walk(Text &t, bool instancing)
    t("instance.in:");
    t("  %%in.base = shufflevector <4 x i32> %%r.lo, <4 x i32> undef, <2 x i32> <i32 2, i32 3>");
    t("  store <2 x i32> %%in.base, ptr %%w.base");
-   t("  %%in.place = and i32 %%got6, 16777215");
    t("  store i32 %%in.place, ptr %%w.place");
    t("  store i32 %u, ptr %%w.bottom", root);
    t("  store i32 %%node, ptr %%w.top");
