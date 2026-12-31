@@ -12,12 +12,12 @@ trap 'rm -rf "$OUT"' EXIT
 FAILED=0
 
 "$BIN/llvm-as" "$HERE/scratch.ll" -o "$OUT/scratch.air"
-for gfx in 8 10 11 12; do
+for gfx in 8 10 10.1 11 12; do
     "$ROOT/windfall-aco" --gfx "$gfx" --air "$OUT/scratch.air" --kernel array --local 64,1,1 --disasm -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
     # the address is in s10 and s11, and the wave's offset behind the threadgroup's three numbers, in s15
     case "$gfx" in
         8) want='buffer_load_dword .*s\[15\] offen swizzled storage:scratch' ;;
-        10) want='s_add_u32 .*s\[10\], .*s\[15\]' ;;
+        10|10.1) want='s_add_u32 .*s\[10\], .*s\[15\]' ;;
         *) want='scratch_load_dword' ;;
     esac
     if ! grep -aqE "$want" "$OUT/code"; then
@@ -28,7 +28,7 @@ for gfx in 8 10 11 12; do
 import struct, sys
 h = struct.unpack_from("<19I", open(sys.argv[1], "rb").read())
 rsrc2, user, scratch = h[3], h[8], h[11]  # paco_header in amdgpu/paco.h
-unit = 256 if int(sys.argv[2]) >= 11 else 1024
+unit = 256 if float(sys.argv[2]) >= 11 else 1024
 lanes = 32 if user >> 31 else 64  # PACO_WAVE32
 user &= 0x7fffffff
 right = (rsrc2 & 1 and rsrc2 >> 1 & 31 == user == (10 if unit == 256 else 12)
