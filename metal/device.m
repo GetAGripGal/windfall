@@ -1590,7 +1590,13 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     static int limitsEvery = -1;
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
-    if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
+    /* INST_PREF_SIZE, in 128 bytes: how much of the code a new wave fetches ahead. Experiment, WINDFALL_PREFETCH=most */
+    static int prefetch = -1;
+    if (prefetch < 0) prefetch = getenv("WINDFALL_PREFETCH") ? atoi(getenv("WINDFALL_PREFETCH")) & 255 : 0;
+    if ((first || prefetch) && gPol.gfx10) {
+        const uint32_t ahead = gPol.gfx12 ? MIN((h->code_dw * 4u + 127u) / 128u, (uint32_t)prefetch) : 0;
+        ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){ahead << 4}, 1);
+    }
     /* The memory is cut for what this kernel needs: with one size for all, a kernel with little scratch would run in no more
      * waves than the largest one. Kernels that overlap keep the size (newScratch). */
     if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
@@ -4062,6 +4068,11 @@ static WindfallComputePipeline *new_compute_pipeline(id device, id fn, id linked
     }
     if (max > 1024) max = 1024;
     if (descMax && descMax < max) max = descMax;
+    /* experiment, WINDFALL_MAX_GROUP=threads: a small threadgroup finds room on a CU sooner than one that fills it */
+    if (getenv("WINDFALL_MAX_GROUP") && !v->h.lds_bytes) {
+        const NSUInteger most = strtoul(getenv("WINDFALL_MAX_GROUP"), NULL, 0);
+        if (most >= 32 && most < max) max = most;
+    }
     p->_maxThreads = max;
     p->_lds = v->h.lds_bytes;
     return p;

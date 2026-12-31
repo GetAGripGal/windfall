@@ -1860,24 +1860,24 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       ralloc_free(s);
       return false;
    }
-   NIR_PASS(_, s, nir_lower_subgroups,
-            &(nir_lower_subgroups_options){
-               .subgroup_size = t_wave,
-               .ballot_bit_size = t_wave,
-               .ballot_components = 1,
-               .lower_to_scalar = 1,
-               .lower_subgroup_masks = 1,
-               .lower_relative_shuffle = 1,
-               .lower_shuffle_to_32bit = 1,
-               .lower_vote_feq = 1,
-               .lower_vote_ieq = 1,
-               .lower_vote_bool_eq = 1,
-               .lower_quad_broadcast_dynamic = 1,
-               .lower_shuffle_to_swizzle_amd = 1,
-               .lower_ballot_bit_count_to_mbcnt_amd = 1,
-               .lower_boolean_reduce = 1,
-               .lower_boolean_shuffle = true,
-            });
+   const nir_lower_subgroups_options subgroups = {
+      .subgroup_size = t_wave,
+      .ballot_bit_size = t_wave,
+      .ballot_components = 1,
+      .lower_to_scalar = 1,
+      .lower_subgroup_masks = 1,
+      .lower_relative_shuffle = 1,
+      .lower_shuffle_to_32bit = 1,
+      .lower_vote_feq = 1,
+      .lower_vote_ieq = 1,
+      .lower_vote_bool_eq = 1,
+      .lower_quad_broadcast_dynamic = 1,
+      .lower_shuffle_to_swizzle_amd = 1,
+      .lower_ballot_bit_count_to_mbcnt_amd = 1,
+      .lower_boolean_reduce = 1,
+      .lower_boolean_shuffle = true,
+   };
+   NIR_PASS(_, s, nir_lower_subgroups, &subgroups);
    if (air.texture_mask || air.texture_handles) {
       if (!lower_texture_access(s, &st, kernel, err, errlen))
          return false;
@@ -1900,6 +1900,15 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
+   if (passes & 128) { /* threads that add to one counter: once for the whole wave */
+      bool atomics = false;
+      NIR_PASS(atomics, s, nir_opt_uniform_atomics, false);
+      if (atomics) {
+         NIR_PASS(_, s, nir_opt_uniform_subgroup, &subgroups);
+         NIR_PASS(_, s, nir_lower_subgroups, &subgroups);
+         optimize(s);
+      }
+   }
    if (passes & 2)
       NIR_PASS(_, s, nir_opt_licm, NULL);
    NIR_PASS(_, s, nir_opt_idiv_const, 8);
