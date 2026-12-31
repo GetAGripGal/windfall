@@ -567,6 +567,82 @@ read_whole_vectors(nir_shader *s)
 
 #define SLOW_THREAD_BYTES 4096
 #define ROOM_REGISTERS 192
+/* For a try, not for master. WINDFALL_SIZES=1: the private arrays in scratch memory with their accesses, by loop depth */
+static unsigned
+root_word(nir_deref_instr *d, bool *constant)
+{
+   *constant = d->deref_type == nir_deref_type_array && nir_src_is_const(d->arr.index);
+   return *constant ? nir_src_as_uint(d->arr.index) : 0;
+}
+
+static void
+print_arrays(nir_shader *s)
+{
+   if (!getenv("WINDFALL_SIZES"))
+      return;
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   unsigned all = 0, kept = 0;
+   nir_foreach_function_temp_variable(v, impl) {
+      const unsigned words = glsl_get_component_slots(v->type);
+      unsigned n[2][2][4] = {0}, total = 0; /* stores, by constant index, by loop depth */
+      nir_foreach_block(b, impl) {
+         unsigned depth = 0;
+         for (nir_cf_node *c = &b->cf_node; c; c = c->parent)
+            depth += c->type == nir_cf_node_loop;
+         nir_foreach_instr(i, b) {
+            if (i->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
+            if (in->intrinsic != nir_intrinsic_load_deref && in->intrinsic != nir_intrinsic_store_deref)
+               continue;
+            nir_deref_instr *d = nir_src_as_deref(in->src[0]);
+            if (!d || nir_deref_instr_get_variable(d) != v)
+               continue;
+            bool constant;
+            root_word(d, &constant);
+            n[in->intrinsic == nir_intrinsic_store_deref][constant][MIN2(depth, 3)]++;
+            total++;
+         }
+      }
+      all++;
+      if (words <= 8)
+         continue;
+      kept++;
+      fprintf(stderr, "ARRAY %u words, %u accesses; by loop depth: loads at run-time indexes %u %u %u %u, at constant ones %u %u %u %u; stores %u %u %u %u, %u %u %u %u\n",
+              words, total, n[0][0][0], n[0][0][1], n[0][0][2], n[0][0][3], n[0][1][0], n[0][1][1], n[0][1][2], n[0][1][3],
+              n[1][0][0], n[1][0][1], n[1][0][2], n[1][0][3], n[1][1][0], n[1][1][1], n[1][1][2], n[1][1][3]);
+   }
+   fprintf(stderr, "ARRAY: %u variables, %u of more than 8 words\n", all, kept);
+}
+
+static void
+print_scratch(nir_shader *s, const char *when)
+{
+   if (!getenv("WINDFALL_SIZES"))
+      return;
+   unsigned n[2][5] = {0};
+   nir_foreach_block(b, nir_shader_get_entrypoint(s))
+      nir_foreach_instr(i, b) {
+         if (i->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
+         if (in->intrinsic == nir_intrinsic_load_scratch)
+            n[0][MIN2(in->def.num_components, 4)]++;
+         else if (in->intrinsic == nir_intrinsic_store_scratch)
+            n[1][MIN2(in->src[0].ssa->num_components, 4)]++;
+      }
+   fprintf(stderr, "SCRATCH %s: loads of 1 to 4 words %u %u %u %u, stores %u %u %u %u\n", when, n[0][1], n[0][2], n[0][3], n[0][4],
+           n[1][1], n[1][2], n[1][3], n[1][4]);
+}
+
+/* WINDFALL_NV_VECTORS=1: arrays start at multiples of 16 bytes, and accesses to neighbouring words merge */
+static void
+array_size_align(const struct glsl_type *type, unsigned *size, unsigned *align)
+{
+   glsl_get_natural_size_align_bytes(type, size, align);
+   if (*size >= 16)
+      *align = 16;
+}
 
 /* A private array that is indexed at run time goes to scratch memory. NAK makes a tree of branches over registers instead,
  * which is only worth it for a few elements. */
@@ -624,7 +700,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    NIR_PASS(_, s, nir_shader_intrinsics_pass, set_matmul_flags, nir_metadata_all, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, NULL);
    nak_preprocess_nir(s, g_nak);
-   NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
+   print_arrays(s);
+   const char *vectors = getenv("WINDFALL_NV_VECTORS");
+   const bool merge = vectors && atoi(vectors);
+   NIR_PASS(_, s, nir_lower_vars_to_scratch_global, merge ? array_size_align : glsl_get_natural_size_align_bytes, pick_arrays, NULL);
    out->private_bytes = align(s->scratch_size, 16) * NAK_SUBGROUP_SIZE;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, swap_barrier_modes, nir_metadata_all, s);
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
@@ -639,7 +718,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    NIR_PASS(_, s, nir_opt_load_store_vectorize,
-            &(nir_load_store_vectorize_options){.modes = nir_var_mem_global, .callback = merge_loads});
+            &(nir_load_store_vectorize_options){.modes = nir_var_mem_global | (merge ? nir_var_function_temp : 0), .callback = merge_loads});
+   print_scratch(s, "after merging");
    struct constant_buffers constants = {.bound = out->constants};
    nir_shader_intrinsics_pass(s, keep_sizes, nir_metadata_all, &constants);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_constant_buffers, nir_metadata_control_flow, &constants);
@@ -674,6 +754,14 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
       const unsigned room = MIN2(ROOM_REGISTERS, 65536 / MAX2(align(threads, 128), 128) & ~7u); /* as NAK's own limit */
       h->num_vgprs = MAX2(h->num_vgprs, room);
    }
+   /* WINDFALL_NV_ROOM=N: spilling kernels are launched as if they had N registers, so that fewer groups run at a time */
+   const char *room = getenv("WINDFALL_NV_ROOM");
+   if (room && bin->info.num_spills_to_mem && atoi(room) > (int)h->num_vgprs)
+      h->num_vgprs = atoi(room);
+   if (getenv("WINDFALL_SIZES"))
+      fprintf(stderr, "SIZES %s: %u instructions, %u registers, %u spills and %u fills, %u bytes of thread memory, %u of them arrays\n", kernel,
+              bin->info.num_instrs, bin->info.num_gprs, bin->info.num_spills_to_mem, bin->info.num_fills_from_mem, bin->info.slm_size,
+              out->private_bytes / NAK_SUBGROUP_SIZE);
    h->rsrc1 = bin->info.num_control_barriers;
    h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;

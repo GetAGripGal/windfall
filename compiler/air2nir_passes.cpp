@@ -8,7 +8,7 @@
  * uses, plus the analyses those passes query. Equivalent pipeline string:
  *
  *   globalopt,always-inline,cgscc(inline),
- *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
+ *   function(SplitIndexedStructs,sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg,lower-switch)
  *
  * dse: a store that nothing reads, e.g. of a texture into a struct whose other
  * fields are written in a loop (so SROA keeps it in private memory), would
@@ -16,6 +16,7 @@
  */
 #include "llvm-c/Core.h"
 #include <cstdlib>
+#include <cstdio>
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
@@ -53,6 +54,9 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/IR/PatternMatch.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/MathExtras.h"
@@ -419,6 +423,338 @@ struct WidenOddIntegers : PassInfoMixin<WidenOddIntegers> {
    }
 };
 
+/* A struct with an array that is indexed at run time stays in thread memory as a whole, as SROA doesn't take such an alloca
+ * apart: Cycles' ShaderData ends with its 64 closures, so its position, normals, flags and counts, which every step reads,
+ * would be loads and stores too. An index into an array stays inside that array (outside is undefined in Metal), so the
+ * array gets an alloca of its own, and so does each part that is only reached at constant offsets. SROA turns those into
+ * values. An alloca with a use that isn't understood stays whole. */
+struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
+   struct Span { uint64_t lo, hi; };
+   struct Ptr {
+      bool exact;
+      uint64_t off; /* exact: the byte it points to */
+      Span in;      /* else: the array it stays in */
+      bool operator==(const Ptr &o) const { return exact == o.exact && (exact ? off == o.off : in.lo == o.in.lo && in.hi == o.in.hi); }
+   };
+
+   /* From the first to the last array in a type whose elements take `stride` bytes (0: any array). It isn't looked for
+    * inside of an array's elements: such a one counts for the outer array. */
+   static void arrays_in(const DataLayout &dl, Type *t, uint64_t base, uint64_t stride, Span &out)
+   {
+      if (auto *st = dyn_cast<StructType>(t)) {
+         const StructLayout *l = dl.getStructLayout(st);
+         for (unsigned i = 0; i < st->getNumElements(); i++)
+            arrays_in(dl, st->getElementType(i), base + l->getElementOffset(i).getFixedValue(), stride, out);
+         return;
+      }
+      if (!isa<ArrayType>(t))
+         return;
+      for (Type *in = t; auto *a = dyn_cast<ArrayType>(in); in = a->getElementType()) {
+         const uint64_t each = dl.getTypeAllocSize(a->getElementType()).getFixedValue();
+         if (stride && each != stride && !isa<StructType>(a->getElementType()))
+            continue;
+         const uint64_t end = base + dl.getTypeAllocSize(t).getFixedValue();
+         out = out.hi ? Span{std::min(out.lo, base), std::max(out.hi, end)} : Span{base, end};
+         return;
+      }
+   }
+
+   struct Split {
+      AllocaInst *a;
+      const DataLayout &dl;
+      Span whole;
+      MapVector<Value *, Ptr> at;
+      SmallVector<Value *, 32> work;
+      SmallVector<std::pair<Use *, Span>, 32> uses; /* exact pointers and the bytes that each use of one reaches */
+      SmallVector<Span, 32> spans;
+      SmallVector<Instruction *, 8> marks, fills;
+      bool indexed = false;
+
+      Split(AllocaInst *a, uint64_t size) : a(a), dl(a->getDataLayout()), whole{0, size} {}
+
+      /* Where arithmetic on a pointer to this byte can lead, if only its steps are known. LLVM may have moved a constant
+       * from the index into the byte, so it needn't be in the array that is meant: all with such steps count. */
+      Span around(uint64_t off, uint64_t stride = 0)
+      {
+         Span s = {0, 0};
+         arrays_in(dl, a->getAllocatedType(), 0, stride, s);
+         return s.lo <= off && off < s.hi ? s : whole;
+      }
+      Span reach(const Ptr &p) { return p.exact ? around(p.off) : p.in; }
+      static Span both(Span x, Span y) { return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)}; }
+
+      void note(Value *v, Ptr p)
+      {
+         auto it = at.find(v);
+         if (it == at.end()) {
+            at.insert({v, p});
+         } else {
+            if (it->second == p)
+               return;
+            const Ptr n = {false, 0, both(reach(it->second), reach(p))};
+            if (it->second == n)
+               return;
+            it->second = n;
+         }
+         work.push_back(v);
+      }
+
+      /* What a run-time index counts: gep's own stride, times a factor of the index */
+      static uint64_t stride_of(Value *index, uint64_t scale)
+      {
+         using namespace PatternMatch;
+         const APInt *c;
+         while (match(index, m_ZExtOrSExt(m_Value(index))))
+            ;
+         if (match(index, m_Mul(m_Value(), m_APInt(c))) && c->isStrictlyPositive())
+            return scale * c->getLimitedValue(1u << 20);
+         if (match(index, m_Shl(m_Value(), m_APInt(c))))
+            return scale << c->getLimitedValue(20);
+         return scale;
+      }
+
+      bool step(GetElementPtrInst *g, const Ptr &from)
+      {
+         if (!from.exact) {
+            note(g, from);
+            return true;
+         }
+         int64_t off = (int64_t)from.off;
+         Type *outer = nullptr; /* what the index picks from; none for the first one, which only steps */
+         for (auto it = gep_type_begin(g), end = gep_type_end(g); it != end; outer = it.getIndexedType(), ++it) {
+            Value *index = it.getOperand();
+            if (index->getType()->isVectorTy())
+               return false;
+            if (StructType *st = it.getStructTypeOrNull()) {
+               off += (int64_t)dl.getStructLayout(st)->getElementOffset((unsigned)cast<ConstantInt>(index)->getZExtValue()).getFixedValue();
+               continue;
+            }
+            const uint64_t scale = it.getSequentialElementStride(dl).getFixedValue();
+            if (auto *c = dyn_cast<ConstantInt>(index)) {
+               off += c->getSExtValue() * (int64_t)scale;
+               continue;
+            }
+            indexed = true;
+            const uint64_t at = (uint64_t)off;
+            Span in = whole;
+            if (off >= 0 && at < whole.hi)
+               in = outer ? Span{at, std::min(whole.hi, at + dl.getTypeAllocSize(outer).getFixedValue())} /* a[i] itself */
+                          : around(at, stride_of(index, scale));
+            note(g, {false, 0, in});
+            return true;
+         }
+         if (off < 0 || (uint64_t)off > whole.hi)
+            return false;
+         note(g, {true, (uint64_t)off, {}});
+         return true;
+      }
+
+      bool walk()
+      {
+         note(a, {true, 0, {}});
+         while (!work.empty()) {
+            Value *v = work.pop_back_val();
+            const Ptr p = at[v];
+            for (User *u : v->users()) {
+               if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
+                  if (!step(g, p))
+                     return false;
+               } else if (isa<PHINode, SelectInst>(u)) {
+                  note(u, {false, 0, reach(p)}); /* its other values aren't this pointer */
+               } else if (auto *i = dyn_cast<ICmpInst>(u)) {
+                  if (!isa<ConstantPointerNull>(i->getOperand(0)) && !isa<ConstantPointerNull>(i->getOperand(1)))
+                     return false;
+               } else if (auto *c = dyn_cast<IntrinsicInst>(u)) {
+                  if (!c->isLifetimeStartOrEnd() && !isa<MemIntrinsic>(c))
+                     return false;
+               } else if (auto *l = dyn_cast<LoadInst>(u)) {
+                  if (!l->isSimple())
+                     return false;
+               } else if (auto *s = dyn_cast<StoreInst>(u)) {
+                  if (!s->isSimple())
+                     return false;
+               } else {
+                  return false;
+               }
+            }
+         }
+         return true;
+      }
+
+      /* the bytes of each use, now that every pointer's place is known */
+      bool collect()
+      {
+         for (auto &[v, p] : at) {
+            if (!p.exact)
+               spans.push_back(p.in);
+            for (Use &use : v->uses()) {
+               auto *u = cast<Instruction>(use.getUser());
+               Span s;
+               if (isa<ICmpInst>(u)) {
+                  s = {p.off, p.off};
+               } else if (auto *l = dyn_cast<LoadInst>(u)) {
+                  s = {p.off, p.off + dl.getTypeStoreSize(l->getType()).getFixedValue()};
+               } else if (auto *st = dyn_cast<StoreInst>(u)) {
+                  s = use.getOperandNo() == 0 ? reach(p)
+                                              : Span{p.off, p.off + dl.getTypeStoreSize(st->getValueOperand()->getType()).getFixedValue()};
+               } else if (auto *c = dyn_cast<IntrinsicInst>(u)) {
+                  if (c->isLifetimeStartOrEnd()) {
+                     marks.push_back(c);
+                     continue;
+                  }
+                  auto *m = cast<MemIntrinsic>(c);
+                  auto *t = dyn_cast<MemTransferInst>(c);
+                  auto *len = dyn_cast<ConstantInt>(m->getLength());
+                  if (!p.exact)
+                     continue; /* stays in its array */
+                  if (!len || m->isVolatile() || p.off + len->getZExtValue() > whole.hi ||
+                      (t && at.count(t->getRawDest()) && at.count(t->getRawSource())))
+                     return false;
+                  fills.push_back(c); /* cut where the parts are */
+                  continue;
+               } else if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
+                  if (at[g].exact)
+                     continue;
+                  s = at[g].in;
+               } else {
+                  s = at[u].in;
+               }
+               if (!p.exact)
+                  continue;
+               if (s.hi > whole.hi)
+                  return false;
+               uses.push_back({&use, s});
+               if (s.hi > s.lo)
+                  spans.push_back(s);
+            }
+         }
+         return true;
+      }
+
+      bool say(const char *what)
+      {
+         if (getenv("WINDFALL_SIZES")) {
+            StringRef n = cast<StructType>(a->getAllocatedType())->hasName() ? a->getAllocatedType()->getStructName() : "?";
+            fprintf(stderr, "SPLIT %.*s, %llu bytes: %s\n", (int)n.size(), n.data(), (unsigned long long)whole.hi, what);
+         }
+         return false;
+      }
+      bool run()
+      {
+         if (getenv("MFCS_NO_SPLIT"))
+            return false;
+         if (!walk())
+            return say("a use that isn't understood");
+         if (!indexed)
+            return say("not indexed");
+         if (!collect() || spans.empty())
+            return say("a use that isn't understood (2)");
+         for (Span &s : spans) /* thread memory is kept in words */
+            s = {s.lo & ~(uint64_t)3, std::min(alignTo(s.hi, 4), whole.hi)};
+         llvm::sort(spans, [](const Span &x, const Span &y) { return x.lo < y.lo; });
+         struct Part { Span s; uint64_t from; AllocaInst *a; };
+         SmallVector<Part, 32> parts;
+         for (const Span &s : spans) {
+            if (parts.empty() || s.lo >= parts.back().s.hi)
+               parts.push_back({s, 0, nullptr});
+            else
+               parts.back().s.hi = std::max(parts.back().s.hi, s.hi);
+         }
+         if (parts.size() < 2)
+            return say("one part");
+         say("SPLIT");
+         IRBuilder<> top(a);
+         for (Part &p : parts) {
+            p.from = alignDown(p.s.lo, a->getAlign().value()); /* so that every address keeps its alignment */
+            p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
+            p.a->setAlignment(a->getAlign());
+         }
+         const auto pointer = [&](Instruction *before, uint64_t off, uint64_t inside) -> Value * {
+            const Part *p = &parts[0];
+            for (const Part &q : parts)
+               if (q.s.lo <= inside)
+                  p = &q;
+            IRBuilder<> b(before);
+            return b.CreateConstGEP1_64(b.getInt8Ty(), p->a, off - p->from);
+         };
+         for (auto &[use, s] : uses) {
+            auto *u = cast<Instruction>(use->getUser());
+            if (isa<ICmpInst>(u)) {
+               use->set(parts[0].a); /* not null, wherever it points */
+               continue;
+            }
+            if (!at.count(use->get()))
+               continue; /* set with the phi's other edge from the block */
+            const uint64_t off = at[use->get()].off;
+            auto *phi = dyn_cast<PHINode>(u);
+            Instruction *before = phi ? phi->getIncomingBlock(*use)->getTerminator() : u;
+            Value *n = pointer(before, off, s.lo);
+            if (phi) { /* the same value for each edge from one block */
+               BasicBlock *from = phi->getIncomingBlock(*use);
+               Value *old = use->get();
+               for (unsigned k = 0; k < phi->getNumIncomingValues(); k++)
+                  if (phi->getIncomingBlock(k) == from && phi->getIncomingValue(k) == old)
+                     phi->setIncomingValue(k, n);
+               continue;
+            }
+            use->set(n);
+         }
+         for (Instruction *i : fills) {
+            auto *m = cast<MemIntrinsic>(i);
+            auto *t = dyn_cast<MemTransferInst>(i);
+            const bool source = t && at.count(t->getRawSource());
+            const uint64_t off = at[source ? t->getRawSource() : m->getRawDest()].off, n = cast<ConstantInt>(m->getLength())->getZExtValue();
+            IRBuilder<> b(i);
+            for (const Part &p : parts) {
+               const uint64_t lo = std::max(p.s.lo, off), hi = std::min(p.s.hi, off + n);
+               if (lo >= hi)
+                  continue;
+               Value *mine = b.CreateConstGEP1_64(b.getInt8Ty(), p.a, lo - p.from);
+               const Align own = commonAlignment(a->getAlign(), lo);
+               if (!t) {
+                  b.CreateMemSet(mine, cast<MemSetInst>(i)->getValue(), hi - lo, own);
+                  continue;
+               }
+               Value *other = b.CreateConstGEP1_64(b.getInt8Ty(), source ? t->getRawDest() : t->getRawSource(), lo - off);
+               const Align theirs = commonAlignment((source ? t->getDestAlign() : t->getSourceAlign()).valueOrOne(), lo - off);
+               if (source)
+                  b.CreateMemCpy(other, theirs, mine, own, hi - lo);
+               else
+                  b.CreateMemCpy(mine, own, other, theirs, hi - lo);
+            }
+            i->eraseFromParent();
+         }
+         for (Instruction *i : marks)
+            i->eraseFromParent();
+         /* the exact pointers are left, each used by others of them only */
+         SmallVector<Instruction *, 32> dead;
+         for (auto &[v, p] : at)
+            if (p.exact)
+               dead.push_back(cast<Instruction>(v));
+         for (Instruction *i : dead)
+            i->dropAllReferences();
+         for (Instruction *i : dead)
+            i->eraseFromParent();
+         return true;
+      }
+   };
+
+   PreservedAnalyses run(Function &f, FunctionAnalysisManager &)
+   {
+      if (f.isDeclaration())
+         return PreservedAnalyses::all();
+      SmallVector<AllocaInst *, 32> all;
+      for (Instruction &i : f.getEntryBlock())
+         if (auto *a = dyn_cast<AllocaInst>(&i))
+            if (isa<StructType>(a->getAllocatedType()) && a->isStaticAlloca() && !a->isArrayAllocation())
+               all.push_back(a);
+      bool changed = false;
+      for (AllocaInst *a : all)
+         changed |= Split(a, a->getDataLayout().getTypeAllocSize(a->getAllocatedType()).getFixedValue()).run();
+      return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+   }
+};
+
 extern "C" int mf_air_matrix_unroll_enabled(void);
 
 extern "C" int
@@ -487,6 +823,7 @@ mf_air_run_cleanup_passes(LLVMModuleRef mod)
    cgam.registerPass([&] { return FunctionAnalysisManagerCGSCCProxy(); });
 
    FunctionPassManager fpm;
+   fpm.addPass(SplitIndexedStructs());
    fpm.addPass(SROAPass(SROAOptions::PreserveCFG));
    fpm.addPass(EarlyCSEPass(/*UseMemorySSA=*/false));
    fpm.addPass(InstCombinePass());   /* VerifyFixpoint is off by default */

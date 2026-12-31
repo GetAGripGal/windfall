@@ -37,6 +37,7 @@ xcrun clang -arch arm64 -mmacosx-version-min=14.0 -std=gnu11 -O2 -Wall -Wextra -
 cp "$PROJECT/build/pi5-module/windfall-kernel.so" "$HERE/windfall" "$HERE/firmware.sha256" \
     "$PROJECT/renderer/desktop/windfall-desktop" "$PROJECT/amdgpu/desk-agent.sh" "$PROJECT/amdgpu/desk-auto.sh" \
     "$PROJECT/build/windfall-metal/windfall-metal-test" "$PROJECT/LICENSE" "$PROJECT/LICENSE-MIT" "$OUT/"
+cp "${WINDFALL_ACO_BUILD:-$PROJECT/build/windfall-aco}/windfall-aco" "$OUT/"
 cp -R "$PROJECT/build/windfall-metal/WindfallMetal.bundle" "$PROJECT/build/addon-desktop/AddonDesktop.bundle" "$OUT/"
 # GA10x's list only: Blackwell's bootloader has the same name
 sed -n '/^fetch ga102 /,/^EOF/s/^\([0-9a-f]\{64\} .*\.bin\)$/\1/p' "$PROJECT/nvidia/fetch_firmware.sh" >"$OUT/nvidia.sha256"
