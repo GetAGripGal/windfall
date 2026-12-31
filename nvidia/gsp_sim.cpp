@@ -39,6 +39,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // macOS's side for kext_bus.hpp: a kernel with a card whose registers are plain memory
@@ -492,7 +494,8 @@ public:
         return 0;
     }
     void wr32(uint32_t r, uint32_t v) override {
-        tick(1);
+        if (r >= 0x700000 && r < 0x800000) time++; // clearing VRAM is most of what the driver writes: the firmware looks later
+        else tick(1);
         if (Falcon *f = falcon(r)) return falcon_write(*f, r - f->base, v);
         if (r >= 0x9000 && r < 0x9100) { other[r] = v; return; } // the sequencer's
         if (r == (gb ? 0x10fd40 : 0x1700)) { window = uint64_t(v) << 16; return; }
@@ -1636,8 +1639,8 @@ public:
 
     Fault fault;
     const Files &files_;
-    std::map<uint64_t, Bytes> vramPages;
-    std::set<uint64_t> tables;             // pages that hold page tables
+    std::unordered_map<uint64_t, Bytes> vramPages;
+    std::unordered_set<uint64_t> tables;             // pages that hold page tables
     std::map<uint64_t, uint32_t> contexts; // pages of context buffers, and their numbers
     std::map<std::pair<uint32_t, uint32_t>, Object> objects;
     std::map<uint32_t, Channel> channels;

@@ -120,7 +120,7 @@ typedef IMP MalumIMP;
 #define app_compose(d) ((void)0)
 #include "direct.inc"
 
-@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _ahead, _telling; id _tell, _hear, _back; pthread_t _on[4]; int _slots; }
+@interface MalumAppQueue : Object { @public uint32_t _stalled, _until, _waited, _coming, _outs, _ahead, _telling; id _tell, _hear, _back, _out; pthread_t _on[4]; int _slots; }
 - (void)close;
 @end
 @implementation MalumAppQueue
@@ -144,6 +144,7 @@ struct app_act { size_t at; int kind; Event *event; uint64_t value; };
     struct ma_order_use *_uses;
     MalumAppQueue *_queue;
     int _early, _undrawn;
+    id _held;
 }
 @end
 /* what the renderer answers when it may: the number of results that are still on their way, and whether they come at all */
@@ -162,6 +163,7 @@ static int app_came(uint32_t n, char *err, size_t errlen) {
 - (void)pending:(int)by { }
 - (void)copyIn:(int)in { note(in ? "in" : "back"); }
 - (void)busy:(int)by { if (by == -1 && _status >= 4) _freed++; } /* its textures are done only when it is */
+- (void)bring { note(_status == 4 && !_done ? "brought" : "brought(too early or late)"); }
 - (void)letGo { if (_status >= 4 && !_completed.n && !_done) _gone++; } /* after the app's handlers, before a wait for it ends */
 #include "execute.inc"
 @end
@@ -257,6 +259,25 @@ static void check_later(const char *name, size_t at, int gone, const char *want)
     failed |= !ok;
     on_its_way = 0, lost = 0;
 }
+/* a large frame: the app hears of it first, then it comes back and is presented, and only then others may use its surface */
+static void check_large(int telling_too, const char *want) {
+    MalumAppCommands *c = make("MalumAppCommands");
+    struct ma_order_use use = {7, 1};
+    Handler *completed = make("Handler");
+    completed->_name = "completed";
+    on_its_way = 3;
+    c->_uses = &use, c->_status = 2, c->_n = 16, c->_npresent = 1, c->_present[0] = make("Thing"), c->_queue = make("MalumAppQueue");
+    c->_held = make("Thing"), c->_queue->_telling = (uint32_t)telling_too;
+    [c __waitUntilCompletedAsync:completed];
+    ma_order_add(&c->_order, &c->_queue->_stalled, c->_uses, 1);
+    seen[0] = 0;
+    held = telling_too, [c execute], held = 0;
+    const int ok = !strcmp(seen, want) && c->_status == 4 && !c->_queue->_coming && !c->_queue->_outs && c->_queue->_telling == (uint32_t)telling_too &&
+                   completed->_released == 1 && c->_done == 1 && c->_gone == 1 && c->_freed == 1 && !gOrder.first;
+    printf("%s a large frame%s: %s\n", ok ? "ok  " : "FAIL", telling_too ? " while a scheduled handler runs" : "", seen);
+    failed |= !ok;
+    on_its_way = 0;
+}
 /* whether the app may have written memory after the commit of a command buffer that waited for an event */
 static void check_event(const char *name, uint32_t commit, uint32_t until, uint32_t waited, uint32_t want) {
     MalumAppCommands *c = make("MalumAppCommands");
@@ -302,6 +323,8 @@ int main(void) {
     check_later("results come later, a signal at the end", 16, 0, "run sent came back signal present completed");
     check_later("results come later, a signal in the middle", 8, 0, "run signal run came back present completed");
     check_later("results never come", 16, 1, "run sent came back signal present completed");
+    check_large(0, "run came back completed brought present");
+    check_large(1, "run came back completed brought present");
     check_first("starts with that wait", 16, 1, "behind: results scheduled run(scheduled) behind: present completed");
     check_first("the same, without a scheduled handler", 16, 0, "behind: results run(scheduled) behind: present completed");
     check_first("the same without work", 0, 1, "behind: results scheduled behind: present completed");

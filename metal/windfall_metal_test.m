@@ -1153,6 +1153,40 @@ static void narrow_load_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* Threads that count in one place, as Cycles fills its queues: a warp may add once for all of its threads, but every thread
+ * still gets a number of its own. In a loop, and with other amounts than 1. */
+static void counter_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void fill(device atomic_uint *n [[buffer(0)]], device atomic_uint *seen [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+        "    if ((i * 2654435761u) >> 30 == 0u) return;\n"
+        "    for (uint k = 0; k <= i % 5u; ++k) {\n"
+        "        const uint at = atomic_fetch_add_explicit(&n[k & 1u], 1u + (i & 1u), memory_order_relaxed);\n"
+        "        for (uint j = 0; j <= (i & 1u); ++j) atomic_fetch_add_explicit(&seen[(k & 1u) * 262144u + at + j], 1u, memory_order_relaxed); } }\n";
+    printf("Threads that count in one place:\n");
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"fill"] error:&err] : nil;
+    const uint32_t threads = 40000;
+    id<MTLBuffer> n = [dev newBufferWithLength:8 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> seen = [dev newBufferWithLength:2 * 262144 * 4 options:MTLResourceStorageModeShared];
+    uint32_t *c = n.contents, *s = seen.contents, want[2] = {0, 0}, wrong = 0;
+    memset(c, 0, 8);
+    memset(s, 0, 2 * 262144 * 4);
+    for (uint32_t i = 0; i < threads; ++i)
+        for (uint32_t k = 0; (i * 2654435761u) >> 30 && k <= i % 5; ++k) want[k & 1] += 1 + (i & 1);
+    const BOOL ran = p && run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:p];
+        [e setBuffer:n offset:0 atIndex:0];
+        [e setBuffer:seen offset:0 atIndex:1];
+        [e dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    for (uint32_t k = 0; k < 2; ++k)
+        for (uint32_t i = 0; i < 262144; ++i) wrong += s[k * 262144 + i] != (i < want[k]);
+    check(ran && c[0] == want[0] && c[1] == want[1] && !wrong,
+          [NSString stringWithFormat:@"counted %u and %u of %u and %u, %u numbers wrong%s%s", c[0], c[1], want[0], want[1], wrong,
+                                     err ? ": " : "", err ? err.description.UTF8String : ""]);
+}
+
 /* Private arrays, most of them too large for registers, with the whole GPU busy. */
 static void private_array_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2681,6 +2715,7 @@ int main(int argc, char **argv) {
             archive_checks(dev);
             many_groups_checks(dev, q);
             private_array_checks(dev, q);
+            counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);
             funnel_shift_checks(dev, q);
             narrow_load_checks(dev, q);
