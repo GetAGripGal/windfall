@@ -204,7 +204,7 @@ What the first card showed:
 
 #### Video encoder and decoder
 
-`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0 on Navi 32, 5.0 on Navi 48) for the first program that asks and shares it over a Unix
+`sudo windfall-amdgpu video` starts the card's video block (VCN 4.0 on Navi 32, 5.0 on Navi 48, UVD 6.3 and VCE 3.4 on Polaris) for the first program that asks and shares it over a Unix
 socket ([video/protocol.hpp](../video/protocol.hpp)). To try it without VideoToolbox, with raw frames:
 
 ```sh
@@ -220,8 +220,12 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
   registers, such as the firmware's address, so the PSP gets the firmware and a list of register values and sets them itself
 - The CPU reads VRAM at about 35 MB/s over the Pi's PCIe, 90 ms for a 1080p picture. So on the Pi the decoder writes its pictures
   straight to RAM, through page table entries that reach only the service's own buffer, and programs get them as shared memory
+- On Polaris, `polaris_video.inc` starts UVD, which decodes both formats and encodes HEVC, and VCE, which encodes H.264.
+  `polaris_codec.hpp` writes their commands. VCE's firmware writes the slice headers itself, so `vcn_encode.hpp` has parameter sets
+  that fit them. The blocks have no page table here and reach only VRAM, so the graphics engine's DMA copies every picture and
+  stream there and back. Pictures to encode go up to 4096x2304, pictures to decode up to 4096x4096
 - `video_server.cpp` owns every buffer the card writes to, so a program that crashes can't leave it writing into freed VRAM
-- `ci/gfx11_sim.sh` and `ci/gfx12_sim.sh` run all of it against a simulated card and have ffmpeg read the streams; `ci/video_stream.sh` checks the
+- `ci/gfx11_sim.sh`, `ci/gfx12_sim.sh` and `ci/polaris_video_sim.sh` run all of it against simulated cards and have ffmpeg read the streams; `ci/video_stream.sh` checks the
   reading of headers
 
 ### Navi 14 (Radeon Pro W5500)
