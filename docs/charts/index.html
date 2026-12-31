@@ -187,7 +187,7 @@
 
   // Every card's vendor, in the order of "By card".
   var CARDS = {
-    'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
+    'RX 9070 XT': 'amd', 'PRO W7700': 'amd', 'RX 6700 XT': 'amd', 'Pro W5500': 'amd', 'RX 580': 'amd', 'RX 460': 'amd',
     'RTX PRO 6000 Max-Q': 'nvidia', 'RTX 3080 Ti': 'nvidia', 'RTX A4000': 'nvidia', 'RTX 3060': 'nvidia', 'RTX A2000': 'nvidia',
     'Built-in GPU': 'builtin', 'Built-in CPU': 'builtin'
   };
@@ -315,6 +315,9 @@
     { card: 'RX 580', system: 'm4mini', geekbench: 45841, gb: 554503,
       llama3b_pp: 424.05, llama3b_tg: 64.07, llama1b_pp: 1268.82, llama1b_tg: 126.00,
       source: '8 GB card, 2026-12-28, in a USB4 dock, Windfall PR 288; Geekbench with the memory clock on automatic.' },
+    { card: 'Pro W5500', system: 'altra',
+      llama3b_pp: 439, llama3b_tg: 70.8, llama1b_pp: 1122, llama1b_tg: 114, blender: [242, '31.7 s'],
+      source: '8 GB card, 2026-12-31, Windfall master with PR 430 (3c71735), at 1800 MHz. This card needs a higher lowest engine voltage than its own table has: 750 mV for llama-bench (-t 8), 900 mV for Blender (31.9 s with 750). At its boot clocks (300 MHz) Blender took 201.6 s. One run each.' },
     { card: 'RX 580', system: 'altra', geekbench: 49889, gb: 558371,
       llama3b_pp: 424.86, llama3b_tg: 63.89, llama1b_pp: 1236.53, llama1b_tg: 126.41,
       qwen4q4_pp: 81.17, qwen4q4_tg: 14.37, godot: 15, vkquake: [117.5, '120 fps limit'],
