@@ -268,7 +268,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
 
-4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves. Windfall's compute-only Metal device traces rays on Nvidia's RT cores, for Blender's Cycles for example (tested on the RTX PRO 6000), but has no ray queries.</sub>
+4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves. Windfall's compute-only Metal device traces rays, curves and motion included, on the hardware of Nvidia's RTX cards and (with a setting) RDNA4 cards, for Blender's Cycles for example (tested on the RTX PRO 6000 and RX 9070 XT), but has no ray queries.</sub>
 
 5. <sub>H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.</sub>
 
