@@ -128,6 +128,8 @@ Blender's preferences. The benchmark scene of `docs/charts`:
   each kind when the app exits.
 - On an Nvidia card a dispatch of few threadgroups goes out by SIMD-groups, so that more of the card works on it, where the
   kernel has no barrier and no threadgroup memory (`WINDFALL_SPREAD=0`: never; another number: below that many threadgroups).
+- On a Blackwell card a dispatch that needs earlier ones is started by those, without a wait in the commands, if no more than two
+  dispatches need them: 1.2 us from one small dispatch to the next instead of 1.7 (`WINDFALL_CHAIN=0`: always by commands).
 - **All of VRAM, not just the aperture.** The CPU sees only the first
   256 MiB of VRAM through the BAR. Private buffers, host-backed buffers over
   32 MiB and read-only client memory (a mmap'd model file) live in the VRAM

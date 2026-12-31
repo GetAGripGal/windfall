@@ -177,7 +177,7 @@ struct Vcn final : VideoBlock {
         return ok;
     }
 
-    bool run(const std::vector<uint32_t> &ib) override {
+    bool run(const std::vector<uint32_t> &ib, VideoWork = VideoWork::Decode) override {
         if (stuck || ib.size() * 4 > kIbBytes) return false;
         std::vector<uint32_t> p;
         if (!ib.empty()) {

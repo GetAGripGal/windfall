@@ -50,6 +50,11 @@ environment variables:
   RTX PRO 6000, with `GGML_METAL_CHUNK=44`, that model (Q4_K_M) writes 346 tokens per second instead of 329, with the same
   answers. Llama 3.2 1B Q8_0 writes 451 with `GGML_METAL_NVIDIA_AHEAD=4` as well. Not measured on other cards.
 
+The patch also puts a model's weights on a card in blocks of up to 4 GiB. Kernels that may reach further into a buffer are compiled
+with 64-bit offsets, which are slower: on an RTX PRO 6000, Qwen3-Next 80B A3B UD-IQ3_XXS writes 104 tokens per second with
+blocks and 96 with all its weights in one buffer, and Qwen4 35B A3B UD-IQ2_XXS 80 and 77, with the same texts. Not measured on
+other cards.
+
 ```
 cd ~/llama.cpp && git apply ~/ggml-metal-device.patch && \
 cp ~/mul_mm_gcn.metal ~/mul_mm_wmma.metal ~/nvidia.metal ggml/src/ggml-metal/kernels/ && \

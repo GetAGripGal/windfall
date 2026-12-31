@@ -1,0 +1,254 @@
+--- a/src/gallium/drivers/zink/zink_descriptors.c
++++ b/src/gallium/drivers/zink/zink_descriptors.c
+@@ -1189,20 +1189,42 @@
+    }
+ }
+ 
++/* A set is put together here and then copied to the descriptor buffer. That is in the card's memory, where the CPU waits
++ * for each store, however small: 68 ns on an M4 with a card in a USB4 dock, 300 times as long as in its own memory.
++ */
++struct set_words {
++   alignas(16) uint8_t bytes[4096];
++};
++
++static void
++copy_set(uint8_t *map, const struct set_words *words, size_t size)
++{
++   assert(align(size, 16) <= sizeof(words->bytes));
++   for (size_t i = 0; i < size; i += 16)
++      memcpy(map + i, words->bytes + i, 16);
++}
++
+ /* updates the mask of changed_sets and binds the mask of bind_sets */
+ static void
+-zink_descriptors_update_masked_buffer(struct zink_context *ctx, enum zink_pipeline_idx pidx, uint8_t changed_sets, uint8_t bind_sets)
++zink_descriptors_update_masked_buffer(struct zink_context *ctx, enum zink_pipeline_idx pidx, uint8_t changed_sets, uint8_t bind_sets,
++                                      const uint64_t *push_offset)
+ {
+    struct zink_screen *screen = zink_screen(ctx->base.screen);
+    struct zink_batch_state *bs = ctx->bs;
+    bool is_compute = pidx == ZINK_PIPELINE_COMPUTE;
+    struct zink_program *pg = is_compute ? &ctx->curr_compute->base : pidx == ZINK_PIPELINE_GFX ? &ctx->curr_program->base : &ctx->mesh_program->base;
+ 
++   /* sets that follow one another are bound in one call; push_offset is set 0's, or NULL */
++   static const uint32_t use_buffer[ZINK_DESCRIPTOR_BASE_TYPES + 1] = {0};
++   uint64_t offsets[ZINK_DESCRIPTOR_BASE_TYPES + 1];
++   unsigned first = 0, count = 0;
++   if (push_offset)
++      offsets[count++] = *push_offset;
++
+    /* skip if no descriptors are updated */
+-   if (!pg->dd.binding_usage || (!changed_sets && !bind_sets))
+-      return;
++   if (!pg->dd.binding_usage)
++      changed_sets = bind_sets = 0;
+ 
+-   unsigned use_buffer = 0;
+    u_foreach_bit(type, changed_sets | bind_sets) {
+       if (!pg->dd.pool_key[type])
+          continue;
+@@ -1216,21 +1238,27 @@
+          info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT;
+          info.pNext = NULL;
+          assert(bs->dd.db->base.b.width0 > bs->dd.db_offset + pg->dd.db_size[type]);
++         /* gaps between bindings are copied, too: no shader reads them */
++         struct set_words words;
++         const bool gather = pg->dd.db_size[type] <= sizeof(words.bytes);
++         uint8_t *const set = gather ? words.bytes : bs->dd.db_map + offset;
++         size_t end = 0;
+          for (unsigned i = 0; i < key->num_bindings; i++) {
+             info.type = key->bindings[i].descriptorType;
+-            uint64_t desc_offset = offset + pg->dd.db_offset[type][i];
++            uint64_t desc_offset = pg->dd.db_offset[type][i];
++            end = MAX2(end, desc_offset + key->bindings[i].descriptorCount * pg->dd.db_template[type][i].db_size);
+             if (screen->info.db_props.combinedImageSamplerDescriptorSingleArray ||
+                 key->bindings[i].descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                 key->bindings[i].descriptorCount == 1) {
+                for (unsigned j = 0; j < key->bindings[i].descriptorCount; j++) {
+                   /* VkDescriptorDataEXT is a union of pointers; the member doesn't matter */
+                   info.data.pSampler = (void*)(((uint8_t*)ctx) + pg->dd.db_template[type][i].offset + j * pg->dd.db_template[type][i].stride);
+-                  VKSCR(GetDescriptorEXT)(screen->dev, &info, pg->dd.db_template[type][i].db_size, bs->dd.db_map + desc_offset + j * pg->dd.db_template[type][i].db_size);
++                  VKSCR(GetDescriptorEXT)(screen->dev, &info, pg->dd.db_template[type][i].db_size, set + desc_offset + j * pg->dd.db_template[type][i].db_size);
+                }
+             } else {
+                assert(key->bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                char buf[1024];
+-               uint8_t *db = bs->dd.db_map + desc_offset;
++               uint8_t *db = set + desc_offset;
+                uint8_t *samplers = db + key->bindings[i].descriptorCount * screen->info.db_props.sampledImageDescriptorSize;
+                for (unsigned j = 0; j < key->bindings[i].descriptorCount; j++) {
+                   /* VkDescriptorDataEXT is a union of pointers; the member doesn't matter */
+@@ -1250,19 +1278,28 @@
+                }
+             }
+          }
++         if (gather)
++            copy_set(bs->dd.db_map + offset, &words, end);
+          bs->dd.cur_db_offset[type] = bs->dd.db_offset;
+          bs->dd.db_offset += pg->dd.db_size[type];
+       }
+       /* templates are indexed by the set id, so increment type by 1
+          * (this is effectively an optimization of indirecting through screen->desc_set_id)
+          */
+-      VKCTX(CmdSetDescriptorBufferOffsetsEXT)(bs->cmdbuf,
+-                                                is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+-                                                pg->layout,
+-                                                type + 1, 1,
+-                                                &use_buffer,
+-                                                &offset);
++      if (count && first + count != type + 1) {
++         VKCTX(CmdSetDescriptorBufferOffsetsEXT)(bs->cmdbuf,
++                                                 is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
++                                                 pg->layout, first, count, use_buffer, offsets);
++         count = 0;
++      }
++      if (!count)
++         first = type + 1;
++      offsets[count++] = offset;
+    }
++   if (count)
++      VKCTX(CmdSetDescriptorBufferOffsetsEXT)(bs->cmdbuf,
++                                              is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
++                                              pg->layout, first, count, use_buffer, offsets);
+ }
+ 
+ /* updates the mask of changed_sets and binds the mask of bind_sets */
+@@ -1412,14 +1449,16 @@
+          zink_batch_bind_db(ctx);
+    }
+ 
++   uint64_t push_offset = 0;
++   bool push = false;
+    if (pg->dd.push_usage && (ctx->dd.push_state_changed[pidx] || bind_sets)) {
+       if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) {
+-         uint32_t index = 0;
+          uint64_t offset = ctx->dd.push_state_changed[pidx] ?
+                            bs->dd.db_offset :
+                            bs->dd.cur_db_offset[ZINK_DESCRIPTOR_TYPE_UNIFORMS];
+          if (ctx->dd.push_state_changed[pidx]) {
+             assert(bs->dd.db->base.b.width0 > bs->dd.db_offset + ctx->dd.db_size[pidx]);
++            struct set_words words;
+             for (unsigned i = 0; i < (is_compute ? 1 : ZINK_GFX_SHADER_COUNT); i++) {
+                VkDescriptorGetInfoEXT info;
+                info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT;
+@@ -1428,9 +1467,13 @@
+                /* mesh push consts pack as VS/TCS */
+                enum mesa_shader_stage stage = is_compute ? MESA_SHADER_COMPUTE : is_mesh && i <= MESA_SHADER_TESS_CTRL ? i + MESA_SHADER_TASK : i;
+                info.data.pUniformBuffer = &ctx->di.db.ubos[stage][0];
++               /* another program that has more of them makes push_state_changed true */
++               if (!is_compute && !(pg->dd.push_usage & BITFIELD_BIT(stage)))
++                  continue;
+                uint64_t stage_offset = offset + (is_compute ? 0 : ctx->dd.db_offset[i]);
+                VKSCR(GetDescriptorEXT)(screen->dev, &info, screen->info.db_props.robustUniformBufferDescriptorSize,
+-                                                           bs->dd.db_map + stage_offset);
++                                                           words.bytes);
++               memcpy(bs->dd.db_map + stage_offset, words.bytes, screen->info.db_props.robustUniformBufferDescriptorSize);
+             }
+             if (!is_compute && ctx->dd.has_fbfetch) {
+                uint64_t stage_offset = offset + ctx->dd.db_offset[MESA_SHADER_FRAGMENT + 1];
+@@ -1455,12 +1498,8 @@
+             bs->dd.cur_db_offset[ZINK_DESCRIPTOR_TYPE_UNIFORMS] = bs->dd.db_offset;
+             bs->dd.db_offset += ctx->dd.db_size[pidx];
+          }
+-         VKCTX(CmdSetDescriptorBufferOffsetsEXT)(bs->cmdbuf,
+-                                                 is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+-                                                 pg->layout,
+-                                                 0, 1,
+-                                                 &index,
+-                                                 &offset);
++         push_offset = offset;
++         push = true;
+       } else {
+          if (have_KHR_push_descriptor) {
+             if (ctx->dd.push_state_changed[pidx])
+@@ -1485,7 +1524,7 @@
+    }
+    ctx->dd.push_state_changed[pidx] = false;
+    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB)
+-      zink_descriptors_update_masked_buffer(ctx, pidx, changed_sets, bind_sets);
++      zink_descriptors_update_masked_buffer(ctx, pidx, changed_sets, bind_sets, push ? &push_offset : NULL);
+    else
+       zink_descriptors_update_masked(ctx, pidx, changed_sets, bind_sets);
+    /* bindless descriptors are context-based and get updated elsewhere */
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.c
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.c
+@@ -944,25 +944,8 @@
+    u_foreach_bit(g, groups) {
+       struct nvk_cbuf_group *group = &cmd->state.gfx.cbuf_groups[g];
+ 
+-      for (uint32_t i = 0; i < ARRAY_SIZE(group->cbufs); i++) {
+-         const struct nvk_cbuf *cbuf = &group->cbufs[i];
+-         switch (cbuf->type) {
+-         case NVK_CBUF_TYPE_INVALID:
+-         case NVK_CBUF_TYPE_ROOT_DESC:
+-         case NVK_CBUF_TYPE_SHADER_DATA:
+-            break;
+-
+-         case NVK_CBUF_TYPE_DESC_SET:
+-         case NVK_CBUF_TYPE_UBO_DESC:
+-         case NVK_CBUF_TYPE_DYNAMIC_UBO:
+-            if (cbuf->desc_set >= sets_start && cbuf->desc_set < sets_end)
+-               group->dirty |= BITFIELD_BIT(i);
+-            break;
+-
+-         default:
+-            UNREACHABLE("Invalid cbuf type");
+-         }
+-      }
++      for (uint32_t set = sets_start; set < sets_end; set++)
++         group->dirty |= group->of_set[set];
+    }
+ }
+ 
+@@ -1110,6 +1093,9 @@
+ {
+    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
+ 
++   struct nvk_root_descriptor_table *root =
++      (struct nvk_root_descriptor_table *)desc->root;
++
+    for (uint32_t i = 0; i < info->setCount; ++i) {
+       const uint32_t s = i + info->firstSet;
+ 
+@@ -1133,9 +1119,14 @@
+       } else {
+          set_addr = NVK_BUFFER_ADDRESS_NULL;
+       }
+-      nvk_descriptor_state_set_root(cmd, desc, sets[s], set_addr);
++      root->sets[s] = set_addr;
+    }
+ 
++   /* All of them in one go */
++   if (desc->flush_root != NULL && info->setCount > 0)
++      desc->flush_root(cmd, desc, (char *)&root->sets[info->firstSet] - (char *)root,
++                       info->setCount * sizeof(root->sets[0]));
++
+    nvk_cmd_dirty_cbufs_for_descriptors(cmd, info->stageFlags,
+                                        info->firstSet,
+                                        info->firstSet + info->setCount);
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.h
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.h
+@@ -207,6 +207,7 @@
+ 
+    struct nvk_cbuf_group {
+       uint16_t dirty;
++      uint16_t of_set[NVK_MAX_SETS]; /* those of `cbufs` that follow from a descriptor set */
+       struct nvk_cbuf cbufs[16];
+    } cbuf_groups[5];
+ 
+--- a/src/nouveau/vulkan/nvk_cmd_draw.c
++++ b/src/nouveau/vulkan/nvk_cmd_draw.c
+@@ -2308,6 +2308,13 @@
+                        sizeof(cbuf_group->cbufs[i])) != 0) {
+                cbuf_group->cbufs[i] = cbuf_map->cbufs[i];
+                cbuf_group->dirty |= BITFIELD_BIT(i);
++               const struct nvk_cbuf *cbuf = &cbuf_group->cbufs[i];
++               for (uint32_t set = 0; set < NVK_MAX_SETS; set++)
++                  cbuf_group->of_set[set] &= ~BITFIELD_BIT(i);
++               if (cbuf->type == NVK_CBUF_TYPE_DESC_SET ||
++                   cbuf->type == NVK_CBUF_TYPE_UBO_DESC ||
++                   cbuf->type == NVK_CBUF_TYPE_DYNAMIC_UBO)
++                  cbuf_group->of_set[cbuf->desc_set] |= BITFIELD_BIT(i);
+             }
+          }
+       }

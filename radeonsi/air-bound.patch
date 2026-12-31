@@ -1,0 +1,239 @@
+--- a/air_metal.c
++++ b/air_metal.c
+@@ -95,6 +95,7 @@
+ 
+ /* a texture's view is made on first use, and contexts sharing a screen may get there together */
+ static simple_mtx_t view_lock = SIMPLE_MTX_INITIALIZER;
++static void fragment_done(struct rwa_device *device);
+ #include "util/half_float.h"
+ #include "util/u_framebuffer.h"
+ #include "util/u_threaded_context.h"
+@@ -139,6 +140,8 @@
+    struct rwa_sampler *sampler;
+ };
+ 
++#define RWA_UNITS MIN2(PIPE_MAX_SAMPLERS, RWA_MAX_TEXTURES)
++
+ struct rwa_device {
+    uint64_t waits;   /* for all the work so far (finish_or_say_why) */
+    unsigned left_out;               /* of the work that finish_or_say_why waits for */
+@@ -221,7 +224,10 @@
+    bool targets_bound, same_pass;
+    struct {
+       const struct rwa_render *render; /* NULL: nothing */
++      /* views and samplers are bound also without one: the next draw changes only what is another (fragment_next) */
+       unsigned num_views, num_images, num_samplers;
++      struct pipe_sampler_view *views[RWA_MAX_TEXTURES + 8]; /* compared only: the driver has the references */
++      void *samplers[MAX2(RWA_MAX_SAMPLERS, RWA_UNITS) + 8];
+    } kept; /* the fragment stage's, still bound for a draw with the same: fragment_done */
+    bool threaded; /* rwa_threaded, when it was opened */
+    bool plain_srgb_writes;       /* the card stores what a shader writes to an sRGB image without the curve */
+@@ -2297,7 +2303,6 @@
+    return !strncmp(screen->get_name(screen), "NV", 2);
+ }
+ 
+-#define RWA_UNITS MIN2(PIPE_MAX_SAMPLERS, RWA_MAX_TEXTURES)
+ /* Zink's shaders name one unit for a texture and its sampler; Metal chooses the two apart. A texture keeps its own unit for
+  * the first sampler it is read with, and gets a further one for each other: unit u is texture pair[RWA_UNITS + u] - 1 with sampler
+  * pair[u] - 1. A cube that texels are read from gets one for that, as the array of its faces (PAIR_FACES): a card's
+@@ -5317,6 +5322,19 @@
+    return f == PIPE_FORMAT_Z16_UNORM || f == PIPE_FORMAT_Z32_FLOAT || f == PIPE_FORMAT_S8_UINT;
+ }
+ 
++/* nir_type_uint, _int or _float, remembered: this is asked twice for each texture of each draw */
++static nir_alu_type
++format_element(enum pipe_format format)
++{
++   static uint8_t known[PIPE_FORMAT_COUNT];
++   uint8_t type = p_atomic_read_relaxed(&known[format]);
++   if (!type) {
++      type = util_format_is_pure_uint(format) ? nir_type_uint : util_format_is_pure_sint(format) ? nir_type_int : nir_type_float;
++      p_atomic_set(&known[format], type);
++   }
++   return type;
++}
++
+ /* Stencil8 where the GPU has it only beside a depth (device_format): the caller's texel is still one byte */
+ static bool
+ stencil_beside_depth(const struct rwa_texture *texture)
+@@ -6039,6 +6057,7 @@
+     * (sp_state_sampler.c), so a state deleted while bound leaves the context holding
+     * freed memory until something else is bound over it.
+     */
++   fragment_done(sampler->device);
+    argbuf_scrub(sampler->device, NULL, NULL, sampler);
+    rwa_sampler_name(sampler, 0);
+    for (unsigned i = 0; i < 2; i++)
+@@ -7061,21 +7080,28 @@
+    device->same_pass = true;
+ }
+ 
++/* The next draw has another fragment stage: its views and samplers stay for bind_stage to compare with. */
++static void
++fragment_next(struct rwa_device *device)
++{
++   device->kept.render = NULL;
++   if (device->kept.num_images)
++      device->pipe->set_shader_images(device->pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_images, NULL);
++   device->kept.num_images = 0;
++}
++
+ static void
+ fragment_done(struct rwa_device *device)
+ {
+    struct pipe_context *pipe = device->pipe;
+-   if (!device->kept.render)
+-      return;
+-   device->kept.render = NULL;
++   fragment_next(device);
+    if (device->kept.num_views)
+       pipe->set_sampler_views(pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_views, NULL);
+-   if (device->kept.num_images)
+-      pipe->set_shader_images(pipe, MESA_SHADER_FRAGMENT, 0, 0, device->kept.num_images, NULL);
+    if (device->kept.num_samplers) {
+       void *none[MAX2(RWA_MAX_SAMPLERS, RWA_UNITS) + 8] = { 0 };
+       pipe->bind_sampler_states(pipe, MESA_SHADER_FRAGMENT, 0, device->kept.num_samplers, none);
+    }
++   device->kept.num_views = device->kept.num_samplers = 0;
+ }
+ 
+ void
+@@ -7343,9 +7369,7 @@
+     * slot_element's -- shared with the query so that what a caller is told to bind and
+     * what it is refused for cannot be two different things.
+     */
+-   nir_alu_type want = util_format_is_pure_uint(shader_format(t)) ? nir_type_uint
+-                     : util_format_is_pure_sint(TEXFMT(t)) ? nir_type_int
+-                                                                : nir_type_float;
++   nir_alu_type want = format_element(shader_format(t));
+    nir_alu_type have;
+    const char *have_word;
+    if (!slot_element(s, &have, &have_word, NULL))
+@@ -7372,8 +7396,7 @@
+       return false;
+    if (declared != t->shape.type)
+       return true;
+-   nir_alu_type want = util_format_is_pure_uint(shader_format(t)) ? nir_type_uint
+-                     : util_format_is_pure_sint(TEXFMT(t)) ? nir_type_int : nir_type_float;
++   nir_alu_type want = format_element(shader_format(t));
+    return slot_element(s, &have, &word, NULL) && want != have;
+ }
+ 
+@@ -7855,6 +7878,9 @@
+ texture_view(struct rwa_device *device, struct rwa_texture *t, unsigned index, char *why, size_t why_size)
+ {
+    struct pipe_context *pipe = device->pipe;
++   struct pipe_sampler_view *made = p_atomic_read(&t->view);
++   if (made)
++      return made;
+    simple_mtx_lock(&view_lock);
+    if (!t->view) {
+       struct pipe_sampler_view tmpl = { 0 };
+@@ -7882,7 +7908,7 @@
+          tmpl.swizzle_b = of[t->swizzle >> 16 & 0xf];
+          tmpl.swizzle_a = of[t->swizzle >> 24 & 0xf];
+       }
+-      t->view = pipe->create_sampler_view(pipe, t->res, &tmpl);
++      p_atomic_set(&t->view, pipe->create_sampler_view(pipe, t->res, &tmpl));
+       if (!t->view) {
+          simple_mtx_unlock(&view_lock);
+          say(why, why_size, "%s would not make a sampler view of the %s bound at "
+@@ -8100,7 +8126,7 @@
+    struct pipe_sampler_view *views[RWA_MAX_TEXTURES + 8];
+    struct pipe_image_view images[RWA_MAX_TEXTURES];
+    struct rwa_texture *view_of[RWA_MAX_TEXTURES], *image_of[RWA_MAX_TEXTURES]; /* for their handles */
+-   memset(views, 0, (device->software || device->paired ? ARRAY_SIZE(views) : last_slot) * sizeof(views[0]));
++   memset(views, 0, (device->software ? ARRAY_SIZE(views) : last_slot) * sizeof(views[0]));
+    memset(images, 0, last_slot * sizeof(images[0]));
+    memset(view_of, 0, last_slot * sizeof(view_of[0]));
+    memset(image_of, 0, last_slot * sizeof(image_of[0]));
+@@ -8495,12 +8521,25 @@
+ 
+    /* Zink: a unit's texture and sampler (pair_units) */
+    if (device->paired && sw_pair) {
+-      struct pipe_sampler_view *as_named[RWA_UNITS];
++      struct pipe_sampler_view *as_named[RWA_MAX_TEXTURES];
+       void *as_declared[RWA_MAX_SAMPLERS];
+-      memcpy(as_named, views, sizeof(as_named));
++      memcpy(as_named, views, last_slot * sizeof(as_named[0]));
+       memcpy(as_declared, samplers, sizeof(as_declared));
+-      for (unsigned u = 0; u < RWA_UNITS; u++) {
+-         views[u] = sw_pair[RWA_UNITS + u] ? as_named[sw_pair[RWA_UNITS + u] - 1] : NULL;
++      /* of 128 units, mostly few: each one in use has a texture */
++      unsigned units = RWA_UNITS;
++      for (uint64_t eight; units >= 8; units -= 8) {
++         memcpy(&eight, &sw_pair[RWA_UNITS + units - 8], sizeof(eight));
++         if (eight)
++            break;
++      }
++      while (units && !sw_pair[RWA_UNITS + units - 1])
++         units--;
++      for (unsigned u = units; u < num_views; u++)
++         views[u] = NULL;
++      memset(samplers, 0, num_samplers * sizeof(samplers[0]));
++      for (unsigned u = 0; u < units; u++) {
++         const unsigned from = sw_pair[RWA_UNITS + u];
++         views[u] = from && from <= last_slot ? as_named[from - 1] : NULL;
+          samplers[u] = sw_pair[u] && sw_pair[u] != PAIR_FACES ? as_declared[sw_pair[u] - 1] : NULL;
+          if (views[u] && sw_pair[u] == PAIR_FACES && (views[u]->target == PIPE_TEXTURE_CUBE || views[u]->target == PIPE_TEXTURE_CUBE_ARRAY) &&
+              view_of[sw_pair[RWA_UNITS + u] - 1] && !(views[u] = faces_view(device, view_of[sw_pair[RWA_UNITS + u] - 1], views[u]))) {
+@@ -8548,10 +8587,26 @@
+          return -1;
+       num_views = num_images = 0;
+    }
+-   if (num_views)
+-      pipe->set_sampler_views(pipe, stage, 0, num_views, 0, views);
+    if (num_images)
+       pipe->set_shader_images(pipe, stage, 0, num_images, 0, images);
++   if (stage == MESA_SHADER_FRAGMENT) {
++      /* Many draws in a row have the same textures with other constants. fragment_done lets go of these. */
++      const unsigned had_views = device->kept.num_views, had_samplers = device->kept.num_samplers;
++      if (num_views != had_views || memcmp(views, device->kept.views, num_views * sizeof(views[0]))) {
++         pipe->set_sampler_views(pipe, stage, 0, num_views, had_views > num_views ? had_views - num_views : 0,
++                                 num_views ? views : NULL);
++         memcpy(device->kept.views, views, num_views * sizeof(views[0]));
++         device->kept.num_views = num_views;
++      }
++      if (num_samplers != had_samplers || memcmp(samplers, device->kept.samplers, num_samplers * sizeof(samplers[0]))) {
++         pipe->bind_sampler_states(pipe, stage, 0, MAX2(num_samplers, had_samplers), samplers);
++         memcpy(device->kept.samplers, samplers, num_samplers * sizeof(samplers[0]));
++         device->kept.num_samplers = num_samplers;
++      }
++      num_views = num_samplers = 0;
++   }
++   if (num_views)
++      pipe->set_sampler_views(pipe, stage, 0, num_views, 0, views);
+    if (num_samplers)
+       pipe->bind_sampler_states(pipe, stage, 0, num_samplers, samplers);
+ 
+@@ -14633,6 +14688,7 @@
+    if (!render)
+       return;
+    struct pipe_context *pipe = render->device->pipe;
++   fragment_done(render->device);
+ 
+    /* Unbound before deleted, each of them, for the reason delete_compute_state and
+     * rwa_sampler_destroy give: a Gallium context holds a pointer to the state bound in
+@@ -15094,7 +15150,7 @@
+ 
+    /* Everything each stage declares has to be bound, the same check a dispatch makes. */
+    if (!draw->fragment_same || device->kept.render != render)
+-      fragment_done(device);
++      fragment_next(device);
+    if (!device->kept.render &&
+        check_bindings(&render->finfo, render->frag_slots, &draw->fragment,
+                       draw->fragment_buffer_table, draw->fragment_buffer_table_count, fname, why,
+@@ -15558,11 +15614,11 @@
+ unbind:
+    if (keeps && !rc && !device->kept.render && !fbound.num_back && !fbound.names && !render->finfo.handles) {
+       device->kept.render = render;
+-      device->kept.num_views = fbound.num_views;
+       device->kept.num_images = fbound.num_images;
+-      device->kept.num_samplers = fbound.num_samplers;
+    } else {
+       unbind_stage(device, MESA_SHADER_FRAGMENT, &fbound); /* (nothing, where it was kept from the last draw) */
++      if (!device->kept.render)
++         fragment_done(device);
+    }
+    for (unsigned i = 0; i < 8; i++)
+       pipe_sampler_view_reference(&fetch_views[i], NULL);
