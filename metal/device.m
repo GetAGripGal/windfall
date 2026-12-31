@@ -1096,7 +1096,7 @@ static int log_mode(void) {
     if (on < 0) {
         const char *e = getenv("WINDFALL_PROFILE");
         if (e && !strcmp(e, "submits") && !gHost.checked) return 0; /* not open yet */
-        on = e && !strcmp(e, "submits") && gPol.gfx10;
+        on = e && !strcmp(e, "submits") && !gPol.nvidia;
         if (on) gLog = calloc(kLogMax, sizeof *gLog);
         on = gLog != NULL;
         if (on) {
@@ -1132,24 +1132,25 @@ static void log_submit(void) { /* right before gpu_submit */
 }
 static void print_log(void) {
     gpu_wait_idle();
+    const double hz = gPol.gfx10 ? kTsHzGfx10 : kTsHz;
     for (int i = 0; i < gSlots; ++i) log_read(i);
     const uint32_t n = gLogCount < kLogMax ? gLogCount : kLogMax, from = gLogCount - n;
     double lag = 1e300, busy = 0, idle = 0;
     for (uint32_t i = from; i < gLogCount; ++i) { /* the clocks' offset: no submission starts before it was made */
         const struct submit_log *l = &gLog[i % kLogMax];
-        const double d = (double)l->start / kTsHzGfx10 - l->submit;
+        const double d = (double)l->start / hz - l->submit;
         if (d < lag) lag = d;
     }
     fprintf(stderr, "[WindfallMetal] SUBMITS ms: commit, submit, card starts, card ends, idle before it; dispatches, dwords\n");
     for (uint32_t i = from; i < gLogCount; ++i) {
         const struct submit_log *l = &gLog[i % kLogMax], *z = &gLog[from % kLogMax], *b = i > from ? &gLog[(i - 1) % kLogMax] : l;
-        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / kTsHzGfx10 : 0;
-        busy += (double)(l->end - l->start) / kTsHzGfx10;
+        const double gap = i > from && l->start > b->end ? (double)(l->start - b->end) / hz : 0;
+        busy += (double)(l->end - l->start) / hz;
         idle += gap;
         if (gLogCount - i <= 64)
             fprintf(stderr, "[WindfallMetal] SUBMITS %10.3f %10.3f %10.3f %10.3f %7.3f %5u %6u\n", (l->commit - z->submit) * 1e3,
-                    (l->submit - z->submit) * 1e3, ((double)l->start / kTsHzGfx10 - lag - z->submit) * 1e3,
-                    ((double)l->end / kTsHzGfx10 - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
+                    (l->submit - z->submit) * 1e3, ((double)l->start / hz - lag - z->submit) * 1e3,
+                    ((double)l->end / hz - lag - z->submit) * 1e3, gap * 1e3, l->dispatches, l->dwords);
     }
     fprintf(stderr, "[WindfallMetal] SUBMITS last %u: card busy %.1f ms, idle between them %.1f ms\n", n, busy * 1e3, idle * 1e3);
 }
@@ -5619,17 +5620,15 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     _encoding = YES;
     return [e autorelease];
 }
-/* Concurrent: dispatches between memory barriers may overlap on RDNA2, RDNA3,
- * RDNA4 and Nvidia cards, for about 2 to 12% on token generation. WINDFALL_CONCURRENT=1
- * allows it on other cards, 0 forbids it. On Polaris two overlapping
- * kernel_rope_norm_f32 dispatches with disjoint data gave wrong results (rounds 50-54; not caches,
- * limits registers or the shader; cause unknown). */
+/* Concurrent: dispatches between memory barriers may overlap, for about 2 to 12% on token generation.
+ * WINDFALL_CONCURRENT=0 forbids it. On Polaris it gave wrong results in December (two kernel_rope_norm_f32 with
+ * disjoint data) and no longer does; the cause was never found. */
 - (id)computeCommandEncoderWithDispatchType:(MTLDispatchType)t {
     WindfallComputeEncoder *e = [self computeCommandEncoder];
     static int allow = -1;
     if (allow < 0) {
         const char *v = getenv("WINDFALL_CONCURRENT");
-        allow = v ? atoi(v) != 0 : gPol.gfx10 || gPol.nvidia; /* gfx10: every Navi card */
+        allow = !v || atoi(v);
     }
     if (e && t == MTLDispatchTypeConcurrent && allow) e->_concurrent = YES;
     return e;

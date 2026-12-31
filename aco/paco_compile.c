@@ -33,6 +33,7 @@
 #include "paco_nak.h"
 #include "paco_texture.h"
 
+#include "ac_descriptors.h"
 #include "ac_gpu_info.h"
 #include "ac_nir.h"
 #include "ac_shader_args.h"
@@ -1297,6 +1298,36 @@ assume_dword_aligned(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* GFX8's FLAT instructions have no room for a constant, so each load at x, x + 16, ... of a buffer needs a 64-bit addition of
+ * its own, and they wait for threadgroup memory too. Buffer instructions add a 32-bit register and 12 bits themselves. This
+ * takes them where the address is a scalar one, as a binding's is, plus a 32-bit offset. The size is left at 4 GiB. */
+static bool
+use_buffer_loads(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   (void)data;
+   if (intr->intrinsic != nir_intrinsic_load_global_amd || nir_intrinsic_access(intr) & ACCESS_SMEM_AMD)
+      return false;
+   nir_scalar at = nir_scalar_chase_movs(nir_get_scalar(intr->src[0].ssa, 0));
+   if (!nir_def_is_intrinsic(at.def))
+      return false;
+   nir_intrinsic_instr *from = nir_def_as_intrinsic(at.def);
+   if (from->intrinsic != nir_intrinsic_load_global_amd || !(nir_intrinsic_access(from) & ACCESS_SMEM_AMD))
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   uint32_t raw[4];
+   ac_build_raw_buffer_descriptor(g_info.gfx_level, false, 0, UINT32_MAX, raw);
+   nir_def *address = nir_mov_scalar(b, at);
+   nir_def *desc = nir_vec4(b, nir_unpack_64_2x32_split_x(b, address), nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, address), 0xffff),
+                            nir_imm_int(b, raw[2]), nir_imm_int(b, raw[3]));
+   nir_def *zero = nir_imm_int(b, 0);
+   nir_def *res = nir_load_buffer_amd(b, intr->def.num_components, intr->def.bit_size, desc, intr->src[1].ssa, zero, zero,
+                                      .base = nir_intrinsic_base(intr), .memory_modes = nir_var_mem_ssbo,
+                                      .access = nir_intrinsic_access(intr), .align_mul = nir_intrinsic_align_mul(intr),
+                                      .align_offset = nir_intrinsic_align_offset(intr));
+   nir_def_replace(&intr->def, res);
+   return true;
+}
+
 /* ACO loads a badly aligned vector in pieces and adds their offsets to the constant one in 32 bits: a constant of -1
  * (UINT32_MAX here, its upper half in the address) became 0 for the second byte, 4 GiB below the buffer. Constants
  * that close to 4 GiB go into the 64-bit address. */
@@ -1975,6 +2006,13 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
                .load_grid_size_from_user_sgpr = true,
             });
    optimize(s);
+   /* a binding's address and the kernel's arguments don't change in a loop: without this, each round loads them and waits.
+    * Only measured on Polaris */
+   const bool licm = setting("WINDFALL_LICM", g_info.gfx_level == GFX8);
+   if (licm) {
+      NIR_PASS(_, s, nir_opt_licm, NULL);
+      optimize(s);
+   }
    /* wider memory accesses, as RADV does: adjacent loads and stores merge (dwordx4,
     * ds_read_b64/b128), with alignments derived from the offsets */
    const bool scratch_vec = passes & PASS_SCRATCH;
@@ -2020,6 +2058,12 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, ac_nir_lower_mem_access_bit_sizes, g_info.gfx_level, false);
    NIR_PASS(_, s, ac_nir_lower_global_access, g_info.gfx_level);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, keep_offsets_low, nir_metadata_control_flow, NULL);
+   if (g_info.gfx_level == GFX8 && setting("WINDFALL_BUFFER_LOADS", 1)) {
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, use_buffer_loads, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, s, nir_opt_cse); /* one descriptor per binding, */
+      if (licm)
+         NIR_PASS(_, s, nir_opt_licm, NULL); /* made once */
+   }
    NIR_PASS(_, s, nir_lower_int64);
    NIR_PASS(_, s, nir_normalize_sin_cos); /* ACO selects fsin/fcos_normalized_2_pi */
    if (ac_nir_might_lower_bit_size(s))
