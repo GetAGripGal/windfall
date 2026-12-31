@@ -70,6 +70,7 @@
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
+#include "llvm/Transforms/Scalar/SCCP.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -569,10 +570,10 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          Function *f = c ? c->getCalledFunction() : nullptr;
          return f && f->isDeclaration() && f->getName().starts_with("air.") && f->getReturnType()->isFPOrFPVectorTy() ? c : nullptr;
       }
-      bool plain(User *u, Value *v)
+      static bool plain(User *u)
       {
-         if (auto *i = dyn_cast<ICmpInst>(u))
-            return isa<ConstantPointerNull>(i->getOperand(0)) || isa<ConstantPointerNull>(i->getOperand(1));
+         if (isa<ICmpInst>(u))
+            return true; /* collect() looks at what it is compared with */
          if (auto *c = dyn_cast<IntrinsicInst>(u))
             return c->isLifetimeStartOrEnd() || isa<MemIntrinsic>(c);
          if (auto *l = dyn_cast<LoadInst>(u))
@@ -594,9 +595,11 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                      odd = u;
                      return false;
                   }
+               } else if (isa<BitCastInst>(u)) {
+                  note(u, p); /* from when pointers had types */
                } else if (isa<PHINode, SelectInst>(u)) {
                   note(u, {false, 0, reach(p)}); /* its other values aren't this pointer */
-               } else if (!plain(u, v)) {
+               } else if (!plain(u)) {
                   odd = u;
                   return false;
                }
@@ -618,6 +621,23 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                   marks.push_back(c);
                   continue;
                }
+               if (auto *i = dyn_cast<ICmpInst>(u)) {
+                  Value *other = i->getOperand(1 - use.getOperandNo());
+                  Span s = {0, 0};
+                  if (at.count(other)) { /* both must stay in one alloca */
+                     const Ptr &q = at[other];
+                     if (p.exact && q.exact)
+                        return false;
+                     s = both(p.exact ? q.in : p.in, q.exact ? p.in : q.in);
+                     if (!is_beyond(s))
+                        spans.push_back(s);
+                  } else if (!isa<ConstantPointerNull>(other)) {
+                     return false;
+                  }
+                  if (p.exact)
+                     uses.push_back({&use, s});
+                  continue;
+               }
                if (!p.exact)
                   continue; /* stays in its array */
                int64_t bytes = 0;
@@ -634,14 +654,12 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                   bytes = dl.getTypeStoreSize(l->getType()).getFixedValue();
                } else if (auto *st = dyn_cast<StoreInst>(u)) {
                   bytes = use.getOperandNo() ? dl.getTypeStoreSize(st->getValueOperand()->getType()).getFixedValue() : 0;
-               } else if (auto *g = dyn_cast<GetElementPtrInst>(u); g && at[g].exact) {
+               } else if (isa<GetElementPtrInst, BitCastInst>(u) && at[u].exact) {
                   continue;
                } else if (auto *c = two_results(u)) {
                   bytes = dl.getTypeStoreSize(c->getType()).getFixedValue();
                }
-               if (isa<ICmpInst>(u))
-                  s = {0, 0};
-               else if (!bytes)
+               if (!bytes)
                   s = isa<StoreInst>(u) ? reach(p) : at[u].in;
                else if (p.off >= (int64_t)whole.hi)
                   s = beyond();
@@ -715,8 +733,8 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          };
          for (auto &[use, s] : uses) {
             auto *u = cast<Instruction>(use->getUser());
-            if (isa<ICmpInst>(u)) {
-               use->set(parts[0].a); /* not null, wherever it points */
+            if (isa<ICmpInst>(u) && s.hi == 0) {
+               use->set(parts[0].a); /* compared with null, which it isn't wherever it points */
                continue;
             }
             if (!at.count(use->get()))
@@ -775,7 +793,7 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       }
    };
 
-   PreservedAnalyses run(Function &f, FunctionAnalysisManager &)
+   PreservedAnalyses run(Function &f, FunctionAnalysisManager &fam)
    {
       if (f.isDeclaration())
          return PreservedAnalyses::all();
@@ -787,7 +805,14 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       bool changed = false;
       for (AllocaInst *a : all)
          changed |= Split(a, a->getDataLayout().getTypeAllocSize(a->getAllocatedType()).getFixedValue()).run();
-      return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+      if (!changed)
+         return PreservedAnalyses::all();
+      /* Now that they are values, some never change: where Cycles only wants a light's emission, no closure is left to use,
+       * and all code that sets one up goes. */
+      fam.invalidate(f, PreservedAnalyses::none());
+      fam.invalidate(f, SROAPass(SROAOptions::PreserveCFG).run(f, fam));
+      SCCPPass().run(f, fam);
+      return PreservedAnalyses::none();
    }
 };
 

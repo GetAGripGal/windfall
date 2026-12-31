@@ -99,8 +99,47 @@ done:
   store i32 %v, ptr addrspace(1) %bp, align 4
   ret void
 }
+; x is a whole %s, used through a cast. x.n starts at 0 and only grows where it isn't 0, so again nothing uses x.c
+define void @constant(ptr addrspace(1) %b, i32 %i) {
+  %a = alloca %s, align 16
+  %x = bitcast ptr %a to ptr
+  store i32 %i, ptr %x, align 16
+  %np = getelementptr inbounds %s, ptr %x, i64 0, i32 1
+  store i32 0, ptr %np, align 4
+  br label %loop
+loop:
+  %r = phi i32 [ 0, %0 ], [ %r1, %next ]
+  %n = load i32, ptr %np, align 4
+  %none = icmp eq i32 %n, 0
+  br i1 %none, label %next, label %some
+some:
+  %n1 = add i32 %n, 1
+  store i32 %n1, ptr %np, align 4
+  %nz = zext i32 %n to i64
+  %e = getelementptr inbounds %s, ptr %x, i64 0, i32 2, i64 %nz
+  store i32 %r, ptr %e, align 4
+  %rz = zext i32 %r to i64
+  %e2 = getelementptr inbounds %s, ptr %x, i64 0, i32 2, i64 %rz
+  %same = icmp eq ptr %e, %e2
+  %add = zext i1 %same to i32
+  store i32 %add, ptr %x, align 16
+  br label %next
+next:
+  %h = load i32, ptr %x, align 16
+  %h3 = mul i32 %h, 3
+  store i32 %h3, ptr %x, align 16
+  %r1 = add i32 %r, 1
+  %rd = icmp eq i32 %r1, 9
+  br i1 %rd, label %done, label %loop
+done:
+  %v = load i32, ptr %x, align 16
+  %iz = zext i32 %i to i64
+  %bp = getelementptr inbounds i32, ptr addrspace(1) %b, i64 %iz
+  store i32 %v, ptr addrspace(1) %bp, align 4
+  ret void
+}
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
-!air.kernel = !{!1, !5, !6}
+!air.kernel = !{!1, !5, !6, !7}
 !0 = !{}
 !1 = !{ptr @split, !0, !2}
 !2 = !{!3, !4}
@@ -108,3 +147,4 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 !4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 !5 = !{ptr @whole, !0, !2}
 !6 = !{ptr @short, !0, !2}
+!7 = !{ptr @constant, !0, !2}
