@@ -8,7 +8,8 @@
 enum {
     WF10_PACKET_DWORDS = 8,       /* of both packets below */
     WF10_VMID = 1,                /* shaders and indirect buffers run in it: VMID 0 cannot fetch shader code */
-    WF10_ORDER_MODE = 1 << 6,     /* COMPUTE_DISPATCH_INITIATOR; CS_W32_EN stays 0: wave64 */
+    WF10_ORDER_MODE = 1 << 6,     /* COMPUTE_DISPATCH_INITIATOR; wave64 without the next */
+    WF10_CS_W32_EN = 1 << 15,
     WF10_COMPUTE_PGM_RSRC3 = 0x2e28,
     WF10_CACHE_FLUSH_AND_INV_TS = 0x14,
     WF10_BOTTOM_OF_PIPE_TS = 0x28,

@@ -937,6 +937,7 @@ lower_descriptor_query(nir_builder *b, nir_instr *instr, void *data)
 struct simd32_state {
    unsigned wg; /* threads per threadgroup */
 };
+static _Thread_local unsigned t_wave = 64; /* lanes per wave: 32 makes each SIMD-group a wave of its own (GFX10 on) */
 
 static nir_def *
 lane64(nir_builder *b)
@@ -948,6 +949,8 @@ lane64(nir_builder *b)
 static nir_def *
 ballot32(nir_builder *b, nir_def *cond)
 {
+   if (t_wave == 32)
+      return nir_ballot(b, 1, 32, cond);
    nir_def *all = nir_ballot(b, 1, 64, cond);
    return nir_u2u32(b, nir_ushr(b, all, nir_iand_imm(b, lane64(b), 32)));
 }
@@ -962,7 +965,9 @@ first_lane32(nir_builder *b)
 static nir_def *
 shuffle32(nir_builder *b, nir_def *v, nir_def *lane)
 {
-   nir_def *src = nir_ior(b, nir_iand_imm(b, lane64(b), 32), nir_iand_imm(b, lane, 31));
+   nir_def *src = nir_iand_imm(b, lane, 31);
+   if (t_wave == 64)
+      src = nir_ior(b, src, nir_iand_imm(b, lane64(b), 32));
    return nir_shuffle(b, v, src);
 }
 
@@ -1072,13 +1077,15 @@ lower_simd32(nir_builder *b, nir_intrinsic_instr *in, void *data)
       break;
    case nir_intrinsic_reduce: {
       const unsigned cl = nir_intrinsic_cluster_size(in);
-      if (cl && cl <= 32)
+      if (t_wave == 32 || (cl && cl <= 32))
          return false;
       nir_intrinsic_set_cluster_size(in, 32);
       return true;
    }
    case nir_intrinsic_inclusive_scan:
    case nir_intrinsic_exclusive_scan: {
+      if (t_wave == 32) /* the wave's own scan, over its active lanes */
+         return false;
       nir_def *c[NIR_MAX_VEC_COMPONENTS];
       for (unsigned i = 0; i < in->def.num_components; i++)
          c[i] = scan32(b, nir_channel(b, in->src[0].ssa, i), nir_intrinsic_reduction_op(in),
@@ -1312,7 +1319,7 @@ aco_done(void **priv, const aco_callback_params *p)
    h->scratch_bytes_per_wave = cfg->scratch_bytes_per_wave;
    h->lds_bytes = cfg->lds_size; /* ACO spills into threadgroup memory that is left */
    /* COMPUTE_PGM_RSRC1/2 (radv_postprocess_binary_config) */
-   h->rsrc1 = ((cfg->num_vgprs - 1) / 4) | (cfg->float_mode & 0xff) << 12;
+   h->rsrc1 = ((cfg->num_vgprs - 1) / (t_wave == 32 ? 8 : 4)) | (cfg->float_mode & 0xff) << 12;
    if (g_info.gfx_level < GFX12)
       h->rsrc1 |= 1u << 21; /* DX10_CLAMP; another field on GFX12 */
    if (h->gfx >= PACO_GFX10) /* fixed SGPR count; CU mode (WGP_MODE 0) */
@@ -1321,7 +1328,7 @@ aco_done(void **priv, const aco_callback_params *p)
       h->rsrc1 |= ((cfg->num_sgprs - 1) / 8) << 6;
    /* counted in 512 bytes, allocated in 1024 from GFX10.3 on (ac_shader_encode_lds_size) */
    const uint32_t lds_granules = g_info.gfx_level >= GFX10_3 ? (h->lds_bytes + 1023) / 1024 * 2 : (h->lds_bytes + 511) / 512;
-   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | h->user_sgprs << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
+   h->rsrc2 = (h->scratch_bytes_per_wave ? 1u : 0u) | (h->user_sgprs & ~PACO_WAVE32) << 1 | 1u << 7 | 1u << 8 | 1u << 9 |
               2u << 11 /* TIDIG_COMP_CNT: x, y, z */ | lds_granules << 15;
    k->code = malloc(p->code_dw * 4u);
    if (k->code)
@@ -1605,6 +1612,30 @@ pick_arrays(struct util_dynarray *vars, void *data)
       (*v)->data.pass_flags = true;
 }
 
+/* experiments: WINDFALL_WAVE=32, WINDFALL_PASSES=bits */
+static unsigned
+setting(const char *name, unsigned otherwise)
+{
+   const char *e = getenv(name);
+   return e ? strtoul(e, NULL, 0) : otherwise;
+}
+
+static unsigned
+pick_wave(nir_shader *s)
+{
+   if (is_nvidia() || g_info.gfx_level < GFX10 || setting("WINDFALL_WAVE", 64) != 32)
+      return 64;
+   nir_foreach_function_impl(impl, s) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block)
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_cmat_muladd_amd)
+               return 64;
+      }
+   }
+   return 32;
+}
+
 static bool
 compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const uint32_t *tg_len,
             const struct mf_air_info *airp, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
@@ -1616,10 +1647,11 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    s->info.workgroup_size[2] = local[2];
    s->info.workgroup_size_variable = false;
 
+   t_wave = pick_wave(s);
    bool scratch = false;
    if (!is_nvidia()) {
       NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
-      out->private_bytes = align(align(s->scratch_size, 4) * 64, g_info.gfx_level >= GFX11 ? 256 : 1024);
+      out->private_bytes = align(align(s->scratch_size, 4) * t_wave, g_info.gfx_level >= GFX11 ? 256 : 1024);
       scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
    }
 
@@ -1659,7 +1691,24 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_flrp, 16 | 32 | 64, false);
    NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
+   const unsigned passes = is_nvidia() ? 0 : setting("WINDFALL_PASSES", 0);
+   if (passes & 1)
+      NIR_PASS(_, s, nir_opt_fp_math_ctrl);
    optimize(s);
+   if (passes & 1) {
+      bool more;
+      do {
+         more = false;
+         NIR_PASS(more, s, nir_opt_copy_prop_vars);
+         NIR_PASS(more, s, nir_opt_dead_write_vars);
+         NIR_PASS(_, s, nir_lower_phis_to_scalar, ac_nir_lower_phis_to_scalar_cb, NULL);
+         NIR_PASS(more, s, nir_opt_intrinsics);
+         NIR_PASS(more, s, nir_opt_phi_to_bool);
+         NIR_PASS(more, s, nir_opt_phi_precision);
+         optimize(s);
+      } while (more);
+      NIR_PASS(_, s, nir_opt_shrink_vectors, true);
+   }
    out->tg_mask = air.tg_buffer_mask;
    if (air.tg_buffer_mask) {
       struct tg_place tp = {0};
@@ -1722,8 +1771,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    }
    NIR_PASS(_, s, nir_lower_subgroups,
             &(nir_lower_subgroups_options){
-               .subgroup_size = 64,
-               .ballot_bit_size = 64,
+               .subgroup_size = t_wave,
+               .ballot_bit_size = t_wave,
                .ballot_components = 1,
                .lower_to_scalar = 1,
                .lower_subgroup_masks = 1,
@@ -1760,13 +1809,15 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &st);
    NIR_PASS(_, s, nir_lower_memory_model);
    optimize(s);
+   if (passes & 2)
+      NIR_PASS(_, s, nir_opt_licm, NULL);
    NIR_PASS(_, s, nir_opt_idiv_const, 8);
    NIR_PASS(_, s, nir_lower_idiv, &(nir_lower_idiv_options){.allow_fp16 = false});
    NIR_PASS(_, s, ac_nir_lower_intrinsics_to_args, &args,
             &(ac_nir_lower_intrinsics_to_args_options){
                .gfx_level = g_info.gfx_level,
                .hw_stage = AC_HW_COMPUTE_SHADER,
-               .wave_size = 64,
+               .wave_size = t_wave,
                .workgroup_size = wg,
                /* s[2:4] hold the grid size itself (PACO ABI); without this
                 * ACO reads it through s[2:3] as a pointer */
@@ -1818,6 +1869,8 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    optimize(s);
    /* the late rules turn what the driver options lower (ineg, isub, ...) into
     * instructions ACO selects (radv_optimize_nir_algebraic) */
+   if (passes & 8)
+      NIR_PASS(_, s, nir_opt_reassociate_for_fma);
    bool late;
    do {
       late = false;
@@ -1842,6 +1895,13 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    NIR_PASS(_, s, nir_opt_copy_prop);
    NIR_PASS(_, s, nir_opt_dce);
+   if (passes & 4) {
+      const nir_move_options move = nir_move_const_undef | nir_move_copies | nir_dont_move_byte_word_vecs | nir_move_comparisons |
+                                    nir_move_alu | (passes & 16 ? nir_move_load_global : 0);
+      NIR_PASS(_, s, nir_opt_sink, move);
+      NIR_PASS(_, s, nir_opt_move, move);
+      NIR_PASS(_, s, nir_opt_move, nir_move_comparisons);
+   }
    if (t_sink)
       sink_to_first_use(nir_shader_get_entrypoint(s));
    nir_validate_shader(s, "windfall-aco");
@@ -1855,7 +1915,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .version = PACO_VERSION,
       .gfx = g_gfx,
       .local = {local[0], local[1], local[2]},
-      .user_sgprs = PACO_USER_SGPRS + (scratch ? PACO_SCRATCH_SGPRS : 0),
+      .user_sgprs = (PACO_USER_SGPRS + (scratch ? PACO_SCRATCH_SGPRS : 0)) | (t_wave == 32 ? PACO_WAVE32 : 0),
       .buffer_mask = air.buffer_mask,
       .write_mask = st.written,
       .lds_bytes = s->info.shared_size,
@@ -1872,7 +1932,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    };
    struct aco_shader_info si = {
       .hw_stage = AC_HW_COMPUTE_SHADER,
-      .wave_size = 64,
+      .wave_size = t_wave,
       .workgroup_size = wg,
       .lds_size = s->info.shared_size,
    };
@@ -1982,7 +2042,7 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
                           errlen))
       return false;
    if (is_nvidia() || g_info.gfx_level >= GFX11 || !out->h.scratch_bytes_per_wave ||
-       out->h.user_sgprs != PACO_USER_SGPRS)
+       (out->h.user_sgprs & ~PACO_WAVE32) != PACO_USER_SGPRS)
       return true;
    paco_kernel_free(out);
    *out = in;

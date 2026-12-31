@@ -40,6 +40,7 @@
 /* GFX8 and 10, kernels that need scratch memory only (paco_header.user_sgprs says so): behind those, two more with its
  * address, as the start of a buffer descriptor */
 #define PACO_SCRATCH_SGPRS 2u
+#define PACO_WAVE32 (1u << 31) /* in paco_header.user_sgprs: waves of 32 lanes instead of 64 (GFX10 on; CS_W32_EN) */
 #define PACO_GFX12_MAX_GROUPS 65536u
 #define PACO_TABLE_SLOTS 32u
 #define PACO_TABLE_ENTRY_BYTES 16u

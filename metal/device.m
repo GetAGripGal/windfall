@@ -1434,19 +1434,26 @@ static uint32_t nvidia_pairs(void) {
             if (kCards[i].device == ids[0]) return kCards[i].pairs;
     return gPol.blackwell ? 96 : 42;
 }
+/* AMD: what the hardware gives a wave that needs this much. An odd number of its units, as Mesa has it */
+static uint32_t scratch_wave_bytes(uint32_t bytes) {
+    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of WAVESIZE */
+    return ((bytes + unit - 1) & ~(unit - 1)) | unit;
+}
+/* The most waves with scratch memory, of a shader engine from GFX11 on, of the card before */
+static uint32_t scratch_most_waves(void) { return gPol.gfx12 || gPol.gfx11 ? 512 : 2048; }
+/* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
+ * Before GFX11 all of them share the waves. */
+static uint32_t scratch_engines(void) { return gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1; }
 /* Room for kernels that need waveBytes per wave. Not under gpuLock. */
 static int scratch_reserve(uint32_t waveBytes) {
-    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = gPol.gfx12 || gPol.gfx11 ? 512 : 2048;
-    const uint32_t unit = gPol.gfx12 || gPol.gfx11 ? 256 : 1024; /* of the hardware's WAVESIZE */
-    static const uint64_t kBudget = 256u << 20;
+    const uint32_t kMinWaves = gPol.gfx12 || gPol.gfx11 ? 32 : 256, kMaxWaves = scratch_most_waves();
+    const uint64_t kBudget = (uint64_t)(getenv("WINDFALL_SCRATCH_MB") ? atoi(getenv("WINDFALL_SCRATCH_MB")) : 256) << 20;
     if (waveBytes <= gScratch.waveBytes) return 1;
     /* The hardware goes further. Blender's kernels need up to 743 KiB: 975 MiB of VRAM on an RTX 3060. */
     if (gPol.nvidia && waveBytes > 1024u << 10) return 0;
-    /* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
-     * Before GFX11 all of them share the waves. */
-    const uint32_t kEngines = gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1;
+    const uint32_t kEngines = scratch_engines();
     if (gPol.nvidia) waveBytes = (waveBytes + 1023u) & ~1023u; /* 96 of them are then a multiple of WF_NV_SCRATCH_STEP */
-    else waveBytes = ((waveBytes + unit - 1) & ~(unit - 1)) | unit; /* an odd number of the hardware's units, as Mesa has it */
+    else waveBytes = scratch_wave_bytes(waveBytes);
     uint64_t waves = kBudget / kEngines / waveBytes;
     waves = waves < kMinWaves ? kMinWaves : waves > kMaxWaves ? kMaxWaves : waves & ~(uint64_t)31;
     if (gPol.nvidia) waves = 96;
@@ -1537,8 +1544,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (first) ts_batch_start();
     const int fullSync = full_sync();
     static uint64_t scratchSet; /* the scratch memory this batch's registers name */
+    static uint32_t scratchCut; /* and what they give each wave of it */
     if (first) scratchSet = 0;
-    const int newScratch = h->scratch_bytes_per_wave && scratchSet != gScratch.offset + 1;
+    static int cutEach = -1; /* WINDFALL_SCRATCH_CUT=0: always what the largest kernel needs (A/B) */
+    if (cutEach < 0) cutEach = !getenv("WINDFALL_SCRATCH_CUT") || atoi(getenv("WINDFALL_SCRATCH_CUT"));
+    const uint32_t cut = !h->scratch_bytes_per_wave ? 0 : cutEach ? scratch_wave_bytes(h->scratch_bytes_per_wave) : gScratch.waveBytes;
+    const int newScratch = cut && (scratchSet != gScratch.offset + 1 || cut > scratchCut || (cut < scratchCut && !gDispatchConcurrent));
     const int overlap = gDispatchConcurrent && !first && !fullSync && !ts_mode() && /* GPU timestamps need one at a time */
                         !newScratch; /* and nothing may use the old scratch memory when the registers change */
     /* debug: WINDFALL_CONCURRENT_SKIP bits for an overlapping dispatch:
@@ -1580,15 +1591,19 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
     if (limitsEvery < 0) limitsEvery = getenv("WINDFALL_LIMITS_EVERY") != NULL;
     if (first || limitsEvery) ib_sh_regs(mmCOMPUTE_RESOURCE_LIMITS, limits, 6);
     if (first && gPol.gfx10) ib_sh_regs(WF10_COMPUTE_PGM_RSRC3, &(uint32_t){0}, 1);
+    /* The memory is cut for what this kernel needs: with one size for all, a kernel with little scratch would run in no more
+     * waves than the largest one. Kernels that overlap keep the size (newScratch). */
     if (newScratch || (h->scratch_bytes_per_wave && limitsEvery)) {
-        const uint64_t base = vram_mc(gScratch.offset);
+        const uint64_t base = vram_mc(gScratch.offset), fit = gScratch.bytes / scratch_engines() / cut;
+        const uint32_t waves = cut == gScratch.waveBytes ? gScratch.waves : (uint32_t)MIN(fit, scratch_most_waves()) & ~31u;
         const uint32_t at[2] = {(uint32_t)(base >> 8), (uint32_t)(base >> 40)};
         const int later = gPol.gfx11 || gPol.gfx12;
         if (later) ib_sh_regs(mmCOMPUTE_DISPATCH_SCRATCH_BASE_LO, at, 2);
-        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){gScratch.waves | gScratch.waveBytes >> (later ? 8 : 10) << 12}, 1);
+        ib_sh_regs(mmCOMPUTE_TMPRING_SIZE, &(uint32_t){waves | cut >> (later ? 8 : 10) << 12}, 1);
         scratchSet = gScratch.offset + 1;
+        scratchCut = cut;
     }
-    if (h->user_sgprs > PACO_USER_SGPRS) {
+    if ((h->user_sgprs & ~PACO_WAVE32) > PACO_USER_SGPRS) {
         /* what ACO expects (hw_init_scratch, load_scratch_resource): the start of a buffer descriptor with
          * SWIZZLE_ENABLE. On GFX10 it adds 0xffff0000 to the upper half, for Linux's addresses; 0x10000 undoes that. */
         const uint64_t base = vram_mc(gScratch.offset);
@@ -1608,12 +1623,12 @@ static uint64_t batch_dispatch(uint64_t codeOffset, const struct paco_header *h,
         user[8] = at[1] * PACO_GFX12_MAX_GROUPS;
         user[9] = at[2] * PACO_GFX12_MAX_GROUPS;
         ib_sh_regs(mmCOMPUTE_START_X, start, 6);
-        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs);
+        ib_sh_regs(mmCOMPUTE_USER_DATA_0, user, h->user_sgprs & ~PACO_WAVE32);
         ib_emit(pm4_compute(PM4_DISPATCH_DIRECT, 3));
         for (int i = 0; i < 3; ++i) ib_emit(n[i]);
         /* COMPUTE_SHADER_EN, PARTIAL_TG_EN, FORCE_START_AT_000 */
         ib_emit(1u << 0 | (partial[0] | partial[1] | partial[2] ? 1u << 1 : 0) | 1u << 2 |
-                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u));
+                (gPol.gfx10 ? (uint32_t)WF10_ORDER_MODE : 0u) | (h->user_sgprs & PACO_WAVE32 ? (uint32_t)WF10_CS_W32_EN : 0u));
     }
     gpu_ts_after_dispatch(groups);
     return tableMc;
