@@ -1116,7 +1116,7 @@ static int meshes(struct side *s, uint8_t (*air)[65536], const uint32_t *n) {
  * anything. Then a copy on the card isn't brought up to date, and keeps the texels of the pass before. */
 static int fresh(struct side *s, int copied) {
     uint8_t *t = s->mem + at[WINDOW] + 128 + STRIDE * (H / 2) + 4 * (W / 2);
-    for (uint32_t i = 0; i < 4; i++) { /* 0 and 2 clear it to white */
+    for (uint32_t i = 0; i < 5; i++) { /* 0, 2 and 4 clear it to white: both renderers end with the same */
         len = 0;
         add(MA_BEGIN, sizeof(struct ma_cmd));
         struct ma_pass *p = add(MA_PASS, i == 1 ? MA_PASS_LEAST : sizeof *p); /* a plug-in from before that */
