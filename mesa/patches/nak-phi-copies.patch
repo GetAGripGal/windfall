@@ -1,0 +1,28 @@
+NAK: a phi with the same value from two predecessors needs no copy of it.
+
+--- a/src/nouveau/compiler/nak/to_cssa.rs
++++ b/src/nouveau/compiler/nak/to_cssa.rs
+@@ -205,6 +205,12 @@
+     }
+ 
+     pub fn sets_interfere<N>(&self, a: usize, b: usize, cfg: &CFG<N>) -> bool {
++        // One set never interferes with itself: it was merged from sets that
++        // don't.  This is a phi with the same value from two predecessors.
++        if a == b {
++            return false;
++        }
++
+         let a = &self.sets[a];
+         let b = &self.sets[b];
+ 
+@@ -233,6 +239,10 @@
+     }
+ 
+     pub fn sets_merge(&mut self, a: usize, b: usize) -> usize {
++        if a == b {
++            return a;
++        }
++
+         let a_nodes = std::mem::take(&mut self.sets[a].nodes);
+         let b_nodes = std::mem::take(&mut self.sets[b].nodes);
+         let nodes = MergedIter::new(a_nodes.into_iter(), b_nodes.into_iter());

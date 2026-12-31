@@ -1454,10 +1454,11 @@ paco_init_locked(char *err, size_t errlen)
    mf_air_constant_tables(true);         /* they go behind the code */
    mf_air_ray_tracing(is_nvidia() ? mf_air_rays : g_info.gfx_level >= GFX12 ? mf_air_rays_amd : NULL);
    /* Larger arrays go to scratch memory: paco_nak.c, pick_arrays. With 128 words as RDNA4's limit, Blender's shade_background
-    * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
-    * run yet keep in registers what they did before, unless WINDFALL_PRIVATE_WORDS says otherwise. */
+    * had five times the code and took 72 s to compile instead of 6, and was no faster. WINDFALL_PRIVATE_WORDS=n: another
+    * limit; cards before RDNA4 had 1024 until scratch memory had run on an RX 580 and a Radeon Pro W5500. */
    const char *words = getenv("WINDFALL_PRIVATE_WORDS");
-   mf_air_private_words(words && atoi(words) > 0 ? (unsigned)atoi(words) : is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
+   mf_air_private_words(words && atoi(words) > 0 ? (unsigned)atoi(words) : is_nvidia() ? 8 : 32);
+   mf_air_private_named_words(is_nvidia() ? 0 : 128);
    ready = true;
    return true;
 }
@@ -1535,10 +1536,11 @@ paco_compile_once(const void *air_bytes, size_t air_size, const char *kernel,
 {
    if (!paco_init(err, errlen))
       return false;
-   const uint32_t aligned = out->aligned, constants = out->constants;
+   const uint32_t aligned = out->aligned, constants = out->constants, wave = out->wave;
    const bool wide = out->wide;
    memset(out, 0, sizeof(*out));
    out->constants = constants;
+   out->wave = wave;
    out->wide = wide;
    mf_air_wide_offsets(wide);
    struct mf_air_varyings varyings;
@@ -1728,9 +1730,9 @@ pick_passes(void)
 /* Lanes per wave. Metal's SIMD-groups have 32, and with 32 lanes fewer wait for others that took another way.
  * WINDFALL_WAVE=64 for comparisons, 32 to try it on RDNA1 to 3. Kernels with matrix instructions are written for 64. */
 static unsigned
-pick_wave(nir_shader *s)
+pick_wave(nir_shader *s, unsigned asked)
 {
-   if (is_nvidia() || g_info.gfx_level < GFX10 || setting("WINDFALL_WAVE", g_info.gfx_level >= GFX12 ? 32 : 64) != 32)
+   if (is_nvidia() || g_info.gfx_level < GFX10 || (asked ? asked : setting("WINDFALL_WAVE", g_info.gfx_level >= GFX12 ? 32 : 64)) != 32)
       return 64;
    nir_foreach_function_impl(impl, s) {
       nir_foreach_block(block, impl) {
@@ -1741,6 +1743,47 @@ pick_wave(nir_shader *s)
       }
    }
    return 32;
+}
+
+/* WINDFALL_STATS=1: what a kernel is made of, to find out which ones want waves of 32. By how many loops it is in: 0, 1, 2 or more. */
+struct stats {
+   unsigned alu[3], apart[3], half[3], tex[3], buffer[3], group[3], scratch[3], atomic[3], ifs[3], loops, loops_apart;
+};
+static void
+count(struct exec_list *list, unsigned depth, struct stats *st)
+{
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      const unsigned d = MIN2(depth, 2);
+      if (node->type == nir_cf_node_if) {
+         nir_if *i = nir_cf_node_as_if(node);
+         st->ifs[d] += nir_src_is_divergent(&i->condition);
+         count(&i->then_list, depth, st);
+         count(&i->else_list, depth, st);
+      } else if (node->type == nir_cf_node_loop) {
+         nir_loop *l = nir_cf_node_as_loop(node);
+         st->loops++;
+         st->loops_apart += nir_loop_is_divergent(l);
+         count(&l->body, depth + 1, st);
+      } else if (node->type == nir_cf_node_block) {
+         nir_foreach_instr(instr, nir_cf_node_as_block(node)) {
+            if (instr->type == nir_instr_type_alu) {
+               nir_def *def = &nir_instr_as_alu(instr)->def;
+               st->alu[d]++;
+               st->apart[d] += def->divergent;
+               st->half[d] += def->bit_size == 16;
+            } else if (instr->type == nir_instr_type_tex) {
+               st->tex[d]++;
+            } else if (instr->type == nir_instr_type_intrinsic) {
+               const char *name = nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+               if (strstr(name, "atomic")) st->atomic[d]++;
+               else if (strstr(name, "image")) st->tex[d]++;
+               else if (strstr(name, "global") || strstr(name, "smem")) st->buffer[d]++;
+               else if (strstr(name, "shared")) st->group[d]++;
+               else if (strstr(name, "scratch")) st->scratch[d]++;
+            }
+         }
+      }
+   }
 }
 
 static bool
@@ -1754,7 +1797,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    s->info.workgroup_size[2] = local[2];
    s->info.workgroup_size_variable = false;
 
-   t_wave = pick_wave(s);
+   t_wave = pick_wave(s, out->wave);
    bool scratch = false;
    if (!is_nvidia()) {
       NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
@@ -2049,8 +2092,20 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
       .workgroup_size = wg,
       .lds_size = s->info.shared_size,
    };
+   struct stats st2 = {0};
+   if (getenv("WINDFALL_STATS")) {
+      nir_divergence_analysis(s);
+      count(&nir_shader_get_entrypoint(s)->body, 0, &st2);
+   }
    aco_compile_shader(&o, &si, 1, &s, &args, aco_done, (void **)out);
    ralloc_free(s);
+   if (out->code && getenv("WINDFALL_STATS")) {
+#define THREE(x) st2.x[0], st2.x[1], st2.x[2]
+      fprintf(stderr, "[stats] %s %ux%ux%u wave %u vgprs %u dwords %u scratch %u private %u alu %u/%u/%u apart %u/%u/%u half %u/%u/%u tex %u/%u/%u "
+              "buffer %u/%u/%u group %u/%u/%u scratches %u/%u/%u atomic %u/%u/%u ifs %u/%u/%u loops %u apart %u\n", kernel, local[0], local[1], local[2],
+              t_wave, out->h.num_vgprs, out->h.code_dw, out->h.scratch_bytes_per_wave, out->private_bytes, THREE(alu), THREE(apart), THREE(half),
+              THREE(tex), THREE(buffer), THREE(group), THREE(scratch), THREE(atomic), THREE(ifs), st2.loops, st2.loops_apart);
+   }
    if (!out->code) {
       snprintf(err, errlen, "%s: ACO did not compile the kernel", kernel);
       return false;
@@ -2171,18 +2226,17 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
  * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
  * 2,200,000 dwords and take minutes each time. */
 #define MAX_DWORDS_AGAIN 200000u
-bool
-paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
-                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
-                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
-                    size_t errlen)
+static bool
+compile_ways(const void *air_bytes, size_t air_size, const char *kernel, const struct mf_air_linked_function *linked,
+             unsigned linked_count, const unsigned local[3], const uint32_t *tg_len, bool print_nir, bool disasm,
+             struct paco_kernel *out, char *err, size_t errlen)
 {
    const uint32_t aligned = out->aligned, constants = out->constants;
    if (!compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
                     errlen))
       return false;
    for (int way = 0; way < 2 && out->h.scratch_bytes_per_wave > out->private_bytes && out->h.code_dw < MAX_DWORDS_AGAIN; way++) {
-      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide};
+      struct paco_kernel other = {.aligned = aligned, .constants = constants, .wide = out->wide, .wave = out->wave};
       mf_air_matrix_unroll(way != 0);
       t_sink = way == 1;
       const bool ok = compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm,
@@ -2199,6 +2253,35 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
       paco_kernel_free(&other);
    }
    return true;   /* the caller reports what scratch is left */
+}
+
+/* RDNA4: small kernels mostly wait for memory, and waves of 64 let twice as many threads wait, as a processor has room for 16 waves
+ * of either size. That takes few registers. Larger kernels, with more branches, run faster with waves of 32. Measured for the kernels
+ * of Geekbench, llama.cpp and Blender: particles 2.5 times as fast with 64, Cycles' shade_surface 1.5 times with 32, and most others
+ * within 10%. A threadgroup of 32 threads leaves half of a wave of 64 empty. */
+enum { WAVE64_VGPRS = 48, WAVE64_DWORDS = 512 };
+bool
+paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
+                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
+                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
+                    size_t errlen)
+{
+   if (!paco_init(err, errlen)) /* for g_info */
+      return false;
+   const struct paco_kernel in = *out;
+   const bool choose = !is_nvidia() && g_info.gfx_level >= GFX12 && !in.wave && !getenv("WINDFALL_WAVE") && local[0] * local[1] * local[2] > 32;
+   if (!compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir && !choose, disasm && !choose, out, err,
+                     errlen))
+      return false;
+   const bool wide = choose && (out->h.user_sgprs & PACO_WAVE32) && out->h.num_vgprs <= WAVE64_VGPRS && out->h.code_dw <= WAVE64_DWORDS;
+   if (!wide && !(choose && (print_nir || disasm))) /* what is printed is only the kernel that will run */
+      return true;
+   paco_kernel_free(out);
+   *out = in;
+   out->wave = wide ? 64 : 0;
+   const bool ok = compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err, errlen);
+   out->wave = in.wave;
+   return ok;
 }
 
 bool
