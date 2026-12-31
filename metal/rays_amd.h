@@ -107,6 +107,39 @@ static int wf_amd_children(const struct air_rays_node *tree, uint32_t node, int 
 static uint8_t wf_amd_below(uint32_t is, const uint8_t *bits, const uint8_t *masks) {
     return is == AIR_RAYS_NO_CHILD ? 0 : is & AIR_RAYS_IS_LEAF ? bits[(is & ~AIR_RAYS_IS_LEAF) / 2] : masks[is];
 }
+struct wf_amd_write { uint8_t *p; uint64_t to; const struct wf_amd_leaves *from; uint32_t (*leaves)[3]; const struct rays_box *boxes; };
+static void wf_amd_write(void *with, int part, uint32_t first, uint32_t end) {
+    const struct wf_amd_write *j = (const struct wf_amd_write *)with;
+    const struct wf_amd_leaves *from = j->from;
+    uint32_t (*const leaves)[3] = j->leaves;
+    (void)part;
+    for (uint32_t i = first; i < end; i++) {
+        uint32_t w[32] = {0};
+        const uint32_t a = leaves[i][0], b = leaves[i][1];
+        if (from->corners) {
+            wf_amd_leaf(w, 0, from->corners[a], from->numbers[a], b == WF_AMD_NONE ? NULL : from->corners[b], b == WF_AMD_NONE ? 0 : from->numbers[b]);
+        } else if (from->numbers) {
+            float box[6];
+            memcpy(box, j->boxes[a].lo, 12), memcpy(box + 3, j->boxes[a].hi, 12);
+            wf_amd_leaf(w, 1, box, from->numbers[a], NULL, 0);
+        } else {
+            const struct wf_rays_instance_in *in = &from->in[a / 2];
+            struct wf_rays_record r;
+            memcpy(&r, j->p + a / 2 * sizeof r, sizeof r); /* the records are at 0 */
+            memcpy(w, r.to_object, sizeof r.to_object);
+            const uint64_t tree_at = in->shape->roots[a & 1] >> 3 | WF_AMD_BOTH_SIDES;
+            w[12] = (uint32_t)tree_at, w[13] = (uint32_t)(tree_at >> 32);
+            w[14] = leaves[i][2];
+            w[15] = a / 2 | (uint32_t)from->bits[a / 2] << 24;
+            const struct wf_amd_grid g = wf_amd_grid(&in->shape->box);
+            memcpy(w + 16, g.start, 12);
+            w[19] = g.exponents;
+            wf_amd_child_words(w + 20, &g, &in->shape->box, WF_AMD_BOX, 0, 0xff);
+            for (int k = 1; k < 4; k++) wf_amd_no_child(w + 20 + 3 * k);
+        }
+        memcpy(j->p + j->to + (uint64_t)i * WF_AMD_NODE, w, sizeof w);
+    }
+}
 /* The tree over the refs. Returns where its root is, UINT64_MAX without memory. */
 static uint64_t wf_amd_tree(struct wf_rays_bytes *out, struct rays_ref *refs, uint32_t n, const struct wf_amd_leaves *from) {
     struct air_rays_node *tree = NULL;
@@ -177,31 +210,9 @@ static uint64_t wf_amd_tree(struct wf_rays_bytes *out, struct rays_ref *refs, ui
         for (uint32_t i = 0; i < count; i++) words[i][1] = (count + words[i][1]) * (WF_AMD_NODE / 8);
         memcpy(out->p + root, words, (size_t)count * sizeof *words);
     }
-    for (uint32_t i = 0; i < placed && root != UINT64_MAX; i++) {
-        uint32_t w[32] = {0};
-        const uint32_t a = leaves[i][0], b = leaves[i][1];
-        if (triangles) {
-            wf_amd_leaf(w, 0, from->corners[a], from->numbers[a], b == WF_AMD_NONE ? NULL : from->corners[b], b == WF_AMD_NONE ? 0 : from->numbers[b]);
-        } else if (!instances) {
-            float box[6];
-            memcpy(box, boxes[a].lo, 12), memcpy(box + 3, boxes[a].hi, 12);
-            wf_amd_leaf(w, 1, box, from->numbers[a], NULL, 0);
-        } else {
-            const struct wf_rays_instance_in *in = &from->in[a / 2];
-            struct wf_rays_record r;
-            memcpy(&r, out->p + a / 2 * sizeof r, sizeof r); /* the records are at 0 */
-            memcpy(w, r.to_object, sizeof r.to_object);
-            const uint64_t tree_at = in->shape->roots[a & 1] >> 3 | WF_AMD_BOTH_SIDES;
-            w[12] = (uint32_t)tree_at, w[13] = (uint32_t)(tree_at >> 32);
-            w[14] = leaves[i][2];
-            w[15] = a / 2 | (uint32_t)from->bits[a / 2] << 24;
-            const struct wf_amd_grid g = wf_amd_grid(&in->shape->box);
-            memcpy(w + 16, g.start, 12);
-            w[19] = g.exponents;
-            wf_amd_child_words(w + 20, &g, &in->shape->box, WF_AMD_BOX, 0, 0xff);
-            for (int k = 1; k < 4; k++) wf_amd_no_child(w + 20 + 3 * k);
-        }
-        memcpy(out->p + root + ((uint64_t)count + i) * WF_AMD_NODE, w, sizeof w);
+    if (root != UINT64_MAX) {
+        struct wf_amd_write job = {out->p, root + (uint64_t)count * WF_AMD_NODE, from, leaves, boxes};
+        rays_parts(placed, rays_threads(placed), wf_amd_write, &job);
     }
     free(boxes);
     free(tree);
