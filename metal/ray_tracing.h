@@ -229,7 +229,8 @@ static const char *rays_build_geometries(struct WfRays *r) {
         if (getenv("WINDFALL_RAYS_LOG")) {
             uint64_t n = 0;
             for (uint32_t i = 0; i < r->count; ++i) n += r->geometry[i].count;
-            wf_log("acceleration structure: %llu primitives in %u geometries, %.1f MB, built in %.1f ms, copied in %.1f ms", (unsigned long long)n,
+            fprintf(stderr, "[WindfallMetal] acceleration structure: %llu primitives in %u geometries, %.1f MB, built in %.1f ms, copied in %.1f ms\n",
+                    (unsigned long long)n,
                    r->count, (double)p.bytes.size * 1e-6, (t1 - t0) * 1e3, (now_s() - t1) * 1e3);
         }
         free(alone.bytes.p);
@@ -284,7 +285,8 @@ static const char *rays_build_instances(struct WfRays *r) {
             [body release];
         }
         if (getenv("WINDFALL_RAYS_LOG"))
-            wf_log("acceleration structure: %u instances, %.1f ms, masks %x %x %x %x %x %x %x %x, flags %x", r->count, (now_s() - t0) * 1e3,
+            fprintf(stderr, "[WindfallMetal] acceleration structure: %u instances, %.1f ms, masks %x %x %x %x %x %x %x %x, flags %x\n", r->count,
+                    (now_s() - t0) * 1e3,
                    s.head.masks[0], s.head.masks[1], s.head.masks[2], s.head.masks[3], s.head.masks[4], s.head.masks[5], s.head.masks[6],
                    s.head.masks[7], s.head.flags);
         free(s.bytes.p);
