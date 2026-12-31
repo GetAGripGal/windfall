@@ -628,9 +628,7 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     if (!host.allocate(4096, false, fill)) die("no VRAM for the video service");
     std::mutex dma; // one list of commands at a time
     // The command processor's DMA_DATA: zeros, or the start of these pieces of RAM; or to them. Polaris: at most 1 MiB at a time, past its L2
-    windfall::amdgpu::HostMemory mark{}; // the card writes here once a copy to RAM is there: its fence is in VRAM and can come earlier
-    uint32_t marks = 0, late = 0;
-    const auto fill_vram = [&bus, &dma, &mark, &marks, &late, &host, polaris, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes,
+    const auto fill_vram = [&bus, &dma, polaris, fbMc = info[3], fill](const std::vector<windfall::amdgpu::HostMemory> *from, uint64_t offset, uint64_t bytes,
                                                                        bool back = false) {
         const std::lock_guard lock(dma);
         auto *ib = reinterpret_cast<volatile uint32_t *>(bus.vram + fill);
@@ -638,26 +636,13 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
         const uint32_t vram = polaris ? 0 : 3, most = polaris ? 1u << 20 : 16u << 20;
         const auto submit = [&] {
             if (from || polaris) ib[dwords - 6] = ib[dwords - 6] | 1u << 31; // CP_SYNC, so that all of it is there
-            const bool marked = back && mark.bytes && !(windfall::amdgpu::g_videoTrial & 128);
-            if (marked) { // WRITE_DATA to memory, confirmed
-                const uint32_t p[5] = {3u << 30 | 3u << 16 | 0x37u << 8, 5u << 8 | 1u << 20, uint32_t(mark.bus), uint32_t(mark.bus >> 32), ++marks};
-                for (int i = 0; i < 5; ++i) ib[dwords++] = p[i];
-            }
             for (; dwords % 8; ++dwords) ib[dwords] = 3u << 30 | 0x3fffu << 16 | 0x10u << 8; // NOP
             __asm__ volatile("dsb sy" ::: "memory");
             (void)ib[0];
             const uint32_t fence = accel_submit(nullptr, fbMc + fill, dwords);
             dwords = 0;
-            if (!fence || !accel_wait(nullptr, fence)) return false;
-            const auto *at = reinterpret_cast<const volatile uint32_t *>(mark.cpu);
-            for (uint32_t i = 0; marked && (windfall::amdgpu::discard_cache(at, 4), *at != marks); ++i)
-                if (i == 100000) return printf("Video: a copy to RAM does not end\n"), false;
-                else if (!i) ++late; // TEMPORARY
-                else usleep(i < 100 ? 0 : 10);
-            if (marked && marks % 60 == 0) printf("  copies to RAM: %u, %u of them after the fence\n", marks, late), fflush(stdout);
-            return true;
+            return fence && accel_wait(nullptr, fence);
         };
-        if (back && !mark.bytes && !host.memory(65536, mark)) return false;
         size_t piece = 0;
         for (uint64_t done = 0, before = 0; done < bytes; dwords += 7) {
             uint64_t n = std::min<uint64_t>(bytes - done, most), source = 0;
@@ -668,7 +653,7 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
                 source = m.bus + (done - before), n = std::min(n, before + m.bytes - done);
                 if (done + n == before + m.bytes) before += m.bytes, ++piece;
             }
-            if (dwords + 7 + 5 + 8 > 1024 && !submit()) return false;
+            if (dwords + 7 + 8 > 1024 && !submit()) return false;
             const uint64_t at = back ? to : source, target = back ? source : to;
             const uint32_t p[7] = {3u << 30 | 5u << 16 | 0x50u << 8, (from ? vram : 2u) << 29 | vram << 20, uint32_t(at), uint32_t(at >> 32),
                                    uint32_t(target), uint32_t(target >> 32), uint32_t(n)};

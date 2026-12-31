@@ -64,7 +64,7 @@ enum : uint32_t {
     mmVCE_UENC_REG_CLOCK_GATING = 0x81f0,
     mmVCE_UENC_CLOCK_GATING_2 = 0x8210,
     mmVCE_UENC_DMA_DCLK_CTRL = 0x8390,
-    mmVCE_SYS_INT_EN = 0x8540,
+    mmVCE_SYS_INT_EN = 0x8540, // then SYS_INT_STATUS
     mmVCE_LMI_CTRL2 = 0x859d,
     mmVCE_LMI_CTRL = 0x85a6,
     mmVCE_LMI_STATUS = 0x85a7,
@@ -135,9 +135,11 @@ public:
             while (p.size() % 16) p.insert(p.end(), {mmUVD_NO_OP, 0});
         } else {
             if (what == VideoWork::EncodeHevc && !ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // HEVC_ENC_CMD_IB_VM
-            else if (!ib.empty() && g_videoTrial & 32) p = {2, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB
             else if (!ib.empty()) p = {0x102, 0, uint32_t(from), uint32_t(from >> 32), uint32_t(ib.size())}; // VCE_CMD_IB_VM
-            p.insert(p.end(), {3, uint32_t(to), uint32_t(to >> 32), fence, 4, 1}); // FENCE, TRAP, END
+            // FENCE, END. No TRAP: VCE waits until somebody acknowledges the interrupt.
+            p.insert(p.end(), {3, uint32_t(to), uint32_t(to >> 32), fence});
+            if (g_videoTrial & 32) p.push_back(4);
+            p.push_back(1);
             p.resize((p.size() + 63) & ~size_t(63)); // 0 is NO_OP
         }
         uint32_t &wptr = engines_[n].wptr;
@@ -178,6 +180,12 @@ private:
 
     // The fence can overtake the last bytes of a picture: until the block has written everything
     void settle(VideoWork what) {
+        if (what == VideoWork::EncodeH264 && g_videoTrial & 32) {
+            uint32_t got = 0;
+            for (int i = 0; i < 1000 && !(got & 8); ++i) vce([&] { got = g_.rd(mmVCE_SYS_INT_EN + 1); });
+            vce([&] { g_.wr(mmVCE_SYS_INT_EN + 1, 8); });
+            printf("  trap 0x%x\n", got);
+        }
         if (g_videoTrial & 512) sleep_us(3000);
         if (g_videoTrial & 16) return;
         const uint64_t from = now_us();
@@ -326,7 +334,8 @@ private:
             uint32_t offset = 256, reg = mmVCE_VCPU_CACHE_OFFSET0;
             for (const uint32_t bytes : {kVceFirmwareBytes, kVceStackBytes, kVceDataBytes}) g_.wr(reg++, offset), g_.wr(reg++, bytes), offset += bytes;
             g_.mask(mmVCE_LMI_CTRL2, 1u << 8, 0);
-            g_.mask(mmVCE_SYS_INT_EN, 0, 1u << 3);
+            g_.mask(mmVCE_SYS_INT_EN, 1u << 3, g_videoTrial & 32 ? 1u << 3 : 0); // TRAP_INTERRUPT_EN
+            g_.wr(mmVCE_SYS_INT_EN + 1, 1u << 3);
             g_.mask(mmVCE_STATUS, 0, 1);
             g_.mask(mmVCE_VCPU_CNTL, 0x200001, 1);
             g_.mask(mmVCE_SOFT_RESET, 1, 0);
@@ -387,6 +396,9 @@ private:
         // TEMPORARY: its gates, its clock's divider (CG_ECLK_CNTL, STATUS; and UVD's), faults of the memory's page tables
         uint32_t c[8] = {}, k = 0;
         vce([&] { for (const uint32_t at : {mmVCE_CLOCK_GATING_A, mmVCE_CLOCK_GATING_B, mmVCE_UENC_CLOCK_GATING, mmVCE_UENC_REG_CLOCK_GATING, mmVCE_UENC_CLOCK_GATING_2, mmVCE_UENC_DMA_DCLK_CTRL, mmVCE_RB_ARB_CTRL, mmVCE_LMI_STATUS}) c[k++] = g_.rd(at); });
+        uint32_t trap[2] = {};
+        vce([&] { trap[0] = g_.rd(mmVCE_SYS_INT_EN), trap[1] = g_.rd(mmVCE_SYS_INT_EN + 1); });
+        printf("  VCE: interrupts 0x%x, 0x%x\n", trap[0], trap[1]);
         printf("  VCE: gates 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x, arbiter 0x%x, memory 0x%x\n", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
         printf("  eclk 0x%x 0x%x, dclk 0x%x 0x%x, vclk 0x%x 0x%x; faults 0x%x 0x%x at 0x%x 0x%x, client 0x%x 0x%x\n", smc_rd(g_, 0xc05000ac), smc_rd(g_, 0xc05000b0), smc_rd(g_, 0xc050009c), smc_rd(g_, 0xc05000a0),
                smc_rd(g_, 0xc05000a4), smc_rd(g_, 0xc05000a8), g_.rd(0x536), g_.rd(0x537), g_.rd(0x53e), g_.rd(0x53f), g_.rd(0x538), g_.rd(0x539)), fflush(stdout);
