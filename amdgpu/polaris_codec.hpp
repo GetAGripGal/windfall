@@ -33,7 +33,8 @@ public:
                          0, 51, 0, 0, 0, 0, 0, 0, 0, 0});
         put(0x04000001, {3});
         // The search for motion: how far, and which sizes of blocks
-        const bool best = f_.preset >= 2, fast = !f_.preset;
+        // The widest search makes a 4K picture take twice as long, for 0.03 dB
+        const bool best = f_.preset >= 2 && f_.width * f_.height <= 1920 * 1088, fast = !f_.preset;
         const uint32_t range = best ? 36 : 16;
         put(0x04000007, {1, 1, 1, 0, best, 2, range, range, range, range, 0, 0, best, best ? 0u : fast ? 254u : 120u, 0, 0, !best && !fast,
                          !best && !fast, 4, 4, 0, 0, 0, 0});
