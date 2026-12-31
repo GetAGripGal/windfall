@@ -54,36 +54,37 @@ template <class Card> void find_clones(const Card &c) {
         printf("  CRTC%u shows the same surface: mirrored to it too\n", n);
     }
 }
-template <class Card> void wr_crtcs(const Card &c, uint32_t reg, uint32_t v) {
-    for (const uint32_t o : g_crtcs) c.wr(reg + o, v);
-}
 
 // At the next vertical blank (modeset leaves GRPH_FLIP_CONTROL's H_RETRACE_EN 0). The low half posts both; the read pushes it out.
-template <class Card> void flip(const Card &c, uint64_t mc) {
-    for (const uint32_t o : g_crtcs) {
+template <class Card> void flip(const Card &c, uint64_t mc, const std::vector<uint32_t> &crtcs = g_crtcs) {
+    for (const uint32_t o : crtcs) {
         c.wr(mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH + o, uint32_t(mc >> 32));
         c.wr(mmGRPH_PRIMARY_SURFACE_ADDRESS + o, uint32_t(mc));
     }
     (void)c.rd(mmGRPH_PRIMARY_SURFACE_ADDRESS);
 }
-template <class Card> bool flip_pending(const Card &c) { return c.rd(mmGRPH_UPDATE) & kSurfacePending; }
+template <class Card> bool flip_pending(const Card &c, uint32_t o = 0) { return c.rd(mmGRPH_UPDATE + o) & kSurfacePending; }
 
 // w x h premultiplied BGRA pixels at mc, 128 to a row, their corner at x, y (may be negative); mc 0 hides the cursor.
-template <class Card> void cursor(const Card &c, uint64_t mc, uint32_t w, uint32_t h, int32_t x, int32_t y) {
-    wr_crtcs(c, mmCUR_UPDATE, 0x10000); // CURSOR_UPDATE_LOCK: the changes below land together
+template <class Card> void cursor(const Card &c, uint64_t mc, uint32_t w, uint32_t h, int32_t x, int32_t y,
+                                   const std::vector<uint32_t> &crtcs = g_crtcs) {
+    const auto wr = [&](uint32_t reg, uint32_t v) {
+        for (const uint32_t o : crtcs) c.wr(reg + o, v);
+    };
+    wr(mmCUR_UPDATE, 0x10000); // CURSOR_UPDATE_LOCK: the changes below land together
     if (mc) {
         // The position is unsigned: a cursor past the left or top edge moves its hot spot instead
         const uint32_t hx = uint32_t(std::clamp(-x, 0, int32_t(w) - 1)), hy = uint32_t(std::clamp(-y, 0, int32_t(h) - 1));
-        wr_crtcs(c, mmCUR_SURFACE_ADDRESS_HIGH, uint32_t(mc >> 32));
-        wr_crtcs(c, mmCUR_SURFACE_ADDRESS, uint32_t(mc));
-        wr_crtcs(c, mmCUR_SIZE, (w - 1) << 16 | (h - 1));
-        wr_crtcs(c, mmCUR_HOT_SPOT, hx << 16 | hy);
-        wr_crtcs(c, mmCUR_POSITION, uint32_t(std::max(x, 0)) << 16 | uint32_t(std::max(y, 0)));
-        wr_crtcs(c, mmCUR_CONTROL, 1u | 2u << 8); // CURSOR_EN, 32-bit premultiplied alpha
+        wr(mmCUR_SURFACE_ADDRESS_HIGH, uint32_t(mc >> 32));
+        wr(mmCUR_SURFACE_ADDRESS, uint32_t(mc));
+        wr(mmCUR_SIZE, (w - 1) << 16 | (h - 1));
+        wr(mmCUR_HOT_SPOT, hx << 16 | hy);
+        wr(mmCUR_POSITION, uint32_t(std::max(x, 0)) << 16 | uint32_t(std::max(y, 0)));
+        wr(mmCUR_CONTROL, 1u | 2u << 8); // CURSOR_EN, 32-bit premultiplied alpha
     } else {
-        wr_crtcs(c, mmCUR_CONTROL, 0);
+        wr(mmCUR_CONTROL, 0);
     }
-    wr_crtcs(c, mmCUR_UPDATE, 0);
+    wr(mmCUR_UPDATE, 0);
 }
 
 // What CRTC 0 shows. False without a picture that a program can copy into.

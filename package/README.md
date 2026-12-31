@@ -55,7 +55,7 @@ Keep the mirror on when the card draws the desktop. The mirror also sends the ca
 without it the CPU copies every frame: window drags on an RX 460 run at 52-60 fps with the mirror and about 18 fps
 without.
 
-With several monitors on a Navi card, each one gets a display of its own if Pectin has them, or else the first one gets the picture. `sudo windfall mirror on 2 1920x1080@60` picks
+With several monitors on an AMD card, each one gets a display of its own if Pectin has them, or else the first one gets the picture. `sudo windfall mirror on 2 1920x1080@60` picks
 connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goes back.
 
 [amdgpu/README.md](../amdgpu/README.md#extending-the-desktop) has more on the mirror.

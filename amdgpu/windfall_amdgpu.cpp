@@ -2503,6 +2503,10 @@ struct Plan {
     int dig = 0;
     uint8_t pll = 0;
     uint64_t fbOffset = kModesetSurface; // VRAM offset of the scanout surface
+    uint32_t width = 0, height = 0;      // of the picture, if it's smaller than the mode: the card enlarges it
+    bool quiet = false, others = false;  // for `displays`: no test pattern or report; another CRTC runs, so the clocks stay
+    uint32_t w() const { return width ? width : mode.hdisplay; }
+    uint32_t h() const { return height ? height : mode.vdisplay; }
     windfall::DpSink sink;         // with ATOM_ENCODER_MODE_DP
     windfall::DpLink link{0x06, 4};
     uint8_t laneCount() const { return encoderMode == ATOM_ENCODER_MODE_DP ? link.lanes : 4; } // single link
@@ -2642,7 +2646,7 @@ void load_lut(const Device &d, uint32_t o) { // dce_v11_0_crtc_load_lut with an 
 
 // Linear surfaces need a 256-byte-aligned pitch (amdgpu_align_pitch: 64 px at 4 bytes per pixel).
 // The hardware ignores the low bits of GRPH_PITCH, so an unaligned width such as 1366 slants the image.
-uint32_t pitch_px(const Mode &m) { return (uint32_t(m.hdisplay) + 63u) & ~63u; }
+uint32_t pitch_px(const Plan &p) { return (p.w() + 63u) & ~63u; }
 
 void vga_enable(const Device &d, uint8_t crtc, bool on) {
     const uint32_t reg = mmD1VGA_CONTROL + 2u * crtc;
@@ -2666,16 +2670,16 @@ void set_base(const Device &d, const Plan &p) { // dce_v11_0_crtc_do_set_base, l
     d.wr(mmGRPH_SURFACE_OFFSET_Y + o, 0);
     d.wr(mmGRPH_X_START + o, 0);
     d.wr(mmGRPH_Y_START + o, 0);
-    d.wr(mmGRPH_X_END + o, p.mode.hdisplay);
-    d.wr(mmGRPH_Y_END + o, p.mode.vdisplay);
-    d.wr(mmGRPH_PITCH + o, pitch_px(p.mode));
+    d.wr(mmGRPH_X_END + o, p.w());
+    d.wr(mmGRPH_Y_END + o, p.h());
+    d.wr(mmGRPH_PITCH + o, pitch_px(p));
     d.wr(mmGRPH_ENABLE + o, 1);
-    d.wr(mmLB_DESKTOP_HEIGHT + o, p.mode.vdisplay);
+    d.wr(mmLB_DESKTOP_HEIGHT + o, p.h());
     d.wr(mmVIEWPORT_START + o, 0);
-    d.wr(mmVIEWPORT_SIZE + o, uint32_t(p.mode.hdisplay) << 16 | ((p.mode.vdisplay + 1u) & ~1u));
+    d.wr(mmVIEWPORT_SIZE + o, p.w() << 16 | ((p.h() + 1u) & ~1u));
     d.wr(mmCRTC_MASTER_UPDATE_MODE + o, 0);
     printf("  surface at MC 0x%llx (VRAM +%llu MiB), pitch %u px\n", (unsigned long long)surface,
-           (unsigned long long)(p.fbOffset >> 20), pitch_px(p.mode));
+           (unsigned long long)(p.fbOffset >> 20), pitch_px(p));
 }
 
 void line_buffer(const Device &d, const Plan &p) { // dce_v11_0_line_buffer_adjust
@@ -2714,7 +2718,7 @@ void flush_hdp(const Device &d) {
 }
 
 void draw_pattern(const Device &d, const Plan &p) {
-    const uint32_t w = p.mode.hdisplay, h = p.mode.vdisplay, pitch = pitch_px(p.mode);
+    const uint32_t w = p.mode.hdisplay, h = p.mode.vdisplay, pitch = pitch_px(p);
     if (p.fbOffset + uint64_t(pitch) * h * 4 > d.vramSize) die("framebuffer does not fit in the VRAM aperture");
     auto *fb = reinterpret_cast<volatile uint32_t *>(d.vram + p.fbOffset);
     static const uint32_t bars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000};
@@ -2783,21 +2787,25 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     print_mode("  mode", p.mode);
 
     // hw_init: disable VGA rendering, init the PHYs, set the display engine clocks.
-    d.mask(mmVGA_HDP_CONTROL, 0, 0x10);
-    d.mask(mmVGA_RENDER_CONTROL, 0x30000, 0);
-    Args a;
-    a.u8(1, ATOM_INIT);
-    run(ctx, kEnableDispPowerGating, a);
+    if (!p.others) {
+        d.mask(mmVGA_HDP_CONTROL, 0, 0x10);
+        d.mask(mmVGA_RENDER_CONTROL, 0x30000, 0);
+        Args a;
+        a.u8(1, ATOM_INIT);
+        run(ctx, kEnableDispPowerGating, a);
+    }
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_INIT);
-    Rom rom{d.rom};
-    uint16_t fwi = 0;
-    uint32_t dispclk = 0;
-    if (atom::data_table(ctx, kFirmwareInfo, &fwi, nullptr, nullptr, nullptr)) dispclk = rom.u32(fwi + 40u);
-    if (!dispclk) dispclk = 60000;
-    uint32_t actual = 0;
-    set_dce_clock(ctx, dispclk, DCE_CLOCK_TYPE_DISPCLK, ATOM_GCK_DFS, &actual);
-    printf("  DISPCLK %u MHz requested, %u MHz set\n", dispclk / 100, actual / 100);
-    set_dce_clock(ctx, 0, DCE_CLOCK_TYPE_DPREFCLK, ATOM_GCK_DFS, nullptr);
+    if (!p.others) {
+        Rom rom{d.rom};
+        uint16_t fwi = 0;
+        uint32_t dispclk = 0;
+        if (atom::data_table(ctx, kFirmwareInfo, &fwi, nullptr, nullptr, nullptr)) dispclk = rom.u32(fwi + 40u);
+        if (!dispclk) dispclk = 60000;
+        uint32_t actual = 0;
+        set_dce_clock(ctx, dispclk, DCE_CLOCK_TYPE_DISPCLK, ATOM_GCK_DFS, &actual);
+        printf("  DISPCLK %u MHz requested, %u MHz set\n", dispclk / 100, actual / 100);
+        set_dce_clock(ctx, 0, DCE_CLOCK_TYPE_DPREFCLK, ATOM_GCK_DFS, nullptr);
+    }
     if (p.con.hpd >= 0) d.mask(mmDC_HPD_CONTROL + kHpdOffset[p.con.hpd], 0, 0x10000000);
 
     // encoder prepare: route the DIG to the CRTC.
@@ -2838,10 +2846,16 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     set_base(d, p);
     line_buffer(d, p);
     watermarks(d, p);
-    Args os; // SET_CRTC_OVERSCAN_PARAMETERS: all borders zero
+    const bool enlarge = p.w() != p.mode.hdisplay || p.h() != p.mode.vdisplay; // as amdgpu's RMX_ASPECT: black borders keep its shape
+    const uint32_t shownW = std::min<uint32_t>(p.mode.hdisplay, p.mode.vdisplay * p.w() / p.h()), shownH = std::min<uint32_t>(p.mode.vdisplay, p.mode.hdisplay * p.h() / p.w());
+    Args os; // SET_CRTC_OVERSCAN_PARAMETERS: right, left, bottom, top
+    if (enlarge) {
+        const uint16_t x = uint16_t((p.mode.hdisplay - shownW) / 2), y = uint16_t((p.mode.vdisplay - shownH) / 2);
+        os.u16(0, x), os.u16(2, x), os.u16(4, y), os.u16(6, y);
+    }
     os.u8(8, p.crtc);
     run(ctx, kSetCRTC_OverScan, os);
-    crtc_cmd(ctx, kEnableScaler, p.crtc, 0); // ATOM_SCALER_DISABLE
+    crtc_cmd(ctx, kEnableScaler, p.crtc, enlarge ? 2 : 0); // ATOM_SCALER_EXPANSION, ATOM_SCALER_DISABLE
     d.mask(mmCUR_CONTROL + o, 0x1, 0);        // hide the cursor
 
     // encoder mode_set: transmitter off, progressive line buffer.
@@ -2849,7 +2863,7 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_DISABLE);
     d.mask(mmLB_DATA_FORMAT + o, 0x8, 0);
 
-    if (p.crtc == 0) draw_pattern(d, p); // a clone CRTC shares CRTC 0's surface: leave its picture
+    if (p.crtc == 0 && !p.quiet) draw_pattern(d, p); // a clone CRTC shares CRTC 0's surface: leave its picture
 
     // crtc commit: CRTC on, unblank, LUT, unlock.
     crtc_cmd(ctx, kEnableCRTC, p.crtc, ATOM_ENABLE);
@@ -2871,21 +2885,36 @@ int modeset(const Device &d, atom::Context *ctx, Plan &p) {
         transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_ENABLE);
     }
 
-    report_crtc(d, p.crtc);
+    if (!p.quiet) report_crtc(d, p.crtc);
     return shown ? 0 : 1;
 }
 
+void stop_crtc(const Device &d, atom::Context *ctx, uint8_t crtc) {
+    vga_enable(d, crtc, true);
+    crtc_cmd(ctx, kBlankCRTC, crtc, ATOM_ENABLE);
+    vga_enable(d, crtc, false);
+    crtc_cmd(ctx, kEnableCRTC, crtc, ATOM_DISABLE);
+    d.wr(mmGRPH_ENABLE + kCrtcOffset[crtc], 0);
+}
 int disable(const Device &d, atom::Context *ctx, Plan &p) {
     p.dig = pick_dig(p.con);
     if (p.encoderMode == ATOM_ENCODER_MODE_DP) dig_encoder(ctx, p, ATOM_ENCODER_CMD_DP_VIDEO_OFF);
     transmitter(ctx, p, ATOM_TRANSMITTER_ACTION_DISABLE);
-    vga_enable(d, p.crtc, true);
-    crtc_cmd(ctx, kBlankCRTC, p.crtc, ATOM_ENABLE);
-    vga_enable(d, p.crtc, false);
-    crtc_cmd(ctx, kEnableCRTC, p.crtc, ATOM_DISABLE);
-    d.wr(mmGRPH_ENABLE + kCrtcOffset[p.crtc], 0);
-    report_crtc(d, p.crtc);
+    stop_crtc(d, ctx, p.crtc);
+    if (!p.quiet) report_crtc(d, p.crtc);
     return 0;
+}
+
+// A monitor's modes that this display path sends; returns the fastest pixel clock, 0 if the EDID says nothing
+uint32_t sendable(const Connector &c, const windfall::DpSink &link, const uint8_t *edid, size_t bytes, windfall::Monitor &sink) {
+    // DisplayPort stops at 340 MHz as well: nothing faster has run on this display path yet
+    uint32_t carried = link.lanes ? std::min<uint32_t>(windfall::dp_capacity(link.rate, link.lanes), 340000) : 0;
+    if (link.adapterClock) carried = std::min(carried, link.adapterClock);
+    if (!windfall::read_monitor(edid, bytes, sink, carried)) return 0;
+    // Above 165 MHz a link needs HDMI, and above 340 MHz scrambling, which this path does not set up.
+    const uint32_t most = carried ? carried : std::min<uint32_t>(is_hdmi(c.id()) && sink.hdmi ? 340000 : 165000, sink.maxClock);
+    std::erase_if(sink.modes, [most](const Mode &k) { return k.clock > most; });
+    return most;
 }
 
 // ---------------------------------------------------------------------------
@@ -3066,6 +3095,13 @@ void show_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, const cha
 constexpr int kMaxTempForRaise = 80;
 constexpr int kMclkLevelMax = 100, kMclkLevelAuto = 101; // --mclk-level max, auto // C; Polaris throttles near 90 and shuts down near 104
 
+// With DPM running: only the highest memory level that the SMC takes (it refuses those the card lacks), or all of them again
+bool memory_levels(const windfall::amdgpu::Bus &bus, bool highest) {
+    int l = 7;
+    while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, highest ? 1u << l : (2u << l) - 1)) l--;
+    return l >= 0;
+}
+
 int set_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, uint32_t sclkMHz, uint32_t mclkMHz, int fanPct,
                int mclkLevel) {
     uint32_t ds = 0, dm = 0;
@@ -3078,14 +3114,8 @@ int set_clocks(atom::Context *ctx, const windfall::amdgpu::Bus &bus, uint32_t sc
         // With DPM running, restrict its memory levels instead: the display starves at the lowest under GPU load.
         const int temp = windfall::amdgpu::gpu_temperature(bus);
         bool ok = windfall::amdgpu::dpm_running(bus) && temp >= 0 && temp < kMaxTempForRaise;
-        if (ok && mclkLevel == kMclkLevelMax) { // the SMC refuses a level the card lacks: highest it takes
-            int l = 7;
-            while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, 1u << l)) l--;
-            ok = l >= 0;
-        } else if (ok && mclkLevel == kMclkLevelAuto) { // every level the card has
-            int l = 7;
-            while (l >= 0 && !windfall::amdgpu::dpm_memory_levels(bus, (2u << l) - 1)) l--;
-            ok = l >= 0;
+        if (mclkLevel == kMclkLevelMax || mclkLevel == kMclkLevelAuto) {
+            ok = ok && memory_levels(bus, mclkLevel == kMclkLevelMax);
         } else {
             ok = ok && mclkLevel < 8 && windfall::amdgpu::dpm_memory_levels(bus, 1u << mclkLevel);
         }
@@ -3423,6 +3453,8 @@ int mirror_navi(const Device &dev, const windfall::amdgpu::Bus &bus, windfall::a
 #endif
 }
 
+#include "polaris_heads.inc"
+
 // `displays`: macOS's displays on all the card's monitors (displays/desktop.hpp). 3: this host can't, so its one display is for
 // `modeset` and `desktop --scanout`.
 constexpr int kNoDisplays = 3;
@@ -3447,7 +3479,7 @@ template <class F> int show_displays([[maybe_unused]] const windfall::amdgpu::Bu
     n = 1;
     if (IOConnectCallScalarMethod(g_accel, WF_SEL_ALLOC, in, 2, &commands, &n) != KERN_SUCCESS || commands + in[0] > apertureBytes) die("no VRAM for the copies' commands");
     amd::CopyRing ring;
-    ring.fbMc = info[3], ring.most = amd::most_copy(caps & (WF_CAP_GFX11 | WF_CAP_GFX12));
+    ring.fbMc = info[3], ring.most = amd::most_copy(caps & (WF_CAP_GFX11 | WF_CAP_GFX12)), ring.l2 = !polaris_chip(bus.deviceId, bus.revision);
     ring.submit = [&](const uint32_t *from, uint32_t dwords, uint32_t place) {
         const uint64_t at = commands + uint64_t(place) * kBytes;
         volatile uint32_t *const to = reinterpret_cast<volatile uint32_t *>(aperture + at);
@@ -4152,7 +4184,6 @@ int main(int argc, char **argv) {
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
 #endif
-    if (cmd == "displays" && !dev.soc15) return printf("Several monitors need a Navi card\n"), kNoDisplays;
     if (cmd == "video" && !navi32 && !navi48) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
@@ -4385,6 +4416,15 @@ int main(int argc, char **argv) {
         return r;
     }
 
+    if (cmd == "displays") {
+        const windfall::amdgpu::Bus bus{&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+        const int r = show_displays(bus, [&](windfall::amdgpu::Fill fill) -> std::unique_ptr<windfall::displays::Heads> {
+            return std::make_unique<PolarisHeads>(dev, bus, ctx, connectorIndex, std::move(fill));
+        }, modeName, video.seconds);
+        atom::destroy(ctx);
+        return r;
+    }
+
     const auto cons = connectors(dev, ctx);
     std::vector<bool> monitor(cons.size());
     std::vector<std::vector<uint8_t>> edids(cons.size());
@@ -4414,14 +4454,7 @@ int main(int argc, char **argv) {
         monitor[i] = got != 0;
         edids[i].assign(edid, edid + got);
         windfall::Monitor sink;
-        // DisplayPort stops at 340 MHz as well: nothing faster has run on this display path yet
-        uint32_t carried = link.lanes ? std::min<uint32_t>(windfall::dp_capacity(link.rate, link.lanes), 340000) : 0;
-        if (link.adapterClock) carried = std::min(carried, link.adapterClock);
-        if (got && windfall::read_monitor(edid, got, sink, carried)) {
-            // Above 165 MHz a link needs HDMI, and above 340 MHz scrambling, which this path does not set up.
-            const uint32_t most = carried ? carried : std::min<uint32_t>(is_hdmi(c.id()) && sink.hdmi ? 340000 : 165000, sink.maxClock);
-            sink.modes.erase(std::remove_if(sink.modes.begin(), sink.modes.end(),
-                                            [most](const Mode &k) { return k.clock > most; }), sink.modes.end());
+        if (const uint32_t most = got ? sendable(c, link, edid, got, sink) : 0) {
             sinkOf[i] = int(sinks.size());
             sinks.push_back(sink);
             if (cmd == "display-edid") {

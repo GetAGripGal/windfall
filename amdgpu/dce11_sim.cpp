@@ -93,6 +93,15 @@ int main() {
     calls.cursor(bus, s, 0, 0, 0);
     check(!(e.reg[mmCUR_CONTROL] & 1) && !(e.reg[mmCUR_CONTROL + 0x200] & 1) && !e.cursorLocked[0] && !e.torn, "and gone, each change under its lock");
 
+    // `displays`: each CRTC shows a picture of its own
+    e.picture(0, 1920, 1080, kHome), e.picture(1, 1280, 720, other);
+    flip(regs, other + 8192, {kCrtcOffset[1]});
+    check(flip_pending(regs, kCrtcOffset[1]) && !flip_pending(regs), "a flip on one CRTC alone");
+    e.vblank();
+    check(e.shown[0] == kHome && e.shown[1] == other + 8192 && !flip_pending(regs, kCrtcOffset[1]), "leaves the other's picture");
+    cursor(regs, other, 128, 128, 7, 8, {kCrtcOffset[1]});
+    check(!(e.reg[mmCUR_CONTROL] & 1) && e.reg[mmCUR_CONTROL + 0x200] == 0x201 && e.reg[mmCUR_POSITION + 0x200] == (7u << 16 | 8) && !e.torn, "and the cursor too");
+
     const windfall::Mode *p60 = windfall::cta_mode(4), *p50 = windfall::cta_mode(19), *full = windfall::cta_mode(16);
     windfall::Mode m = *full;
     const std::vector<windfall::Mode> modes{*p50, *full, *p60};

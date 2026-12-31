@@ -111,10 +111,11 @@ The agent waits until `gfx-init` has run after each boot, or runs it itself when
 
 ### Several monitors at once
 
-On a Navi card, with a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) runs the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
+With a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login item runs `windfall-amdgpu displays` instead of the mirror. Each monitor gets one of macOS's displays with its own modes, picture and pointer, up to four, so System Settings arranges or mirrors them, and they can be plugged in and out at any time. It shares `../displays/` with the Nvidia cards ([how it behaves](../nvidia/README.md)); [navi_heads.inc](navi_heads.inc) (Navi) and [polaris_heads.inc](polaris_heads.inc) (Polaris) run the display engine, and the command processor copies the pictures ([displays.hpp](displays.hpp)).
 
 - After `windfall desktop on` the card draws into the monitors' buffers itself. Otherwise the Pi's GPU draws, and the card's monitors borrow the displays of the Pi's two HDMI ports, so two is the most.
-- On a Polaris card, or with an older kernel, the command exits with status 3 and the login item mirrors as before.
+- On a Polaris card the memory clock stays at its highest while several monitors are on, as in Linux, because their vertical blanks don't come at the same time. There is no sound yet.
+- With an older kernel the command exits with status 3 and the login item mirrors as before.
 - The card's monitors stay dark until someone logs in. Sound goes to one monitor.
 - On December 30, 2026, a Radeon Pro W5500 in a Pi 5 drove a JetKVM (through a passive HDMI adapter) and an MSI G241 on DisplayPort, both at 1920x1080, 60 Hz. Display sleep, mirroring, a pulled and replugged DisplayPort cable, and a window moved at about 230 moves/s worked, both with the Pi's GPU drawing and with the card drawing the desktop on both and on the Pi's own monitor.
 - Without power management (`gfx-init --no-pm`, or no power option on a W5500) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
