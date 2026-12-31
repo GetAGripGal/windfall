@@ -13,7 +13,7 @@
 | RTX A400, A1000 | GA107 | 25b2, 25b0 | Untested | Untested | ➖ |
 | RTX 3060 Ti, 3070, 3070 Ti | GA104 | 2486, 2489, 2484, 2488, 2482 | Untested | Untested | ➖ |
 | RTX A4000 | GA104 | 24b0 | ✅ | ✅ | Untested |
-| RTX 3080 Ti | GA102 | 2208 | ✅ | Untested | ➖ |
+| RTX 3080 Ti | GA102 | 2208 | ✅ | Untested | ✅ |
 | RTX 3080, 3090, 3090 Ti | GA102 | 2206, 220a, 2216, 2204, 2203 | Untested | Untested | ➖ |
 | RTX A4500, A5000, A5500, A6000 | GA102 | 2232, 2231, 2233, 2230 | Untested | Untested | ➖ |
 | RTX 5050 | GB207 | 2d83 | Untested | Untested | ➖ |
