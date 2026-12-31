@@ -62,6 +62,10 @@ An RTX PRO 6000 Blackwell Max-Q starts the same way, with two more firmware file
 - It starts in 1.6 to 1.7 s, passes all 165 checks of `test`, and started again after a `stop`.
 - Metal has 97,254 MiB of its VRAM. The Mac's CPU reaches 254 MiB of that, as macOS maps 256 MiB of the card.
 - For llama.cpp, add `GGML_METAL_CHUNK=44 GGML_METAL_ADD_NORM=1`.
+  Without them Llama 3.2 3B Q4_K_M writes 298 tokens/s instead of 328 (2026-12-31; 338 since PR 483).
+- Qwen3-Next 80B A3B UD-IQ3_XXS (33.1 GB) runs in the card's memory with `GGML_METAL_BF16=1` as well: 1700 tokens/s for a prompt of 512,
+  1631 for one of 2048, and it writes 108.6. Without `GGML_METAL_BF16=1` it writes 14.8. Measured with `WINDFALL_EARLY=0`, which
+  gives Llama 3.2 3B less than 1%.
 - Llama 3.1 70B Q4_K_M (39.6 GiB) runs in the card's memory on a mini with 32 GB: llama.cpp itself stays under 1 GB. It loads in 28 s.
 - 3D works in single programs: vkQuake 269 fps at 1920x1080 and Godot's shooter demo 136 at 1280x720, both in a window. Godot's first two runs gave 106 and 112.
 - A monitor on its DisplayPort outputs works as [a second display](#a-display-on-the-card): an MSI G241 at 1920x1080 and 60 Hz,
