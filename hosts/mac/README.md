@@ -180,8 +180,8 @@ If `start` fails twice, switch the dock's power off and on.
 ## A display on the card
 
 An RX 9070 XT can show a second display of the Mac's on its HDMI port. The Mac's own GPU draws it and the card copies the
-frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 does the same with a passive HDMI adapter; a DisplayPort
-monitor is untested. The code for an RX 6700 XT, RX 580 and RX 460 is there, but has only run against simulated cards on this path; on the Pi
+frames, 57 a second for full-screen movement at 1280x720. A PRO W7700 does the same with a passive HDMI adapter, and at 1920x1080 on
+a DisplayPort monitor. macOS draws that display 60 times a second, also with the monitor at 144 Hz. The code for an RX 6700 XT, RX 580 and RX 460 is there, but has only run against simulated cards on this path; on the Pi
 their monitors work. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
@@ -204,7 +204,8 @@ The second display has the monitor's own rate, 60 Hz at least. While another mon
 a second for all of them: on an RTX PRO 6000 with a 144 Hz monitor, full-screen movement was at 60 a second with an LG at 60 Hz beside it, and
 at 133 with `desktop --only yes`, which turns the Mac's own monitors off meanwhile.
 
-Its DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000, an RTX A2000 and an RTX 3080 Ti work with `--monitor dp`.
+The RTX 3060's DisplayPort outputs are untested on a Mac. Those of an RTX PRO 6000, an RTX A2000 and an RTX 3080 Ti work with `--monitor dp`. On an AMD card with several
+monitors, `modeset --connector N` picks one; `display-edid` lists them.
 
 `./windfall-mac desktop --only yes` (AMD: `windfall-amdgpu desktop --only`) also turns the Mac's own displays off until it ends. That
 is for a Mac you see over the card's monitor or Screen Sharing. If a display doesn't come back, plug it in again or log out.
@@ -222,23 +223,23 @@ copies macOS's list to a file beside it, and needs your password.
 ## Video encoding and decoding
 
 `./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds the encoder and decoder of an RX 9070 XT or an Nvidia card, for H.264 and HEVC (8 bits,
-and HEVC with 10 bits to decode). Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far, and the PRO W7700 is untested here.
+and HEVC with 10 bits to decode). It also works on a PRO W7700. Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far.
 
 ```sh
 ./windfall-mac video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 20M -tag:v hvc1 -c:a copy out.mp4
 ./windfall-mac video HandBrakeCLI -i in.mp4 -o out.mp4 -e vt_h265 -b 20000 --enable-hw-decoding videotoolbox
 ```
 
-On an M4 mini (2026-12-30, the RTX 3080 Ti on 2026-12-31), in 4K frames per second with [video-bench.sh](../../docs/charts/video-bench.sh) and HandBrakeCLI 1.12.0:
+On an M4 mini (2026-12-30, the RTX 3080 Ti and the PRO W7700 on 2026-12-31), in 4K frames per second with [video-bench.sh](../../docs/charts/video-bench.sh) and HandBrakeCLI 1.12.0:
 
-| | RX 9070 XT | RTX 3080 Ti | The M4's own |
-|---|---:|---:|---:|
-| Encode H.264 | 124.4 | 83.2 | 60.6 |
-| Encode HEVC | 78.1 | 74.6 | 58.1 |
-| Decode H.264 | 94.6 | 88.7 | 154.2 |
-| Decode HEVC | 94.7 | 123.8 | 160.8 |
-| HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | | 62.7 |
-| HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | | 60.9 |
+| | RX 9070 XT | PRO W7700 | RTX 3080 Ti | The M4's own |
+|---|---:|---:|---:|---:|
+| Encode H.264 | 124.4 | 104.3 | 83.2 | 60.6 |
+| Encode HEVC | 78.1 | 144.8 | 74.6 | 58.1 |
+| Decode H.264 | 94.6 | 94.3 | 88.7 | 154.2 |
+| Decode HEVC | 94.7 | 95.5 | 123.8 | 160.8 |
+| HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | | | 62.7 |
+| HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | | | 60.9 |
 
 - The Mac has an encoder and decoder of its own, so a program that works doesn't prove that the card did it. `/tmp/windfall-video.log` has a line for
   each stream on the card, or `/tmp/windfall-nvidia.log` with an Nvidia card.
