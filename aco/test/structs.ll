@@ -149,18 +149,20 @@ loop:
   %sum = phi i32 [ 0, %0 ], [ %sum1, %loop ]
   %odd = and i32 %r, 1
   %head = icmp eq i32 %odd, 0
-  %far = select i1 %head, i32 100000000, i32 %r
+  %at0 = add i32 %i, %r
+  %at = urem i32 %at0, 39
+  %far = select i1 %head, i32 100000000, i32 %at
   %fz = zext i32 %far to i64
   %e = getelementptr inbounds %s, ptr %a, i64 0, i32 2, i64 %fz, i32 0
   %p = select i1 %head, ptr %a, ptr %e
   %v = load i32, ptr %p, align 4
   %sum1 = add i32 %sum, %v
-  %rz = zext i32 %r to i64
+  %rz = zext i32 %at to i64
   %e1 = getelementptr inbounds %s, ptr %a, i64 0, i32 2, i64 %rz, i32 0
   %r1 = add i32 %r, 1
   %e2 = getelementptr inbounds %c, ptr %e1, i64 1
   store i32 %r1, ptr %e2, align 4
-  %rd = icmp eq i32 %r1, 39
+  %rd = icmp eq i32 %r1, 200
   br i1 %rd, label %done, label %loop
 done:
   %iz = zext i32 %i to i64
