@@ -159,6 +159,9 @@ void mf_air_constant_tables(bool on);
 /* Private arrays of more words than this that are indexed at run time stay arrays; smaller ones become branches over SSA
  * values. Default: all do. */
 void mf_air_private_words(uint32_t most);
+/* Larger ones stay in registers too, up to this many words, if the kernel names their elements far more often than it calculates
+ * an index: matrix kernels with an unrolled loop for whole blocks, and another for the rest. 0, the default: no. */
+void mf_air_private_named_words(uint32_t most);
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a
  * message in 'err' when the function uses something the prototype does not

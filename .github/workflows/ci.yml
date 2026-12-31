@@ -194,6 +194,8 @@ jobs:
         run: LLVM_CONFIG=llvm-config-21 aco/test/spills.sh
       - name: Private arrays in scratch memory
         run: LLVM_CONFIG=llvm-config-21 aco/test/scratch.sh
+      - name: Which kernels get waves of 64 on RDNA4
+        run: LLVM_CONFIG=llvm-config-21 aco/test/waves.sh
       - name: Code that large kernels fetch ahead
         run: LLVM_CONFIG=llvm-config-21 aco/test/prefetch.sh
       - name: How much memory a large kernel takes to compile

@@ -1440,6 +1440,7 @@ paco_init_locked(char *err, size_t errlen)
     * had five times the code and took 72 s to compile instead of 6, and was no faster. Cards on which scratch memory hasn't
     * run yet keep in registers what they did before. */
    mf_air_private_words(is_nvidia() ? 8 : g_info.gfx_level >= GFX12 ? 32 : 1024);
+   mf_air_private_named_words(is_nvidia() || g_info.gfx_level < GFX12 ? 0 : 128);
    ready = true;
    return true;
 }
@@ -2198,11 +2199,10 @@ compile_way(const void *air_bytes, size_t air_size, const char *kernel, const st
  * and with every calculation next to its first use. Not a very large one: Blender's shading kernels have 350,000 to
  * 2,200,000 dwords and take minutes each time. */
 #define MAX_DWORDS_AGAIN 200000u
-bool
-paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
-                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
-                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
-                    size_t errlen)
+static bool
+compile_ways(const void *air_bytes, size_t air_size, const char *kernel, const struct mf_air_linked_function *linked,
+             unsigned linked_count, const unsigned local[3], const uint32_t *tg_len, bool print_nir, bool disasm,
+             struct paco_kernel *out, char *err, size_t errlen)
 {
    const uint32_t aligned = out->aligned, constants = out->constants;
    if (!compile_way(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err,
@@ -2226,6 +2226,35 @@ paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
       paco_kernel_free(&other);
    }
    return true;   /* the caller reports what scratch is left */
+}
+
+/* RDNA4: small kernels mostly wait for memory, and waves of 64 let twice as many threads wait, as a processor has room for 16 waves
+ * of either size. That takes few registers. Larger kernels, with more branches, run faster with waves of 32. Measured for the kernels
+ * of Geekbench, llama.cpp and Blender: particles 2.5 times as fast with 64, Cycles' shade_surface 1.5 times with 32, and most others
+ * within 10%. A threadgroup of 32 threads leaves half of a wave of 64 empty. */
+enum { WAVE64_VGPRS = 48, WAVE64_DWORDS = 512 };
+bool
+paco_compile_linked(const void *air_bytes, size_t air_size, const char *kernel,
+                    const struct mf_air_linked_function *linked, unsigned linked_count, const unsigned local[3],
+                    const uint32_t *tg_len, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
+                    size_t errlen)
+{
+   if (!paco_init(err, errlen)) /* for g_info */
+      return false;
+   const struct paco_kernel in = *out;
+   const bool choose = !is_nvidia() && g_info.gfx_level >= GFX12 && !in.wave && !getenv("WINDFALL_WAVE") && local[0] * local[1] * local[2] > 32;
+   if (!compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir && !choose, disasm && !choose, out, err,
+                     errlen))
+      return false;
+   const bool wide = choose && (out->h.user_sgprs & PACO_WAVE32) && out->h.num_vgprs <= WAVE64_VGPRS && out->h.code_dw <= WAVE64_DWORDS;
+   if (!wide && !(choose && (print_nir || disasm))) /* what is printed is only the kernel that will run */
+      return true;
+   paco_kernel_free(out);
+   *out = in;
+   out->wave = wide ? 64 : 0;
+   const bool ok = compile_ways(air_bytes, air_size, kernel, linked, linked_count, local, tg_len, print_nir, disasm, out, err, errlen);
+   out->wave = in.wave;
+   return ok;
 }
 
 bool

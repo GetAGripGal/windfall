@@ -298,6 +298,7 @@ static bool g_global_size; /* see mf_air_global_size */
 static bool g_barrier_flags; /* see mf_air_barrier_flags */
 static bool g_constant_tables; /* see mf_air_constant_tables */
 static uint32_t g_private_words = UINT32_MAX; /* see mf_air_private_words */
+static uint32_t g_private_named_words;
 static _Thread_local bool t_no_matrix_unroll; /* see mf_air_matrix_unroll */
 
 /* bfloat, or a vector of it: no GPU arithmetic here works on it, so its values are their 16 bits, an integer (see
@@ -7367,6 +7368,47 @@ mf_air_private_words(uint32_t most)
    g_private_words = most;
 }
 
+void
+mf_air_private_named_words(uint32_t most)
+{
+   g_private_named_words = most;
+}
+
+/* Private arrays of up to g_private_named_words, with at least four accesses at a fixed place for each one with a run-time index.
+ * Those in loops count, if there are any: filling an array takes many too, but only once. */
+static void
+find_named_arrays(nir_shader *s, struct set *found)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_foreach_function_temp_variable(var, impl) {
+      if (!glsl_type_is_array(var->type) || glsl_get_aoa_size(var->type) > g_private_named_words)
+         continue;
+      unsigned fixed[2] = {0}, calculated[2] = {0}; /* outside of loops, in them */
+      nir_foreach_block(block, impl) {
+         bool in_loop = false;
+         for (nir_cf_node *n = block->cf_node.parent; n && !in_loop; n = n->parent)
+            in_loop = n->type == nir_cf_node_loop;
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic != nir_intrinsic_load_deref && in->intrinsic != nir_intrinsic_store_deref)
+               continue;
+            nir_deref_instr *deref = nir_src_as_deref(in->src[0]);
+            if (nir_deref_instr_get_variable(deref) != var)
+               continue;
+            if (nir_deref_instr_has_indirect(deref))
+               calculated[in_loop]++;
+            else
+               fixed[in_loop]++;
+         }
+      }
+      const bool loops = fixed[1] || calculated[1];
+      if ((calculated[0] || calculated[1]) && fixed[loops] >= 4 * calculated[loops])
+         _mesa_set_add(found, var);
+   }
+}
+
 struct nir_shader *
 mf_air_to_nir(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
               const struct mf_air_constants *constants, struct mf_air_varyings *varyings,
@@ -7821,6 +7863,8 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
          nir_foreach_function_temp_variable(var, nir_shader_get_entrypoint(c.b.shader))
             if (var->name && !strcmp(var->name, "ctab"))
                _mesa_set_add(tables, var);
+         if (g_private_named_words)
+            find_named_arrays(c.b.shader, tables);
          NIR_PASS(_, c.b.shader, nir_lower_indirect_var_derefs_to_if_else_trees, tables);
          _mesa_set_destroy(tables, NULL);
       }
