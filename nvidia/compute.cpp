@@ -517,8 +517,11 @@ void Compute::open_copy(Channel &c, uint32_t engine, uint32_t runlist) {
 uint32_t Compute::open_copies(uint32_t most, std::string &why) {
     why = "the firmware lists no copy engine that runs beside the graphics engine";
     if (shared_ || !copies_.empty()) fail("channels for copies come once, before share()");
+    // On its own: a GB202 has three more graphics engines, for cards split in parts, each with a copy engine in its runlist.
+    // Channels on those end with fault type 4 and take every other channel with them.
     const auto e = std::find_if(engines_.begin(), engines_.end(), [&](const EngineEntry &x) {
-        return x.engine >= rm::kFirstCopyEngine && x.engine <= rm::kLastCopyEngine && x.runlist != runlist_;
+        return x.engine >= rm::kFirstCopyEngine && x.engine <= rm::kLastCopyEngine &&
+               std::none_of(engines_.begin(), engines_.end(), [&](const EngineEntry &y) { return y.runlist == x.runlist && y.engine != x.engine; });
     });
     if (e == engines_.end()) return 0;
     copiesEngine_ = e->engine;

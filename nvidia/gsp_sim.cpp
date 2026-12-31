@@ -1174,12 +1174,20 @@ public:
         }
         case 0x20801112:
             CHECK(size == 12 + 32 * 0x64);
-            set(b, 24 + 4, uint32_t(10));
-            for (uint32_t i = 0; i < 10; i++) { // copy engine, graphics, NVDEC, the copy engine that belongs to graphics, NVENC
-                const uint32_t engine[] = {fault == NO_COPIES ? 0x3fu : 9u, fault == NO_GRAPHICS ? 11u : 1u, 0x1d, 10, 0x25, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u};
-                set(b, 24 + 12 + i * 0x64, 0x5000 + engine[i]);
-                set(b, 24 + 12 + i * 0x64 + 8, engine[i]);
-                set(b, 24 + 12 + i * 0x64 + 12, i == 1 || i == 3 ? kRunlist : i ? runlist_of(engine[i] - 10) : 0);
+            {
+                std::vector<std::pair<uint32_t, uint32_t>> table; // engine, runlist
+                if (gb) table = {{2, 1}, {11, 1}}; // another graphics engine and its copy engine
+                table.push_back({fault == NO_COPIES ? 0x3fu : 9u, 0}); // the copy engine beside the drawing
+                table.push_back({fault == NO_GRAPHICS ? 12u : 1u, kRunlist});
+                table.push_back({0x1d, runlist_of(0x13)}); // NVDEC
+                table.push_back({10, kRunlist}); // the copy engine that belongs to graphics
+                for (const uint32_t e : {0x25u, gb ? 0x1eu : 0x30u, gb ? 0x1fu : 0x31u, gb ? 0x20u : 0x32u, gb ? 0x26u : 0x33u, gb ? 0x27u : 0x34u}) table.push_back({e, runlist_of(e - 10)});
+                set(b, 24 + 4, uint32_t(table.size()));
+                for (uint32_t i = 0; i < table.size(); i++) {
+                    set(b, 24 + 12 + i * 0x64, 0x5000 + table[i].first);
+                    set(b, 24 + 12 + i * 0x64 + 8, table[i].first);
+                    set(b, 24 + 12 + i * 0x64 + 12, table[i].second);
+                }
             }
             break;
         case 0x20802a08:
@@ -2703,7 +2711,7 @@ struct ComputeCase { Fault fault; const char *name, *error; };
 const ComputeCase kComputeCases[] = {
     {NONE, "compute on a good card", nullptr},
     {REFUSES, "a refused channel", "refuses an object of class 0xc"},
-    {NO_GRAPHICS, "no graphics engine", "no graphics engine among 10"},
+    {NO_GRAPHICS, "no graphics engine", "no graphics engine among"},
     {NO_COPIES, "no copy engine for us", nullptr},
     {COPIES_REFUSED, "a refused channel for copies", nullptr},
     {COPIES_NOTHING, "a copy engine that isn't connected", nullptr},
