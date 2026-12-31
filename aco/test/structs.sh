@@ -40,12 +40,15 @@ some$k:
     echo '!air.kernel = !{!1}'
     sed -n '/^!0 =/p;/^!1 =/s/@split/@cases/p;/^![234] =/p' "$HERE/structs.ll"
 } > "$OUT/cases.ll"
+# a big %s: its head, which the loop writes, stays with the array, and its tail is a constant
+sed 's/\[40 x %c\]/[100 x %c]/;s/i64 812/i64 2012/' "$HERE/structs.ll" > "$OUT/big.ll"
+"$BIN/llvm-as" "$OUT/big.ll" -o "$OUT/big.air"
 "$BIN/llvm-as" "$OUT/cases.ll" -o "$OUT/cases.air"
 check() { # kernel, bytes of thread memory, what its code must have, file
     local got
     "$ROOT/windfall-aco" --gfx 12 --air "$OUT/${4:-structs}.air" --kernel "$1" --local 64,1,1 --nir -o "$OUT/k.paco" > "$OUT/code" 2>&1 || true
     got="$(sed -n 's/^scratch: \([0-9]*\)$/\1/p' "$OUT/code" | tail -n 1)"
-    if [ "${got:-0}" != "$2" ] || ! grep -aqF "$3" "$OUT/code"; then
+    if [ "${got:-0}" != "$2" ] || ! grep -aqE "$3" "$OUT/code"; then
         echo "$1: FAIL, ${got:-0} bytes of thread memory instead of $2, or no $3"
         tail -n 5 "$OUT/code"
         FAILED=1
@@ -63,5 +66,6 @@ if [ "${size:-999}" -gt 100 ]; then
     echo "cases: FAIL, code that nothing reaches is still there ($size dwords)"
     FAILED=1
 fi
+check split 2012 "imul .*\(0x5\)" big
 check pick 808 "@load_scratch"
 exit "$FAILED"

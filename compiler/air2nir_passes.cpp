@@ -16,9 +16,6 @@
  */
 #include "llvm-c/Core.h"
 #include <cstdlib>
-#include <cstdio>
-#include <cstring>
-#include <string>
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
@@ -59,7 +56,6 @@
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
-#include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -432,7 +428,10 @@ struct WidenOddIntegers : PassInfoMixin<WidenOddIntegers> {
  * apart: Cycles' ShaderData ends with its 64 closures, so its position, normals, flags and counts, which every step reads,
  * would be loads and stores too. An index into an array stays inside that array (outside is undefined in Metal), so the
  * array gets an alloca of its own, and so does each part that is only reached at constant offsets. SROA turns those into
- * values. An alloca with a use that isn't understood stays whole. */
+ * values. An alloca with a use that isn't understood stays whole.
+ *
+ * In a big struct, what a loop writes stays in memory with the array: as values, these would live through the whole loop, and
+ * Cycles' largest kernel has no registers left for them (Blender on the RTX 3080 Ti: 7.28 s, and 6.93 with this). */
 struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
    struct Span { uint64_t lo, hi; };
    struct Ptr {
@@ -474,7 +473,6 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       SmallVector<Span, 32> spans;
       SmallVector<Instruction *, 8> marks, fills;
       bool indexed = false;
-      const User *odd = nullptr;
 
       Split(AllocaInst *a, uint64_t size) : a(a), dl(a->getDataLayout()), whole{0, size} {}
 
@@ -498,27 +496,8 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          return {std::min(x.lo, y.lo), std::max(x.hi, y.hi)};
       }
 
-      static void show(const char *why, const Value *v)
-      {
-         std::string t;
-         raw_string_ostream(t) << *v;
-         fprintf(stderr, "%s %.300s\n", why, t.c_str());
-      }
-      unsigned told = 0;
-      void tell(Value *v, const Span &s, const char *why)
-      {
-         if (s.lo || s.hi != whole.hi || !getenv("WINDFALL_SIZES") || told++ > 7)
-            return;
-         show(why, v);
-         if (auto *u = dyn_cast<User>(v))
-            for (Use &o : u->operands())
-               if (at.count(o) && isa<Instruction>(o))
-                  show("   of", o);
-      }
       void note(Value *v, Ptr p)
       {
-         if (!p.exact)
-            tell(v, p.in, "WHOLE");
          auto it = at.find(v);
          if (it == at.end()) {
             at.insert({v, p});
@@ -611,16 +590,13 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
             const Ptr p = at[v];
             for (User *u : v->users()) {
                if (auto *g = dyn_cast<GetElementPtrInst>(u)) {
-                  if (!step(g, p)) {
-                     odd = u;
+                  if (!step(g, p))
                      return false;
-                  }
                } else if (isa<BitCastInst>(u)) {
                   note(u, p); /* from when pointers had types */
                } else if (isa<PHINode, SelectInst>(u)) {
                   note(u, {false, 0, reach(p)}); /* its other values aren't this pointer */
                } else if (!plain(u)) {
-                  odd = u;
                   return false;
                }
             }
@@ -636,7 +612,6 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                spans.push_back(p.in);
             for (Use &use : v->uses()) {
                auto *u = cast<Instruction>(use.getUser());
-               odd = u;
                if (auto *c = dyn_cast<IntrinsicInst>(u); c && c->isLifetimeStartOrEnd()) {
                   marks.push_back(c);
                   continue;
@@ -689,7 +664,6 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
                   s = {(uint64_t)p.off, (uint64_t)(p.off + bytes)};
                if (!is_beyond(s) && s.hi > whole.hi)
                   return false;
-               tell(u, s, "WHOLE by its use");
                uses.push_back({&use, s});
                if (s.hi > s.lo && !is_beyond(s))
                   spans.push_back(s);
@@ -698,33 +672,41 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          return true;
       }
 
-      bool say(const char *what)
+      struct Part { Span s; uint64_t from; AllocaInst *a; }; /* its bytes, and those of `a` begin at `from` */
+
+      /* the arrays, and the parts that a loop writes */
+      void stay(ArrayRef<Part> parts, SmallVectorImpl<bool> &stays)
       {
-         if (getenv("WINDFALL_SIZES")) {
-            StringRef n = cast<StructType>(a->getAllocatedType())->hasName() ? a->getAllocatedType()->getStructName() : "?";
-            fprintf(stderr, "SPLIT %.*s, %llu bytes: %s\n", (int)n.size(), n.data(), (unsigned long long)whole.hi, what);
-            if (odd && !strncmp(what, "a use", 5)) {
-               std::string t;
-               raw_string_ostream(t) << *odd;
-               fprintf(stderr, "SPLIT  %s\n", t.c_str());
-            }
+         DominatorTree dt(*a->getFunction());
+         LoopInfo loops(dt);
+         const auto keep = [&](uint64_t lo, uint64_t hi) {
+            for (unsigned i = 0; i < parts.size(); i++)
+               stays[i] = stays[i] || (parts[i].s.lo < hi && lo < parts[i].s.hi);
+         };
+         for (auto &[v, p] : at)
+            if (!p.exact && !is_beyond(p.in))
+               keep(p.in.lo, p.in.hi);
+         for (auto &[use, s] : uses) {
+            auto *u = cast<Instruction>(use->getUser());
+            if (loops.getLoopFor(u->getParent()) && !isa<LoadInst>(u) && !is_beyond(s))
+               keep(s.lo, s.hi);
          }
-         return false;
+         for (Instruction *i : fills) {
+            auto *m = cast<MemIntrinsic>(i);
+            if (!loops.getLoopFor(i->getParent()) || !at.count(m->getRawDest()))
+               continue;
+            const uint64_t off = (uint64_t)at[m->getRawDest()].off;
+            keep(off, off + cast<ConstantInt>(m->getLength())->getZExtValue());
+         }
       }
+
       bool run()
       {
-         if (getenv("MFCS_NO_SPLIT"))
+         if (!walk() || !indexed || !collect() || spans.empty())
             return false;
-         if (!walk())
-            return say("a use that isn't understood");
-         if (!indexed)
-            return say("not indexed");
-         if (!collect() || spans.empty())
-            return say("a use that isn't understood (2)");
          for (Span &s : spans) /* thread memory is kept in words */
             s = {s.lo & ~(uint64_t)3, std::min(alignTo(s.hi, 4), whole.hi)};
          llvm::sort(spans, [](const Span &x, const Span &y) { return x.lo < y.lo; });
-         struct Part { Span s; uint64_t from; AllocaInst *a; };
          SmallVector<Part, 32> parts;
          for (const Span &s : spans) {
             if (parts.empty() || s.lo >= parts.back().s.hi)
@@ -736,54 +718,23 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
          for (auto &[use, s] : uses)
             cut |= is_beyond(s);
          if (!cut)
-            return say("one part");
-         /* trial: big structs whole ("whole"), or only what is written in loops stays beside the array ("loop") */
-         const char *big = getenv("MFCS_SPLIT_BIG");
-         AllocaInst *shared = nullptr;
+            return false;
          SmallVector<bool, 32> stays(parts.size(), false);
-         if (big && whole.hi > 1024) {
-            if (!strcmp(big, "whole"))
-               return say("kept whole");
-            DominatorTree dt(*a->getFunction());
-            LoopInfo li(dt);
-            const auto keep = [&](uint64_t lo, uint64_t hi) {
-               for (unsigned i = 0; i < parts.size(); i++)
-                  stays[i] = stays[i] || (parts[i].s.lo < hi && lo < parts[i].s.hi);
-            };
-            for (auto &[v, p] : at)
-               if (!p.exact && !is_beyond(p.in))
-                  keep(p.in.lo, p.in.hi);
-            for (auto &[use, s] : uses) {
-               auto *u = cast<Instruction>(use->getUser());
-               if (li.getLoopFor(u->getParent()) && !isa<LoadInst>(u) && s.hi > s.lo && !is_beyond(s))
-                  keep(s.lo, s.hi);
-            }
-            for (Instruction *i : fills)
-               if (li.getLoopFor(i->getParent()) && at.count(cast<MemIntrinsic>(i)->getRawDest())) {
-                  const uint64_t off = (uint64_t)at[cast<MemIntrinsic>(i)->getRawDest()].off;
-                  keep(off, off + cast<ConstantInt>(cast<MemIntrinsic>(i)->getLength())->getZExtValue());
-               }
-         }
-         say("SPLIT");
+         AllocaInst *shared = nullptr;
          IRBuilder<> top(a);
-         if (big && whole.hi > 1024) {
+         if (whole.hi > 1024) {
+            stay(parts, stays);
             shared = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), whole.hi), a->getAddressSpace());
             shared->setAlignment(a->getAlign());
          }
          for (Part &p : parts) {
             if (stays[&p - parts.begin()]) {
-               p.from = 0;
                p.a = shared;
-               if (getenv("WINDFALL_SIZES"))
-                  fprintf(stderr, "PART %llu to %llu stays\n", (unsigned long long)p.s.lo, (unsigned long long)p.s.hi);
                continue;
             }
             p.from = alignDown(p.s.lo, a->getAlign().value()); /* so that every address keeps its alignment */
             p.a = top.CreateAlloca(ArrayType::get(top.getInt8Ty(), p.s.hi - p.from), a->getAddressSpace());
             p.a->setAlignment(a->getAlign());
-            p.a->setName(Twine("part_") + Twine(whole.hi) + "_" + Twine(p.s.lo) + "_" + Twine(p.s.hi));
-            if (getenv("WINDFALL_SIZES"))
-               fprintf(stderr, "PART %llu to %llu\n", (unsigned long long)p.s.lo, (unsigned long long)p.s.hi);
          }
          const auto pointer = [&](Instruction *before, int64_t off, uint64_t inside) -> Value * {
             const Part *p = &parts[0];
@@ -932,7 +883,9 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
    {
       if (f.isDeclaration())
          return PreservedAnalyses::all();
-      bool changed = !getenv("MFCS_NO_SPLIT") && split_picks(f);
+      if (getenv("MFCS_NO_SPLIT"))
+         return PreservedAnalyses::all();
+      bool changed = split_picks(f);
       SmallVector<AllocaInst *, 32> all;
       for (Instruction &i : f.getEntryBlock())
          if (auto *a = dyn_cast<AllocaInst>(&i))
@@ -948,20 +901,6 @@ struct SplitIndexedStructs : PassInfoMixin<SplitIndexedStructs> {
       fam.invalidate(f, PreservedAnalyses::none());
       fam.invalidate(f, SROAPass(SROAOptions::PreserveCFG).run(f, fam));
       SCCPPass().run(f, fam);
-      if (getenv("WINDFALL_SIZES"))
-         for (Instruction &i : f.getEntryBlock())
-            if (isa<AllocaInst>(i)) {
-               Split::show("LEFT", &i);
-               unsigned n = 0;
-               for (User *u : i.users())
-                  if (!isa<LoadInst>(u) && n++ < 5)
-                     Split::show("   by", u);
-            }
-      if (const char *path = getenv("WINDFALL_LL")) {
-         std::error_code e;
-         raw_fd_ostream o(path, e);
-         o << f;
-      }
       return PreservedAnalyses::none();
    }
 };

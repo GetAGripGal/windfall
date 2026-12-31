@@ -174,10 +174,8 @@ printf '%s\n' "${LIBS[@]/#/$BUILD/}" > "$ROOT/mesa.libs"
 # NAK and NIR call each other, which only GNU ld needs to be told.
 GROUP=("${LIBS[@]/#/$BUILD/}")
 [ "$(uname)" = Darwin ] || GROUP=(-Wl,--start-group "${GROUP[@]}" -Wl,--end-group)
-STUBS=()
-"$CC" ${ARCH[@]+"${ARCH[@]}"} -O2 -c "$PROJECT/compiler/mfcs_zstd_stubs.c" -o "$OBJ/zstd_stubs.o"; STUBS=("$OBJ/zstd_stubs.o")
-"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" ${STUBS[@]+"${STUBS[@]}"} "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
+"$CXX" ${ARCH[@]+"${ARCH[@]}"} -o "$ROOT/windfall-aco" "$OBJ/windfall_aco.o" "$OBJ/paco_compile.o" "$OBJ/paco_nak.o" "$OBJ/paco_texture.o" "$OBJ/paco_cache.o" "$OBJ/paco_nv_texture.o" \
     "$OBJ/air2nir.o" \
     "$OBJ/air2nir_passes.o" "$OBJ/amdgpu_devices.o" "${GROUP[@]}" \
-    -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target) -lexpat -lz -lpthread -lm
+    -L"$LLVM_LIB" $("$LLVM_CONFIG" --link-shared --libs) -Wl,-rpath,"$LLVM_LIB" -lexpat -lz -lpthread -lm
 echo "built $ROOT/windfall-aco"
