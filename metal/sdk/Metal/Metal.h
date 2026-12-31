@@ -31,6 +31,7 @@ typedef NSUInteger MTLCommandBufferStatus, MTLCommandBufferErrorOption, MTLShade
 typedef NSInteger MTLGPUFamily;
 typedef NSInteger MTLHeapType;
 typedef struct { NSUInteger size, align; } MTLSizeAndAlign;
+typedef struct { NSUInteger accelerationStructureSize, buildScratchBufferSize, refitScratchBufferSize; } MTLAccelerationStructureSizes;
 enum { MTLHeapTypeAutomatic = 0, MTLHeapTypePlacement = 1, MTLHeapTypeSparse = 2 };
 enum { MTLResourceStorageModeShift = 4, MTLResourceCPUCacheModeShift = 0, MTLResourceHazardTrackingModeShift = 8 };
 enum { MTLStorageModeShared = 0, MTLStorageModeManaged = 1, MTLStorageModePrivate = 2, MTLStorageModeMemoryless = 3 };
