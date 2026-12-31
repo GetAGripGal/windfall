@@ -1191,6 +1191,83 @@ paco_vectorize_cb(unsigned align_mul, unsigned align_offset, unsigned bit_size, 
                                         data);
 }
 
+/*
+ * Private arrays are made of 32-bit words, so an access at byte offset x + 4 arrives as (x + 4) & ~3, in which neither the
+ * vectorizer nor ACO sees the constant. This takes the constants out: (x & ~3) + 4, without the mask where x is known to
+ * be a multiple of 4.
+ */
+static nir_def *
+word_offset(nir_builder *b, nir_def *x, struct hash_table *lsb, int32_t *add)
+{
+   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(x, 0));
+   while (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd) {
+      nir_scalar l = nir_scalar_chase_alu_src(s, 0), r = nir_scalar_chase_alu_src(s, 1);
+      if (nir_scalar_is_const(l)) {
+         nir_scalar t = l;
+         l = r;
+         r = t;
+      }
+      if (!nir_scalar_is_const(r) || nir_scalar_as_uint(r) & 3)
+         break;
+      *add += (int32_t)nir_scalar_as_uint(r);
+      s = nir_scalar_chase_movs(l);
+   }
+   nir_def *rest = nir_mov_scalar(b, s);
+   if (nir_scalar_is_const(s) || nir_def_num_lsb_zero(lsb, s) >= 2)
+      return rest;
+   return nir_iand_imm(b, rest, ~3u);
+}
+
+static bool
+scratch_offsets(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   if (in->intrinsic != nir_intrinsic_load_scratch && in->intrinsic != nir_intrinsic_store_scratch)
+      return false;
+   nir_src *src = nir_get_io_offset_src(in);
+   if (nir_src_is_const(*src))
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   int32_t add = 0;
+   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(src->ssa, 0));
+   for (bool more = true; more;) {
+      more = false;
+      if (!nir_scalar_is_alu(s))
+         break;
+      const nir_op op = nir_scalar_alu_op(s);
+      if (op != nir_op_iadd && op != nir_op_iand && op != nir_op_ishl)
+         break;
+      nir_scalar l = nir_scalar_chase_alu_src(s, 0), r = nir_scalar_chase_alu_src(s, 1);
+      if (op != nir_op_ishl && nir_scalar_is_const(l)) {
+         nir_scalar t = l;
+         l = r;
+         r = t;
+      }
+      if (!nir_scalar_is_const(r))
+         break;
+      const uint32_t v = nir_scalar_as_uint(r);
+      if (op == nir_op_iadd && !(v & 3)) {
+         add += (int32_t)v;
+      } else if (op == nir_op_iand && v == ~3u) {
+         /* the mask comes back in word_offset, where it is needed */
+      } else if (op == nir_op_ishl && v == 2 && nir_scalar_is_alu(l) && nir_scalar_alu_op(l) == nir_op_ushr &&
+                 nir_scalar_is_const(nir_scalar_chase_alu_src(l, 1)) &&
+                 nir_scalar_as_uint(nir_scalar_chase_alu_src(l, 1)) == 2) {
+         l = nir_scalar_chase_alu_src(l, 0);
+      } else {
+         break;
+      }
+      s = l;
+      more = true;
+   }
+   nir_def *rest = word_offset(b, nir_mov_scalar(b, s), data, &add);
+   nir_def *off = add ? nir_iadd_imm(b, rest, add) : rest;
+   /* GFX12 adds the instruction's offset as a signed number to one that may be negative, so ACO may always use it */
+   if (add > 0 && g_info.gfx_level >= GFX12 && nir_def_is_alu(off))
+      nir_def_as_alu(off)->no_unsigned_wrap = true;
+   nir_src_rewrite(src, off);
+   return true;
+}
+
 static bool
 assume_dword_aligned(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
@@ -1650,6 +1727,20 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    t_wave = pick_wave(s);
    bool scratch = false;
    if (!is_nvidia()) {
+      if (setting("WINDFALL_PASSES", 0) & 64) { /* what was just written isn't read back from memory */
+         bool more;
+         do {
+            more = false;
+            NIR_PASS(_, s, nir_opt_constant_folding);
+            NIR_PASS(_, s, nir_opt_algebraic);
+            NIR_PASS(_, s, nir_opt_copy_prop);
+            NIR_PASS(_, s, nir_opt_dce);
+            NIR_PASS(_, s, nir_opt_cse);
+            NIR_PASS(more, s, nir_opt_copy_prop_vars);
+            NIR_PASS(more, s, nir_opt_dead_write_vars);
+            NIR_PASS(more, s, nir_lower_vars_to_ssa);
+         } while (more);
+      }
       NIR_PASS(_, s, nir_lower_vars_to_scratch_global, glsl_get_natural_size_align_bytes, pick_arrays, NULL);
       out->private_bytes = align(align(s->scratch_size, 4) * t_wave, g_info.gfx_level >= GFX11 ? 256 : 1024);
       scratch = g_info.gfx_level < GFX11 && (t_spills || s->scratch_size); /* later cards know the address themselves */
@@ -1826,12 +1917,22 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    optimize(s);
    /* wider memory accesses, as RADV does: adjacent loads and stores merge (dwordx4,
     * ds_read_b64/b128), with alignments derived from the offsets */
+   const bool scratch_vec = passes & 32;
+   if (scratch_vec) {
+      struct hash_table *lsb = _mesa_pointer_hash_table_create(NULL);
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, scratch_offsets, nir_metadata_control_flow, lsb);
+      _mesa_hash_table_destroy(lsb, NULL);
+      NIR_PASS(_, s, nir_opt_copy_prop);
+      NIR_PASS(_, s, nir_opt_dce);
+      NIR_PASS(_, s, nir_opt_cse);
+   }
    NIR_PASS(_, s, nir_opt_load_store_update_alignments);
    bool vec = false;
    t_unaligned_global = !getenv("MFCS_NO_UNALIGNED");
    NIR_PASS(vec, s, nir_opt_load_store_vectorize,
             &(nir_load_store_vectorize_options){
-               .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global,
+               .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared | nir_var_mem_global |
+                        (scratch_vec ? nir_var_shader_temp : 0),
                .callback = paco_vectorize_cb,
                .cb_data = &(struct ac_nir_config){g_info.gfx_level, true},
                .robust_modes = 0,
