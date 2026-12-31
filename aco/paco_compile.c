@@ -2005,8 +2005,9 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
                .load_grid_size_from_user_sgpr = true,
             });
    optimize(s);
-   /* a binding's address and the kernel's arguments don't change in a loop: without this, each round loads them and waits */
-   const bool licm = setting("WINDFALL_LICM", 0);
+   /* a binding's address and the kernel's arguments don't change in a loop: without this, each round loads them and waits.
+    * Only measured on Polaris */
+   const bool licm = setting("WINDFALL_LICM", g_info.gfx_level == GFX8);
    if (licm) {
       NIR_PASS(_, s, nir_opt_licm, NULL);
       optimize(s);
@@ -2056,7 +2057,7 @@ compile_nir(nir_shader *s, const char *kernel, const unsigned local[3], const ui
    NIR_PASS(_, s, ac_nir_lower_mem_access_bit_sizes, g_info.gfx_level, false);
    NIR_PASS(_, s, ac_nir_lower_global_access, g_info.gfx_level);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, keep_offsets_low, nir_metadata_control_flow, NULL);
-   if (g_info.gfx_level == GFX8 && setting("WINDFALL_BUFFER_LOADS", 0)) {
+   if (g_info.gfx_level == GFX8 && setting("WINDFALL_BUFFER_LOADS", 1)) {
       NIR_PASS(_, s, nir_shader_intrinsics_pass, use_buffer_loads, nir_metadata_control_flow, NULL);
       NIR_PASS(_, s, nir_opt_cse); /* one descriptor per binding, */
       if (licm)
