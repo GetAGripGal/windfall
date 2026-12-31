@@ -129,15 +129,58 @@ paco_nak_lower_simd(nir_shader *s)
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
 }
 
+/* Whether the warps of a threadgroup can run on different processors (paco_nv_spreads): they are whole, and neither wait for
+ * each other nor share threadgroup memory. */
+static bool
+cannot_spread(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)b;
+   const char *name = nir_intrinsic_infos[in->intrinsic].name;
+   if (in->intrinsic == nir_intrinsic_barrier
+          ? nir_intrinsic_execution_scope(in) > SCOPE_SUBGROUP || nir_intrinsic_memory_scope(in) > SCOPE_SUBGROUP
+          : strstr(name, "shared") != NULL)
+      *(bool *)data = true;
+   return false;
+}
+
+static unsigned
+spread_warps(nir_shader *s)
+{
+   const unsigned threads = s->info.workgroup_size[0] * s->info.workgroup_size[1] * s->info.workgroup_size[2];
+   bool no = threads <= 32 || threads % 32 || s->info.shared_size || s->info.derivative_group != DERIVATIVE_GROUP_NONE;
+   nir_shader_intrinsics_pass(s, cannot_spread, nir_metadata_all, &no);
+   return no ? 0 : threads / 32;
+}
+
+/* The threadgroup and the thread's place in it, from what the card counts. data: spread_warps */
 static bool
 add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
-   (void)data;
-   if (in->intrinsic != nir_intrinsic_load_workgroup_id)
+   const unsigned warps = *(const unsigned *)data;
+   const bool local = in->intrinsic == nir_intrinsic_load_local_invocation_id;
+   if (in->intrinsic != nir_intrinsic_load_workgroup_id && !(local && warps))
       return false;
    b->cursor = nir_after_instr(&in->instr);
+   nir_def *spread = warps ? nir_ine_imm(b, paco_nak_argument(b, 1, 32, nir_imm_int(b, offsetof(struct paco_nv_args, spread))), 0) : NULL;
+   if (local) {
+      const uint16_t *size = b->shader->info.workgroup_size;
+      nir_def *warp = nir_umod_imm(b, nir_channel(b, nir_load_workgroup_id(b), 0), warps);
+      nir_def *index = nir_ior(b, nir_ishl_imm(b, warp, 5), nir_load_subgroup_invocation(b)), *id[3];
+      nir_def *row = nir_udiv_imm(b, index, size[0]);
+      id[0] = nir_umod_imm(b, index, size[0]);
+      id[1] = nir_umod_imm(b, row, size[1]);
+      id[2] = nir_udiv_imm(b, row, size[1]);
+      for (unsigned i = 0; i < 3; i++)
+         id[i] = nir_bcsel(b, spread, nir_u2uN(b, id[i], in->def.bit_size), nir_channel(b, &in->def, i));
+      nir_def *all = nir_vec3(b, id[0], id[1], id[2]);
+      nir_def_rewrite_uses_after(&in->def, all);
+      return true;
+   }
    nir_def *first = paco_nak_argument(b, 3, 32, nir_imm_int(b, offsetof(struct paco_nv_args, first)));
-   nir_def *id = nir_iadd(b, &in->def, nir_u2uN(b, nir_trim_vector(b, first, in->def.num_components), in->def.bit_size));
+   nir_def *at = &in->def;
+   if (warps)
+      at = nir_vector_insert_imm(b, at, nir_bcsel(b, spread, nir_udiv_imm(b, nir_channel(b, at, 0), warps), nir_channel(b, at, 0)), 0);
+   nir_def *id = nir_iadd(b, at, nir_u2uN(b, nir_trim_vector(b, first, in->def.num_components), in->def.bit_size));
    nir_def_rewrite_uses_after(&in->def, id);
    return true;
 }
@@ -618,6 +661,81 @@ lower_last_invocation(nir_builder *b, nir_intrinsic_instr *i, UNUSED void *data)
    return true;
 }
 
+static bool
+mark_source(nir_src *src, void *data)
+{
+   nir_instr *from = nir_def_instr(src->ssa);
+   if (from->block == data && from->type != nir_instr_type_phi)
+      from->pass_flags = 1;
+   return true;
+}
+
+/* Registers that one round of a loop may take for load_first */
+#define FIRST_REGISTERS 208
+
+/* A loop over a matrix product loads some rows, multiplies, and loads the next ones into the same registers, so each round
+ * waits for memory several times, once after the other. This puts all loads of a round, and what their addresses need, at
+ * its start, where they wait together. NAK would take them apart again to save registers, but it moves nothing across a
+ * barrier; this one makes no thread wait. Metal's 256 products a round (MPSGraph's MatrixMultiplyTN) take about half the
+ * time. Only for blocks that do little else: no stores, no other memory, and at least two products for each load. */
+static bool
+load_first(nir_shader *s)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, s) {
+      bool here = false;
+      nir_foreach_block(block, impl) {
+         if (!block->cf_node.parent || block->cf_node.parent->type != nir_cf_node_loop)
+            continue;
+         unsigned loads = 0, words = 0, carried = 0, products = 0;
+         bool other = false;
+         nir_foreach_instr(instr, block) {
+            instr->pass_flags = 0;
+            if (instr->type == nir_instr_type_phi) {
+               const nir_def *d = &nir_instr_as_phi(instr)->def;
+               carried += d->num_components * MAX2(d->bit_size, 32) / 32;
+            } else if (instr->type == nir_instr_type_alu) {
+               const nir_alu_instr *alu = nir_instr_as_alu(instr);
+               if (alu->op == nir_op_ffma || alu->op == nir_op_ffmaz || alu->op == nir_op_fmul)
+                  products += alu->def.num_components;
+            } else if (instr->type == nir_instr_type_intrinsic) {
+               nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+               if (in->intrinsic == nir_intrinsic_load_global &&
+                   !(nir_intrinsic_access(in) & (ACCESS_COHERENT | ACCESS_VOLATILE))) {
+                  instr->pass_flags = 1;
+                  loads++;
+                  words += DIV_ROUND_UP(in->def.num_components * in->def.bit_size, 32);
+               } else if (!(nir_intrinsic_infos[in->intrinsic].flags & NIR_INTRINSIC_CAN_REORDER)) {
+                  other = true;
+               }
+            } else if (instr->type != nir_instr_type_load_const && instr->type != nir_instr_type_undef &&
+                       instr->type != nir_instr_type_jump) {
+               other = true;
+            }
+         }
+         if (other || loads < 8 || products < 2 * loads || words + carried > FIRST_REGISTERS)
+            continue;
+         nir_foreach_instr_reverse(instr, block) {
+            if (instr->pass_flags)
+               nir_foreach_src(instr, mark_source, block);
+         }
+         nir_cursor at = nir_after_phis(block);
+         nir_foreach_instr_safe(instr, block) {
+            if (!instr->pass_flags || instr->type == nir_instr_type_phi)
+               continue;
+            nir_instr_move(at, instr);
+            at = nir_after_instr(instr);
+         }
+         nir_builder b = nir_builder_at(at);
+         nir_barrier(&b, .execution_scope = SCOPE_SUBGROUP, .memory_scope = SCOPE_NONE);
+         here = true;
+      }
+      nir_progress(here, impl, nir_metadata_control_flow);
+      progress |= here;
+   }
+   return progress;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
@@ -642,7 +760,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    const nir_lower_compute_system_values_options csv = {.lower_local_invocation_index = true};
    NIR_PASS(_, s, nir_lower_compute_system_values, &csv);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_simd, nir_metadata_control_flow, NULL);
-   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
+   unsigned warps = spread_warps(s);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, &warps);
    NIR_PASS(_, s, nir_lower_load_const_to_scalar);
    struct small_integers small = {.range = _mesa_pointer_hash_table_create(NULL)};
    NIR_PASS(_, s, nir_shader_alu_pass, convert_small_integers, nir_metadata_control_flow, &small);
@@ -672,6 +791,8 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
       nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
+   if (paco_gfx() == PACO_SM120) /* not measured on older cards, which have fewer processors to spread the registers over */
+      NIR_PASS(_, s, load_first);
    nir_validate_shader(s, "paco_nak");
    if (print_nir)
       nir_print_shader(s, stdout);
@@ -699,6 +820,7 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
    h->rsrc1 = bin->info.num_control_barriers;
    h->rsrc2 = constants.used;
    h->lds_bytes = bin->info.cs.smem_size;
+   h->user_sgprs = h->rsrc1 || h->lds_bytes ? 0 : warps;
    h->scratch_bytes_per_wave = bin->info.slm_size * NAK_SUBGROUP_SIZE + bin->info.crs_size;
    out->code = malloc(bin->code_size + tables);
    if (out->code) {

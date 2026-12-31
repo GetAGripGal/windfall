@@ -14,6 +14,7 @@ struct paco_nv_grid {
     uint32_t groups[3];  /* in threadgroups, with the partial ones */
     uint32_t partial[3]; /* threads in the last one, 0: it is whole */
     uint32_t local[3];
+    uint32_t spread; /* launches of fewer threadgroups than this may go out by warps (paco_nv_spreads); 0: none */
 };
 
 static inline uint32_t paco_nv_parts(const struct paco_nv_grid *g, unsigned d) {
@@ -28,6 +29,13 @@ static inline uint64_t paco_nv_launches(const struct paco_nv_grid *g) {
 /* Bytes of one launch's block, whose table (buffers only) has tableBytes; blocks are 256-byte aligned. card: paco_header.gfx */
 static inline uint32_t paco_nv_block_bytes(uint32_t card, uint32_t tableBytes) {
     return (wf_nv_qmd_dwords(card) * 4u + (uint32_t)sizeof(struct paco_nv_args) + tableBytes + 255u) & ~255u;
+}
+/* A threadgroup runs on one processor. With few of them, most of the card would do nothing: Metal's matrix products come as
+ * 25 threadgroups of 256 threads, for 188 processors. Where the threads of one don't share anything (paco_nak.c, can_spread),
+ * each of its warps is launched as a threadgroup of its own, and the kernel works out which one it is. */
+static inline int paco_nv_spreads(const struct paco_header *h, const struct paco_nv_grid *g, const struct wf_nv_dispatch *d) {
+    const uint64_t groups = (uint64_t)d->groups[0] * d->groups[1] * d->groups[2];
+    return h->user_sgprs > 1 && groups < g->spread && !memcmp(d->local, h->local, sizeof d->local);
 }
 /* Fills launch `index`'s block, which the card will see at `address`. code: the kernel's address */
 static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, const struct paco_header *h, uint64_t code,
@@ -53,6 +61,11 @@ static inline void paco_nv_block(void *block, uint64_t address, uint64_t index, 
             d.groups[i] = whole - a.first[i] < most ? whole - a.first[i] : most;
             d.local[i] = g->local[i];
         }
+    }
+    if (paco_nv_spreads(h, g, &d)) {
+        a.spread = 1;
+        d.groups[0] *= h->user_sgprs; /* fewer than g->spread before */
+        d.local[0] = 32, d.local[1] = d.local[2] = 1;
     }
     a.code_end = code + (uint64_t)h->code_dw * 4u;
     d.code = code;

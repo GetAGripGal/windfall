@@ -54,7 +54,8 @@
 struct paco_nv_args {
    uint32_t groups[3], zero0; /* the whole grid, in threadgroups */
    uint32_t grid[3], zero1;   /* and in threads */
-   uint32_t first[3], zero2;  /* this launch's first threadgroup */
+   uint32_t first[3];         /* this launch's first threadgroup */
+   uint32_t spread;           /* 1: each warp was launched as a threadgroup of its own (paco_header.user_sgprs) */
    uint64_t code_end;         /* the kernel's constant tables are the last bytes of its code */
    uint32_t zero3[2];
 };
@@ -72,7 +73,7 @@ struct paco_header {
    uint32_t rsrc2;          /* COMPUTE_PGM_RSRC2; Nvidia: slots whose table entry has a paco_nv_constants in place of the size */
    uint32_t code_dw;
    uint32_t local[3];       /* threadgroup size the kernel was compiled for */
-   uint32_t user_sgprs;
+   uint32_t user_sgprs;     /* Nvidia: not 0: the warps of a threadgroup, which can run on different processors */
    uint32_t buffer_mask;    /* Metal buffer slots the kernel uses */
    uint32_t lds_bytes;
    uint32_t scratch_bytes_per_wave; /* Nvidia: per warp of 32 threads */

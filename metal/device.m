@@ -879,7 +879,7 @@ static struct {
     uint64_t commits, submits, asyncSubmits, dispatches, uploaded, staged;
     double hashT, readT, hostT;
     uint64_t hashed, readBytes, hostUp, hostDown;
-    uint64_t sharedBack, sharedSame, managedBack, managedWritten, unreadWritten, zeroFilled;
+    uint64_t sharedBack, sharedSame, managedBack, managedWritten, managedRepeats, unreadWritten, zeroFilled;
 } gStats;
 /* What crosses PCIe: by kind (shared readbacks: by the kernel that wrote them) and buffer size. Holds gpuLock. */
 static struct CopyStat {
@@ -925,6 +925,8 @@ static void print_stats(void) {
             gStats.managedWritten / 1048576.0);
     fprintf(stderr, "[WindfallMetal] shared buffers the app never asked for: %.1f MiB written, not read back\n",
             gStats.unreadWritten / 1048576.0);
+    fprintf(stderr, "[WindfallMetal] managed buffers changed to the same bytes: %.1f MiB not uploaded again\n",
+            gStats.managedRepeats / 1048576.0);
     fprintf(stderr, "[WindfallMetal] new managed buffers nobody wrote: %.1f MiB of zeros not uploaded\n",
             gStats.zeroFilled / 1048576.0);
     qsort(gCopyStats, gCopyStatCount, sizeof gCopyStats[0], copy_stat_order);
@@ -944,6 +946,22 @@ static uint64_t hash_bytes_timed(const void *p, uint64_t n) {
     gStats.hashT += now_s() - t0;
     gStats.hashed += n;
     return h;
+}
+
+/* Another hash, of large pieces on several cores: only comparable with itself for the same n */
+static uint64_t hash_bytes_parallel(const uint8_t *p, uint64_t n) {
+    enum { kParts = 4 };
+    if (n < (4u << 20)) return hash_bytes_timed(p, n);
+    const double t0 = now_s();
+    const uint64_t part = (n / kParts + 63) & ~63ull;
+    uint64_t h[kParts], *const out = h;
+    dispatch_apply(kParts, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        const uint64_t at = i * part;
+        out[i] = hash_bytes(p + at, i + 1 < kParts ? part : n - at);
+    });
+    gStats.hashT += now_s() - t0;
+    gStats.hashed += n;
+    return hash_bytes(h, sizeof h);
 }
 
 /* WINDFALL_PROFILE=1 (debug): every operation is its own submission,
@@ -1392,11 +1410,25 @@ static int full_sync(void) {
     if (on < 0) on = getenv("WINDFALL_FULLSYNC") != NULL;
     return on;
 }
+static uint32_t nvidia_pairs(void);
+/* paco_nv_spreads: for launches that would leave processors with nothing to do, or with one threadgroup more than others.
+ * WINDFALL_SPREAD: another limit; 0: never */
+static uint32_t spread_limit(void) {
+    static uint32_t limit = UINT32_MAX;
+    uint32_t v = __atomic_load_n(&limit, __ATOMIC_RELAXED);
+    if (v == UINT32_MAX) {
+        const char *e = getenv("WINDFALL_SPREAD");
+        v = e ? (uint32_t)atoi(e) : 4u * nvidia_pairs(); /* two for each processor */
+        __atomic_store_n(&limit, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 static struct paco_nv_grid nvidia_grid(const struct paco_header *h, const uint32_t groups[3], const uint32_t partial[3]) {
     struct paco_nv_grid g;
     memcpy(g.groups, groups, sizeof g.groups);
     memcpy(g.partial, partial, sizeof g.partial);
     memcpy(g.local, h->local, sizeof g.local);
+    g.spread = spread_limit();
     return g;
 }
 /* How many parts a dispatch goes in: GFX12 counts threadgroups in y and z in 16 bits. */
@@ -2289,6 +2321,8 @@ static const uint64_t kPiece = 16ull << 20;
     struct { uint64_t start, end; } *_dirty; /* the CPU's changes since the last upload; under gDirtyLock */
     uint32_t _dirtyCount, _dirtyCap;
     uint64_t _gpuStart, _gpuEnd; /* what the GPU wrote since the last readback */
+    uint64_t _sentStart, _sentEnd, _sentHash; /* managed_repeated: these bytes are in VRAM. Nothing if _sentEnd is 0 */
+    uint32_t _sentWait, _sentSkip;
     /* A shared buffer whose -contents nobody has called: the CPU can't see its memory, so it stays on the card. On a
      * heap's block it covers every buffer in it. Goes to NO under gpuLock, or under gDirtyLock before first GPU use. */
     BOOL _unread;
@@ -2440,6 +2474,44 @@ static int managed_upload_range(WindfallBuffer *b, uint64_t start, uint64_t end)
     if (ok && end > start) ok = managed_upload_part(b, start, end);
     return ok;
 }
+/* What of a managed buffer's VRAM still is what the CPU sent last ends where something else writes to it. */
+static void managed_forget(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    if (start < b->_sentEnd && end > b->_sentStart) b->_sentEnd = 0;
+}
+/* Apps report a whole input as changed though they wrote the same bytes again (each round of Geekbench 7's image workloads),
+ * and hashing is about six times as fast as USB4. Whether [start, end) is what was sent last, and still there. If it isn't, the
+ * caller has to send it. Input that is new each time is hashed less and less often. WINDFALL_REPEATS=0: off (A/B) */
+static BOOL managed_repeated(WindfallBuffer *b, uint64_t start, uint64_t end) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_REPEATS") || atoi(getenv("WINDFALL_REPEATS"));
+    if (!on || b->_heapOwner) return NO; /* a heap's buffers may share their VRAM */
+    const BOOL known = b->_sentEnd && b->_sentStart == start && b->_sentEnd == end;
+    if (!known && b->_sentSkip) {
+        --b->_sentSkip;
+        managed_forget(b, start, end);
+        return NO;
+    }
+    /* A small change beside or in the big range that is remembered */
+    if (!known && b->_sentEnd && end - start < b->_sentEnd - b->_sentStart) {
+        managed_forget(b, start, end);
+        return NO;
+    }
+    const uint64_t h = hash_bytes_parallel(b->_host + start, end - start);
+    if (known && h == b->_sentHash) {
+        b->_sentWait = 0;
+        return YES;
+    }
+    if (known) {
+        b->_sentWait = MIN(b->_sentWait ? b->_sentWait * 2 : 1, 64u);
+        b->_sentSkip = b->_sentWait;
+        b->_sentEnd = 0;
+        return NO;
+    }
+    b->_sentStart = start;
+    b->_sentEnd = end;
+    b->_sentHash = h;
+    return NO;
+}
 /* Before the GPU uses the buffer. Holds gpuLock. */
 static void managed_upload(WindfallBuffer *b, BOOL fresh) {
     os_unfair_lock_lock(&gDirtyLock);
@@ -2464,13 +2536,92 @@ static void managed_upload(WindfallBuffer *b, BOOL fresh) {
             b->_managedNew = !upload_bytes(b->_offset, b->_high, b->_host, b->_hostBytes);
         }
     } else if (count) {
-        gpu_wait_idle(); /* a command buffer still running may read the old contents */
+        BOOL idle = NO;
         for (uint32_t i = 0; i < count; ++i) {
-            note_copy("up, managed, changed", b->_length, ranges[i].end - ranges[i].start);
-            if (!managed_upload_range(b, ranges[i].start, ranges[i].end)) managed_dirty(b, ranges[i].start, ranges[i].end);
+            const uint64_t start = ranges[i].start, end = ranges[i].end;
+            if (managed_repeated(b, start, end)) {
+                gStats.managedRepeats += end - start;
+                continue;
+            }
+            if (!idle) gpu_wait_idle(); /* a command buffer still running may read the old contents */
+            idle = YES;
+            note_copy("up, managed, changed", b->_length, end - start);
+            if (!managed_upload_range(b, start, end)) {
+                managed_forget(b, start, end);
+                managed_dirty(b, start, end);
+            }
         }
     }
     free(ranges);
+}
+/* What synchronizeResource: asks for, copied to host memory in the submission of the kernels that made it, in pieces: the CPU
+ * takes each one while the card sends the next. Without it, the card does nothing from the last kernel's end until the CPU has
+ * seen that end and submitted the copy, and again while the CPU takes the copy. */
+enum { kBackMost = 16, kBackPiece = 512u << 10 };
+static struct {
+    WindfallBuffer *b;
+    uint64_t start, end, at; /* of the buffer; in host memory */
+    uint32_t seq;            /* the first piece's marker */
+} gBack[kBackMost];
+static uint32_t gBackCount;
+static BOOL back_on(void) {
+    static int on = -1;
+    if (on < 0) on = !getenv("WINDFALL_BACK") || atoi(getenv("WINDFALL_BACK")); /* 0: off (A/B) */
+    return on && gPol.nvidia && gHost.cpu && !nv_check_on(); /* not tried on an AMD card */
+}
+static BOOL back_marker(uint32_t seq) {
+    const uint32_t *m = (const uint32_t *)(uintptr_t)(gHost.cpu + gHost.bytes);
+    sys_dcache_flush(m, sizeof *m);
+    return (int32_t)(__atomic_load_n(m, __ATOMIC_ACQUIRE) - seq) >= 0;
+}
+/* Adds the copy of b to the batch, if there is room in host memory and nothing speaks against it. NO: the usual way, later. */
+static BOOL back_add(WindfallBuffer *b) {
+    const uint64_t start = b->_gpuStart & ~7ull, end = MIN((b->_gpuEnd + 7) & ~7ull, b->_hostBytes);
+    if (b->_gpuEnd <= b->_gpuStart || end <= start || b->_dirtyCount || b->_managedNew || gBackCount == kBackMost) return NO;
+    for (uint32_t i = 0; i < gBackCount; ++i)
+        if (gBack[i].b == b) return NO;
+    uint64_t at = (gRingHead + 255) & ~255ull; /* the ring's part may not be read yet */
+    if (gBackCount) at = (gBack[gBackCount - 1].at + (gBack[gBackCount - 1].end - gBack[gBackCount - 1].start) + 255) & ~255ull;
+    if (at + ((end - start + 7) & ~7ull) > gHost.bytes) return NO;
+    const uint32_t seq = gHostSeq + 1;
+    for (uint64_t done = 0; done < end - start; done += kBackPiece) {
+        const uint64_t n = MIN((uint64_t)kBackPiece, end - start - done), src = b->_offset + start + done;
+        if (!batch_copy_mc(gHost.mc + at + done, gHost.mc + gHost.bytes, vram_mc(src), vram_mc(src + ((n + 7) & ~7ull)), n)) return NO;
+        if (!batch_reserve(0)) return NO;
+        host_marker_emit(++gHostSeq);
+    }
+    gBack[gBackCount].b = b;
+    gBack[gBackCount].seq = seq;
+    gBack[gBackCount].start = start;
+    gBack[gBackCount].end = end;
+    gBack[gBackCount++].at = at;
+    return YES;
+}
+/* The submission with the copies was made: takes them as they come. What fails is read back the usual way. */
+static void back_take(uint32_t fence) {
+    BOOL ok = YES, over = NO;
+    for (uint32_t i = 0; i < gBackCount && ok; ++i) {
+        WindfallBuffer *const b = gBack[i].b;
+        const uint64_t start = gBack[i].start, bytes = gBack[i].end - start;
+        uint32_t seq = gBack[i].seq;
+        for (uint64_t done = 0; done < bytes && ok; done += kBackPiece, ++seq) {
+            double limit = now_s() + 5.0;
+            for (uint32_t spins = 1; ok && !back_marker(seq); ++spins) {
+                __asm__ volatile("yield");
+                if (spins & 4095 || now_s() < limit) continue;
+                ok = !over && gpu_wait(fence); /* long kernels before it, or the card stopped */
+                over = YES;
+                limit = now_s() + 2.0;
+            }
+            if (ok) host_read(b->_host + start + done, gBack[i].at + done, MIN((uint64_t)kBackPiece, bytes - done));
+        }
+        if (!ok) break;
+        b->_gpuStart = b->_gpuEnd = 0;
+        gStats.hostDown += bytes;
+        gStats.managedBack += bytes;
+        note_copy("back, managed, with its kernels", b->_length, bytes);
+    }
+    gBackCount = 0;
 }
 /* The host copy gets what the GPU wrote. Holds gpuLock. */
 static void managed_read_back(WindfallBuffer *b) {
@@ -2695,6 +2846,7 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
 }
 /* An operation of this commit writes [start, end). */
 - (void)willWriteFrom:(uint64_t)start to:(uint64_t)end {
+    managed_forget(self, start, end);
     if (!_host || _readOnlyHost || end <= start) return;
     if (_managed) {
         gStats.managedWritten += end - start;
@@ -5539,7 +5691,17 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
     if (deferred) {
         /* nothing to do now */
     } else if (ok) {
-        ok = batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
+        gBackCount = 0;
+        if (back_on() && !profile && !watchOps && !ts_mode()) {
+            for (uint32_t i = 0; i < _opCount; ++i)
+                if (_ops[i].kind == OpSync) back_add(_ops[i].dst);
+        }
+        if (gBackCount) {
+            const uint32_t fence = batch_flush_async(&ok);
+            if (ok) back_take(fence ? fence : gSubmitted);
+            gBackCount = 0;
+        }
+        ok = ok && batch_flush() && gpu_wait(early ? gSubmitted : _queue->_pendingFence);
     } else {
         gBatch.n = gBatch.dispatches = 0;
         gBatch.arena = 0;

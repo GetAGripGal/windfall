@@ -1548,6 +1548,8 @@ int gfx10_display_port(const Bus &bus, const Gfx10Vbios &vbios) { return display
 bool gfx10_sound_connected(const Bus &bus, bool &dp) { return sound_connected(bus, dp); }
 std::unique_ptr<displays::Heads> gfx10_heads(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, Fill fill) { return open_heads(bus, fwDir, vbios, std::move(fill)); }
 bool gfx10_screen(const Bus &bus, const Gfx10Vbios &vbios, Gfx10Screen &out) { return screen(bus, vbios, out); }
+uint32_t gfx10_monitor_id(const Bus &bus, const Gfx10Vbios &vbios) { return monitor_id(bus, vbios); }
+void gfx10_flush(const Bus &bus) { Gpu(bus).flush(); }
 const ScreenCalls kGfx10ScreenCalls = {screen_frame, screen_flip, screen_flip_pending, screen_cursor, screen_plugged};
 
 int gfx10_display_link(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool on) {
