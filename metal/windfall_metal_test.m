@@ -1114,6 +1114,57 @@ static void few_groups_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     }
 }
 
+/* A loop that reads buffers into threadgroup memory, waits and computes: an Nvidia card reads the next round's values while it
+ * computes this one's (aco/paco_nak.c, read_ahead_loop). One round, many, and one behind which the buffer ends. */
+static void read_ahead_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
+    static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void rounds(device const uint4 *a [[buffer(0)]], device const uint *w [[buffer(1)]], constant uint &n [[buffer(2)]],\n"
+        "                   device uint4 *o [[buffer(3)]], threadgroup uint4 *m [[threadgroup(0)]],\n"
+        "                   uint i [[thread_position_in_grid]], uint l [[thread_position_in_threadgroup]]) {\n"
+        "    uint4 s = 0;\n"
+        "    for (uint k = 0; k < n; ++k) {\n"
+        "        m[l] = a[k * 128 + l];\n"
+        "        const uint x = w[k * 128 + l];\n"
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "        s = s * 3 + m[(l + 1) % 128] * x + m[l ^ 64] + k;\n"
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    }\n"
+        "    o[i] = s;\n"
+        "}\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+    id<MTLComputePipelineState> p = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rounds"] error:&err] : nil;
+    const uint32_t rounds[] = {0, 1, 2, 9, 72};
+    uint32_t wrong = 0;
+    BOOL ran = p != nil;
+    for (int t = 0; t < 5 && ran; ++t) {
+        const uint32_t n = rounds[t], count = MAX(n, 1u) * 128;
+        id<MTLBuffer> a = [dev newBufferWithLength:count * 16ul options:MTLResourceStorageModeShared];
+        id<MTLBuffer> w = [dev newBufferWithLength:count * 4ul options:MTLResourceStorageModeShared];
+        id<MTLBuffer> o = [dev newBufferWithLength:256 * 16ul options:MTLResourceStorageModeShared];
+        uint32_t *va = a.contents, *vw = w.contents;
+        for (uint32_t i = 0; i < count * 4; ++i) va[i] = i * 0x9e3779b9u;
+        for (uint32_t i = 0; i < count; ++i) vw[i] = i * 0x85ebca6bu + 7u;
+        ran = run_compute(q, ^(id<MTLComputeCommandEncoder> e) {
+            [e setComputePipelineState:p];
+            [e setBuffer:a offset:0 atIndex:0];
+            [e setBuffer:w offset:0 atIndex:1];
+            [e setBytes:&n length:4 atIndex:2];
+            [e setBuffer:o offset:0 atIndex:3];
+            [e setThreadgroupMemoryLength:128 * 16 atIndex:0];
+            [e dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        });
+        for (uint32_t j = 0; j < 256 * 4; ++j) {
+            const uint32_t l = j / 4 % 128, c = j % 4;
+            uint32_t s = 0;
+            for (uint32_t k = 0; k < n; ++k)
+                s = s * 3 + va[(k * 128 + (l + 1) % 128) * 4 + c] * vw[k * 128 + l] + va[(k * 128 + (l ^ 64)) * 4 + c] + k;
+            wrong += ((const uint32_t *)o.contents)[j] != s;
+        }
+    }
+    check(ran && !wrong, [NSString stringWithFormat:@"rounds that read, wait and compute (%u wrong)%s", wrong, p ? "" : err.description.UTF8String]);
+}
+
 /* llvm.fshl and llvm.fshr: rotations and shifts across two words */
 static void funnel_shift_checks(id<MTLDevice> dev, id<MTLCommandQueue> q) {
     static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -2781,6 +2832,7 @@ int main(int argc, char **argv) {
             archive_checks(dev);
             many_groups_checks(dev, q);
             few_groups_checks(dev, q);
+            read_ahead_checks(dev, q);
             private_array_checks(dev, q);
             counter_checks(dev, q);
             parallel_pipeline_checks(dev, q);

@@ -736,6 +736,249 @@ load_first(nir_shader *s)
    return progress;
 }
 
+static bool
+inside(const nir_cf_node *node, const nir_cf_node *outer)
+{
+   for (; node; node = node->parent)
+      if (node == outer)
+         return true;
+   return false;
+}
+
+static bool
+used_in(struct set *part, nir_src *use)
+{
+   return _mesa_set_search(part, nir_src_is_if(use) ? (void *)nir_src_use_if(use) : (void *)nir_src_use_instr(use)) != NULL;
+}
+
+static bool
+is_store_shared(const nir_instr *instr)
+{
+   return instr->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_store_shared;
+}
+
+struct later {
+   nir_def *def;
+   nir_phi_instr *phi;
+};
+
+/* Registers that the next round's values may take while a round computes */
+#define AHEAD_REGISTERS 64
+
+/* A loop that reads buffers into threadgroup memory, waits for the other threads and computes (Metal's convolutions,
+ * MPSGraph's ndArrayConvolution2D) reads the next round's values while it computes this one's. The first round's are read
+ * ahead of the loop, and the last round reads its own again, which nobody uses: no address is read that wasn't before.
+ * Only where nothing in the loop writes buffers or orders them, and where it ends in one place, so that a next round that
+ * the counter allows does come. */
+static bool
+read_ahead_loop(nir_function_impl *impl, nir_loop *loop)
+{
+   nir_block *head = nir_loop_first_block(loop), *tail = nir_loop_last_block(loop);
+   if (nir_loop_has_continue_construct(loop) || nir_block_num_preds(head) != 2 || tail->successors[0] != head ||
+       nir_block_num_preds(nir_cf_node_as_block(nir_cf_node_next(&loop->cf_node))) != 1)
+      return false;
+
+   /* It ends with "if (counter + step == count) break" and nothing behind it */
+   nir_cf_node *last = nir_cf_node_prev(&tail->cf_node);
+   if (!last || last->type != nir_cf_node_if || !exec_list_is_empty(&tail->instr_list))
+      return false;
+   nir_if *leave = nir_cf_node_as_if(last);
+   if (!nir_block_ends_in_break(nir_if_last_then_block(leave)) || nir_if_first_then_block(leave) != nir_if_last_then_block(leave) ||
+       nir_if_first_else_block(leave) != nir_if_last_else_block(leave) || !exec_list_is_empty(&nir_if_first_else_block(leave)->instr_list))
+      return false;
+   nir_instr *test = nir_def_instr(leave->condition.ssa);
+   if (test->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *cond = nir_instr_as_alu(test);
+   if (nir_op_infos[cond->op].num_inputs != 2 || cond->def.num_components != 1)
+      return false;
+   nir_phi_instr *counter = NULL;
+   nir_def *next = NULL;
+   unsigned side = 0;
+   nir_foreach_phi(phi, head) {
+      nir_def *from = nir_phi_get_src_from_block(phi, tail)->src.ssa;
+      for (unsigned i = 0; i < 2; i++) {
+         if (cond->src[i].src.ssa == from && from->num_components == 1 &&
+             !inside(&nir_def_block(cond->src[!i].src.ssa)->cf_node, &loop->cf_node)) {
+            counter = phi;
+            next = from;
+            side = i;
+         }
+      }
+   }
+   if (!counter || nir_def_instr(next)->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *step = nir_instr_as_alu(nir_def_instr(next));
+   if (step->op != nir_op_iadd || step->src[0].src.ssa != &counter->def || !nir_src_is_const(step->src[1].src))
+      return false;
+   const uint64_t by = nir_alu_src_as_uint(step->src[1]);
+
+   /* What it does with memory */
+   nir_instr *wait = NULL;
+   unsigned loads = 0;
+   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
+      const bool top = block->cf_node.parent == &loop->cf_node;
+      nir_foreach_instr(instr, block) {
+         if (instr->type == nir_instr_type_tex || instr->type == nir_instr_type_call)
+            return false;
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+         if (in->intrinsic == nir_intrinsic_barrier) {
+            if ((nir_intrinsic_memory_modes(in) & ~nir_var_mem_shared) || (!wait && !top))
+               return false;
+            wait = wait ? wait : instr;
+         } else if (in->intrinsic == nir_intrinsic_load_global) {
+            if (nir_intrinsic_access(in) & (ACCESS_COHERENT | ACCESS_VOLATILE))
+               return false;
+            loads += !wait;
+         } else if (in->intrinsic == nir_intrinsic_load_shared) {
+            if (!wait)
+               return false;
+         } else if (in->intrinsic == nir_intrinsic_store_shared) {
+            if (!wait && !top)
+               return false;
+         } else if (!(nir_intrinsic_infos[in->intrinsic].flags & NIR_INTRINSIC_CAN_REORDER)) {
+            return false;
+         }
+      }
+   }
+   if (!wait || !loads)
+      return false;
+
+   /* The part that reads: everything before the first barrier but the stores to threadgroup memory, which go behind it */
+   nir_instr *put = wait;
+   nir_foreach_instr(instr, wait->block) {
+      if (instr == wait || is_store_shared(instr)) {
+         put = instr;
+         break;
+      }
+   }
+   struct set *part = _mesa_pointer_set_create(NULL);
+   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
+      for (nir_cf_node *n = block->cf_node.parent; n != &loop->cf_node; n = n->parent)
+         _mesa_set_add(part, n);
+      nir_foreach_instr(instr, block) {
+         if (instr == put)
+            break;
+         if ((instr->type != nir_instr_type_phi || block != head) && !is_store_shared(instr))
+            _mesa_set_add(part, instr);
+      }
+      if (block == wait->block)
+         break;
+   }
+   bool good = !_mesa_set_search(part, nir_def_instr(next));
+   nir_foreach_phi(phi, head) {
+      if (phi != counter)
+         nir_foreach_use_including_if(use, &phi->def)
+            good &= !used_in(part, use);
+   }
+
+   /* The values that the round's own work takes from it */
+   struct util_dynarray later = UTIL_DYNARRAY_INIT;
+   unsigned words = 0;
+   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
+      nir_foreach_instr(instr, block) {
+         nir_def *def = _mesa_set_search(part, instr) ? nir_instr_def(instr) : NULL;
+         bool out = false;
+         if (def)
+            nir_foreach_use_including_if(use, def)
+               out |= !used_in(part, use);
+         if (out) {
+            struct later l = {.def = def};
+            util_dynarray_append(&later, l);
+            words += def->num_components * MAX2(def->bit_size, 32) / 32;
+         }
+      }
+      if (block == wait->block)
+         break;
+   }
+   if (!good || words > AHEAD_REGISTERS) {
+      util_dynarray_fini(&later);
+      _mesa_set_destroy(part, NULL);
+      return false;
+   }
+
+   nir_instr *const behind = put;
+   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
+      if (block == wait->block)
+         break;
+      nir_foreach_instr_safe(instr, block) {
+         if (is_store_shared(instr)) {
+            nir_instr_move(nir_before_instr(behind), instr);
+            put = put == behind ? instr : put;
+         }
+      }
+   }
+
+   nir_cf_list reads;
+   nir_cf_extract(&reads, nir_after_phis(head), nir_before_instr(put));
+   struct hash_table *remap = _mesa_pointer_hash_table_create(NULL);
+   nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(&loop->cf_node));
+   _mesa_hash_table_insert(remap, &counter->def, nir_phi_get_src_from_block(counter, before)->src.ssa);
+   nir_cf_list_clone_and_reinsert(&reads, loop->cf_node.parent, nir_before_cf_node(&loop->cf_node), remap);
+   nir_cf_reinsert(&reads, nir_after_phis(nir_loop_first_block(loop)));
+   before = nir_cf_node_as_block(nir_cf_node_prev(&loop->cf_node));
+   head = nir_loop_first_block(loop);
+   tail = nir_loop_last_block(loop);
+
+   nir_builder b = nir_builder_create(impl);
+   util_dynarray_foreach(&later, struct later, l) {
+      l->phi = nir_phi_instr_create(b.shader);
+      nir_def_init(&l->phi->instr, &l->phi->def, l->def->num_components, l->def->bit_size);
+      nir_foreach_use_including_if_safe(use, l->def) {
+         if (!used_in(part, use))
+            nir_src_rewrite(use, &l->phi->def);
+      }
+      struct hash_entry *first = _mesa_hash_table_search(remap, l->def);
+      nir_phi_instr_add_src(l->phi, before, first->data);
+      nir_phi_instr_add_src(l->phi, tail, l->def);
+      nir_instr_insert(nir_before_block(head), &l->phi->instr);
+   }
+
+   /* The part in the loop is the next round's */
+   b.cursor = nir_after_phis(head);
+   nir_def *ahead = nir_iadd_imm(&b, &counter->def, by);
+   nir_def *src[2];
+   src[side] = ahead;
+   src[!side] = nir_ssa_for_alu_src(&b, cond, !side);
+   nir_def *round = nir_bcsel(&b, nir_build_alu2(&b, cond->op, src[0], src[1]), &counter->def, ahead);
+   nir_foreach_use_including_if_safe(use, &counter->def) {
+      if (used_in(part, use))
+         nir_src_rewrite(use, round);
+   }
+   util_dynarray_fini(&later);
+   _mesa_hash_table_destroy(remap, NULL);
+   _mesa_set_destroy(part, NULL);
+   return true;
+}
+
+static bool
+read_ahead_list(nir_function_impl *impl, struct exec_list *list)
+{
+   bool progress = false;
+   foreach_list_typed_safe(nir_cf_node, node, node, list) {
+      if (node->type == nir_cf_node_if) {
+         progress |= read_ahead_list(impl, &nir_cf_node_as_if(node)->then_list);
+         progress |= read_ahead_list(impl, &nir_cf_node_as_if(node)->else_list);
+      } else if (node->type == nir_cf_node_loop) {
+         nir_loop *loop = nir_cf_node_as_loop(node);
+         const bool inner = read_ahead_list(impl, &loop->body);
+         progress |= inner || read_ahead_loop(impl, loop);
+      }
+   }
+   return progress;
+}
+
+static bool
+read_ahead(nir_shader *s)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, s)
+      progress |= nir_progress(read_ahead_list(impl, &impl->body), impl, nir_metadata_none);
+   return progress;
+}
+
 bool
 paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm, struct paco_kernel *out, char *err,
                  size_t errlen)
@@ -791,8 +1034,10 @@ paco_nak_compile(nir_shader *s, const char *kernel, bool print_nir, bool disasm,
       nak_optimize_nir(s, g_nak);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, read_whole_words, nir_metadata_control_flow, NULL);
    s->info.io_lowered = true;
-   if (paco_gfx() == PACO_SM120) /* not measured on older cards, which have fewer processors to spread the registers over */
+   if (paco_gfx() == PACO_SM120) { /* not measured on older cards, which have fewer processors to spread the registers over */
+      NIR_PASS(_, s, read_ahead);
       NIR_PASS(_, s, load_first);
+   }
    nir_validate_shader(s, "paco_nak");
    if (print_nir)
       nir_print_shader(s, stdout);
