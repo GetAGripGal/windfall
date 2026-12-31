@@ -73,7 +73,8 @@ What works with SIP on. ✅ ran on that MacBook Air; the rest is from Apple's do
 | | With SIP on |
 |---|---|
 | `install`, `start`, `test` | ✅ All checks pass |
-| `desktop`, `monitor` | Should work: they only talk to the driver |
+| `desktop`, a second display on the card | ✅ 1920x1080 at 60 Hz on DisplayPort, at 58 to 60 fps while most of it moves |
+| `monitor` | Should work: it only talks to the driver |
 | `run` with llama.cpp | ✅ `llama-server` writes 292 tokens/s with Llama 3.2 3B Q4_K_M, over a 1,449-token answer |
 | `draw` with vkQuake | ✅ 286 fps in a window at 1920x1080 |
 | Geekbench 7 | ✅ As a copy with another signature (below): [356,362](https://browser.geekbench.com/v7/gpu/565537) in Metal, against 357,621 on an M4 mini with SIP off |
