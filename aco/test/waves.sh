@@ -37,6 +37,11 @@ for k in range(64):
 end = ["  %last = urem i32 %i, 64", "  %lz = zext i32 %last to i64", at("%lp", "%a", "%lz"), "  %lv = load i32, ptr %lp, align 4",
        "  store i32 %lv, ptr addrspace(1) %q0, align 4"]
 named += ["  %r1 = add i32 %r, 1", "  %rd = icmp eq i32 %r1, 100", "  br i1 %rd, label %end, label %walk", "end:", *end]
+# guarded: the same, but the loop may run zero times, and the places are calculated in a block that is skipped then
+fill = named[:named.index("walk:") - 1]
+loop = [line.replace("ptr %f", "ptr %g").replace("%0 ]", "%pre ]") for line in named[named.index("walk:"):named.index("end:")]]
+guarded = fill + ["  %go = icmp sgt i32 %i, 0", "  br i1 %go, label %pre, label %end", "pre:"]
+guarded += [at(f"%g{k}", "%a", k) for k in range(64)] + ["  br label %walk"] + loop + ["end:", *end]
 # calculated: the same array, with a run-time index in the loop
 calculated = named[:named.index("walk:") + 2]
 calculated += ["  %c = add i32 %r, %i", "  %cm = urem i32 %c, 64", "  %cz = zext i32 %cm to i64", at("%cp", "%a", "%cz"),
@@ -45,7 +50,7 @@ for k in range(16):
     calculated += [f"  %x{k} = load i32, ptr %{'cd'[k % 2]}p, align 4", f"  %s{k} = add i32 %x{k}, {k * 3 + 1}",
                    f"  store i32 %s{k}, ptr %{'dc'[k % 2]}p, align 4"]
 calculated += ["  %r1 = add i32 %r, 1", "  %rd = icmp eq i32 %r1, 100", "  br i1 %rd, label %end, label %walk", "end:", *end]
-for name, body in ("small", small), ("named", named), ("calculated", calculated):
+for name, body in ("small", small), ("named", named), ("guarded", guarded), ("calculated", calculated):
     open(sys.argv[2].replace("waves", name), "w").write(head + kernel(name, body) + tail.replace("KERNEL", name))
 PY
 FAILED=0
@@ -64,5 +69,6 @@ PY
 expect small 64,1,1 64 0
 expect small 32,1,1 32 0
 expect named 64,1,1 32 0
+expect guarded 64,1,1 32 0
 expect calculated 64,1,1 32 1
 exit "$FAILED"

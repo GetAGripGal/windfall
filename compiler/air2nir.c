@@ -7910,8 +7910,17 @@ mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size, co
          nir_foreach_function_temp_variable(var, nir_shader_get_entrypoint(c.b.shader))
             if (var->name && !strcmp(var->name, "ctab"))
                _mesa_set_add(tables, var);
-         if (g_private_named_words)
+         if (g_private_named_words) {
+            /* LLVM moves the places out of a loop, to a block that is skipped if the loop runs zero times: rebuilding
+             * the control flow made them phis of a constant and nothing. */
+            bool again = true;
+            for (unsigned round = 0; round < 8 && again; round++) {
+               again = false;
+               NIR_PASS(again, c.b.shader, nir_opt_remove_phis);
+               NIR_PASS(_, c.b.shader, nir_opt_constant_folding);
+            }
             find_named_arrays(c.b.shader, tables);
+         }
          NIR_PASS(_, c.b.shader, nir_lower_indirect_var_derefs_to_if_else_trees, tables);
          _mesa_set_destroy(tables, NULL);
       }
