@@ -423,13 +423,13 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested |
 | 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | Untested | ✅ | ➖ | ➖ | ➖ |
-| Blender's Cycles | Untested | Untested | Untested | Untested | ✅ | Untested | Untested | Untested |
+| Blender's Cycles | Untested | Untested | Untested | Untested | ✅ | Untested | Untested | ✅ |
 | Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
 | eGPU hotplug | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |
-| Works with SIP on | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| Works with SIP on <sup>8</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ |
 
 ✅ works, ➖ not working yet.
 
@@ -446,6 +446,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 6. <sub>[How to try it](hosts/mac-desktop).</sub>
 
 7. <sub>The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.</sub>
+
+8. <sub>With a driver that you sign with your own paid Apple Developer account, and not for everything above ([how, and what works](hosts/mac#with-sip-on)). The released package needs SIP off.</sub>
 
 | Benchmark on the M4 Mac mini | RX 460 4 GB | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 12 GB | RTX A2000 12 GB | RTX PRO 6000 Blackwell Max-Q 96 GB | M4's own GPU (10 cores) | For comparison: M5 Ultra Mac Studio's own GPU (80 cores) | For comparison: M4 Max Mac Studio's own GPU (40 cores) | For comparison: M4 Pro Mac mini's own GPU (20 cores) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -534,7 +536,7 @@ You need:
 - An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini with macOS 27.2.1)
 - A card from [the Mac table](#apple-silicon-macs), in a dock that passes PCIe through, such as the ADT-UT3G, with a power supply that is enough for the card
 - For an RX 6700 XT, PRO W7700 or RX 9070 XT, a copy of the card's VBIOS, [saved on a Linux computer](hosts/mac/README.md#install). The other cards need none
-- System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure
+- System Integrity Protection (SIP) off while Windfall is installed, because the driver isn't signed by Apple. This makes the whole Mac less secure. With a paid Apple Developer account you can [sign the driver yourself and leave SIP on](hosts/mac#with-sip-on)
 
 1. Turn SIP off: shut the Mac down and hold the power button until the startup options appear. Open Options, then Utilities > Terminal, run `csrutil disable` and restart.
 2. Download the [latest release](https://github.com/geerlingguy/windfall/releases/latest) and install the driver (or [build the package yourself](#build-the-mac-package)):
