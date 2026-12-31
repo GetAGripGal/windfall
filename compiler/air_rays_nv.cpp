@@ -36,6 +36,8 @@
 #include "air_rays_nv.h"
 #include "rays_nvidia.h"
 
+static bool g_amd; /* mf_air_rays_amd */
+
 using namespace llvm;
 
 namespace {
@@ -376,6 +378,8 @@ call_judge(Text &t, const Judge &j, std::string &why)
    return true;
 }
 
+#include "air_rays_amd.h"
+
 const char BASE[] = "{ i32, float, i32, i32, ptr addrspace(1)";
 
 /* the function that takes the place of `callee` for payloads of `payload` bytes */
@@ -431,6 +435,9 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%table.none = icmp eq i64 %%table.n, 0");
    t("  br i1 %%as.none, label %%over, label %%set");
 
+   if (g_amd) {
+      amd_walk(t, instancing);
+   } else {
    t("set:");
    t("  %%root = load <2 x i32>, ptr addrspace(1) %%as, align 8");
    t("  %%records.at = getelementptr inbounds i8, ptr addrspace(1) %%as, i64 %d", (int)offsetof(struct wf_rays_head, records));
@@ -547,6 +554,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%something = or i1 %%tri, %%box");
    t("  br i1 %%something, label %%which, label %%ask");
 
+   }
    /* what it is */
    t("which:");
    t("  %%place1 = extractelement <4 x i32> %%place, i32 1");
@@ -574,7 +582,10 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%tri.uv = insertelement <2 x float> %%tri.uv.0, float %%tri.v, i32 1");
    t("  %%tri.front = icmp sge i32 %%hit2, 0");
    t("  br label %%sort");
-   t("is.box:"); /* where in its list, in units of eight bytes */
+   t("is.box:");
+   if (g_amd) {
+      t("  %%box.prim = and i32 %%hit0, -1");
+   } else { /* where in its list, in units of eight bytes */
    t("  %%box.lo = zext i32 %%hit0 to i64");
    t("  %%box.hi.0 = and i32 %%hit1, 16383");
    t("  %%box.hi = zext i32 %%box.hi.0 to i64");
@@ -583,6 +594,7 @@ write_walk(Text &t, const Function &callee, const std::string &name, const std::
    t("  %%box.at.n = shl i64 %%box.n, 3");
    t("  %%box.at = inttoptr i64 %%box.at.n to ptr addrspace(1)");
    t("  %%box.prim = load i32, ptr addrspace(1) %%box.at, align 8");
+   }
    t("  br label %%sort");
    t("sort:");
    t("  %%flat = phi i32 [ %%tri.prim, %%is.tri ], [ %%box.prim, %%is.box ]");
@@ -898,6 +910,10 @@ mf_air_rays(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf
    std::string head = "target datalayout = \"" + m.getDataLayoutStr() + "\"\ntarget triple = \"" + m.getTargetTriple().str() + "\"\n";
    head += "declare { <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32> } @" MF_AIR_RAY_SESSION
            "(<4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, i1) convergent nounwind\n";
+   head += "declare { <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32> } @" MF_AIR_RAY_NODE
+           "(<4 x i32>, <4 x i32>, <4 x i32>, i32) convergent nounwind\n"
+           "declare <4 x i32> @" MF_AIR_RAY_STACK "(i32, i32, <4 x i32>, <4 x i32>) convergent nounwind\n"
+           "declare i32 @" MF_AIR_RAY_STACK_START "() convergent nounwind\n";
    std::vector<Type *> seen;
    for (const Judge &j : judges)
       define_types(j.f->getFunctionType(), seen, head);
@@ -926,4 +942,12 @@ mf_air_rays(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf
       c.call->setTailCall(false);
    }
    return true;
+}
+
+bool
+mf_air_rays_amd(LLVMModuleRef mod, const void *air, size_t air_size, const struct mf_air_linked_function *linked,
+                unsigned linked_count, char *err, size_t err_size)
+{
+   g_amd = true; /* a process has one kind of card */
+   return mf_air_rays(mod, air, air_size, linked, linked_count, err, err_size);
 }
