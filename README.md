@@ -14,7 +14,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
-| M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ➖ | ✅ |
+| M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
 
@@ -329,7 +329,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.</sub>
 
-5. <sub>H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.</sub>
+5. <sub>H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.</sub>
 
 6. <sub>On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.</sub>
 
@@ -369,14 +369,14 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 
 ### Video
 
-4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) from 2026-12-29 to 2026-12-31. The RX 9070 XT was in the M4 Mac mini's dock. The CPUs use x264 and x265 with the `medium` preset.
+4K H.264 and HEVC with ffmpeg, in frames per second, measured with [`video-bench.sh`](docs/charts/video-bench.sh) from 2026-12-29 to 2026-12-31. On the M4 Mac mini, the cards were in a USB4 dock. The CPUs use x264 and x265 with the `medium` preset.
 
-| | RX 9070 XT, M4 Mac mini | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX 3060, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | RX 580, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU | M5 Ultra Mac Studio's VideoToolbox | M4 Max Mac Studio's VideoToolbox | M4 Pro Mac mini's VideoToolbox |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Encode H.264 | 124.4 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 36.3 | 35.1 | 24.8 | 69.1 | 60.5 | | 7.3 | 266.8 | 109.6 | 62.3 |
-| Encode HEVC | 78.1 | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.2 | 35.5 | 26.0 | 19.5 | 57.9 | | 3.5 | 256.1 | 111.0 | 58.6 |
-| Decode H.264 | 94.6 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 39.3 | 38.7 | 29.8 | 390.1 | 150.3 | | 66.0 | 236.3 | 147.7 | 140.3 |
-| Decode HEVC | 94.7 | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 43.2 | 42.8 | 24.9 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 | 154.4 | 143.1 |
+| | RX 9070 XT, M4 Mac mini | RTX 3080 Ti, M4 Mac mini | RTX PRO 6000 Max-Q, Ampere Altra | RTX A4000, Ampere Altra | RTX A2000, Ampere Altra | RTX 3080 Ti, Raspberry Pi 5 | RTX A4000, Raspberry Pi 5 | RTX 3060, Raspberry Pi 5 | RTX A2000, Raspberry Pi 5 | RX 580, Raspberry Pi 5 | Ampere Altra's CPU, 128 cores | M4 Mac mini's VideoToolbox | Raspberry Pi 5's HEVC decoder | Raspberry Pi 5's CPU | M5 Ultra Mac Studio's VideoToolbox | M4 Max Mac Studio's VideoToolbox | M4 Pro Mac mini's VideoToolbox |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Encode H.264 | 124.4 | 83.2 | 86.4 | 79.3 | 79.9 | 34.9 | 36.6 | 36.3 | 35.1 | 24.8 | 69.1 | 60.5 | | 7.3 | 266.8 | 109.6 | 62.3 |
+| Encode HEVC | 78.1 | 74.6 | 93.2 | 71.3 | 71.9 | 35.3 | 36.5 | 35.2 | 35.5 | 26.0 | 19.5 | 57.9 | | 3.5 | 256.1 | 111.0 | 58.6 |
+| Decode H.264 | 94.6 | 88.7 | 125.3 | 98.2 | 89.8 | 39.3 | 39.3 | 39.3 | 38.7 | 29.8 | 390.1 | 150.3 | | 66.0 | 236.3 | 147.7 | 140.3 |
+| Decode HEVC | 94.7 | 123.8 | 170.4 | 144.7 | 132.9 | 43.2 | 43.4 | 43.2 | 42.8 | 24.9 | 178.9 | 157.2 | 115.3 | 48.8 | 225.9 | 154.4 | 143.1 |
 
 ### Blender
 
@@ -390,6 +390,7 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | RX 9070 XT, M4 Mac mini | 4818 | 1.6 s |
 | M4 Max Mac Studio's GPU, 40 cores | 3919 | 2.0 s |
 | M4 Pro Mac mini's GPU, 20 cores | 2128 | 3.6 s |
+| RTX 3080 Ti, M4 Mac mini | 2112 | 3.6 s |
 | RTX 3080 Ti, Raspberry Pi 5 | 1830 | 4.2 s |
 | Ampere Altra's CPU, 128 cores | 1397 | 5.5 s |
 | M4 Mac mini's GPU | 1135 | 6.8 s |

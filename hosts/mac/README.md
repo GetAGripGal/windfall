@@ -3,11 +3,11 @@
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, and a second
 display on the card. **Runs on an M4
 Mac mini** (macOS 27.2.1, ADT-UT3G dock) with an RX 9070 XT since 2026-12-26, and a PRO W7700, an RX 6700 XT, an RX 580, an RX 460 and an RTX 3060 since 2026-12-28,
-an RTX PRO 6000 Blackwell Max-Q since 2026-12-29 and an RTX A2000 12GB since 2026-12-30: `start` and `test` pass on all eight, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. [Sleep and restarts](#sleep-restarts-and-the-docks-power) are handled, but long sleeps don't work yet. Pectin and Malum have Windfall's driver in their own kernel;
+an RTX PRO 6000 Blackwell Max-Q since 2026-12-29, an RTX A2000 12GB since 2026-12-30 and an RTX 3080 Ti since 2026-12-31: `start` and `test` pass on all nine, and Godot ran for two hours on the RX 9070 XT and for 30 minutes on the PRO W7700. [Sleep and restarts](#sleep-restarts-and-the-docks-power) are handled, but long sleeps don't work yet. Pectin and Malum have Windfall's driver in their own kernel;
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
-**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
+**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB, RTX 3080 Ti or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
 ## Install
@@ -213,30 +213,32 @@ copies macOS's list to a file beside it, and needs your password.
 
 ## Video encoding and decoding
 
-`./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds an RX 9070 XT's encoder and decoder, for H.264 and HEVC (8 bits,
-and HEVC with 10 bits to decode). Nvidia cards can't do this on a Mac yet, and the PRO W7700 is untested here.
+`./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds the encoder and decoder of an RX 9070 XT or an Nvidia card, for H.264 and HEVC (8 bits,
+and HEVC with 10 bits to decode). Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far, and the PRO W7700 is untested here.
 
 ```sh
 ./windfall-mac video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 20M -tag:v hvc1 -c:a copy out.mp4
 ./windfall-mac video HandBrakeCLI -i in.mp4 -o out.mp4 -e vt_h265 -b 20000 --enable-hw-decoding videotoolbox
 ```
 
-On an M4 mini (2026-12-30), in 4K frames per second with [video-bench.sh](../../docs/charts/video-bench.sh) and HandBrakeCLI 1.12.0:
+On an M4 mini (2026-12-30, the RTX 3080 Ti on 2026-12-31), in 4K frames per second with [video-bench.sh](../../docs/charts/video-bench.sh) and HandBrakeCLI 1.12.0:
 
-| | RX 9070 XT | The M4's own |
-|---|---:|---:|
-| Encode H.264 | 124.4 | 60.6 |
-| Encode HEVC | 78.1 | 58.1 |
-| Decode H.264 | 94.6 | 154.2 |
-| Decode HEVC | 94.7 | 160.8 |
-| HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | 62.7 |
-| HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | 60.9 |
+| | RX 9070 XT | RTX 3080 Ti | The M4's own |
+|---|---:|---:|---:|
+| Encode H.264 | 124.4 | 83.2 | 60.6 |
+| Encode HEVC | 78.1 | 74.6 | 58.1 |
+| Decode H.264 | 94.6 | 88.7 | 154.2 |
+| Decode HEVC | 94.7 | 123.8 | 160.8 |
+| HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | | 62.7 |
+| HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | | 60.9 |
 
 - The Mac has an encoder and decoder of its own, so a program that works doesn't prove that the card did it. `/tmp/windfall-video.log` has a line for
-  each stream on the card.
-- The first `video` starts a service (`windfall-amdgpu video`) that owns the card's video block until `./windfall-mac stop`.
+  each stream on the card, or `/tmp/windfall-nvidia.log` with an Nvidia card.
+- With an AMD card, the first `video` starts a service (`windfall-amdgpu video`) that owns the card's video block until `./windfall-mac stop`.
 - Pictures go through shared memory and the host window, because programs reach only 32 MiB of the card's memory in a dock. The service copies each
   one to VRAM before it is encoded: HEVC ran at 16.8 fps when the encoder read them from the Mac's memory.
+- With an Nvidia card, `start` has the service already. All 600 pictures of both 4K clips came out of the RTX 3080 Ti as software decodes them.
+  HandBrake is untested on it.
 - HandBrake's app works too, when it is started this way and not from the Dock:
   `./windfall-mac video /Applications/HandBrake.app/Contents/MacOS/HandBrake`. Open it normally once before, for macOS's question about a downloaded
   app. It encodes in sandboxed helpers: `video` passes the plug-in on to those, and the service listens in their containers. Tested with 1.12.0's
