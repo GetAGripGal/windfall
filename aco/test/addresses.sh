@@ -60,6 +60,9 @@ nir atomics '@global_atomic_swap_amd .*base=8, atomic_op=cmpxchg' 1
 nir list '64 .*pack_64_2x32_split' 4                              # whole addresses go round the loop
 nir maybe '^ *if ' 1                                              # around the store through a pointer that may be null
 nir maybe '@(store_ssbo|store_global)' 2
+nir falling '64 .*load_const \(0x0000000000648800' 0              # 4 GiB too high if the negative rest is widened by itself
+nir falling '32 .*load_const \(0x00648800' 1
+nir rising '64 .*load_const \(0x0000000000608c00' 1               # neighbours can still share the rest
 nir copies '32x4 .*@load_global_amd .*access=none' 1
 
 if [[ " ${FAMILIES[*]} " == *" sm86 "* ]]; then

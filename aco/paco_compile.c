@@ -380,6 +380,59 @@ slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned comp
                                    .access = ACCESS_CAN_REORDER | ACCESS_NON_WRITEABLE);
 }
 
+/* Can this part of a 32-bit offset be below zero, as -1020 * k in (6434 - k) * 256 + k? True if something in it is negative or
+ * subtracts. A value that comes from elsewhere counts as positive. */
+struct negative_search {
+   nir_def *phi[16]; /* those looked at */
+   unsigned phis, steps;
+};
+static bool
+may_be_negative(nir_scalar s, struct negative_search *st)
+{
+   s = nir_scalar_chase_movs(s);
+   if (nir_scalar_is_const(s))
+      return nir_scalar_as_int(s) < 0;
+   if (st->steps++ == 64)
+      return true; /* too long to know */
+   if (nir_def_is_phi(s.def)) {
+      nir_phi_instr *phi = nir_def_as_phi(s.def);
+      for (unsigned i = 0; i < st->phis; i++) {
+         if (st->phi[i] == s.def)
+            return false; /* its other sources decide */
+      }
+      if (st->phis == ARRAY_SIZE(st->phi))
+         return true;
+      st->phi[st->phis++] = s.def;
+      nir_foreach_phi_src(src, phi) {
+         if (may_be_negative(nir_get_scalar(src->src.ssa, s.comp), st))
+            return true;
+      }
+      return false;
+   }
+   if (!nir_scalar_is_alu(s))
+      return false;
+#define SRC(n) may_be_negative(nir_scalar_chase_alu_src(s, n), st)
+   switch (nir_scalar_alu_op(s)) {
+   case nir_op_ineg:
+   case nir_op_isub:
+      return true;
+   case nir_op_iadd:
+   case nir_op_imul:
+   case nir_op_amul:
+      return SRC(0) || SRC(1);
+   case nir_op_bcsel:
+      return SRC(1) || SRC(2);
+   case nir_op_ishl:
+   case nir_op_i2i32:
+      return SRC(0);
+   case nir_op_u2u32: /* of a 64-bit value: its lower half */
+      return nir_scalar_chase_alu_src(s, 0).def->bit_size == 64 && SRC(0);
+   default:
+      return false;
+   }
+#undef SRC
+}
+
 /*
  * The address of byte 'offset' of the buffer at slot 'index'. Constant terms
  * of the 32-bit offset are added after the widening to 64 bits, so that
@@ -389,7 +442,9 @@ slot_entry(nir_builder *b, struct lower_state *st, nir_def *index, unsigned comp
  * offsets stay below 4 GiB, so splitting them changes nothing: a kernel with
  * more behind a binding is compiled with 64-bit ones (paco_kernel.wide). Without
  * this, llama.cpp's float4 loads became one flat_load_dword each, with its
- * own 64-bit address arithmetic.
+ * own 64-bit address arithmetic. It would change something if the rest is
+ * negative and only the constant makes the sum positive: the widened rest is
+ * then 4 GiB too high. Such an offset stays whole.
  */
 static nir_def *
 slot_address(nir_builder *b, struct lower_state *st, nir_def *index, nir_def *offset)
@@ -412,9 +467,14 @@ slot_address(nir_builder *b, struct lower_state *st, nir_def *index, nir_def *of
       }
    }
    if (nir_scalar_is_const(x)) {
+      if (!wide)
+         return nir_iadd_imm(b, entry, (uint32_t)(c + (int64_t)nir_scalar_as_uint(x)));
       c += (int64_t)nir_scalar_as_uint(x);
       return nir_iadd_imm(b, entry, c);
    }
+   struct negative_search search = {0};
+   if (c && !wide && may_be_negative(x, &search))
+      return nir_iadd(b, entry, nir_u2u64(b, offset));
    nir_def *base = nir_iadd(b, entry, nir_u2u64(b, nir_mov_scalar(b, x)));
    return c ? nir_iadd_imm(b, base, c) : base;
 }
