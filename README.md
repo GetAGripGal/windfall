@@ -544,6 +544,8 @@ The repository is GPL-3.0-or-later (`LICENSE`). Code that is linked into Apple's
 
 See `ACKNOWLEDGMENTS.md` for the projects Windfall learns from or downloads.
 
+<a href="https://www.vecteezy.com/free-vector/equipment">Fan graphic by Vecteezy</a>
+
 ## See also
 
 - **[Pectin](https://github.com/Cosmo/pectin)**: macOS on the Raspberry Pi 5, and where Windfall began
