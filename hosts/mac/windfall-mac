@@ -25,6 +25,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 APP=/Applications/Windfall.app
 PLUGIN=/Library/GPUBundles/WindfallMetal.bundle
 FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124
+NVIDIA_FIRMWARE=https://raw.githubusercontent.com/NVIDIA/linux-firmware/main # Nvidia's copy; its AMD files are other versions
 NVIDIA_LOG=/tmp/windfall-nvidia.log
 KEEPER_LOG=/tmp/windfall-keeper.log
 VIDEO_LOG=/tmp/windfall-video.log
@@ -62,7 +63,10 @@ fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
     mkdir -p "$to"
     while read -r sum name; do
         [ ! -f "$to/$name" ] || continue
-        curl -fsSL --retry 6 --retry-delay 15 --retry-all-errors -o "$to/$name.new" "$FIRMWARE/$1/$name" ||
+        # GitLab turns requests away with 429, for minutes at a time
+        curl -fsSL -o "$to/$name.new" "$FIRMWARE/$1/$name" ||
+            { [[ "$1" == nvidia/* ]] && curl -fsSL -o "$to/$name.new" "$NVIDIA_FIRMWARE/$1/$name"; } ||
+            curl -fsSL --retry 6 --retry-delay 15 --retry-all-errors -o "$to/$name.new" "$FIRMWARE/$1/$name" ||
             die "cannot download the card's firmware ($name)"
         [ "$(shasum -a 256 <"$to/$name.new" | cut -d' ' -f1)" = "$sum" ] || die "$name is not the expected firmware"
         mv "$to/$name.new" "$to/$name"
