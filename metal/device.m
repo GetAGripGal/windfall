@@ -67,6 +67,7 @@
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
+#include "parts.h"
 #include "addon_slot.h" /* ADDON_APPS_LIST */
 
 @interface _MTLDevice : NSObject
@@ -79,13 +80,13 @@
  * relabelled (graphics/metal/packaging), with no pointer authentication: in
  * an arm64e process a block's invoke pointer is signed, so it is stripped
  * (user addresses are below 2^47) before the call, as PectinMetal does. */
-struct wf_block {
+struct wf_objc_block {
     void *isa;
     int flags, reserved;
     void *invoke;
 };
 static void *block_invoke(id block) {
-    return (void *)((uintptr_t)((struct wf_block *)(void *)block)->invoke & 0x00007fffffffffffull);
+    return (void *)((uintptr_t)((struct wf_objc_block *)(void *)block)->invoke & 0x00007fffffffffffull);
 }
 static void call_block1(id block, id a) {
     if (block) ((void (*)(id, id))block_invoke(block))(block, a);
@@ -502,6 +503,10 @@ static void heap_free(uint64_t offset, uint64_t size) {
     gPol.allocated -= size;
     os_unfair_lock_unlock(&gPol.heapLock);
 }
+/* Small private buffers that a program can have thousands of: [0] near the CPU, [1] above the aperture */
+static struct wf_parts gParts[2] = {{.block = 1u << 18, .prefer_high = 0, .alloc = heap_alloc_any, .free = heap_free},
+                                    {.block = 1u << 24, .prefer_high = 1, .alloc = heap_alloc_any, .free = heap_free}};
+static os_unfair_lock gPartsLock = OS_UNFAIR_LOCK_INIT;
 
 /* --- submission ---
  * Slots of indirect buffer + arena, two or more: while the GPU runs one command
@@ -2366,6 +2371,8 @@ static const uint64_t kPiece = 16ull << 20;
     uint64_t *_chunkHash; /* of a shared heap's block, per kChunk: the host copy's hash when it last matched VRAM, */
     uint8_t *_chunkSynced; /* and whether it did. Its buffers may overlap, so they can't keep their own */
     BOOL _aliasable;     /* makeAliasable: no longer counted */
+    struct wf_part_block *_part; /* it's a piece of this block of gParts[_partOf] */
+    uint8_t _partOf;
     uint64_t _heapOffset;
     /* MTLStorageModeManaged: the app says what it changed (didModifyRange:) and what it wants to read
      * (synchronizeResource:), so nothing is hashed, and nothing is read back unasked. */
@@ -2758,7 +2765,11 @@ static id new_texture_on_buffer(WindfallBuffer *b, MTLTextureDescriptor *desc, N
     }
     if (!_placed) { /* else the heap's block goes with the heap */
         if (!_idle) gpu_wait_idle(); /* the GPU may still use the block */
-        heap_free(_offset, _allocLength);
+        if (_part) {
+            os_unfair_lock_lock(&gPartsLock);
+            wf_parts_free(&gParts[_partOf], _part, _offset);
+            os_unfair_lock_unlock(&gPartsLock);
+        } else heap_free(_offset, _allocLength);
     }
     pieces_unwatch(self, 0, _hostBytes);
     if (_deallocator) {
@@ -3052,6 +3063,29 @@ static WindfallBuffer *new_buffer_of(Class kind, id device, NSUInteger length, N
     }
     managed_init(b);
     b->_unread = b->_host && !b->_managed && unread_on();
+    return b;
+}
+/* A private buffer that shares a block with others if it's small */
+static WindfallBuffer *new_part_of(Class kind, id device, NSUInteger length, int preferHigh) {
+    const int of = preferHigh && gPol.highBytes;
+    if (!length || !gPol.ready) return nil;
+    uint64_t offset = 0;
+    struct wf_part_block *part = NULL;
+    if (length <= gParts[of].block / 8) {
+        os_unfair_lock_lock(&gPartsLock);
+        part = wf_parts_alloc(&gParts[of], length, &offset);
+        os_unfair_lock_unlock(&gPartsLock);
+    }
+    if (!part) return new_buffer_of(kind, device, length, MTLResourceStorageModePrivate, preferHigh);
+    WindfallBuffer *b = [[kind alloc] init];
+    b->_device = [device retain];
+    b->_length = length;
+    b->_allocLength = ((uint64_t)length + WF_PART_ALIGN - 1) & ~(uint64_t)(WF_PART_ALIGN - 1);
+    b->_offset = offset;
+    b->_high = (BOOL)part->high;
+    b->_options = MTLResourceStorageModePrivate;
+    b->_part = part;
+    b->_partOf = (uint8_t)of;
     return b;
 }
 static WindfallBuffer *new_buffer(id device, NSUInteger length, NSUInteger options, int preferHigh) {
