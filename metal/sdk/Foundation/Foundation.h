@@ -138,6 +138,11 @@ typedef struct {
 - (T)objectAtIndex:(NSUInteger)i;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
 @property (readonly) T lastObject;
+- (NSUInteger)indexOfObjectIdenticalTo:(T)obj;
+@end
+#define NSNotFound ((NSUInteger)LONG_MAX)
+@interface NSNull : NSObject
++ (NSNull *)null;
 @end
 @interface NSMutableArray<T> : NSArray<T>
 - (instancetype)initWithCapacity:(NSUInteger)n;
