@@ -102,9 +102,13 @@ struct WfRays {
     struct rays_source instances;
     uint32_t type, stride;
     NSArray *list; /* the structures that instances name by index */
+    BOOL direct;   /* the CPU's copies are read without looking again (rays_ahead) */
+    BOOL made;     /* `primitive` is ready: it only has to get to the card */
+    struct wf_rays_primitive primitive;
 };
 static void free_rays(struct WfRays *r) {
     if (!r) return;
+    if (r->made) free(r->primitive.bytes.p);
     for (uint32_t i = 0; r->sources && i < r->count; ++i) {
         [r->sources[i].vertices.b release];
         [r->sources[i].indices.b release];
@@ -143,9 +147,9 @@ static void rays_prepare(WindfallBuffer *b) {
     if (b && !rays_on_host(b)) [b prepareForGPU];
 }
 /* n bytes for the CPU to read; *copy: to be freed. NULL if the buffer is shorter */
-static const uint8_t *rays_read(struct rays_source s, uint64_t n, void **copy) {
+static const uint8_t *rays_read(struct rays_source s, uint64_t n, void **copy, BOOL direct) {
     if (!s.b || s.at > s.b->_length || n > s.b->_length - s.at) return NULL;
-    if (rays_on_host(s.b)) return s.b->_host + s.at;
+    if (direct || rays_on_host(s.b)) return s.b->_host + s.at;
     const uint64_t skip = s.at & 7, bytes = (skip + n + 7) & ~7ull;
     uint8_t *p = *copy = malloc(bytes);
     return p && stage_download(p, s.b->_offset + s.at - skip, bytes) ? p + skip : NULL;
@@ -169,7 +173,8 @@ static int rays_give(WindfallStructure *a, WindfallBuffer *body, NSArray *below,
     [oldBelow release];
     return ok;
 }
-static const char *rays_build_geometries(struct WfRays *r) {
+/* The tree of a primitive structure, in the CPU's memory. Holds gpuLock, unless r->direct. */
+static const char *rays_make(struct WfRays *r) {
     void **copies = calloc(4 * (size_t)r->count + 1, sizeof *copies);
     const char *wrong = copies ? NULL : "out of memory";
     for (uint32_t i = 0; i < r->count && !wrong; ++i) {
@@ -183,25 +188,31 @@ static const char *rays_build_geometries(struct WfRays *r) {
         const uint64_t room = at.b && at.b->_length > at.at ? at.b->_length - at.at : 0;
         g->vertex_count = room >= bytes ? (room - bytes) / g->stride + 1 : 0;
         if (g->boxes ? g->vertex_count < g->count : !g->vertex_count) wrong = "a buffer that is too short";
-        else g->vertices = rays_read(at, (uint64_t)g->stride * ((g->boxes ? g->count : g->vertex_count) - 1) + bytes, &copies[4 * i]);
-        if (r->sources[i].indices.b && !wrong && !(g->indices = rays_read(r->sources[i].indices, 3ull * g->count * (g->wide ? 4 : 2), &copies[4 * i + 1])))
+        else g->vertices = rays_read(at, (uint64_t)g->stride * ((g->boxes ? g->count : g->vertex_count) - 1) + bytes, &copies[4 * i], r->direct);
+        if (r->sources[i].indices.b && !wrong && !(g->indices = rays_read(r->sources[i].indices, 3ull * g->count * (g->wide ? 4 : 2), &copies[4 * i + 1], r->direct)))
             wrong = "indices that can't be read";
-        if (r->sources[i].transform.b && !wrong && !(g->transform = (const float *)(const void *)rays_read(r->sources[i].transform, 48, &copies[4 * i + 2])))
+        if (r->sources[i].transform.b && !wrong && !(g->transform = (const float *)(const void *)rays_read(r->sources[i].transform, 48, &copies[4 * i + 2], r->direct)))
             wrong = "a matrix that can't be read";
         if (r->sources[i].data.b && g->data_size && !wrong) {
             if (!g->data_stride) g->data_stride = g->data_size;
-            if (!(g->data = rays_read(r->sources[i].data, (uint64_t)g->data_stride * (g->count - 1) + g->data_size, &copies[4 * i + 3])))
+            if (!(g->data = rays_read(r->sources[i].data, (uint64_t)g->data_stride * (g->count - 1) + g->data_size, &copies[4 * i + 3], r->direct)))
                 wrong = "primitives' data that can't be read";
         }
         if (!wrong && !g->vertices) wrong = "vertices that can't be read";
     }
-    struct wf_rays_primitive p;
-    memset(&p, 0, sizeof p);
-    const double t0 = now_s();
-    if (!wrong) wrong = wf_rays_primitive_make(&p, r->geometry, r->count);
+    if (!wrong) wrong = wf_rays_primitive_make(&r->primitive, r->geometry, r->count);
+    r->made = !wrong;
     for (uint32_t i = 0; copies && i < 4 * r->count; ++i) free(copies[i]);
     free(copies);
+    return wrong;
+}
+static const char *rays_build_geometries(struct WfRays *r) {
+    const double t0 = now_s();
+    const BOOL ahead = r->made;
+    const char *wrong = ahead ? NULL : rays_make(r);
     if (wrong) return wrong;
+    struct wf_rays_primitive p = r->primitive;
+    r->made = NO; /* p has its memory now */
     /* behind the primitives: what a ray starts in when a kernel gets this structure itself */
     enum { kAlone = 1024 };
     const uint64_t own = wf_rays_room(&p.bytes, kAlone);
@@ -229,8 +240,8 @@ static const char *rays_build_geometries(struct WfRays *r) {
         if (getenv("WINDFALL_RAYS_LOG")) {
             uint64_t n = 0;
             for (uint32_t i = 0; i < r->count; ++i) n += r->geometry[i].count;
-            wf_log("acceleration structure: %llu primitives in %u geometries, %.1f MB, built in %.1f ms, copied in %.1f ms", (unsigned long long)n,
-                   r->count, (double)p.bytes.size * 1e-6, (t1 - t0) * 1e3, (now_s() - t1) * 1e3);
+            wf_log("acceleration structure: %llu primitives in %u geometries, %.1f MB, built %s%.1f ms, copied in %.1f ms", (unsigned long long)n,
+                   r->count, (double)p.bytes.size * 1e-6, ahead ? "before its turn, finished in " : "in ", (t1 - t0) * 1e3, (now_s() - t1) * 1e3);
         }
         free(alone.bytes.p);
     }
@@ -252,7 +263,7 @@ static const char *rays_build_instances(struct WfRays *r) {
     if (r->type > 3 || !kBytes[r->type]) return "instances that move aren't supported";
     const uint32_t bytes = kBytes[r->type], stride = r->stride ? r->stride : bytes;
     void *copy = NULL;
-    const uint8_t *at = r->count ? rays_read(r->instances, (uint64_t)stride * (r->count - 1) + bytes, &copy) : NULL;
+    const uint8_t *at = r->count ? rays_read(r->instances, (uint64_t)stride * (r->count - 1) + bytes, &copy, NO) : NULL;
     struct wf_rays_instance_in *in = calloc((size_t)r->count + 1, sizeof *in);
     const char *wrong = !in ? "out of memory" : r->count && !at ? "instances that can't be read" : NULL;
     NSMutableArray *below = [[NSMutableArray alloc] init];
@@ -295,13 +306,39 @@ static const char *rays_build_instances(struct WfRays *r) {
     return wrong;
 }
 
+static BOOL rays_only(const WfOp *ops, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (ops[i].kind != OpRays) return NO;
+    return count != 0;
+}
+/* Trees that can be made before it's the command buffer's turn, without gpuLock: apps commit one command buffer for each of many
+ * structures, Cycles from several threads, and so these are made at the same time. For a command buffer that builds structures and
+ * nothing else, behind others like that at most (commit): nobody writes to what they are made from. */
+static void rays_ahead(const WfOp *ops, uint32_t count) {
+    for (uint32_t i = 0; i < count && ops[i].rays->kind != RaysSize; ++i) {
+        struct WfRays *r = ops[i].rays;
+        if (r->kind != RaysPrimitive) continue;
+        os_unfair_lock_lock(&gPol.gpuLock);
+        BOOL here = YES;
+        for (uint32_t k = 0; k < r->count; ++k) {
+            WindfallBuffer *const from[] = {r->sources[k].vertices.b, r->sources[k].indices.b, r->sources[k].transform.b, r->sources[k].data.b};
+            for (int s = 0; s < 4; ++s) here = here && (!from[s] || rays_on_host(from[s]));
+        }
+        os_unfair_lock_unlock(&gPol.gpuLock);
+        if (!here) continue;
+        r->direct = YES;
+        rays_make(r); /* what is wrong shows when it's tried again in its turn */
+        r->direct = NO;
+    }
+}
+
 /* One operation of a command buffer: everything before it is done first. Holds gpuLock. */
 static void rays_mark_op(const WfOp *op) {
-    rays_each_source(op->rays, rays_mark);
+    if (!op->rays->made) rays_each_source(op->rays, rays_mark);
     if (op->dst) op->dst->_readGen = gPol.commitGen;
 }
 static void rays_prepare_op(const WfOp *op) {
-    rays_each_source(op->rays, rays_prepare);
+    if (!op->rays->made) rays_each_source(op->rays, rays_prepare);
     [op->dst prepareForGPU];
 }
 static int rays_record_op(const WfOp *op) {

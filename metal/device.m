@@ -3371,6 +3371,8 @@ static void rays_mark_op(const WfOp *op);
 static void rays_prepare_op(const WfOp *op);
 static int rays_record_op(const WfOp *op);
 static BOOL rays_supported(void);
+static BOOL rays_only(const WfOp *ops, uint32_t count);
+static void rays_ahead(const WfOp *ops, uint32_t count);
 
 @class WindfallCommandBuffer;
 @interface WindfallCommandQueue : NSObject {
@@ -3383,6 +3385,7 @@ static BOOL rays_supported(void);
     pthread_mutex_t _orderLock;
     pthread_cond_t _orderCond;
     uint64_t _lastSeq, _doneSeq;
+    uint64_t _otherSeq; /* the last one that may do more than build acceleration structures */
     uint32_t _pendingFence; /* its last commit that didn't count as completed at once (late_add); under gpuLock */
     /* Completion handlers of its command buffers, in the order of the commits (handlers_add) */
     pthread_mutex_t _handlerLock;
@@ -4960,11 +4963,18 @@ static int op_needs_finish(const WfOp *op) {
 }
 
 /* the command buffer's turn on its queue: wait for every one enqueued before it */
-static void queue_take_seq(WindfallCommandBuffer *cb) {
+/* `final`: it's being committed, nothing is added to it anymore. Returns whether it, and those before it that aren't done, only
+ * build acceleration structures. */
+static BOOL queue_take_seq(WindfallCommandBuffer *cb, BOOL final) {
     WindfallCommandQueue *q = cb->_queue;
     pthread_mutex_lock(&q->_orderLock);
-    if (!cb->_seq) cb->_seq = ++q->_lastSeq;
+    if (!cb->_seq) {
+        cb->_seq = ++q->_lastSeq;
+        if (!final || !rays_only(cb->_ops, cb->_opCount)) q->_otherSeq = cb->_seq;
+    }
+    const BOOL only = q->_otherSeq <= q->_doneSeq;
     pthread_mutex_unlock(&q->_orderLock);
+    return only;
 }
 static void queue_wait_turn(WindfallCommandBuffer *cb) {
     WindfallCommandQueue *q = cb->_queue;
@@ -5259,7 +5269,7 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
 }
 - (void)enqueue {
     if (_status != MTLCommandBufferStatusNotEnqueued) return;
-    queue_take_seq(self);
+    queue_take_seq(self, NO);
     _status = MTLCommandBufferStatusEnqueued;
 }
 /* Shared events, by the CPU: signaled once the card is done with the whole command buffer, and waited for before any of it.
@@ -5305,9 +5315,10 @@ static void handlers_wait(WindfallCommandBuffer *cb) {
  * (deferred below): then its fence and the thread for its handlers complete it. */
 - (void)commit {
     if (_status > MTLCommandBufferStatusEnqueued) return;
-    queue_take_seq(self);
+    const BOOL ahead = queue_take_seq(self, YES);
     _status = MTLCommandBufferStatusCommitted;
     [self retain];
+    if (ahead && !_encodeFailed && ![_waits count]) rays_ahead(_ops, _opCount);
     queue_wait_turn(self);
     [self waitForEvents];
     _status = MTLCommandBufferStatusScheduled;

@@ -32,6 +32,25 @@ static inline float rays_area(const struct rays_box *b) {
 }
 static inline float rays_middle(const struct rays_ref *r, int axis) { return r->b.lo[axis] * 0.5f + r->b.hi[axis] * 0.5f; }
 
+/* Four floats at a time. A ref's box is read as two of these, each with a number more than it needs in the last place. */
+typedef float rays_v __attribute__((vector_size(16)));
+typedef int32_t rays_i __attribute__((vector_size(16)));
+struct rays_wide { rays_v lo, hi; };
+static const struct rays_wide rays_wide_nothing = {{FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX}};
+static inline rays_v rays_pick(rays_i which, rays_v a, rays_v b) { return (rays_v)((which & (rays_i)a) | (~which & (rays_i)b)); }
+static inline void rays_wide_grow(struct rays_wide *b, rays_v lo, rays_v hi) {
+    b->lo = rays_pick((rays_i)(lo < b->lo), lo, b->lo), b->hi = rays_pick((rays_i)(hi > b->hi), hi, b->hi);
+}
+static inline struct rays_wide rays_load(const struct rays_ref *r) {
+    struct rays_wide w;
+    memcpy(&w.lo, r->b.lo, 16), memcpy(&w.hi, r->b.hi, 16);
+    return w;
+}
+static inline float rays_wide_area(const struct rays_wide *b) {
+    const rays_v d = b->hi - b->lo;
+    return d[0] < 0 ? 0 : d[0] * d[1] + d[1] * d[2] + d[2] * d[0];
+}
+
 /* work on [0, n) in even parts, each in a thread of its own; the caller's thread does the last one */
 enum { RAYS_PARTS = 16 };
 struct rays_part {
@@ -102,20 +121,23 @@ static void rays_halve(struct rays_ref *r, uint32_t n, uint32_t at, int axis) {
 }
 
 #define RAYS_BINS 16
-struct rays_bin { struct rays_box b; uint32_t count; };
+struct rays_bin { struct rays_wide b; uint32_t count; };
+static const rays_v rays_halved = {0.5f, 0.5f, 0.5f, 0};
 struct rays_look { /* at a range: first how large it is, then what is in each bin of each axis */
     const struct rays_ref *r;
-    struct rays_box all[RAYS_PARTS], mid[RAYS_PARTS];
-    float lo[3], scale[3]; /* 0: not along this axis */
+    struct rays_wide all[RAYS_PARTS], mid[RAYS_PARTS];
+    rays_v lo, scale; /* 0: not along this axis */
+    int count; /* of bins */
     struct rays_bin (*bins)[3][RAYS_BINS]; /* of each part */
 };
 static void rays_look_size(void *with, int part, uint32_t from, uint32_t to) {
     struct rays_look *l = (struct rays_look *)with;
-    struct rays_box all = rays_nothing, mid = rays_nothing;
+    struct rays_wide all = rays_wide_nothing, mid = rays_wide_nothing;
     for (uint32_t i = from; i < to; i++) {
-        const float m[3] = {rays_middle(&l->r[i], 0), rays_middle(&l->r[i], 1), rays_middle(&l->r[i], 2)};
-        rays_grow(&all, &l->r[i].b);
-        rays_grow_point(&mid, m);
+        const struct rays_wide b = rays_load(&l->r[i]);
+        const rays_v m = b.lo * rays_halved + b.hi * rays_halved;
+        rays_wide_grow(&all, b.lo, b.hi);
+        rays_wide_grow(&mid, m, m);
     }
     l->all[part] = all, l->mid[part] = mid;
 }
@@ -123,25 +145,27 @@ static void rays_look_bins(void *with, int part, uint32_t from, uint32_t to) {
     struct rays_look *l = (struct rays_look *)with;
     struct rays_bin (*bins)[RAYS_BINS] = l->bins[part];
     for (int k = 0; k < 3; k++)
-        for (int i = 0; i < RAYS_BINS; i++) bins[k][i] = (struct rays_bin){rays_nothing, 0};
-    for (uint32_t i = from; i < to; i++)
-        for (int k = 0; k < 3; k++) {
-            if (!(l->scale[k] > 0)) continue;
-            int b = (int)((rays_middle(&l->r[i], k) - l->lo[k]) * l->scale[k]);
-            if (b > RAYS_BINS - 1) b = RAYS_BINS - 1;
-            bins[k][b].count++;
-            rays_grow(&bins[k][b].b, &l->r[i].b);
+        for (int i = 0; i < l->count; i++) bins[k][i] = (struct rays_bin){rays_wide_nothing, 0};
+    for (uint32_t i = from; i < to; i++) {
+        const struct rays_wide b = rays_load(&l->r[i]);
+        const rays_i at = __builtin_convertvector((b.lo * rays_halved + b.hi * rays_halved - l->lo) * l->scale, rays_i);
+        for (int k = 0; k < 3; k++) { /* all in the first bin of an axis that isn't one */
+            struct rays_bin *in = &bins[k][at[k] > l->count - 1 ? l->count - 1 : at[k]];
+            in->count++;
+            rays_wide_grow(&in->b, b.lo, b.hi);
         }
+    }
 }
 /* where to split a range: how many of its refs go left (they are moved there), or 0 for a leaf */
 static uint32_t rays_split(struct rays_build *w, struct rays_ref *r, uint32_t n, int levels_left, int threads) {
     if (n <= 1) return 0;
+    if (n == 2 && w->leaf < 2) return 1;
     const int parts = n < 20000 || threads < 2 ? 1 : threads < RAYS_PARTS ? threads : RAYS_PARTS;
     struct rays_look look;
     look.r = r;
     rays_parts(n, parts, rays_look_size, &look);
-    struct rays_box all = look.all[0], mid = look.mid[0];
-    for (int i = 1; i < parts; i++) rays_grow(&all, &look.all[i]), rays_grow(&mid, &look.mid[i]);
+    struct rays_wide all = look.all[0], mid = look.mid[0];
+    for (int i = 1; i < parts; i++) rays_wide_grow(&all, look.all[i].lo, look.all[i].hi), rays_wide_grow(&mid, look.mid[i].lo, look.mid[i].hi);
     int widest = 0;
     for (int k = 1; k < 3; k++)
         if (mid.hi[k] - mid.lo[k] > mid.hi[widest] - mid.lo[widest]) widest = k;
@@ -152,38 +176,41 @@ static uint32_t rays_split(struct rays_build *w, struct rays_ref *r, uint32_t n,
         rays_halve(r, n, n / 2, widest);
         return n / 2;
     }
-    const float whole = rays_area(&all);
+    const float whole = rays_wide_area(&all);
     float best = may_leaf ? whole * (float)n : INFINITY; /* a node costs as much as a primitive */
     int axis = -1, bin = 0;
     struct rays_bin one[1][3][RAYS_BINS], (*many)[3][RAYS_BINS] = NULL;
     if (parts > 1) many = (struct rays_bin(*)[3][RAYS_BINS])malloc((size_t)parts * sizeof *many);
     look.bins = many ? many : one;
+    const int most_bins = n < RAYS_BINS / 2 ? 2 * (int)n : RAYS_BINS;
+    look.count = most_bins;
+    look.lo = mid.lo;
+    look.scale = (rays_v){0, 0, 0, 0};
     for (int k = 0; k < 3; k++) {
-        const float width = mid.hi[k] - mid.lo[k], scale = RAYS_BINS / width;
-        look.lo[k] = mid.lo[k], look.scale[k] = width > 0 && isfinite(scale) ? scale : 0;
+        const float width = mid.hi[k] - mid.lo[k], scale = (float)most_bins / width;
+        look.scale[k] = width > 0 && isfinite(scale) ? scale : 0;
     }
     rays_parts(n, many ? parts : 1, rays_look_bins, &look);
     for (int p = 1; many && p < parts; p++)
         for (int k = 0; k < 3; k++)
-            for (int i = 0; i < RAYS_BINS; i++) rays_grow(&many[0][k][i].b, &many[p][k][i].b), many[0][k][i].count += many[p][k][i].count;
+            for (int i = 0; i < RAYS_BINS; i++) rays_wide_grow(&many[0][k][i].b, many[p][k][i].b.lo, many[p][k][i].b.hi), many[0][k][i].count += many[p][k][i].count;
     struct rays_bin (*const sum)[RAYS_BINS] = many ? many[0] : one[0];
     for (int k = 0; k < 3; k++) {
         if (!(look.scale[k] > 0)) continue;
         const struct rays_bin *const bins = sum[k];
-        struct rays_box from_right[RAYS_BINS];
-        from_right[RAYS_BINS - 1] = bins[RAYS_BINS - 1].b;
-        for (int i = RAYS_BINS - 2; i > 0; i--) {
-            from_right[i] = from_right[i + 1];
-            if (bins[i].count) rays_grow(&from_right[i], &bins[i].b);
+        float from_right[RAYS_BINS]; /* areas */
+        struct rays_wide right = rays_wide_nothing, left = rays_wide_nothing;
+        for (int i = most_bins - 1; i > 0; i--) {
+            rays_wide_grow(&right, bins[i].b.lo, bins[i].b.hi);
+            from_right[i] = rays_wide_area(&right);
         }
-        struct rays_box left = rays_nothing;
         uint32_t on_left = 0;
-        for (int i = 0; i < RAYS_BINS - 1; i++) {
+        for (int i = 0; i < most_bins - 1; i++) {
             if (!bins[i].count) continue; /* the same halves as before it */
-            rays_grow(&left, &bins[i].b);
+            rays_wide_grow(&left, bins[i].b.lo, bins[i].b.hi);
             on_left += bins[i].count;
             if (on_left == n) break;
-            const float cost = whole + rays_area(&left) * (float)on_left + rays_area(&from_right[i + 1]) * (float)(n - on_left);
+            const float cost = whole + rays_wide_area(&left) * (float)on_left + from_right[i + 1] * (float)(n - on_left);
             if (cost < best) best = cost, axis = k, bin = i;
         }
     }
@@ -193,11 +220,11 @@ static uint32_t rays_split(struct rays_build *w, struct rays_ref *r, uint32_t n,
         rays_halve(r, n, n / 2, widest);
         return n / 2;
     }
-    const float scale = RAYS_BINS / (mid.hi[axis] - mid.lo[axis]);
+    const float scale = look.scale[axis], start = mid.lo[axis];
     uint32_t left = 0;
     for (uint32_t i = 0; i < n; i++) {
-        int b = (int)((rays_middle(&r[i], axis) - mid.lo[axis]) * scale);
-        if (b > RAYS_BINS - 1) b = RAYS_BINS - 1;
+        int b = (int)((rays_middle(&r[i], axis) - start) * scale);
+        if (b > most_bins - 1) b = most_bins - 1;
         if (b <= bin) {
             const struct rays_ref t = r[i];
             r[i] = r[left], r[left++] = t;
@@ -212,8 +239,13 @@ static uint32_t rays_split(struct rays_build *w, struct rays_ref *r, uint32_t n,
 }
 
 static struct rays_box rays_bounds(const struct rays_ref *r, uint32_t n) {
-    struct rays_box b = rays_nothing;
-    for (uint32_t i = 0; i < n; i++) rays_grow(&b, &r[i].b);
+    struct rays_wide w = rays_wide_nothing;
+    for (uint32_t i = 0; i < n; i++) {
+        const struct rays_wide b = rays_load(&r[i]);
+        rays_wide_grow(&w, b.lo, b.hi);
+    }
+    struct rays_box b;
+    memcpy(b.lo, &w.lo, 12), memcpy(b.hi, &w.hi, 12);
     return b;
 }
 
@@ -250,7 +282,7 @@ static void *rays_range(void *arg) {
         go[c] = 1;
     }
     pthread_t other;
-    int started = go[0] && go[1] && t.threads > 1 && t.count > 8000 && !pthread_create(&other, NULL, rays_range, &below[1]);
+    int started = go[0] && go[1] && t.threads > 1 && t.count > 1500 && !pthread_create(&other, NULL, rays_range, &below[1]);
     if (go[0]) rays_range(&below[0]);
     if (started) pthread_join(other, NULL);
     else if (go[1]) rays_range(&below[1]);
@@ -282,7 +314,7 @@ static uint32_t rays_pack(struct air_rays_node *to, const struct air_rays_node *
 }
 
 static int rays_threads(uint32_t count) {
-    return count < 20000 ? 1 : 8;
+    return count < 3000 ? 1 : 8;
 }
 /* the hierarchy over the refs, reordered; its nodes' number, 0 when out of memory */
 static uint32_t rays_hierarchy(struct rays_ref *refs, uint32_t count, uint32_t leaf, struct air_rays_node **out) {
