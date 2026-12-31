@@ -452,12 +452,14 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 Metal GPU | [23329](https://browser.geekbench.com/v7/gpu/554783) | [45841](https://browser.geekbench.com/v7/gpu/554503) <sup>1</sup> | [137433](https://browser.geekbench.com/v7/gpu/554414) | [157198](https://browser.geekbench.com/v7/gpu/554371) | [240687](https://browser.geekbench.com/v7/gpu/563532) | [88869](https://browser.geekbench.com/v7/gpu/554923) | [77418](https://browser.geekbench.com/v7/gpu/559022) | [357621](https://browser.geekbench.com/v7/gpu/564747) | [55821](https://browser.geekbench.com/v7/gpu/548253) | [363052](https://browser.geekbench.com/v7/gpu/558798) | [218841](https://browser.geekbench.com/v7/gpu/563505) | [115481](https://browser.geekbench.com/v7/gpu/563663) |
 | Llama 3.2 3B prompt processing (tokens/s) | 202.4 | 424.1 | 1180 | 2268 | 2699.9 | 1800 | 1209.5 | 8152 | 555.1 | 10170.2 | 2068.9 | 1094.2 |
 | Llama 3.2 3B token generation (tokens/s) | 30.9 | 64.1 | 127.7 | 147.6 | 205.5 | 117.2 | 97.7 | 338.4 | 45.9 | 284.9 | 167.7 | 94.0 |
-| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 254 <sup>2</sup> | 636 <sup>2</sup> | 211 | Untested | Untested | Untested |
-| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 92 | 147 | 100 | Untested | Untested | Untested |
+| vkQuake at 1920x1080, full screen (fps) | ➖ | ➖ | Untested | Untested | 95 | 304 <sup>2</sup> | 254 <sup>2</sup> | 636 <sup>2</sup> | 211 | 536 <sup>3</sup> | Untested | Untested |
+| Godot's third-person shooter demo, 1280x720 window (fps) | ➖ | ➖ | 69 | 66 | 79 | 105 | 92 | 147 | 100 | 563 <sup>3</sup> | Untested | Untested |
 
 1. <sub>With the memory clock on automatic. The other cards' was held high.</sub>
 
 2. <sub>Straight to the card's own monitor (`draw --direct`). In a window: 170 on the RTX 3060, 183 on the RTX A2000, 260 on the RTX PRO 6000.</sub>
+
+3. <sub>Over Screen Sharing, without a monitor. vkQuake is the average of two runs, 554 and 519.</sub>
 
 ## Install
 
