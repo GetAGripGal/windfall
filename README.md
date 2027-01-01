@@ -50,7 +50,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅ <sup>1</sup></td>
       <td>✅</td>
       <td>✅ <sup>1</sup></td>
-      <td>Untested</td>
+      <td>➖ <sup>12</sup></td>
       <td>✅</td>
       <td>✅</td>
       <td>✅ <sup>1</sup></td>
@@ -296,7 +296,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>➖</td>
       <td>➖</td>
       <td>✅</td>
-      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -311,7 +311,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>➖</td>
       <td>➖</td>
       <td>✅</td>
-      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -356,7 +356,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>9</sup> In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).<br>
 <sup>10</sup> [Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.<br>
 <sup>11</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.<br>
-<sup>12</sup> RX 7700 XT results are from an M5 MacBook Air with a Thunderbolt 3 dock. Blender 4.2 Cycles passed the CPU image comparison with hardware ray tracing off.
+<sup>12</sup> RX 7700 XT results are from an M5 MacBook Air with a Thunderbolt 3 dock. HDMI 2.1 output failed on this setup. DisplayPort is untested. Blender 4.2 Cycles passed the CPU image comparison with hardware ray tracing off.
 
 </details>
 
@@ -371,10 +371,10 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | Geekbench 7 <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
 | Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested |
 | 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | ✅ | Untested | ✅ | ➖ | ➖ | ➖ |
+| Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ |
 | Blender's Cycles | Untested | Untested | Untested | ✅ | ✅ | ✅ | Untested | Untested | ✅ |
 | Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
-| Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
+| Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | HDMI 2.1 ➖; DP untested | ✅ | ✅ | ✅ | ✅ |
 | Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
 | eGPU hotplug | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
 | Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |

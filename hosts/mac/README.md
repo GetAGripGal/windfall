@@ -15,7 +15,8 @@ Use the driver extension and `windfall-amdgpu` from the same build. Other revisi
 are excluded. On an M5 MacBook Air with macOS 27.2.1 and a Thunderbolt 3 dock,
 the 12 GB RX 7700 XT passed `./windfall-mac test` (Metal blits and compute) on
 2027-01-01. It also ran Minecraft 26.2 through MoltenVK and passed the Blender 4.2
-Cycles benchmark's image check. Display output and sleep/resume remain untested on this card.
+Cycles benchmark's image check. HDMI 2.1 output failed on this setup. DisplayPort and
+sleep/resume remain untested on this card.
 
 ## Install
 
@@ -243,7 +244,8 @@ copies macOS's list to a file beside it, and needs your password.
 ## Video encoding and decoding
 
 `./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds the encoder and decoder of an RX 9070 XT or an Nvidia card, for H.264 and HEVC (8 bits,
-and HEVC with 10 bits to decode). It also works on a PRO W7700. Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far.
+and HEVC with 10 bits to decode). It also works on a PRO W7700. The RX 7700 XT passed
+8-bit H.264 and HEVC encoding and decoding. Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far.
 
 ```sh
 ./windfall-mac video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 20M -tag:v hvc1 -c:a copy out.mp4
@@ -260,6 +262,18 @@ On an M4 mini (2026-12-30, the RTX 3080 Ti and the PRO W7700 on 2026-12-31), in 
 | Decode HEVC | 94.7 | 95.5 | 123.8 | 160.8 |
 | HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | | | 62.7 |
 | HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | | | 60.9 |
+
+On an M5 MacBook Air with a Thunderbolt 3 dock (2027-01-01), in 4K frames per second.
+`video-bench.sh` used FFmpeg 9.1, 8-bit video and a 20 Mbit/s target for encoding.
+Each result is the faster of two 600-frame runs. The Windfall video service logged
+both codecs on the RX 7700 XT's VCN 4.0 block.
+
+| Test | RX 7700 XT | M5 media engine |
+|:---|---:|---:|
+| Encode H.264 | 104.5 | 71.9 |
+| Encode HEVC | 143.8 | 68.9 |
+| Decode H.264 | 83.8 | 226.3 |
+| Decode HEVC | 29.4 | 239.4 |
 
 - The Mac has an encoder and decoder of its own, so a program that works doesn't prove that the card did it. `/tmp/windfall-video.log` has a line for
   each stream on the card, or `/tmp/windfall-nvidia.log` with an Nvidia card.
