@@ -100,7 +100,7 @@ static int early_on(void) {
     static int on = -1;
     if (on >= 0) return on;
     const char *want = getenv("WINDFALL_APP_EARLY");
-    int n = want ? atoi(want) : sysconf(_SC_NPROCESSORS_ONLN) >= 32 ? 6 : 0;
+    int n = want ? atoi(want) : sysconf(_SC_NPROCESSORS_ONLN) >= 32 ? 3 : 0;
     if (!copies || replaying) n = 0;
     early.least = want ? 0 : 16384;
     for (int i = 0; i < n && i < 16; i++) {
