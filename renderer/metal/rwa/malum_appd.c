@@ -175,6 +175,10 @@ struct obj {
     int near[2];    /* ... and stores nothing through them */
     int reaches[2]; /* ... or may read any buffer that the app declared (MA_USE) */
     int encoded;    /* an argument buffer with members that only MA_ENCODE tells of */
+    uint64_t early[2], now[2]; /* a copied buffer: what the last request but this one compared of it, and this one (malum_early.h) */
+    unsigned early_at, early_stop, early_listed, early_same; /* ... the requests that `now` is of, in which its memory was written here,
+                              * that a helper last saw it in, and in which one found `same` unchanged */
+    uint64_t same[2];
     uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
     const char *looked_as, *came_from;
     unsigned drawn_in, out_in; /* a linear texture: the commands that last wrote it and that last sent its texels out */
@@ -234,8 +238,10 @@ static struct obj *get(uint32_t id, int kind) {
 /* a texture that could not be made: its ID stays taken, and work that names it is refused, not run without it */
 static int lost(uint32_t id) { return id && id < n_objs && objs[id] && objs[id]->kind == K_TEXTURE && !objs[id]->tex; }
 #define NO_TEXTURE "a texture that could not be made"
+static void early_quiet(void);
 static struct obj *put(uint32_t id, int kind) {
     if (!id || id > 1u << 22) return NULL;
+    early_quiet();
     if (id >= n_objs) {
         uint32_t n = id + 1024;
         struct obj **q = realloc(objs, n * sizeof *q);
@@ -267,6 +273,7 @@ static int bad(const char *what) {
     snprintf(why, sizeof why, "%s", what);
     return -1;
 }
+#include "malum_early.h"
 static int settle(void) {
     if (!pending) return 0;
     pending = 0;
@@ -359,7 +366,7 @@ static uint32_t late_go(void) {
     return n;
 }
 static void arrive(struct obj *o) {
-    if (o && o->late) late_wait(o->late), o->late = 0;
+    if (o && o->late) late_wait(o->late), o->late = 0, o->early_stop = early.req;
 }
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
@@ -424,6 +431,7 @@ static struct obj *spare(const struct ma_render_pipe *m, uint64_t sum) {
 static void drop(uint32_t id) {
     struct obj *o = id < n_objs ? objs[id] : NULL;
     if (!o) return;
+    early_quiet();
     quiet[id] = 0;
     if (o->asked) {
         struct obj **at = &spares[spare_at++ % SPARES], *oldest = *at;
@@ -453,9 +461,15 @@ static int compares_on;
 static struct compared { const char *why; uint32_t times, buffers, last; uint64_t bytes, ns; } compared[16];
 static uint64_t compared_ns(void);
 static int compare_in(struct obj *o, uint64_t from, uint64_t to) {
-    if (!compares_on) return rwa_buffer_in(o->buf, from, to, why, sizeof why);
+    if (early_found(o, from, to)) return 0;
+    if (!compares_on) {
+        const int rc = rwa_buffer_in(o->buf, from, to, why, sizeof why);
+        early_note(o, from, to);
+        return rc;
+    }
     const uint64_t began = compared_ns();
     const int rc = rwa_buffer_in(o->buf, from, to, why, sizeof why);
+    early_note(o, from, to);
     for (unsigned i = 0; i < 16; i++) {
         struct compared *c = &compared[i];
         if (c->why && c->why != reading) continue;
@@ -545,7 +559,8 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
 /* the card writes it */
 static unsigned marks; /* counts what a stage was found to write */
 static const struct obj *in_row; /* the last command was a draw with this pipeline (or a declaration): see draw() */
-static void linear_old(struct obj *b) { /* the textures over it look at its bytes again */
+static void linear_old(struct obj *b) { /* its memory was written: the textures over it look at its bytes again */
+    b->early_stop = early.req;
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
@@ -1032,6 +1047,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         if (h[i].data) {
             reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
+            early_member(o->id);
             if ((copies || o->linear) && h[i].write && !p->near[stage]) buf_written(o);
             if (rwa_argbuf_encode_buffer(b->buf, base, h[i].member, o->buf, offset, why, sizeof why)) return -1;
             continue;
@@ -3285,6 +3301,8 @@ static void times_report(void) {
         printf("renderer %d: %.2f ms for %u comparisons of %llu KB in about %u buffers: %s\n", (int)getpid(), (double)compared[i].ns / 1e6, compared[i].times,
                (unsigned long long)(compared[i].bytes >> 10), compared[i].buffers, compared[i].why);
     memset(compared, 0, sizeof compared);
+    if (early.threads) printf("renderer %d: helpers saved %llu comparisons of %llu KB\n", (int)getpid(), (unsigned long long)early.saved, (unsigned long long)(early.saved_bytes >> 10));
+    early.saved = early.saved_bytes = 0;
     memset(at_once, 0, sizeof at_once), memset(stops, 0, sizeof stops), memset(brought, 0, sizeof brought);
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
@@ -3613,6 +3631,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
         memcpy(in, data, len);
         rec_request(in, len);
         warm_scan(in, len);
+        early_start(in, len);
         double t0 = now_ms(), longest = t0 - began;
         char longest_name[sizeof named] = "the scan for new draws";
         for (uint32_t at = 0; at + sizeof(struct ma_cmd) <= len;) {
@@ -3646,6 +3665,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
             cmds++;
         }
         warm_end();
+        early_quiet();
         if (now_ms() - began > 200 && slow++ < 200)
             /* little processor time means a wait; work queued earlier counts for the command that waits for it */
             printf("app %d: %u commands took %.0f ms, %.0f ms of processor time, longest %.0f ms in %s\n", (int)app, cmds,
