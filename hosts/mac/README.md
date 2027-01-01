@@ -25,10 +25,25 @@ Integrity Protection (SIP) off, unless you [sign it yourself](#with-sip-on). Lea
 4. Run `./windfall-mac start VBIOS`. The Mac doesn't run the card's VBIOS, so this needs a copy. On Linux:
    `cd /sys/bus/pci/devices/ADDRESS; echo 1 >rom; cat rom >/root/vbios.bin; echo 0 >rom` (as root). An RX 580 or 460 needs no copy: leave VBIOS out, and
    `start` reads it from the card. It needs no password.
+   Or click Connect under [the icon in the menu bar](#the-icon-in-the-menu-bar).
 5. Run `./windfall-mac test`.
 
 Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
 `csrutil status` should say `enabled`.
+
+## The icon in the menu bar
+
+`install` also opens `Windfall.app`, a chip in the menu bar: filled while the card runs, pale without a card, a triangle if something went wrong. It has run on GitHub's virtual
+Mac with a stand-in for the card, not with a real one yet.
+
+- **Connect** and **Disconnect** are `windfall-mac start` and `stop`. Disconnect before you unplug the dock. It first names the programs that have the card open, because they get errors.
+- **Connect Automatically** connects the card as soon as macOS finds it: when you plug the dock in, and after a login. The app then opens at login. It asks about this once, when it first opens.
+  A card that you disconnected stays so until you plug it in again. If the Mac goes down while the card starts, this turns itself off.
+- An RX 6700 XT, PRO W7700 or RX 9070 XT needs its VBIOS file once. The app keeps a copy for each card in `~/Library/Application Support/Windfall/VBIOS`.
+- While the card is connected, [the Mac doesn't go to sleep by itself](#sleep-restarts-and-the-docks-power). Disconnect allows that again.
+- It only starts and stops the card. Programs still need `windfall-mac run`, `draw` or `video`, or [`list on`](#the-card-in-the-list-of-every-app), and a second display `desktop`.
+- It uses the folder that you ran `install` from, so keep that. If you move it, run `install` again there. In Downloads, Desktop or Documents, macOS asks whether Windfall may read it.
+- Quitting the icon leaves the card as it is. For a start with options, such as `--clocks max` or `--monitor any`, use Terminal; the icon shows that card, too.
 
 ## With SIP on
 
@@ -350,8 +365,8 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
 - [keeper.cpp](keeper.cpp): the background program, with what it does and when in [keeper.hpp](keeper.hpp). [test_keeper.sh](test_keeper.sh) runs it
   with `windfall-mac` on a Mac without a card.
 - [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
-- [app/](app/): `Windfall.app`, which macOS wants around a driver extension.
+- [app/](app/): `Windfall.app`, which macOS wants around a driver extension, with [the icon in the menu bar](app/menu.mm).
 - [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate, and [sign_ci.sh](sign_ci.sh) runs it on GitHub.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
-- [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it. [helper.sh](stand_in/helper.sh) checks there that programs reach the driver through the app when macOS refuses them.
+- [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it. [menu.sh](stand_in/menu.sh) clicks through the icon's menu there. [helper.sh](stand_in/helper.sh) checks there that programs reach the driver through the app when macOS refuses them.

@@ -47,7 +47,8 @@ xcrun --sdk driverkit clang++ "${TARGET[@]}" "${FLAGS[@]}" "${OBJECTS[@]}" -fram
 sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$OBJ/Info.plist" >"$DEXT/Info.plist"
 
 xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=26.0 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter \
-    -I"$PROJECT/include" "$HERE/app/main.m" "$HERE/app/helper.c" -framework Foundation -framework IOKit -framework SystemExtensions -o "$APP/Contents/MacOS/Windfall"
+    -I"$PROJECT/include" -I"$HERE" "$HERE/app/main.m" "$HERE/app/helper.c" "$HERE/app/menu.mm" -lc++ -framework AppKit -framework ServiceManagement \
+    -framework UniformTypeIdentifiers -framework Foundation -framework IOKit -framework SystemExtensions -o "$APP/Contents/MacOS/Windfall"
 sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$HERE/app/Info.plist" >"$APP/Contents/Info.plist"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 codesign --force --sign - --timestamp=none --entitlements "$OBJ/driver.entitlements" "$DEXT"

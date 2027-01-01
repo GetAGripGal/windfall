@@ -565,7 +565,7 @@ You need:
    ./windfall-mac test
    ```
 
-Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
+Run `start` again after each restart of the Mac, or when the dock was off or unplugged. Or let [Windfall's icon in the menu bar](hosts/mac/README.md#the-icon-in-the-menu-bar) do that: it connects the card by itself or with a click. Apps don't see the card by themselves until you run `list on`; without it, start them through `windfall-mac`:
 
 | To | Run |
 |:---|:---|

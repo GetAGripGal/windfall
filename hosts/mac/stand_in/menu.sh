@@ -1,0 +1,136 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The icon in the menu bar, with the real windfall-mac, keeper and driver service, and a stand-in for the card and for windfall-amdgpu. It clicks
+# through the menu. Only for GitHub's Mac, a virtual machine that is thrown away. Needs no package.
+set -euo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for GitHub's Mac" >&2; exit 1; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PROJECT="$(cd "$HERE/../../.." && pwd)"
+OUT="$PROJECT/build/stand-in-menu"
+ID=org.windfall.mac
+source "$HERE/activate.sh"
+mkdir -p "$OUT"
+WINDFALL_STAND_IN=1 "$HERE/../build.sh" >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
+cd "$OUT"
+"$HERE/../build_keeper.sh" windfall-keeper
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$PROJECT/include" "$HERE/program.m" -framework Foundation -framework IOKit -framework Metal -o program
+cat >hold.c <<'END'
+#include <IOKit/IOKitLib.h>
+#include <unistd.h>
+#include "windfall_connect.h"
+#include "windfall_service.h"
+int main(void) { io_connect_t c; return IOServiceOpen(wf_find_accelerator(), mach_task_self(), 0, &c) ? 1 : (int)sleep(600); }
+END
+xcrun clang -I"$PROJECT/include" hold.c -framework IOKit -o some-program
+cp "$HERE/../windfall-mac" "$HERE/../card.sh" .
+: >firmware.sha256
+cat >windfall-amdgpu <<'END'
+#!/bin/bash
+here=$(dirname "$0")
+case $1 in
+gfx-ready) "$here/program" state ;;
+gfx-init) echo "init ${WINDFALL_ROM:-}" >>"$here/calls"; [ ! -e "$here/fails" ] || { echo "a made-up failure"; exit 1; }; "$here/program" start ;;
+gfx-stop) echo stop >>"$here/calls"; "$here/program" stop ;;
+esac
+END
+chmod +x windfall-amdgpu
+
+failures=0
+fail() { echo "FAILED: $*"; failures=$((failures + 1)); }
+pass() { echo "PASS: $*"; }
+calls() { [ "$(cat calls 2>/dev/null | wc -l | tr -d ' ')" -ge "$1" ]; }
+running() { pgrep -qf "^$OUT/windfall-keeper " && grep -q 'the card is running' /tmp/windfall-keeper.log; }
+wait_for() { for _ in $(seq "$1"); do ! "${@:2}" || return 0; sleep 1; done; return 1; }
+picture() { screencapture -x "$OUT/$1.png" || true; }
+open_icon() { open /Applications/Windfall.app; wait_for 20 pgrep -qf '^/Applications/Windfall.app/Contents/MacOS/Windfall$'; sleep 3; }
+quit_icon() { pkill -f '^/Applications/Windfall.app/Contents/MacOS/Windfall$'; sleep 1; }
+items() { # opens the menu, prints it, and leaves it open
+    osascript -e 'tell application "System Events" to tell process "Windfall"
+        ignoring application responses
+            click menu bar item 1 of menu bar (count menu bars)
+        end ignoring
+    end tell' >/dev/null
+    sleep 2
+    osascript -e 'tell application "System Events" to tell process "Windfall" to get name of menu items of menu 1 of menu bar item 1 of menu bar (count menu bars)'
+}
+click() { osascript -e "tell application \"System Events\" to tell process \"Windfall\" to click menu item \"$1\" of menu 1 of menu bar item 1 of menu bar (count menu bars)" >/dev/null; }
+
+sudo cp -R "$PROJECT/build/mac/Windfall.app" /Applications/
+activate
+trap 'picture end; cat /tmp/windfall-keeper.log "$TMPDIR/windfall-menu.log" calls 2>/dev/null || true; log show --last 5m --style compact --predicate "process == \"Windfall\" && messageType >= 16" | tail -30' ERR
+defaults write $ID Tools "$OUT"
+defaults write $ID Automatic -bool true
+ioreg -rn WindfallAccelerator -l -w0 | head -40
+roms="$HOME/Library/Application Support/Windfall/VBIOS"
+mkdir -p "$roms"
+
+echo "== without its VBIOS file, the icon asks"
+open_icon; sleep 3; picture asks
+! calls 1 || fail "started without the VBIOS"
+quit_icon
+ids() { ioreg -rc IOPCIDevice -l -w0 | grep -B60 -A60 WindfallAccelerator | sed -n "s/.*\"$1\" = <\(..\)\(..\).*/\2\1/p" | tail -1; }
+rom="$roms/1af4-1059-$(ids subsystem-vendor-id)-$(ids subsystem-id).rom"
+echo made-up >"$rom"
+
+echo "== the card is there when the icon starts"
+open_icon
+if wait_for 30 running; then pass "connected by itself"; else fail "didn't connect"; fi
+[ "$(cat calls)" = "init $rom" ] || { fail "called"; cat calls; }
+wait_for 10 ./program state || fail "the driver doesn't run"
+sleep 6
+./some-program & holder=$!
+sleep 1
+menu=$(items); echo "$menu"; picture connected
+for text in ": connected" "In use by some-program" "doesn't go to sleep" "Disconnect" "Connect Automatically"; do grep -q "$text" <<<"$menu" || fail "the menu lacks $text"; done
+pmset -g assertions | grep Windfall || fail "the Mac may sleep"
+
+echo "== Disconnect, with a program on the card"
+click Disconnect; sleep 2; picture warns
+calls 2 && fail "stopped without asking"
+kill $holder
+osascript -e 'tell application "System Events" to tell process "Windfall" to click button "Disconnect" of window 1' >/dev/null
+if wait_for 30 calls 2 && [ "$(tail -n 1 calls)" = stop ]; then pass "disconnected"; else fail "didn't disconnect"; fi
+sleep 8
+! running && [ "$(wc -l <calls)" -eq 2 ] || fail "connected it again after Disconnect"
+! pmset -g assertions | grep Windfall || fail "the Mac still can't sleep"
+quit_icon; open_icon; sleep 8
+[ "$(wc -l <calls)" -eq 2 ] || fail "a new start of the icon connected it again"
+
+echo "== unplugged and plugged in again"
+rm calls
+sudo pkill -9 -f 'org.windfall.mac.driver' # macOS starts the driver again, with a new service
+if wait_for 40 running; then pass "connected again"; else fail "didn't connect again"; fi
+quit_icon; sleep 3
+if running; then pass "the card goes on without the icon"; else fail "quitting the icon stopped the card"; fi
+
+echo "== Connect by hand, and one that fails"
+./windfall-mac stop >/dev/null; rm -f calls
+defaults write $ID Automatic -bool false
+open_icon; sleep 3
+! calls 1 || fail "connected although it shouldn't"
+touch fails
+items; click Connect
+if wait_for 30 calls 2; then pass "tried twice"; else fail "didn't try twice"; fi
+sleep 2; picture failed
+osascript -e 'tell application "System Events" to tell process "Windfall" to click button 1 of window 1' >/dev/null
+rm fails calls; sleep 1
+menu=$(items); echo "$menu"; grep -q "What Went Wrong" <<<"$menu" || fail "the menu doesn't say that it failed"
+click Connect
+if wait_for 30 running; then pass "connected by hand"; else fail "Connect did nothing"; fi
+quit_icon; ./windfall-mac stop >/dev/null; rm -f calls
+
+echo "== the Mac went down during a start"
+defaults write $ID Automatic -bool true
+defaults write $ID Starting another-boot
+open_icon; sleep 6
+! calls 1 || fail "started the card again"
+[ "$(defaults read $ID Automatic)" = 0 ] || fail "still automatic"
+picture went-down
+
+echo "== Connect Automatically"
+items >/dev/null; click "Connect Automatically"
+if wait_for 30 running; then pass "turned on"; else fail "turning it on did nothing"; fi
+sfltool dumpbtm 2>/dev/null | grep -A12 -i 'windfall' | head -40 || true
+quit_icon; ./windfall-mac stop >/dev/null
+
+[ $failures = 0 ] || { echo "$failures failed"; exit 1; }

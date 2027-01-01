@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Windfall on a stock Apple silicon Mac, with the card in a Thunderbolt or USB4 dock. Beside it: Windfall.app,
 # windfall-amdgpu, windfall-nvidia, windfall-keeper, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
-#   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery), or sign.sh first
+#   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery), or sign.sh first. Also an icon in
+#                                  the menu bar that connects and disconnects the card. Keep this folder: the icon uses it
 #   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580.
 #                                  A program stays in the background: it stops the card before the Mac sleeps or restarts, and keeps
 #                                  the Mac from sleeping by itself. --sleep yes: only while programs use the card
@@ -221,6 +222,7 @@ END
     launchctl bootstrap "$domain" "$plist" || echo "macOS didn't take Windfall's helper, so programs can't reach the card" >&2
     rm -rf "$(dirname "$plist")"
 }
+menu_end() { pkill -f "^$APP/Contents/MacOS/Windfall\$" || true; } # the icon in the menu bar; the card goes on
 helper_end() { launchctl bootout "user/$(id -u)/$HELPER" 2>/dev/null || true; }
 
 case "${1:-}" in start|stop|card-start|card-stop|desktop|test|run|draw|video|status|helper) helper_job ;; esac
@@ -237,12 +239,15 @@ Shut down, hold the power button until the startup options appear, open Options 
     (fetch_firmware amdgpu firmware firmware.sha256) || echo "\`start\` will try again. The driver doesn't need it yet" >&2
     xattr -dr com.apple.quarantine "$HERE" 2>/dev/null || true # a browser's download mark: ad hoc signatures fail it
     helper_end
+    menu_end
     rm -rf "$APP"
     cp -R "$HERE/Windfall.app" "$APP"
     "$APP/Contents/MacOS/Windfall" install
     [ ! -d "$PLUGIN" ] || diff -rq "$HERE/WindfallMetal.bundle" "$PLUGIN" >/dev/null || echo "Now run '$0 list on' again: other programs still have the last version"
     for _ in 1 2 3; do old_driver || break; sleep 1; done
     ! old_driver || echo "$REPLUG"
+    defaults write org.windfall.mac Tools "$HERE" # the icon runs this script
+    open -g "$APP" || echo "Open $APP on the Mac's desktop for the icon in the menu bar"
     ;;
 start)
     args=()
@@ -412,9 +417,13 @@ uninstall)
     [ -d "$APP" ] || die "$APP is not there"
     [ ! -d "$PLUGIN" ] || sudo rm -rf "$PLUGIN" || echo "$PLUGIN stays: macOS protects it while System Integrity Protection is on" >&2
     helper_end
+    menu_end
     "$APP/Contents/MacOS/Windfall" uninstall
     rm -rf "$APP"
+    defaults delete org.windfall.mac 2>/dev/null || true
+    roms="$HOME/Library/Application Support/Windfall"
+    [ ! -d "$roms" ] || echo "Your copies of the cards' VBIOS files stay in $roms"
     ! sip_off || echo "Now turn System Integrity Protection back on: 'csrutil enable' in Recovery's Terminal, then restart."
     ;;
-*) sed -n '3,22s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '3,23s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
