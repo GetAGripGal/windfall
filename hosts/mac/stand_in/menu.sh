@@ -128,6 +128,19 @@ click Connect
 if wait_for 30 running; then pass "connected by hand"; else fail "Connect did nothing"; fi
 quit_icon; ./windfall-mac stop >/dev/null; rm -f calls
 
+echo "== an update that isn't finished"
+mkdir -p bin
+printf '#!/bin/sh\necho "org.windfall.mac.driver (0.1/1)\tWindfall\t[terminating for upgrade via delegate]"\n' >bin/systemextensionsctl
+chmod +x bin/systemextensionsctl
+sed -i '' "2i\\
+PATH=$OUT/bin:\$PATH
+" windfall-mac
+open_icon; items >/dev/null; click Connect; sleep 4
+osascript -e 'tell application "System Events" to tell process "Windfall" to click button 1 of window 1' >/dev/null
+sleep 1; items | tee /dev/stderr | grep -q "Restart the Mac to finish" || fail "the menu doesn't ask for a restart"
+! calls 1 || fail "started with the old driver"
+quit_icon; cp "$HERE/../windfall-mac" .
+
 echo "== the Mac went down during a start"
 defaults write $ID Automatic -bool true
 defaults write $ID Starting another-boot

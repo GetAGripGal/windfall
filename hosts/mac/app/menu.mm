@@ -212,7 +212,10 @@ static void changed(void *menu, io_iterator_t found) {
         if (_card.programs.count) [self add:[@"In use by " stringByAppendingString:[_card.programs componentsJoinedByString:@", "]] action:nil];
         [self add:@"The Mac doesn't go to sleep by itself meanwhile" action:nil];
     }
-    if (_problem) [self add:@"What Went Wrong…" action:@selector(explain)];
+    if (_problem) {
+        if ([_problem containsString:@"the driver from before the update"]) [self add:@"Restart the Mac to finish Windfall's update" action:nil]; // windfall-mac's REPLUG
+        [self add:@"What Went Wrong…" action:@selector(explain)];
+    }
     [_item.menu addItem:NSMenuItem.separatorItem];
     if (_card.running) [self add:@"Disconnect" action:_busy ? nil : @selector(disconnect)];
     else [self add:@"Connect" action:_busy || !_card ? nil : @selector(connectNow)];
