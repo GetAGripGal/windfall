@@ -321,27 +321,22 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 ✅ works, ➖ not working yet. An empty cell means the card doesn't have it.
 
-1. <sub>The Radeon Pro W5500, the PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.</sub>
+<details>
+<summary>View Footnotes</summary>
 
-2. <sub>On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.</sub>
+<sup>1</sup> The Radeon Pro W5500, the PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
+<sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
+<sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
+<sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
+<sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
+<sup>7</sup> A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).<br>
+<sup>8</sup> The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).<br>
+<sup>9</sup> In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).<br>
+<sup>10</sup> [Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.<br>
+<sup>11</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.
 
-3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
-
-4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.</sub>
-
-5. <sub>H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.</sub>
-
-6. <sub>On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.</sub>
-
-7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
-
-8. <sub>The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).</sub>
-
-9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
-
-10. <sub>[Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.</sub>
-
-11. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.</sub>
+</details>
 
 ### Apple silicon Macs
 
@@ -365,21 +360,19 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 
 ✅ works, ➖ not working yet.
 
-1. <sub>Started with `windfall-mac run`.</sub>
+<details>
+<summary>View Footnotes</summary>
 
-2. <sub>llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).</sub>
+<sup>1</sup> Started with `windfall-mac run`.<br>
+<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).<br>
+<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.<br>
+<sup>4</sup> H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).<br>
+<sup>5</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
+<sup>6</sup> [How to try it](hosts/mac-desktop).<br>
+<sup>7</sup> The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.<br>
+<sup>8</sup> With a driver that you sign with your own paid Apple Developer account, and not for everything above ([how, and what works](hosts/mac#with-sip-on)). The released package needs SIP off.
 
-3. <sub>One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.</sub>
-
-4. <sub>H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).</sub>
-
-5. <sub>For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).</sub>
-
-6. <sub>[How to try it](hosts/mac-desktop).</sub>
-
-7. <sub>The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.</sub>
-
-8. <sub>With a driver that you sign with your own paid Apple Developer account, and not for everything above ([how, and what works](hosts/mac#with-sip-on)). The released package needs SIP off.</sub>
+</details>
 
 ## Install
 
