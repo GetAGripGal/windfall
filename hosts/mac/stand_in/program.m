@@ -6,6 +6,7 @@
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #include <objc/runtime.h>
+#include "windfall_connect.h"
 #include "windfall_service.h"
 
 static int hand_off(BOOL start) {

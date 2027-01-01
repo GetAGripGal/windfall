@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "windfall_abi.h"
+#include "windfall_connect.h"
 #include "windfall_service.h"
 
 extern char **environ;

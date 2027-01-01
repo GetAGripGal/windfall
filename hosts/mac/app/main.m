@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Windfall.app: macOS installs a driver extension only at the request of the app that contains it.
 // Usage: /Applications/Windfall.app/Contents/MacOS/Windfall install|uninstall
+// With "helper" it is what opens the driver for other programs (helper.c). launchd starts that.
 #import <Foundation/Foundation.h>
 #import <SystemExtensions/SystemExtensions.h>
+
+int helper(void);
 
 @interface Request : NSObject <OSSystemExtensionRequestDelegate>
 @end
@@ -28,6 +31,7 @@
 @end
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "helper")) return helper();
     @autoreleasepool {
         const BOOL install = argc == 2 && !strcmp(argv[1], "install");
         if (!install && (argc != 2 || strcmp(argv[1], "uninstall"))) {

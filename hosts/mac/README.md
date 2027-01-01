@@ -68,6 +68,13 @@ A MacBook asks whether to allow a new accessory when you connect the dock: unloc
 runs, because closing the lid is [a sleep](#sleep-restarts-and-the-docks-power).
 The profiles hold your name and your Macs' IDs, and so does the signed `Windfall.app`: don't publish them. They expire after a year.
 
+The driver profile can lack "DriverKit Allow Any UserClient" if the app's profile has "DriverKit UserClient Access" for `org.windfall.mac.driver`. macOS then lets only
+`Windfall.app` open the driver. `windfall-mac` has launchd start the app's helper when a program needs the card: it makes the calls for the program and shares the card's memory with it.
+Programs in the App Sandbox can't reach the helper. `WINDFALL_CONNECT=helper` before `windfall-mac` takes this way with any build, for tests; the helper writes to
+`/tmp/windfall-helper.log`. On an M4 mini with SIP off, Llama 3.2 3B
+then writes 143.8 instead of 145.4 tokens/s with a PRO W7700, and vkQuake runs at 521 instead of 524 fps with an RTX 3080 Ti. The checks, video and a second display work, too. A build
+that only the app may open has run just on GitHub's virtual Mac, with a stand-in for the card. Untested: unplugging the dock while a program uses the card this way.
+
 What works with SIP on. ✅ ran on that MacBook Air; the rest is from Apple's documentation, macOS's code and tests without a card:
 
 | | With SIP on |
@@ -347,4 +354,4 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
 - [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate, and [sign_ci.sh](sign_ci.sh) runs it on GitHub.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).
-- [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it.
+- [stand_in/](stand_in/): the driver with memory in place of the card, for a virtual Mac. [try.sh](stand_in/try.sh) checks there which programs list it. [helper.sh](stand_in/helper.sh) checks there that programs reach the driver through the app when macOS refuses them.

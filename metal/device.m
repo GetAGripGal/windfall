@@ -67,6 +67,7 @@
 #include "paco_compile.h"
 #include "paco_texture.h"
 #include "windfall_abi.h"
+#include "windfall_connect.h"
 #include "parts.h"
 #include "addon_slot.h" /* ADDON_APPS_LIST */
 
