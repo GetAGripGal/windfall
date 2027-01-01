@@ -1488,7 +1488,13 @@ static uint32_t scratch_wave_bytes(uint32_t bytes) {
     return ((bytes + unit - 1) & ~(unit - 1)) | unit;
 }
 /* The most waves with scratch memory, of a shader engine from GFX11 on, of the card before */
-static uint32_t scratch_most_waves(void) { return gPol.gfx12 || gPol.gfx11 ? 512 : 2048; }
+static uint32_t scratch_most_waves(void) {
+    static int asked = -1; /* WINDFALL_SCRATCH_WAVES=n, for tests */
+    if (asked < 0) asked = getenv("WINDFALL_SCRATCH_WAVES") ? atoi(getenv("WINDFALL_SCRATCH_WAVES")) & ~31 : 0;
+    if (asked > 0) return (uint32_t)asked;
+    /* Navi 14: 32 for each of a W5500's 22 compute units, as Mesa counts them (max_scratch_waves). With 2048 Geekbench hung one. */
+    return gPol.gfx12 || gPol.gfx11 ? 512 : gPol.gfx10_1 ? 704 : 2048;
+}
 /* An Nvidia processor pair has 96 warps, Navi 48 four shader engines with 512 waves each, GFX11 up to six engines.
  * Before GFX11 all of them share the waves. */
 static uint32_t scratch_engines(void) { return gPol.nvidia ? nvidia_pairs() : gPol.gfx12 ? 4 : gPol.gfx11 ? 6 : 1; }
