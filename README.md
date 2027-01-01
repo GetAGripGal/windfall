@@ -367,16 +367,16 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 | | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 7700 XT | RX 9070 XT | RTX 3060 | RTX A2000 | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
-| Geekbench 7 <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
-| Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested |
-| 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | [✅](hosts/mac/README.md#llamacpp-on-the-rx-7700-xt) | ✅ | ✅ | ✅ | ✅ |
+| Geekbench 7 <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ | Untested | ✅ | Untested |
+| 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | Minecraft ✅; Godot ➖ | ✅ | ✅ | ✅ | ✅ |
 | Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ |
 | Blender's Cycles | Untested | Untested | Untested | ✅ | ✅ | ✅ | Untested | Untested | ✅ |
 | Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
 | Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | HDMI 2.1 ➖; DP untested | ✅ | ✅ | ✅ | ✅ |
 | Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
-| eGPU hotplug | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ |
+| eGPU hotplug | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |
 | Works with SIP on <sup>8</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ |
 
@@ -386,8 +386,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 <summary>View Footnotes</summary>
 
 <sup>1</sup> Started with `windfall-mac run`.<br>
-<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).<br>
-<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot, and on the RX 7700 XT with [Minecraft 26.2 through MoltenVK](hosts/mac/README.md#3d-unfinished).<br>
+<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)). On the RX 7700 XT this ran a 3B model across both GPUs, but slower than on the card alone.<br>
+<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot, and on the RX 7700 XT with [Minecraft 26.2 through MoltenVK](hosts/mac/README.md#3d-unfinished). Godot 4.8 currently fails to create its pipelines on the RX 7700 XT.<br>
 <sup>4</sup> H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).<br>
 <sup>5</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
 <sup>6</sup> [How to try it](hosts/mac-desktop).<br>
