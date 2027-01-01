@@ -8,7 +8,7 @@ root=$(cd "$here/../.." && pwd)
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 mkdir -p "$t/bin" "$t/boot" "$t/dest/var/run" "$t/pkg/WindfallMetal.bundle/Contents/MacOS" "$t/pkg/AddonDesktop.bundle/Contents/MacOS" \
-    "$t/pkg/WindfallSound.driver/Contents/MacOS"
+    "$t/pkg/WindfallSound.driver/Contents/MacOS" "$t/pkg/Windfall.app/Contents/MacOS"
 fail() { echo "FAIL $*" >&2; exit 1; }
 # id: root; the rest: only note that they ran
 printf '#!/bin/sh\n[ "$1" = -u ] && echo 0\n' >"$t/bin/id"
@@ -39,6 +39,7 @@ printf '#!/bin/sh\n[ "$1" != ready ] || exit "$(cat "%s/nvidia")"\necho "nvidia 
 printf '#!/bin/sh\n[ "$1" != gfx-ready ] || exit 1\necho "tool $*" >>"%s/calls"\n' "$t" >"$t/pkg/windfall-amdgpu"
 cp "$t/pkg/windfall-amdgpu" "$t/pkg/windfall-metal-test"
 echo encoder >"$t/pkg/WindfallVideo.dylib"
+echo icon >"$t/pkg/Windfall.app/Contents/MacOS/Windfall"
 chmod +x "$t/pkg/windfall-amdgpu" "$t/pkg/windfall-nvidia" "$t/pkg/windfall"
 echo 1.0 >"$t/pkg/VERSION"
 export PATH="$t/bin:$PATH" WINDFALL_DESTDIR="$t/dest" WINDFALL_BOOT="$t/boot" SUDO_USER=tester
@@ -49,9 +50,9 @@ says() { grep -q "$1" <<<"$("$inst/windfall" status)"; }
 cmp -s "$t/boot/kernel_2712.img" "$t/host.img" && fail "the kernel did not change"
 [ -f "$t/dest/Library/GPUBundles/AddonDesktop.bundle/Contents/MacOS/AddonDesktop" ] || fail "no bundle"
 [ -f "$t/dest/Library/Audio/Plug-Ins/HAL/WindfallSound.driver/Contents/MacOS/WindfallSound" ] || fail "no sound plug-in"
-for n in card audio video nvidia; do
-    python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' \
-        "$t/dest/Library/LaunchDaemons/org.windfall.$n.plist" || fail "$n.plist"
+[ -f "$t/dest/Applications/Windfall.app/Contents/MacOS/Windfall" ] || fail "no icon for the menu bar"
+for n in Daemons/org.windfall.{card,audio,video,nvidia,load} Agents/org.windfall.menu; do
+    python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$t/dest/Library/Launch$n.plist" || fail "$n.plist"
 done
 says "Windfall 1.0 is installed" || fail status
 # shellcheck disable=SC2016

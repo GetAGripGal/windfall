@@ -555,17 +555,6 @@ int stop_card(const Device &dev) {
     IOServiceClose(conn);
     return ok ? 0 : 1;
 }
-
-// `load`, for the menu bar icon (hosts/mac/app/menu.mm), which reads the last line. -1: no reading
-int show_load(const Device &dev, bool navi14, bool navi22, bool navi32, bool navi48) {
-    namespace amd = windfall::amdgpu;
-    const amd::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
-    int percent = -1, celsius = -1;
-    const auto read = navi14 ? amd::navi14::gfx10_load : navi22 ? amd::gfx10_load : navi32 ? amd::gfx11_load : navi48 ? amd::gfx12_load : amd::gfx8_load;
-    if (!read(bus, percent, celsius)) return 1;
-    printf("load %d%%, %d C\n", percent, celsius);
-    return 0;
-}
 #endif
 
 // The host window (HOST), or nothing. A GFX10 page table must map it before the kernel lets the card use it.
@@ -4089,6 +4078,16 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     return post_navi(dev, ctx, scratch7);
 }
 
+// `load`, for the menu bar icon (hosts/mac/app/menu.mm), which reads the last line. -1: no reading
+int show_load(const Device &dev, bool navi14, bool navi22, bool navi32, bool navi48) {
+    namespace amd = windfall::amdgpu;
+    int percent = -1, celsius = -1;
+    const auto read = navi14 ? amd::navi14::gfx10_load : navi22 ? amd::gfx10_load : navi32 ? amd::gfx11_load : navi48 ? amd::gfx12_load : amd::gfx8_load;
+    if (!read(navi_bus(dev), percent, celsius)) return 1;
+    printf("load %d%%, %d C\n", percent, celsius);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -4226,8 +4225,8 @@ int main(int argc, char **argv) {
     dev.soc15 = navi14 || navi22 || navi32 || navi48;
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
-    if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
 #endif
+    if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
     const int polaris = polaris_chip(dev.deviceId, dev.revision);
     if (cmd == "video" && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
     if (cmd == "video" && polaris) return video_service(navi_bus(dev), fwDir);

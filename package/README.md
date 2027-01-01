@@ -21,6 +21,16 @@ Navi cards (the RX 6700 XT, the PRO W7700 and the RX 9070 XT) have a PCIe switch
 enlarges the card's VRAM window to 1 GiB and publishes the card; `windfall start` then posts it and loads its firmware.
 Such a card drives one display: an HDMI port, or a DisplayPort monitor or passive HDMI adapter.
 
+## The icon in the menu bar
+
+`/Applications/Windfall.app` is [the same app as on an Apple silicon Mac](../hosts/mac/README.md#the-icon-in-the-menu-bar), built to only show the card: here the kernel has the driver and
+starts the card at boot, so there is nothing to connect. The menu has Windfall's version, the card, its load and its temperature, read every two seconds while the menu is open.
+
+- `/Library/LaunchAgents/org.windfall.menu.plist` opens it at login. To keep it closed, turn Windfall off in System Settings > General > Login Items & Extensions.
+  Quit closes it until the next login, and the card runs on.
+- Only root may read an AMD card's registers, so launchd's `org.windfall.load` runs `windfall-amdgpu load` whenever the app connects to `/var/run/windfall-load.sock`. Nothing runs in between.
+  An Nvidia card's job passes its readings on by itself (`windfall-nvidia load`).
+
 ## Nvidia cards
 
 An RTX A2000 12GB (2026-12-28), an RTX A4000, an RTX 3080 Ti (2026-12-29) and an RTX 3060 (2026-12-30) give the Pi Metal compute. Other cards with a GA102 to GA107 chip, such as
