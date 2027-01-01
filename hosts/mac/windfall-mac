@@ -78,7 +78,7 @@ fetch_firmware() { # FROM TO LIST: from linux-firmware; only what is missing
 # After an update macOS keeps the old driver running for as long as it has the card, and lists the new one as active all the same
 old_driver() { systemextensionsctl list 2>/dev/null | grep 'org\.windfall\.mac\.driver.*terminating for upgrade' >/dev/null; }
 REPLUG="macOS still runs the driver from before the update, until it lets go of the card.
-Stop the card if it runs ('$0 stop'), then unplug the dock's USB4 cable for a few seconds, switch its power off and on, or restart the Mac."
+Restart the Mac. Or stop the card if it runs ('$0 stop'), then unplug the dock's USB4 cable for a few seconds or switch its power off and on."
 
 get_firmware() {
     if ! nvidia_card; then fetch_firmware amdgpu firmware firmware.sha256; return; fi
