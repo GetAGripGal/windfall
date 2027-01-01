@@ -60,8 +60,10 @@ Mini DisplayPort, 1920x1080), with sound. The card can also draw [apps that you 
 
 ## The mirror
 
-`mirror on` lets your account run `windfall-amdgpu` as root without a password, because the login item that copies the
-picture can't ask for one. It needs a host that shares its display through the slot (the four `scanout` functions).
+`mirror on` adds a job that runs as root from the start of macOS, so the card's monitors also show the login window. Its log
+is `/var/log/windfall.log`. Until January 2027 it was a login item, for which your account could run `windfall-amdgpu` as root
+without a password: an update changes the item into the job but leaves that right, and `mirror off` takes it back. The
+mirror needs a host that shares its display through the slot (the four `scanout` functions).
 
 Keep the mirror on when the card draws the desktop. The mirror also sends the card's picture to the Pi's screen, and
 without it the CPU copies every frame: window drags on an RX 460 run at 52-60 fps with the mirror and about 18 fps
