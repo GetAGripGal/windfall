@@ -10,11 +10,12 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 
 ## Compatibility
 
-| | RX 460 | RX 580 | Radeon Pro W5500 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A2000 | RTX A4000 | RTX 3080 Ti | RTX PRO 6000 Blackwell |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
-| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
-| M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ |
+| | RX 460 | RX 580 | Radeon Pro W5500 | RX 6700 XT | PRO W7700 | RX 7700 XT | RX 9070 XT | RTX 3060 | RTX A2000 | RTX A4000 | RTX 3080 Ti | RTX PRO 6000 Blackwell |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Raspberry Pi 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested |
+| Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
+| M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | Untested | ✅ | ✅ | ✅ | Untested | ✅ | ✅ |
+| M5 MacBook Air | Untested | Untested | ➖ | Untested | Untested | ✅ | Untested | Untested | Untested | Untested | Untested | Untested |
 
 All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility). Yours isn't supported? [Add a GPU](docs/porting.md).
 
@@ -29,6 +30,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <th>Radeon Pro W5500</th>
       <th>RX 6700 XT</th>
       <th>PRO W7700</th>
+      <th>RX 7700 XT <sup>12</sup></th>
       <th>RX 9070 XT</th>
       <th>RTX 3060</th>
       <th>RTX A2000</th>
@@ -39,7 +41,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
   </thead>
   <tbody>
     <tr>
-      <th colspan="12" align="left">Displays</th>
+      <th colspan="13" align="left">Displays</th>
     </tr>
     <tr align="center">
       <td align="left">HDMI</td>
@@ -48,6 +50,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅ <sup>1</sup></td>
       <td>✅</td>
       <td>✅ <sup>1</sup></td>
+      <td>➖ <sup>12</sup></td>
       <td>✅</td>
       <td>✅</td>
       <td>✅ <sup>1</sup></td>
@@ -62,6 +65,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -82,6 +86,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td></td>
       <td></td>
       <td></td>
+      <td></td>
     </tr>
     <tr align="center">
       <td align="left">Changing resolution in macOS</td>
@@ -90,6 +95,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -102,6 +108,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -119,6 +126,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
+      <td>Untested</td>
       <td>✅</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -132,6 +140,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>Untested</td>
       <td>Untested</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -140,7 +149,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
     </tr>
     <tr>
-      <th colspan="12" align="left">Graphics and compute</th>
+      <th colspan="13" align="left">Graphics and compute</th>
     </tr>
     <tr align="center">
       <td align="left">Desktop drawn by the card</td>
@@ -149,6 +158,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>➖</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -158,6 +168,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     </tr>
     <tr align="center">
       <td align="left">Metal compute</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -183,6 +194,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>✅</td>
     </tr>
     <tr align="center">
       <td align="left">Metal graphics in apps <sup>5</sup></td>
@@ -197,9 +209,11 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>✅</td>
     </tr>
     <tr align="center">
       <td align="left">Metal ray tracing in apps <sup>6</sup></td>
+      <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -219,6 +233,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td></td>
       <td>➖</td>
       <td>➖</td>
+      <td>➖</td>
       <td>✅</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -233,6 +248,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td></td>
       <td>Untested</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
@@ -249,6 +265,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>✅</td>
       <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
@@ -256,6 +273,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
     </tr>
     <tr align="center">
       <td align="left">WebGL in Safari <sup>9</sup></td>
+      <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
       <td>Untested</td>
@@ -269,7 +287,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>Untested</td>
     </tr>
     <tr>
-      <th colspan="12" align="left">Video</th>
+      <th colspan="13" align="left">Video</th>
     </tr>
     <tr align="center">
       <td align="left">Hardware video encoder <sup>10</sup></td>
@@ -277,6 +295,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>➖</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -298,9 +317,10 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
+      <td>✅</td>
     </tr>
     <tr>
-      <th colspan="12" align="left">Power</th>
+      <th colspan="13" align="left">Power</th>
     </tr>
     <tr align="center">
       <td align="left">Clock, power and fan control</td>
@@ -309,6 +329,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td>✅ <sup>11</sup></td>
       <td>✅</td>
       <td>✅</td>
+      <td>Untested</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -324,38 +345,39 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <details>
 <summary>View Footnotes</summary>
 
-<sup>1</sup> The card has only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
-<sup>2</sup> A desktop of its own on every port, arranged in System Settings. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own ports. Tested with four at once. On the Ampere Altra, two at once ran on the Radeon Pro W5500 and the RX 9070 XT. Details for [AMD](amdgpu/README.md#several-monitors-at-once) and [Nvidia](nvidia/README.md#several-monitors-at-once).<br>
-<sup>3</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
-<sup>4</sup> On the Raspberry Pi 5, and on the Ampere Altra with the RTX A2000, RTX A4000 and RTX PRO 6000 ([details](package/README.md#sound)).<br>
-<sup>5</sup> On the Ampere Altra. On the Raspberry Pi 5, the card draws only the apps that you name with [`windfall apps`](package/README.md#apps-drawn-by-the-card).<br>
-<sup>6</sup> Intersectors and ray queries over triangles, bounding boxes and instances, computed in the shader. Not supported: motion and curves.<br>
-<sup>7</sup> In compute kernels, such as those of Blender's Cycles. Curves and motion work, ray queries don't ([details](metal/README.md#ray-tracing)).<br>
-<sup>8</sup> Blender 4.2, with the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.<br>
-<sup>9</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.<br>
-<sup>10</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding), or [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding) on a Mac.<br>
-<sup>11</sup> Windfall raises the lowest engine voltage to 750 mV, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).
+<sup>1</sup> The Radeon Pro W5500, the PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
+<sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
+<sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
+<sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
+<sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
+<sup>7</sup> A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).<br>
+<sup>8</sup> The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).<br>
+<sup>9</sup> In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).<br>
+<sup>10</sup> [Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.<br>
+<sup>11</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.<br>
+<sup>12</sup> RX 7700 XT results are from an M5 MacBook Air with a Thunderbolt 3 dock. HDMI 2.1 output failed on this setup. DisplayPort is untested. Blender 4.2 Cycles passed the CPU image comparison with hardware ray tracing off.
 
 </details>
 
 ### Apple silicon Macs
 
-macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives the Mac Metal compute on it ([how to install it](#apple-silicon-mac-thunderbolt-or-usb4-dock)). Tested on an M4 Mac mini.
+macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbolt or USB4 dock, Windfall's [driver extension](hosts/mac) gives the Mac Metal compute on it ([how to install it](#apple-silicon-mac-thunderbolt-or-usb4-dock)). The RX 7700 XT was tested on an M5 MacBook Air, the other cards on an M4 Mac mini.
 
-| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 9070 XT | RTX 3060 | RTX A2000 | RTX 3080 Ti | RTX PRO 6000 Blackwell |
+| | RX 460 | RX 580 | RX 6700 XT | PRO W7700 | RX 7700 XT | RX 9070 XT | RTX 3060 | RTX A2000 | RTX PRO 6000 Blackwell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Metal compute | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | [✅](hosts/mac/README.md#llamacpp-on-the-rx-7700-xt) | ✅ | ✅ | ✅ | ✅ |
 | Geekbench 7 <sup>1</sup> | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | ✅ | Untested | ✅ | Untested | Untested |
-| 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | Untested | Untested | ✅ | Untested |
-| Blender's Cycles | Untested | Untested | Untested | ✅ | ✅ | Untested | Untested | ✅ | ✅ |
-| Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested | Untested |
-| Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Untested | Trial |
-| eGPU hotplug | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
-| Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested | Untested |
+| Multi-GPU acceleration <sup>2</sup> | Untested | Untested | Untested | Untested | ✅ | ✅ | Untested | ✅ | Untested |
+| 3D apps <sup>3</sup> | ➖ | ➖ | ✅ | ✅ | Minecraft ✅; Godot ➖ | ✅ | ✅ | ✅ | ✅ |
+| Hardware video encoding and decoding <sup>4</sup> | ➖ | ➖ | ➖ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ |
+| Blender's Cycles | Untested | Untested | Untested | ✅ | ✅ | ✅ | Untested | Untested | ✅ |
+| Listed as a GPU in apps <sup>5</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ | Untested |
+| Mac GPU display on eGPU port | Untested | Untested | Untested | ✅ | HDMI 2.1 ➖; DP untested | ✅ | ✅ | ✅ | ✅ |
+| Desktop drawn by the card <sup>6</sup> | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | Trial | Trial | Trial |
+| eGPU hotplug | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Sleep <sup>7</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ➖ | Untested |
 | Works with SIP on <sup>8</sup> | Untested | Untested | Untested | Untested | Untested | Untested | Untested | Untested | ✅ |
 
 ✅ works, ➖ not working yet.
@@ -364,8 +386,8 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 <summary>View Footnotes</summary>
 
 <sup>1</sup> Started with `windfall-mac run`.<br>
-<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).<br>
-<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.<br>
+<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)). On the RX 7700 XT this ran a 3B model across both GPUs, but slower than on the card alone.<br>
+<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot, and on the RX 7700 XT with [Minecraft 26.2 through MoltenVK](hosts/mac/README.md#3d-unfinished). Godot 4.8 currently fails to create its pipelines on the RX 7700 XT.<br>
 <sup>4</sup> H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).<br>
 <sup>5</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
 <sup>6</sup> [How to try it](hosts/mac-desktop).<br>
@@ -384,7 +406,7 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 
 You need:
 
-- An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini and an M4 MacBook Air with macOS 27.2.1)
+- An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini and M4 and M5 MacBook Air models with macOS 27.2.1)
 - A card from [the Mac table](#apple-silicon-macs)
 - A Thunderbolt or USB4 dock that passes PCIe through, such as the ADT-UT3G, with a power supply that is enough for the card
 

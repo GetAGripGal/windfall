@@ -3,13 +3,20 @@
 For an Apple silicon Mac with the card in a Thunderbolt or USB4 dock: Metal compute, 3D and video in single programs, and a second
 display on the card. What works on each card is in [the main README](../../README.md#apple-silicon-macs).
 
-Pectin and Malum have Windfall's driver in their own kernel. A stock Mac can't, so here the same interface
-([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit extension, and the card's tools and the Metal device work on it as they are.
+**Needs:** macOS 26 or later, an RX 9070 XT, RX 7700 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB, RTX 3080 Ti or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
+does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
-**Needs:** macOS 26 or later, a card from that table, and a dock that passes PCIe through, with a power supply that is enough for the card. An ADT-UT3G
-does; comma.ai's chestnut, as shipped, does not. Most tests ran on an M4 Mac mini with macOS 27.2.1 and an ADT-UT3G.
-
-**Not finished:** [sleep](#sleep-restarts-and-the-docks-power), and [3D](#3d) on an RX 580 or RX 460.
+**Experimental:** The RX 7700 XT (AMD `1002:747e`, revision `ff`) uses the Navi 32 path.
+Use the driver extension and `windfall-amdgpu` from the same build. Other revisions of `747e`
+are excluded. On an M5 MacBook Air with macOS 27.2.1 and a Thunderbolt 3 dock,
+the 12 GB RX 7700 XT passed `./windfall-mac test` (Metal blits and compute) on
+2027-01-01. It also ran Minecraft 26.2 through MoltenVK and passed the Blender 4.2
+Cycles benchmark's image check. HDMI 2.1 output failed on this setup. DisplayPort and
+sleep/resume remain untested on this card. After a clean disconnect, unplugging
+the Thunderbolt dock and reconnecting it made Windfall start the card again
+automatically. All Metal checks passed, and Llama 3.2 1B still ran on the
+Radeon. See [llama.cpp on the RX 7700 XT](#llamacpp-on-the-rx-7700-xt)
+for the Metal settings and benchmark results.
 
 ## Install
 
@@ -134,6 +141,57 @@ codesign --force --deep --sign - "$APP"
 WINDFALL_DEFAULT_DEVICE=1 PACKAGE/windfall-mac run "$PWD/$APP/Contents/Resources/geekbench7" --gpu-list
 ```
 
+## llama.cpp on the RX 7700 XT
+
+On 2027-01-01 we tested Llama 3.2 3B Instruct Q4_K_M on the M5 MacBook Air
+over a 40 Gb/s Thunderbolt 3 link. We used llama.cpp `4ad6576f` with
+[Windfall's Metal patch and kernels](../../metal/llama.cpp). The Radeon ran
+all 29 layers and used WMMA for matrix multiplication and Flash Attention.
+
+| Device | Prompt, 512 tokens (tokens/s) | Generation, 128 tokens (tokens/s) |
+|---|---:|---:|
+| RX 7700 XT | 1,936.53 ± 10.46 | 124.34 ± 0.31 |
+| M5 GPU | 498.33 ± 25.81 | 19.13 ± 3.12 |
+| M5 CPU, 4 threads | 47.91 ± 2.10 | 14.96 ± 2.97 |
+
+These are means and standard deviations over five runs of each test.
+From the Windfall package directory, with the patched `llama-bench` on
+`PATH` and `MODEL` set to the GGUF file, run:
+
+```sh
+WINDFALL_DEFAULT_DEVICE=1 GGML_METAL_DEVICE_NAME='RX 7700 XT' \
+GGML_METAL_SIMDGROUP_REDUCTION=1 GGML_METAL_SIMDGROUP_MM=1 \
+GGML_METAL_MUL_MM_WMMA=1 GGML_METAL_NO_RESIDENCY=1 \
+./windfall-mac run llama-bench -m "$MODEL" -ngl 99 -p 512 -n 128 -r 5
+```
+
+For the M5 GPU, run the same `llama-bench` command directly without the
+environment variables or wrapper. For the CPU, also replace `-ngl 99` with
+`-ngl 0 -dev none -t 4`.
+
+We also tested the patched `llama-server` with OpenCode. Llama 3.2 3B Instruct,
+Qwen3.5 4B and 9B, and Ajax 9B (all Q4_K_M) answered text prompts and returned
+valid tool calls with a 32,768-token context. We disabled thinking and vision.
+Use `--models-max 1` in router mode and stop other Radeon inference processes
+first. [Windfall allocates VRAM per process](../../metal/README.md), so two
+processes can overwrite each other's buffers.
+
+Llama 3.2 1B Q8_0 on the Radeon averaged 5,666.60 ± 46.50 tokens/s for a
+512-token prompt, 5,337.96 ± 4.92 for a 4,096-token prompt and 197.90 ± 0.52
+for generation over five runs.
+
+Multi-GPU acceleration ran with `GGML_METAL_DEVICE_NAME='RX 7700 XT,Apple M5'`
+and `-ts 1/1` on Llama 3.2 3B. Over three runs it averaged 896.05 ± 241.93
+tokens/s for the prompt and 23.32 ± 27.64 for generation. Both GPUs took
+part, but splitting a model that fits in the Radeon's memory is slower than
+leaving it there.
+
+Geekbench 7.1.2 Metal scored [154,049](https://browser.geekbench.com/v7/gpu/569345)
+with memory clock held high; a second run scored 153,746. Blender 4.2.0 Cycles
+rendered the benchmark scene in 7.30 s (1,051.7 samples per minute, ray
+tracing off) and passed the picture comparison. Both were measured on the
+same M5 MacBook Air on 2027-01-01.
+
 ## An Nvidia card
 
 An Nvidia card needs no VBIOS file. The first `./windfall-mac start` downloads Nvidia's firmware (61 MiB, from linux-firmware). It leaves
@@ -193,7 +251,7 @@ it first. How depends on the card:
 | Card | Reset |
 |---|---|
 | Nvidia | a function reset over PCI, or else a reset of the bus |
-| RX 9070 XT, PRO W7700 | the card's own reset (mode 1), then the driver restores its PCI configuration |
+| RX 9070 XT, PRO W7700, RX 7700 XT | the card's own reset (mode 1), then the driver restores its PCI configuration |
 | RX 6700 XT, RX 580, RX 460 | a reset of the bus |
 
 If `start` fails twice, switch the dock's power off and on.
@@ -244,7 +302,8 @@ copies macOS's list to a file beside it, and needs your password.
 ## Video encoding and decoding
 
 `./windfall-mac video PROGRAM` runs a program in which macOS's VideoToolbox finds the encoder and decoder of an RX 9070 XT or an Nvidia card, for H.264 and HEVC (8 bits,
-and HEVC with 10 bits to decode). It also works on a PRO W7700. Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far.
+and HEVC with 10 bits to decode). It also works on a PRO W7700. The RX 7700 XT passed
+8-bit H.264 and HEVC encoding and decoding. Of Nvidia's cards only the RTX 3080 Ti has done it on a Mac so far.
 
 ```sh
 ./windfall-mac video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 20M -tag:v hvc1 -c:a copy out.mp4
@@ -262,6 +321,27 @@ On an M4 mini (2026-12-30, the RTX 3080 Ti and the PRO W7700 on 2026-12-31), in 
 | HandBrakeCLI, H.264 to H.264, both on the card | 54.9 | | | 62.7 |
 | HandBrakeCLI, H.264 to HEVC, both on the card | 43.5 | | | 60.9 |
 
+On an M5 MacBook Air with a Thunderbolt 3 dock (2027-01-01), in 4K frames per second.
+`video-bench.sh` used FFmpeg 9.1, 8-bit video and a 20 Mbit/s target for encoding.
+Each result is the faster of two 600-frame runs. The Windfall video service logged
+both codecs on the RX 7700 XT's VCN 4.0 block.
+
+| Test | RX 7700 XT | M5 media engine |
+|:---|---:|---:|
+| Encode H.264 | 104.5 | 71.9 |
+| Encode HEVC | 143.8 | 68.9 |
+| Decode H.264 | 83.8 | 226.3 |
+| Decode HEVC | 29.4 | 239.4 |
+
+- Retests on 2027-01-01 after the Thunderbolt link dropped and the dock was
+  power-cycled used a restarted video service. They confirmed all 600 HEVC
+  frames on the Radeon's VCN 4.0 block at 29.0 and 28.4 fps. Holding the memory
+  clock at 1,124 MHz gave 26.9 to 27.0 fps, so that did not explain the lower
+  HEVC decode rate against the PRO W7700's 95.5 fps.
+- After the dock reconnect, the old video service reported `no room for
+  3840x2160` until it was restarted. Stop and start the card after a dock
+  disconnect; reconnecting the dock alone lets the keeper restart the card
+  but leaves the old video service behind.
 - The Mac has an encoder and decoder of its own, so a program that works doesn't prove that the card did it. `/tmp/windfall-video.log` has a line for
   each stream on the card, or `/tmp/windfall-nvidia.log` with an Nvidia card.
 - With an AMD card, the first `video` starts a service (`windfall-amdgpu video`) that owns the card's video block until `./windfall-mac stop`.
@@ -319,6 +399,12 @@ Not on an RX 580 or 460: there the renderer needs a recording of the card from L
 Godot (Metal) and vkQuake (Vulkan, through MoltenVK), on an RX 6700 XT with our own programs and Godot in a window, and on an RTX 3060 with all of them in a window. With `vid_vsync 2`, vkQuake runs at an even 60 fps at 1280x720, also full screen on the
 card's own monitor. Without vsync it's slower than on the M4: it mostly waits for macOS to give back an image to draw into.
 
+On the RX 7700 XT (M5 MacBook Air, 2027-01-01), Minecraft 26.2 runs through
+MoltenVK. Godot 4.8 starts on the card but cannot create its Forward+
+pipelines and reports `Shader was generated for a newer Apple GPU`; the same
+demo runs on the M5's own GPU. vkQuake is untested on this card because
+Windfall's patched 1.38.0 build is not publicly distributed.
+
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-test` draws off screen and checks the pixels.
 - `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw ./windfall-3d-window` draws in a window. macOS puts the screen together on
   the Mac's own GPU, so each frame goes from the card to the Mac, and back if the window is on the card's monitor.
@@ -326,6 +412,12 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
   desktop, draw windows, shadows and text on the card, off screen. Without `draw` it runs on the Mac's own GPU; `--compare` tells the two pictures apart.
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
+
+For Java programs, set `WINDFALL_KEEP_SIGNAL_HANDLERS=1` before `draw` so HotSpot can
+handle faults in compiled code. With this and `WINDFALL_DEFAULT_DEVICE=1` in a Prism
+Launcher wrapper for Java, vanilla Minecraft 26.2 started on the RX 7700 XT with the
+game arguments `--graphicsBackend vulkan`. Check `Using graphics device:` in
+`logs/latest.log` to verify which GPU Minecraft selected.
 
 `draw` lists the card once, as the device that draws. A program that also computes on the card, like Blender with Cycles, needs `WINDFALL_BOTH=1` too: then the
 card's computing device is in the list as well. Tested on an RX 9070 XT.
