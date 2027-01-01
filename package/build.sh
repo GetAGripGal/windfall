@@ -11,7 +11,7 @@ PROJECT="$(cd "$HERE/.." && pwd)"
 [ "$(uname)" = Darwin ] || { echo "Run it on a Mac" >&2; exit 1; }
 export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/flex/bin:$PATH"
 OUT="$PROJECT/build/windfall-pi5"
-VERSION="$(cd "$PROJECT" && git describe --always --dirty --tags 2>/dev/null || echo unknown)"
+VERSION="$(cd "$PROJECT" && git describe --always --dirty --tags --match 'v[0-9]*' 2>/dev/null || echo unknown)"
 rm -rf "${PROJECT:?}/build/windfall-pi5"
 mkdir -p "$OUT"
 "$PROJECT/hosts/pi5/build.sh" "$PROJECT/build/pi5-module"
