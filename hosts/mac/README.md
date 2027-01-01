@@ -325,6 +325,12 @@ card's own monitor. Without vsync it's slower than on the M4: it mostly waits fo
 - `draw --direct` skips that for a program that fills the card's monitor at exactly its resolution (`--full --screen card`),
   while `windfall-amdgpu desktop` (Nvidia: `windfall-mac desktop`) runs. macOS doesn't draw the pointer, menus or alerts over it.
 
+For Java programs, set `WINDFALL_KEEP_SIGNAL_HANDLERS=1` before `draw` so HotSpot can
+handle faults in compiled code. With this and `WINDFALL_DEFAULT_DEVICE=1` in a Prism
+Launcher wrapper for Java, vanilla Minecraft 26.2 started on the RX 7700 XT with the
+game arguments `--graphicsBackend vulkan`. Check `Using graphics device:` in
+`logs/latest.log` to verify which GPU Minecraft selected.
+
 `draw` lists the card once, as the device that draws. A program that also computes on the card, like Blender with Cycles, needs `WINDFALL_BOTH=1` too: then the
 card's computing device is in the list as well. Tested on an RX 9070 XT.
 
