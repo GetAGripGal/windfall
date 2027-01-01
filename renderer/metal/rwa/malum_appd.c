@@ -114,7 +114,8 @@ struct obj {
     struct rwa_texture_shape shape;
     uint32_t blocks;         /* the app's format, which the shape's stands in for (malum_app_blocks.h), or 0 */
     uint32_t root;           /* the texture a view is of, else itself */
-    uint32_t slice;          /* a view's first slice */
+    int viewed;              /* it has, or had, views */
+    uint32_t slice, level;   /* a view's first slice and level */
     uint8_t *texels;         /* linear: where the app sees them */
     uint32_t stride;
     uint8_t *texels2;        /* ... a second plane */
@@ -339,12 +340,17 @@ static void arrive(struct obj *o) {
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
 #endif
+#define GONE (1u << 31) /* put() gives no object this number */
 static void forget(struct obj *o) {
     if (!o) return;
     arrive(o);
     if (o->kind == K_ARENA) late_wait(late_sent);
     if (o->kind == K_BUFFER)
-        for (struct obj *r = o->linear, *next; r; r = next) next = r->linear, r->linear = NULL, r->memory = 0;
+        for (struct obj *r = o->linear, *next; r; r = next) /* its bytes may go with it */
+            next = r->linear, r->linear = NULL, r->memory = 0, r->texels = r->texels2 = NULL, r->dirty = 0;
+    if (o->kind == K_TEXTURE && o->viewed) /* its views are of nothing then, not of the next texture with its number */
+        for (uint32_t i = 1; i < n_objs; i++)
+            if (objs[i] && objs[i] != o && objs[i]->kind == K_TEXTURE && objs[i]->root == o->root) objs[i]->root = GONE;
     if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
         for (struct obj **at = &get(o->memory, K_BUFFER)->linear; *at; at = &(*at)->linear)
             if (*at == o) {
@@ -506,7 +512,8 @@ static void linear_old(struct obj *b) { /* the textures over it look at its byte
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+/* (without o->buf: one of 0 bytes, which has the number of the buffer that samples were counted for) */
+static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies && o->buf, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
 static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
@@ -1053,7 +1060,7 @@ static int bind(const struct ma_stage *s, const struct obj *p, int stage, unsign
     if (lent.n && !dry && !p->near[stage] && lent_written()) return -1;
     for (unsigned i = 0; i < MA_BUFS; i++) {
         struct obj *o = get(s->buf[i].id, K_BUFFER);
-        if (o && s->buf[i].offset > o->size) o = NULL; /* nothing of it is left to read */
+        if (o && s->buf[i].offset >= o->size) o = NULL; /* nothing of it is left to read */
         if (!o && streams >> i & 1) b->vs[i] = (struct rwa_vertex_stream){.buffer = zeros()};
         else if (!o && p->uses[stage] >> i & 1) b->buf[i] = zeros(); /* RenderBox leaves some empty */
         if (!o) continue;
@@ -1426,7 +1433,7 @@ static int count(const struct ma_visible *m) {
     if (count_end()) return -1;
     if (!m->buffer) return 0;
     struct obj *b = get(m->buffer, K_BUFFER);
-    if (!b) return bad("no such buffer");
+    if (!b || !b->buf) return bad("no such buffer");
     if (buf_in(b, 0)) return -1;
     counting.how = m->how;
     size_t i = 0;
@@ -2830,9 +2837,9 @@ static int codes_io(struct obj *t, int out, uint32_t level, uint32_t slice, cons
 /* the same of the words the app wrote, where the texture still has them */
 static int words_io(struct obj *t, int out, const uint32_t origin[3], const uint32_t size[3], uint8_t *mem, uint64_t row) {
     struct obj *r = get(t->root, K_TEXTURE);
-    if (!r || !r->words || !size[1]) return 0;
+    if (!r || !r->words || !size[1] || !size[2]) return 0;
     const size_t texel = codes_bytes(r->blocks, 0), line = size[0] * texel, pitch = r->shape.width * texel;
-    if (origin[0] + size[0] > r->shape.width || origin[1] + size[1] > r->shape.height) return 0;
+    if ((uint64_t)origin[0] + size[0] > r->shape.width || (uint64_t)origin[1] + size[1] > r->shape.height) return 0;
     for (uint32_t y = 0; y < size[1]; y++) {
         uint8_t *kept = r->words + (origin[1] + y) * pitch + origin[0] * texel, *theirs = mem + y * row;
         memcpy(out ? theirs : kept, out ? kept : theirs, line);
@@ -2912,13 +2919,15 @@ static int copy(const struct ma_copy *of) {
                                       m->dst_level, m->dst_origin, m->size, m->value, 1, why, sizeof why);
     case MA_COPY_TB:
         if (!st || !db || !db->buf) return bad("a copy without its ends");
-        if (codes_plain(st->blocks))
+        if (codes_plain(st->blocks)) {
+            const uint64_t line = (uint64_t)m->size[0] * codes_bytes(st->blocks, 0), row = m->size[1] == 1 ? line : m->row;
             return m->dst_offset > db->size ? bad("a copy past a buffer's end")
-                   : (uint64_t)m->row * m->size[1] <= db->size - m->dst_offset &&
-                             words_io(st, 1, m->src_origin, m->size, db->p + m->dst_offset, m->row)
+                   : row >= line && m->size[1] && row <= (db->size - m->dst_offset) / m->size[1] &&
+                             words_io(st, 1, m->src_origin, m->size, db->p + m->dst_offset, row)
                        ? 0
                                             : codes_io(st, 1, m->src_level, m->src_slice + st->slice, m->src_origin, m->size,
                                                        db->p + m->dst_offset, m->row, m->image, db->size - m->dst_offset);
+        }
         if (st->blocks) return bad("these blocks can't be read back");
         return rwa_buffer_aspect_copy(db->buf, m->dst_offset, m->row, m->image, st->tex, m->src_slice + st->slice,
                                       m->src_level, m->src_origin, m->size, m->value, 0, why, sizeof why);
@@ -2937,12 +2946,23 @@ static int copy(const struct ma_copy *of) {
     }
     return -1;
 }
+/* whether a texture or view has this level and slice, both counted from its own first */
+static int has_part(const struct obj *t, uint32_t level, uint32_t slice) {
+    const struct obj *r = get(t->root, K_TEXTURE);
+    if (!r) return 0;
+    const uint32_t faces = r->shape.type == 5 || r->shape.type == 6 ? 6 : 1;
+    return (uint64_t)level + t->level < MAX2(r->shape.mip_levels, 1) &&
+           (uint64_t)slice + t->slice < (uint64_t)faces * MAX2(r->shape.array_length, 1);
+}
 static int resolve(const struct ma_resolve *m) {
     struct obj *from = get(m->from, K_TEXTURE), *to[2] = {get(m->depth, K_TEXTURE), get(m->stencil, K_TEXTURE)};
     snprintf(named, sizeof named, "resolve");
     if (settle_in_place()) return -1;
     if (lost(m->from) || lost(m->depth) || lost(m->stencil)) return bad(NO_TEXTURE);
     if (!from || (m->depth && !to[0]) || (m->stencil && !to[1])) return bad("a resolve without its ends");
+    if (!has_part(from, m->level, m->slice) || (to[0] && !has_part(to[0], m->depth_level, m->depth_slice)) ||
+        (to[1] && !has_part(to[1], m->stencil_level, m->stencil_slice)))
+        return bad("a resolve of a level or slice that isn't there");
     if (tex_in(from)) return -1;
     for (int i = 0; i < 2; i++) {
         if (to[i] && tex_in(to[i])) return -1;
@@ -2979,7 +2999,9 @@ static int tex_io(const struct ma_tex_io *m, const uint8_t *end) {
                    ? -1
                    : answer(tmp, n);
     }
-    if ((size_t)(end - (const uint8_t *)(m + 1)) < (size_t)m->stride * rows) return bad("cut-off texels");
+    /* rows of 0 bytes would be read as full ones, and a volume's slices follow each other */
+    const size_t came = (size_t)(end - (const uint8_t *)(m + 1)), slice = (size_t)m->stride * rows;
+    if (!slice || slice > came || m->size[2] > came / slice) return bad("cut-off texels");
     if (!keeps_words(t)) tex_dirty(t);
     if (copies) pending = 1;
     if (codes_plain(t->blocks)) {
@@ -3015,7 +3037,11 @@ static int make_texture(const struct ma_texture *m) {
     if (codes_opaque(m->format) && rwa_texture_swizzle(o->tex, opaque(MA_PLAIN), why, sizeof why)) return -1;
     if (m->mem) {
         struct obj *b = get(m->mem, K_BUFFER);
-        if (!b || m->offset > b->size || (uint64_t)m->stride * m->height > b->size - m->offset)
+        /* what stands in for blocks and codes has other rows, and blocks_write() looks at theirs */
+        const size_t line = codes_plain(m->format) ? (size_t)m->w * codes_bytes(m->format, 0) : o->blocks ? 0 : rwa_texture_row(o->tex);
+        const uint32_t stride = m->height < 2 && m->stride < line ? (uint32_t)line : m->stride;
+        if (stride < line) return bad("rows shorter than the texture");
+        if (!b || !b->buf || m->offset > b->size || (uint64_t)stride * MAX2(m->height, 1) > b->size - m->offset)
             return bad("texels past their buffer's end");
         if (codes_bytes(m->format, 1)) {
             const uint64_t row = (uint64_t)codes_across(m->format, m->w) * codes_bytes(m->format, 1);
@@ -3028,7 +3054,7 @@ static int make_texture(const struct ma_texture *m) {
         b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
-        o->stride = m->stride;
+        o->stride = stride;
     } else if (codes_coarse(m->format) && !codes_bytes(m->format, 1) && m->type == 2 && m->levels == 1 && m->samples < 2 &&
                (uint64_t)m->w * m->height < 1u << 22)
         o->words = calloc((size_t)m->w * m->height, codes_bytes(m->format, 0));
@@ -3047,7 +3073,9 @@ static int make_view(const struct ma_view *m) {
     if (!of) return bad("a view of no texture"); /* the view is then lost() too */
     snprintf(named, sizeof named, "view of format %u as %u type %u", of->shape.pixel_format, m->format, m->type);
     o->root = of->root;
+    if (get(o->root, K_TEXTURE)) get(o->root, K_TEXTURE)->viewed = 1;
     o->slice = of->slice + m->slice;
+    o->level = of->level + m->level;
     o->shape = of->shape;
     const uint32_t blocks = blocks_plain(m->format), codes = codes_plain(m->format);
     const int argb = (of->blocks & ~1u) == 84 && (m->format & ~1u) == 84;
