@@ -298,14 +298,10 @@ static void changed(void *menu, io_iterator_t found) {
     item.enabled = action != nil;
     return item;
 }
-// A line to read, not to click. macOS greys those out unless they bring a color
-- (void)write:(NSString *)text in:(NSMenuItem *)item {
-    item.title = text;
-    item.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{NSForegroundColorAttributeName : NSColor.labelColor, NSFontAttributeName : [NSFont menuFontOfSize:0]}];
-}
+// A line to read: clicking it only closes the menu. macOS greys out a disabled item, whatever color its text has
 - (NSMenuItem *)line:(NSString *)text {
     NSMenuItem *item = [self add:text action:nil];
-    [self write:text in:item];
+    item.enabled = YES;
     return item;
 }
 - (void)fill {
@@ -355,7 +351,7 @@ static void changed(void *menu, io_iterator_t found) {
         on_main(^{
             self->_loading = NO;
             self->_load = self->_card.running ? load : nil;
-            [self write:self->_load ?: @"" in:self->_loadItem];
+            self->_loadItem.title = self->_load ?: @"";
             self->_loadItem.hidden = !self->_load;
         });
     });
