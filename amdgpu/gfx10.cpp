@@ -1719,6 +1719,17 @@ void print_profiles(const Gpu &g) {
     }
 }
 
+bool gfx10_load(const Bus &bus, int &percent, int &celsius) {
+    const CardLock lock;
+    Gpu g(bus);
+    uint64_t on = 0;
+    Metrics m;
+    if (!open_gpu(g, false) || !g.rd(REG(MP0, MP0_SMN_C2PMSG_81)) || !smu_features(g, on) || !(on & f(FEATURE_DPM_GFXCLK_BIT)) || !read_metrics(g, m))
+        return false;
+    percent = m.AverageGfxActivity, celsius = m.TemperatureEdge;
+    return true;
+}
+
 int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile) {
     Gpu g(bus);
     if (!open_gpu(g, false)) return 1;

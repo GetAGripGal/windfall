@@ -117,6 +117,8 @@ int gfx10_power(const Bus &bus, const Gfx10Vbios &vbios, const Gfx10Power &power
 // Prints clocks, load, temperatures, power and fan. sclkMHz above 0 holds the engine clock there, 0 frees it.
 // mclkMHz: the memory's lowest clock from now on, 0 for the card's own. -1 leaves either clock alone.
 int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile);
+// How busy the card is and its temperature at the edge, for the menu bar icon on a stock Mac. Changes nothing. False: no reading.
+bool gfx10_load(const Bus &bus, int &percent, int &celsius);
 // Writes what radeonsi has to know about the card to a text file. Selects shader arrays: only while nothing draws.
 bool gfx10_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path);
 // Parses and lists the firmware images in fwDir. No hardware.
@@ -137,6 +139,7 @@ int gfx10_ring_test(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, 
 int gfx10_run_kernel(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path, const char *check); // --gfx 10.1
 int gfx10_power(const Bus &bus, const Gfx10Vbios &vbios, const Gfx10Power &power);
 int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile);
+bool gfx10_load(const Bus &bus, int &percent, int &celsius);
 bool gfx10_runs(const Bus &bus); // started since the last reset
 // Starts the video block (VCN) until the object goes; null if it does not start.
 std::unique_ptr<VideoBlock> gfx10_video(const Bus &bus, const char *fwDir);

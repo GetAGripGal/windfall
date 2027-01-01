@@ -555,6 +555,17 @@ int stop_card(const Device &dev) {
     IOServiceClose(conn);
     return ok ? 0 : 1;
 }
+
+// `load`, for the menu bar icon (hosts/mac/app/menu.mm), which reads the last line. -1: no reading
+int show_load(const Device &dev, bool navi14, bool navi22, bool navi32, bool navi48) {
+    namespace amd = windfall::amdgpu;
+    const amd::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+    int percent = -1, celsius = -1;
+    const auto read = navi14 ? amd::navi14::gfx10_load : navi22 ? amd::gfx10_load : navi32 ? amd::gfx11_load : navi48 ? amd::gfx12_load : amd::gfx8_load;
+    if (!read(bus, percent, celsius)) return 1;
+    printf("load %d%%, %d C\n", percent, celsius);
+    return 0;
+}
 #endif
 
 // The host window (HOST), or nothing. A GFX10 page table must map it before the kernel lets the card use it.
@@ -3283,6 +3294,7 @@ void usage() {
             "                                         (Navi 32 and 48: --power-limit, --sclk-max)\n"
             "       sudo windfall-amdgpu gfx-reset   (Navi 32 and 48: stop everything on the card; then scan its PCI bus again and post it)\n"
             "       windfall-amdgpu gfx-stop   (a stock Mac: the card as after power-on, for the next gfx-init; needs no VBIOS)\n"
+            "       windfall-amdgpu load       (a stock Mac: how busy the running card is, and its temperature; needs no VBIOS)\n"
             "       sudo windfall-amdgpu run-kernel FILE.paco [--check fill-buffer|copy-bytes] [--fw DIR] [--chip NAME]\n"
             "       sudo windfall-amdgpu gfx-init [--fw DIR] [--chip NAME] [--no-pm] [--power-limit W] [--sclk-max MHZ] [--mclk-max MHZ] [--pp-feature MASK] [--mclk-high]\n"
             "                                         (--mclk-high: as clocks --mclk-level max, at every start)\n"
@@ -4175,13 +4187,14 @@ int main(int argc, char **argv) {
     const std::string cmd = command;
     if (cmd != "info" && cmd != "modeset" && cmd != "pattern" && cmd != "off" && cmd != "play" &&
         cmd != "desktop" && cmd != "gfx-status" && cmd != "gfx-test" && cmd != "gfx-reset" && cmd != "gfx-stop" && cmd != "run-kernel" && cmd != "gfx-init" &&
-        cmd != "client-run" && cmd != "clocks" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
+        cmd != "client-run" && cmd != "clocks" && cmd != "load" && cmd != "host-test" && cmd != "pcie" && cmd != "snapshot" &&
         cmd != "post" && cmd != "fw-check" && cmd != "mirror" && cmd != "mirror-off" && cmd != "regs" && cmd != "gfx-ready" &&
         cmd != "display-status" && cmd != "display-edid" && cmd != "display-watch" && cmd != "display-link-on" && cmd != "display-link-off" &&
         cmd != "power" && cmd != "displays" && cmd != "power-tables" && cmd != "audio" && cmd != "video" && cmd != "video-door" && cmd != "encode" && cmd != "decode" && cmd != "turns" && cmd != "describe")
         usage();
     if (cmd == "audio") return play_sound();
     if (cmd == "gfx-ready") return gpu_running() ? 0 : 1;
+    if (cmd == "load" && !gpu_running()) return printf("The card is not started\n"), 1;
     if (cmd == "host-test") return host_test(video.path ? atoi(video.path) : 99);
     if (cmd == "turns" && (!video.path || !strcmp(video.path, "on") || !strcmp(video.path, "off")))
         return show_turns(video.path ? video.path : "");
@@ -4206,7 +4219,7 @@ int main(int argc, char **argv) {
         load_rom(dev, romPath);
     } else {
 #ifdef WINDFALL_MAC
-        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" || cmd == "video" ? Open::NoRom : Open::Look);
+        open_hardware(dev, cmd == "gfx-init" ? Open::Start : cmd == "gfx-stop" || cmd == "load" || cmd == "video" ? Open::NoRom : Open::Look);
 #else
         open_hardware(dev);
 #endif
@@ -4218,6 +4231,7 @@ int main(int argc, char **argv) {
     dev.soc15 = navi14 || navi22 || navi32 || navi48;
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
+    if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
 #endif
     const int polaris = polaris_chip(dev.deviceId, dev.revision);
     if (cmd == "video" && !navi14 && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that

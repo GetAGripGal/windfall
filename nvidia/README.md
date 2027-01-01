@@ -100,7 +100,7 @@ twice without a restart.
 ### Blackwell
 
 An RTX PRO 6000 Blackwell Max-Q's firmware starts in 1.5 s on the Altra, in Linux and in macOS. `windfall-metal-test` passed all 164 checks
-in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](../README.md#benchmark-results)). How it differs from the steps above:
+in 2 of 2 runs there, and llama.cpp runs on it ([benchmarks](https://windfall.jeffgeerling.com/)). How it differs from the steps above:
 
 - The card's security processor (FSP) starts the firmware, so there is no FWSEC or booter and the VBIOS isn't needed. The tool
   sends it one message with the place of a signed program (`fmc`), which protects the VRAM and starts the GSP.
