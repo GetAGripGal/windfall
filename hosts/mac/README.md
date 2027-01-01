@@ -10,6 +10,10 @@ extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 **Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB, RTX 3080 Ti or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
+**Experimental:** The RX 7700 XT (AMD `1002:747e`, revision `ff`) uses the Navi 32 path.
+Use the driver extension and `windfall-amdgpu` from the same build. Other revisions of `747e`
+are excluded. Physical hardware validation is pending.
+
 ## Install
 
 [The main README](../../README.md#apple-silicon-mac-thunderbolt-or-usb4-dock) has the steps, from turning System Integrity Protection (SIP) off to connecting the card. More about them:
