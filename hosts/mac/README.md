@@ -33,7 +33,7 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 
 ## The icon in the menu bar
 
-`install` also opens `Windfall.app`, a chip in the menu bar: filled while the card runs, pale without a card, a triangle if something went wrong. It has run on GitHub's virtual
+`install` also opens `Windfall.app`, a fan in a box in the menu bar: the box is filled while the card runs, pale without a card, and a triangle takes its place if something went wrong. It has run on GitHub's virtual
 Mac with a stand-in for the card, not with a real one yet.
 
 - **Connect** and **Disconnect** are `windfall-mac start` and `stop`. Disconnect before you unplug the dock. It first names the programs that have the card open, because they get errors.

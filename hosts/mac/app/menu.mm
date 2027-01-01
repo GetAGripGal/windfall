@@ -37,6 +37,39 @@ uint32_t pci_id(io_service_t service, CFStringRef key) { // of the PCI device th
     return v & 0xffff;
 }
 
+// A fan in a box, as the card in the charts page (docs/charts/index.html). Filled while the card runs
+NSImage *fan(BOOL filled) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES drawingHandler:^BOOL(NSRect) {
+        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:filled ? NSMakeRect(1, 1, 16, 16) : NSMakeRect(1.625, 1.625, 14.75, 14.75) xRadius:3.6 yRadius:3.6];
+        [NSColor.blackColor set];
+        box.lineWidth = 1.25;
+        if (filled) [box fill];
+        else [box stroke];
+        NSBezierPath *blade = [NSBezierPath bezierPath];
+        [blade moveToPoint:NSMakePoint(-59, -117)];
+        [blade curveToPoint:NSMakePoint(-101, -302) controlPoint1:NSMakePoint(-83, -185) controlPoint2:NSMakePoint(-100, -250)];
+        [blade curveToPoint:NSMakePoint(-80, -340) controlPoint:NSMakePoint(-100, -323)];
+        [blade curveToPoint:NSMakePoint(149, -356) controlPoint1:NSMakePoint(-23, -388) controlPoint2:NSMakePoint(57, -402)];
+        [blade curveToPoint:NSMakePoint(157, -285) controlPoint1:NSMakePoint(182, -339) controlPoint2:NSMakePoint(183, -310)];
+        [blade curveToPoint:NSMakePoint(37, -126) controlPoint1:NSMakePoint(97, -226) controlPoint2:NSMakePoint(52, -165)];
+        [blade curveToPoint:NSMakePoint(-59, -117) controlPoint1:NSMakePoint(7, -135) controlPoint2:NSMakePoint(-30, -132)];
+        [blade closePath];
+        NSAffineTransform *place = [NSAffineTransform transform];
+        [place translateXBy:9 yBy:9];
+        [place scaleBy:(filled ? 6.6 : 5.4) / 390];
+        [place concat];
+        NSGraphicsContext.currentContext.compositingOperation = filled ? NSCompositingOperationDestinationOut : NSCompositingOperationSourceOver;
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(-111, -111, 222, 222)] fill];
+        NSAffineTransform *turn = [NSAffineTransform transform];
+        [turn rotateByDegrees:90];
+        for (int i = 0; i < 4; i++, [turn concat]) [blade fill];
+        return YES;
+    }];
+    [image setTemplate:YES];
+    image.accessibilityDescription = @"Windfall";
+    return image;
+}
+
 // Programs that have the card's driver open, without Windfall's own
 NSArray<NSString *> *programs(io_service_t service) {
     NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet new];
@@ -183,9 +216,7 @@ static void changed(void *menu, io_iterator_t found) {
 }
 
 - (void)show {
-    NSString *symbol = _problem ? @"exclamationmark.triangle" : _card.running ? @"memorychip.fill" : @"memorychip";
-    NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:@"Windfall"];
-    [image setTemplate:YES];
+    NSImage *image = _problem ? [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle" accessibilityDescription:@"Windfall"] : fan(_card.running);
     _item.button.image = image;
     _item.button.appearsDisabled = !_card && !_problem;
     _item.button.toolTip = [self state];
