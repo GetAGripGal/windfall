@@ -139,7 +139,8 @@ picture went-down
 echo "== Connect Automatically"
 items >/dev/null; click "Connect Automatically"
 if wait_for 30 running; then pass "turned on"; else fail "turning it on did nothing"; fi
-sfltool dumpbtm 2>/dev/null | grep -A12 -i 'windfall' | head -40 || true
+sudo sfltool dumpbtm </dev/null >logins.txt # without sudo it asks for a password in a window
+grep -A8 'Name: *Windfall' logins.txt | tee /dev/stderr | grep -q 'Disposition: \[enabled' || { fail "doesn't open at login"; grep -i -B3 -A12 windfall logins.txt | head -60; }
 quit_icon; ./windfall-mac stop >/dev/null
 
 [ $failures = 0 ] || { echo "$failures failed"; exit 1; }
