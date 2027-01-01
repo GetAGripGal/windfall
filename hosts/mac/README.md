@@ -18,8 +18,8 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
   around the tar.gz). Pushing a tag such as `v0.1.1` has the workflow publish a release with that version.
 - The extension is signed ad hoc, and macOS loads such a driver only with SIP off, unless you [sign it yourself](#with-sip-on). Leave SIP off only while Windfall is installed.
   After `uninstall` and `csrutil enable`, `csrutil status` should say `enabled`.
-- Without the icon: `./windfall-mac status` says whether the driver has the card, and `./windfall-mac start VBIOS` starts it. The Mac doesn't run the card's VBIOS, so this
-  needs [a copy](../../README.md#save-the-cards-vbios). An Nvidia card, an RX 580 or an RX 460 needs none: leave VBIOS out. It needs no password.
+- Without the icon: `./windfall-mac status` says whether the driver has the card, and `./windfall-mac start` starts it. It needs no password. The Mac doesn't run the card's VBIOS,
+  so Windfall reads it from the card's ROM chip. If it says that it can't, `./windfall-mac start VBIOS` takes [a file](../../README.md#save-the-cards-vbios).
 
 ## The icon in the menu bar
 
@@ -29,7 +29,7 @@ with a PRO W7700 (macOS 27.2.1, 2026-12-31): the card connects without a click a
 - **Connect** and **Disconnect** are `windfall-mac start` and `stop`. Disconnect before you unplug the dock. It first names the programs that have the card open, because they get errors.
 - **Connect Automatically** connects the card as soon as macOS finds it: when you plug the dock in, and after a login. The app then opens at login. It asks about this once, when it first opens.
   A card that you disconnected stays so until you plug it in again. If the Mac goes down while the card starts, this turns itself off.
-- An RX 6700 XT, PRO W7700 or RX 9070 XT needs its VBIOS file once. The app keeps a copy for each card in `~/Library/Application Support/Windfall/VBIOS`.
+- If Windfall can't read the card's VBIOS, the app asks for a file with it, once. It keeps a copy for each card in `~/Library/Application Support/Windfall/VBIOS`.
 - While the card is connected, the menu shows how busy it is and its temperature, every two seconds while it is open. `./windfall-amdgpu load` or `./windfall-nvidia load` prints the same.
 - While the card is connected, [the Mac doesn't go to sleep by itself](#sleep-restarts-and-the-docks-power). Disconnect allows that again.
 - It only starts and stops the card. Programs still need `windfall-mac run`, `draw` or `video`, or [`list on`](#the-card-in-the-list-of-every-app), and a second display `desktop`.
@@ -198,11 +198,11 @@ a DisplayPort monitor. macOS draws that display 60 times a second, also with the
 their monitors work. In Terminal on the Mac's desktop, not over SSH:
 
 ```sh
-WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
-WINDFALL_ROM=VBIOS ./windfall-amdgpu desktop --fps 60
+./windfall-amdgpu modeset --mode 1280x720@60 --fw firmware   # one that display-edid lists
+./windfall-amdgpu desktop --fps 60
 ```
 
-An RX 580 or 460 needs no `WINDFALL_ROM`. Its modes stop at 340 MHz (2560x1440 at 60 Hz, 3840x2160 at 30 Hz).
+If the card needs a VBIOS file, put `WINDFALL_ROM=FILE` before both. An RX 580's or 460's modes stop at 340 MHz (2560x1440 at 60 Hz, 3840x2160 at 30 Hz).
 
 An RTX 3060's HDMI port does the same at 57 frames a second, and an RTX A2000 at 59 to 60 since `desktop` asks macOS for pictures at twice the
 monitor's rate (2026-12-30; the other cards haven't run that yet). The monitor is set when the card starts:

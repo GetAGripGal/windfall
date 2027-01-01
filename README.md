@@ -275,7 +275,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Hardware video encoder <sup>5</sup></td>
       <td>Untested</td>
       <td>✅</td>
-      <td>➖</td>
+      <td>✅</td>
       <td>➖</td>
       <td>✅</td>
       <td>✅</td>
@@ -289,7 +289,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Hardware video decoder <sup>5</sup></td>
       <td>Untested</td>
       <td>✅</td>
-      <td>➖</td>
+      <td>✅</td>
       <td>➖</td>
       <td>✅</td>
       <td>✅</td>
@@ -321,27 +321,22 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 ✅ works, ➖ not working yet. An empty cell means the card doesn't have it.
 
-1. <sub>The Radeon Pro W5500, the PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.</sub>
+<details>
+<summary>View Footnotes</summary>
 
-2. <sub>On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.</sub>
+<sup>1</sup> The Radeon Pro W5500, the PRO W7700, the RTX A2000, the RTX A4000 and the RTX PRO 6000 have only DisplayPort connectors. An HDMI monitor needs a passive adapter.<br>
+<sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
+<sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
+<sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the Radeon Pro W5500, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
+<sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
+<sup>7</sup> A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).<br>
+<sup>8</sup> The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).<br>
+<sup>9</sup> In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).<br>
+<sup>10</sup> [Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.<br>
+<sup>11</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.
 
-3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
-
-4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.</sub>
-
-5. <sub>H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.</sub>
-
-6. <sub>On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.</sub>
-
-7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
-
-8. <sub>The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).</sub>
-
-9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
-
-10. <sub>[Results](https://windfall.jeffgeerling.com/). Blender 4.2 needs the settings and the changed kernel source that [`blender-bench.sh`](docs/charts/blender-bench.sh) applies. Blender's own window works on the RX 9070 XT and the RTX A4000, EEVEE on the RTX A4000.</sub>
-
-11. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws Safari.</sub>
+</details>
 
 ### Apple silicon Macs
 
@@ -365,21 +360,19 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 
 ✅ works, ➖ not working yet.
 
-1. <sub>Started with `windfall-mac run`.</sub>
+<details>
+<summary>View Footnotes</summary>
 
-2. <sub>llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).</sub>
+<sup>1</sup> Started with `windfall-mac run`.<br>
+<sup>2</sup> llama.cpp on the card and the Mac's own GPU together ([details](metal/llama.cpp#multi-gpu-acceleration)).<br>
+<sup>3</sup> One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.<br>
+<sup>4</sup> H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).<br>
+<sup>5</sup> For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).<br>
+<sup>6</sup> [How to try it](hosts/mac-desktop).<br>
+<sup>7</sup> The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.<br>
+<sup>8</sup> With a driver that you sign with your own paid Apple Developer account, and not for everything above ([how, and what works](hosts/mac#with-sip-on)). The released package needs SIP off.
 
-3. <sub>One at a time, started with `windfall-mac draw`. Tested with vkQuake and Godot, on the RX 6700 XT only with Godot.</sub>
-
-4. <sub>H.264 and HEVC, in programs started with `windfall-mac video` ([details](hosts/mac#video-encoding-and-decoding)).</sub>
-
-5. <sub>For compute only ([details](hosts/mac#the-card-in-the-list-of-every-app)).</sub>
-
-6. <sub>[How to try it](hosts/mac-desktop).</sub>
-
-7. <sub>The RTX A2000 comes back after a few seconds of sleep, but not after about 35 seconds or more. Windfall keeps the Mac awake while the card is started.</sub>
-
-8. <sub>With a driver that you sign with your own paid Apple Developer account, and not for everything above ([how, and what works](hosts/mac#with-sip-on)). The released package needs SIP off.</sub>
+</details>
 
 ## Install
 
@@ -394,7 +387,6 @@ You need:
 - An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini and an M4 MacBook Air with macOS 27.2.1)
 - A card from [the Mac table](#apple-silicon-macs)
 - A Thunderbolt or USB4 dock that passes PCIe through, such as the ADT-UT3G, with a power supply that is enough for the card
-- For an RX 6700 XT, PRO W7700 or RX 9070 XT only: [a file with the card's VBIOS](#save-the-cards-vbios)
 
 Apple hasn't signed the driver, so macOS loads it only with System Integrity Protection (SIP) off. That makes the whole Mac less secure. With a paid Apple Developer account you can [sign the driver yourself and leave SIP on](hosts/mac/README.md#with-sip-on).
 
@@ -428,12 +420,8 @@ Windfall's icon, a fan in a box, is now in the menu bar. It first asks if it sho
 
 Switch the dock's power on and plug it into the Mac. If you chose to connect by hand, click the icon, then **Connect**.
 
-- **An RX 6700 XT, PRO W7700 or RX 9070 XT** needs its VBIOS file now. Click **Choose File…** and pick it. Windfall keeps a copy, so it asks only once for each card.
-- **An Nvidia card** downloads its firmware at the first start, so the Mac has to be online.
-
-<p align="center">
-  <img src="docs/images/mac-vbios.png" alt="Windfall asks for the VBIOS file of the PRO W7700" width="300">
-</p>
+- **Nvidia cards** download their firmware at the first start, so the Mac has to be online.
+- **Some AMD cards** require a VBIOS to be manually selected. Windfall asks for it if so: [how to get the file](#save-the-cards-vbios).
 
 The box in the menu bar is filled while the card is connected, and the menu shows how busy the card is and its temperature. Check that everything works:
 
@@ -453,8 +441,8 @@ Apps don't see the card by themselves. Start them through `windfall-mac`, or let
 | Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
 | Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
 | Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
-| The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
-| Connect or disconnect the card in Terminal, for example over SSH | `./windfall-mac start` (with the VBIOS file's path after it, if the card needs one), `./windfall-mac stop` |
+| The same on a PRO W7700 or RX 9070 XT | [Two commands](hosts/mac/README.md#a-display-on-the-card) |
+| Connect or disconnect the card in Terminal, for example over SSH | `./windfall-mac start`, `./windfall-mac stop` |
 | See what is going on | `./windfall-mac status` |
 | Update Windfall | Disconnect, run `install` from the new package, then restart the Mac. If you use `list on`, run it again |
 | Remove Windfall | Disconnect, `./windfall-mac uninstall`, then `csrutil enable` the same way as in step 1 |
@@ -470,16 +458,28 @@ Apps don't see the card by themselves. Start them through `windfall-mac`, or let
 
 #### Save the card's VBIOS
 
-A Mac can't read the VBIOS of an RX 6700 XT, PRO W7700 or RX 9070 XT, so save it once on a Linux computer with the card in it. `lspci -D | grep -i vga` prints the card's address, such as `0000:03:00.0`. Then, as root:
+Skip this unless Windfall asks for the file.
 
-```sh
-cd /sys/bus/pci/devices/0000:03:00.0    # your card's address
-echo 1 > rom
-cat rom > /root/vbios.bin
-echo 0 > rom
-```
+The VBIOS is a small chip on the card with the card's own settings, such as its power limits and ports. Windfall reads it from the card. If that fails, it needs a copy, which you can save on a Linux computer with the card in it:
 
-Copy `vbios.bin` to the Mac. The other cards don't need this.
+1. Find the card's address, such as `0000:03:00.0`:
+
+   ```sh
+   lspci -D | grep -i vga
+   ```
+
+2. As root, save the VBIOS:
+
+   ```sh
+   cd /sys/bus/pci/devices/0000:03:00.0    # your card's address
+   echo 1 > rom
+   cat rom > /root/vbios.bin
+   echo 0 > rom
+   ```
+
+3. Copy `vbios.bin` to the Mac, click **Connect** in Windfall's menu, then **Choose File…**. Windfall keeps a copy, so it asks only once for each card.
+
+Use the file of your own card: another model's can have the wrong settings.
 
 #### Build the Mac package
 
@@ -529,7 +529,7 @@ Windfall's icon, a fan in a box, is in the menu bar after the restart. The box i
 | Let the card draw the desktop (needs a [recording](#card-recording); keep the mirror on) | `sudo windfall desktop card.rec pipelines.bin`, then restart |
 | The same on a Radeon Pro W5500, RX 6700 XT, PRO W7700 or RX 9070 XT, which need no recording | `sudo windfall desktop on`, then restart |
 | Let the card draw an app, such as Maps | `sudo windfall apps Maps`, then open it again |
-| Encode video on an RX 580, PRO W7700, RX 9070 XT, RTX 3060, RTX A2000, RTX A4000, RTX 3080 Ti or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
+| Encode video on an RX 580, Radeon Pro W5500, PRO W7700, RX 9070 XT, RTX 3060, RTX A2000, RTX A4000, RTX 3080 Ti or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | The same, decoding on the card too | `windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | Go back to the Pi's GPU for the desktop | `sudo windfall desktop off`, then restart |
 | Remove everything | `sudo windfall uninstall`, then restart |

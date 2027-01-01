@@ -35,7 +35,9 @@
 #include "hda.hpp"
 #include "sound_mac.hpp"
 #include "gfx8.hpp"
+#include "navi_rom.hpp"
 #include "polaris_rom.hpp"
+#include "soc15.hpp"
 #include "pm/windfall_pm.h"
 #include "video_server.hpp"
 #include "windfall_abi.h"
@@ -290,6 +292,20 @@ void card_wr(void *cookie, uint32_t reg, uint32_t value) { static_cast<Device *>
 io_connect_t open_accelerator();
 int g_romLock = -1; // held while this process may use the SMC's index register
 void load_rom(Device &dev, const char *path);
+std::vector<uint8_t> read_navi_rom(Device &dev) {
+    namespace amd = windfall::amdgpu;
+    const amd::CardLock lock; // another tool may use the same index registers
+    dev.soc15 = true;
+    const amd::Bus bus{&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+    const amd::Card card(bus);
+    std::vector<uint8_t> rom;
+    if (amd::gfx10_wait_boot(bus)) { // the same register on every Navi
+        const uint64_t bytes = uint64_t(amd::gfx10_memsize(bus)) << 20;
+        if (bytes) rom = windfall::navi_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); },
+                                            windfall::find_navi_rom([&](uint64_t at) { return card.vr(at); }, bytes));
+    }
+    return rom;
+}
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
 enum class Open { Look, Start, NoRom };
@@ -336,7 +352,9 @@ void open_hardware(Device &dev, [[maybe_unused]] Open why = Open::Look) {
             if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
             printf("Read the VBIOS from the card\n");
         } else {
-            die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
+            dev.rom = read_navi_rom(dev);
+            if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
+            printf("Read the VBIOS from the card\n");
         }
         dev.offline = false;
         if (dev.deviceId != ids[0]) die("%s is the VBIOS of card 0x%04x, not of this one (0x%04x)", path, dev.deviceId, unsigned(ids[0]));
@@ -604,9 +622,11 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     g_accel = open_accelerator();
     VideoHost host;
     host.vram = bus.vram;
-    const bool polaris = !windfall::amdgpu::is_navi32(bus.deviceId) && !windfall::amdgpu::is_navi48(bus.deviceId);
+    const bool navi14 = windfall::amdgpu::is_navi14(bus.deviceId);
+    const bool polaris = !navi14 && !windfall::amdgpu::is_navi32(bus.deviceId) && !windfall::amdgpu::is_navi48(bus.deviceId);
     host.start = [&] {
         if (polaris) return windfall::amdgpu::gfx8_video(bus, fwDir);
+        if (navi14) return windfall::amdgpu::navi14::gfx10_video(bus, fwDir);
         return windfall::amdgpu::is_navi48(bus.deviceId) ? windfall::amdgpu::gfx12_video(bus, fwDir) : windfall::amdgpu::gfx11_video(bus, fwDir);
     };
     host.allocate = [&](uint64_t bytes, bool high, uint64_t &offset) {
@@ -696,6 +716,8 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
 #ifdef WINDFALL_MAC
     host.everything = true; // the CPU reaches 256 MiB of a card in a dock, and clients get 32 of them
 #endif
+    if (navi14 && bus.vramSize <= 256u << 20) host.everything = true; // clients get 32 of them
+    host.flush = !(kernel_caps() & WF_CAP_COHERENT);
     if (polaris) { // of its 256 MiB the desktop has most
         host.everything = true;
         host.back = [&](uint64_t from, uint64_t bytes, const std::vector<windfall::amdgpu::HostMemory> &to) { return fill_vram(&to, from, bytes, true); };
@@ -3293,7 +3315,7 @@ void usage() {
             "       sudo windfall-amdgpu turns [on|off]   (how long the desktop's and other programs' work waited since the last call;\n"
             "                                         on, the default: programs take turns, the desktop first; off: in the order it comes)\n"
             "       windfall-amdgpu client-run FILE.paco [--check fill-buffer|copy-bytes]   (no sudo; after gfx-init)\n"
-            "       sudo windfall-amdgpu [--fw DIR] video   (Navi 32 and 48: share the video block; launchd runs it)\n"
+            "       sudo windfall-amdgpu [--fw DIR] video   (Navi 14, 32 and 48, Polaris: share the video block; launchd runs it)\n"
             "       windfall-amdgpu encode FILE.nv12 --size WxH [--fps N]   (no sudo; raw frames to FILE.nv12.h264 and .hevc)\n"
             "       windfall-amdgpu decode FILE.h264|FILE.hevc   (no sudo; to FILE.h264.yuv: NV12, or P010 with 10 bits)\n"
             "       windfall-amdgpu host-test [STEPS]   (no sudo; GPU access to host memory, step by step)\n"
@@ -3938,6 +3960,7 @@ int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, co
                command_crev(ctx, kDIG1TransmitterControl), command_crev(ctx, kSetPixelClock), command_crev(ctx, kEnableDispPowerGating));
         return dev.offline ? 0 : navi14::gfx10_display_port(bus, vbios); // desk-auto.sh asks every few seconds
     }
+    if (cmd == "video") return video_service(bus, fwDir);
     uint16_t table = 0, size = 0;
     uint8_t tf = 0, tc = 0;
     const auto whole = [&] { return size_t(table) + size <= dev.rom.size() && size > 8; };
@@ -4228,7 +4251,7 @@ int main(int argc, char **argv) {
 #endif
     if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
     const int polaris = polaris_chip(dev.deviceId, dev.revision);
-    if (cmd == "video" && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+    if (cmd == "video" && !navi14 && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
     if (cmd == "video" && polaris) return video_service(navi_bus(dev), fwDir);
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
