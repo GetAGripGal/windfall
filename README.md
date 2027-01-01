@@ -353,7 +353,7 @@ The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and
 | Llama 3.2 3B prompt processing (tokens/s) | 495.9 | 1132.4 | 2152.1 <sup>1</sup> | 2436.8 | 3934.5 | 2353.5 | 1709.0 | 1185.3 | 424.9 | 1179.5 | 1382.9 | 2744.8 | 1784 | 2480.5 | 1201.7 | 8081.6 |
 | Llama 3.2 3B token generation (tokens/s) | 67.5 | 110.6 | 124.0 <sup>1</sup> | 159.2 | 185.0 | 124.0 | 112.2 | 89.1 | 63.9 | 123.8 | 128.9 | 211.8 | 114.8 | 138.2 | 95.7 | 345.8 |
 | vkQuake at 1920x1080, full screen (fps) | 91 <sup>3</sup> | Untested | Untested | Untested | 92 <sup>3</sup> | 87 <sup>3</sup> | 82 <sup>3</sup> | 72 <sup>3</sup> | 118 <sup>4</sup> | Untested | Untested | 278 | Untested | 119 <sup>4</sup> | 117 <sup>4</sup> | 119 <sup>4</sup> |
-| Godot's third-person shooter demo, 1280x720 window (fps) | 8.5 <sup>2</sup> | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 10 <sup>2</sup> | 9 <sup>2</sup> | 15 <sup>4</sup> | Untested | Untested | 39.7 | Untested | 16 <sup>4</sup> | 15 <sup>4</sup> | 16 <sup>4</sup> |
+| Godot's third-person shooter demo, 1280x720 window (fps) | 8.5 <sup>2</sup> | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 10 <sup>2</sup> | 9 <sup>2</sup> | 15 <sup>4</sup> | Untested | Untested | 45.5 | Untested | 16 <sup>4</sup> | 15 <sup>4</sup> | 16 <sup>4</sup> |
 | Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | Untested | Untested | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-58 | 57 | 57-59 |
 
 1. <sub>With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.</sub>
