@@ -101,8 +101,10 @@ if [ "$what" = card ]; then
   kernel_source
   case $name in RTX* | GTX*) vendor=NVIDIA ;; *) vendor=Radeon ;; esac
   case $name in RTX* | 'RX 90'*) RAYS=${RAYS:-1} ;; *) RAYS=${RAYS:-0} ;; esac
+  full=${FULL_NAME:-$vendor $name}
+  full=${full//AMD /} # with "AMD" in the name Cycles builds other kernels, which read what an ARM Mac sends them from the wrong places
   # shellcheck disable=SC2086 # WRAP is a command with its arguments
-  blender env "WINDFALL_NAME=Apple (${FULL_NAME:-$vendor $name})" "CYCLES_METALRT=$RAYS" "WINDFALL_RAYTRACING=$RAYS" CYCLES_METAL_ADAPTIVE_COMPILE=1 \
+  blender env "WINDFALL_NAME=Apple ($full)" "CYCLES_METALRT=$RAYS" "WINDFALL_RAYTRACING=$RAYS" CYCLES_METAL_ADAPTIVE_COMPILE=1 \
     "CYCLES_KERNEL_PATH=$dir/kernel-source" $WRAP "$BLENDER"
 else
   blender "$BLENDER"

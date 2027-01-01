@@ -2549,10 +2549,11 @@ static void managed_forget(WindfallBuffer *b, uint64_t start, uint64_t end) {
 }
 /* Apps report a whole input as changed though they wrote the same bytes again (each round of Geekbench 7's image workloads),
  * and hashing is about six times as fast as USB4. Whether [start, end) is what was sent last, and still there. If it isn't, the
- * caller has to send it. Input that is new each time is hashed less and less often. WINDFALL_REPEATS=0: off (A/B) */
+ * caller has to send it. Input that is new each time is hashed less and less often. Only on Nvidia cards unless
+ * WINDFALL_REPEATS=1: with it a PRO W7700 in a Mac's dock lost 5% in Geekbench 7. WINDFALL_REPEATS=0: off (A/B) */
 static BOOL managed_repeated(WindfallBuffer *b, uint64_t start, uint64_t end) {
     static int on = -1;
-    if (on < 0) on = !getenv("WINDFALL_REPEATS") || atoi(getenv("WINDFALL_REPEATS"));
+    if (on < 0) on = getenv("WINDFALL_REPEATS") ? atoi(getenv("WINDFALL_REPEATS")) : gPol.nvidia;
     if (!on || b->_heapOwner) return NO; /* a heap's buffers may share their VRAM */
     const BOOL known = b->_sentEnd && b->_sentStart == start && b->_sentEnd == end;
     if (!known && b->_sentSkip) {
