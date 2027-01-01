@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -2422,8 +2423,11 @@ static ssize_t ring_take(uint8_t *dst, size_t n) {
         if (__atomic_load_n(&ring->head, __ATOMIC_SEQ_CST) == t)
             os_sync_wait_on_address_with_timeout(&ring->rd_seq, seq, 4, 1 /* shared */, 32 /* mach absolute time */,
                                                  50000000);
-        struct pollfd pf = {.fd = rq_fd, .events = POLLIN};
-        if (poll(&pf, 1, 0) > 0) return errno = EPIPE, -1;
+        /* macOS's poll() doesn't tell that a FIFO's last writer has gone, select() does */
+        fd_set end;
+        FD_ZERO(&end);
+        FD_SET(rq_fd, &end);
+        if (select(rq_fd + 1, &end, NULL, NULL, &(struct timeval){0}) > 0) return errno = EPIPE, -1;
         return 0;
     }
     const size_t off = t % MG_RING_DATA;
