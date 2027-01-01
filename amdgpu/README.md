@@ -34,7 +34,7 @@
 | Radeon AI PRO R9700 | Navi 48 | 7551 | ➖ | ➖ | ➖ |
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
-1. <sub>At its slow boot clocks by default, with up to two monitors on the card at 1080p60 on the Raspberry Pi 5, and Metal compute only on the Ampere Altra. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
+1. <sub>With up to two monitors on the card at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 
@@ -119,7 +119,7 @@ With a Pectin that has a display for each monitor (`WF_CAP_DISPLAYS`), the login
 - With an older kernel the command exits with status 3 and the login item mirrors as before.
 - The card's monitors stay dark until someone logs in. Sound goes to one monitor.
 - On December 30, 2026, a Radeon Pro W5500 in a Pi 5 drove a JetKVM (through a passive HDMI adapter) and an MSI G241 on DisplayPort, both at 1920x1080, 60 Hz. Display sleep, mirroring, a pulled and replugged DisplayPort cable, and a window moved at about 230 moves/s worked, both with the Pi's GPU drawing and with the card drawing the desktop on both and on the Pi's own monitor.
-- Without power management (`gfx-init --no-pm`, or no power option on a W5500) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
+- Without power management (`gfx-init --no-pm`) a monitor gets only modes up to a pixel clock of about 168 MHz, such as 1080p at 60 Hz.
 - Navi 22, 32 and 48, more than two monitors, and pulled cables have only run in the simulator so far.
 
 ### Mirroring the Pi's desktop
@@ -233,7 +233,7 @@ windfall-amdgpu decode in.nv12.hevc                         # in.nv12.hevc.yuv, 
 
 ### Navi 14 (Radeon Pro W5500)
 
-The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). On a Raspberry Pi 5, `gfx-init` starts the card at its boot clocks (300 MHz engine, 100 MHz memory; `--pm` turns power management on), all Metal checks pass, and [two monitors at once](#several-monitors-at-once) work at 1080p60, over DisplayPort and through a passive HDMI adapter (2026-12-30). Sound has run only against the simulated card in `ci/gfx10_sim.sh`.
+The tool accepts the W5500 alone (PCI ID 7341), with the commands of the RX 6700 XT. `build.sh` compiles [gfx10.cpp](gfx10.cpp) a second time for it, with GFX10.1's registers. Kernels and power management ran on a real W5500 under Linux ([PR 115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas). On a Raspberry Pi 5, all Metal checks pass, and [two monitors at once](#several-monitors-at-once) work at 1080p60, over DisplayPort and through a passive HDMI adapter (2026-12-30). Sound has run only against the simulated card in `ci/gfx10_sim.sh`.
 
 Its display engine (DCN 2.0) has no firmware of its own, so the tool runs the VBIOS's command tables to set up the connectors. The card has four DisplayPorts and no HDMI.
 
@@ -256,7 +256,11 @@ WINDFALL_PCI=0000:08:00.0 build/windfall-amdgpu run-kernel copy.paco --check cop
 
 Power management works as on the RX 6700 XT, with Navi 14's own power table and without the display's clocks. On the W5500 (105 W limit) the engine held about 1840 MHz under load for half a minute: 5.1 TFLOPS of multiply-adds at 90 W, 84 C hotspot, fan at 3400 rpm. The SMU raises the memory clock from 100 to 875 MHz when a kernel uses the memory (170 GB/s written, no errors in the samples checked); at rest the card takes 8 to 9 W, or 17 W with `--mclk-level max`. If a picture is on the display already, the memory clock is held at its highest, which has only run in the simulator.
 
-One W5500 needs a higher lowest engine voltage than its power table's 700 mV. With the table as it is, the SMU stops answering as soon as it controls the memory clock (found with `--pp-step`) on the Ampere Altra. It also stops on the Pi, where another 6-pin cable changed nothing and 900 mV (`104:e10`) ran at 800 MHz, and with Linux's amdgpu on the Altra. So `gfx-init` leaves power management off for every W5500, though another one works with its own table (above). `power --pp-patch 104:bb8`, once after `gfx-init`, raises it to 750 mV until the next restart. On the Altra Blender and llama.cpp then ran right at 1800 MHz (2026-12-31; Blender's benchmark scene took 31.7 s instead of 201.6 at the boot clocks), with the hotspot at up to 96 C and the card at its 105 W limit. After the SMU has stopped, only a power cycle brought the card back there, not a bus reset. Whether the card's power parts or contacts are at fault is open. To look into it, `power` also takes `--pp-step` (the SMU's features one by one), `--pp-pll` (the engine clock from its PLL), `--pp-soft-table` (the firmware's power table) and `--pp-patch OFFSET:HEX` (a 16-bit word of the table), and `power-tables` shows how the two tables differ.
+One W5500 needs a higher lowest engine voltage than its power table's 700 mV. With the table as it is, the SMU stops answering as soon as it controls the memory clock (found with `--pp-step`), on the Ampere Altra and on the Pi, and with Linux's amdgpu on the Altra; another 6-pin cable changed nothing. So `gfx-init` and `power` raise it to 750 mV for every W5500, though another one works with its own table (above). Both machines then ran Blender and llama.cpp right at 1800 to 1900 MHz (2026-12-31). On the Pi the card idles at 7 W with a 1080p picture, and under a steady load its hotspot settles at 94 to 96 C, at the 105 W limit. After the SMU has stopped, only a power cycle brought the card back on the Altra, not a bus reset. Whether the card's power parts or contacts are at fault is open.
+
+`gfx-init --no-pm` leaves the card at its boot clocks (300 MHz engine, 100 MHz memory), where Blender's benchmark scene took 201.6 s instead of 31.7 on the Altra. To look into the power management, `gfx-init` and `power` also take `--pp-step` (the SMU's features one by one), `--pp-pll` (the engine clock from its PLL), `--pp-soft-table` (the firmware's power table) and `--pp-patch OFFSET:HEX` (a 16-bit word of the table; 104 is the lowest engine voltage in quarters of a millivolt), and `power-tables` shows how the two tables differ.
+
+Scratch memory (`COMPUTE_TMPRING_SIZE`) may serve 704 waves, 32 for each of the 22 compute units. With 2048 the card hangs in the first kernel with a small private array, such as Geekbench 7's Feature Matching.
 
 RDNA1 can't be told a texture's row pitch. A texture on a buffer works only if its rows are its width rounded up to 256 bytes; any other `bytesPerRow` is refused.
 
