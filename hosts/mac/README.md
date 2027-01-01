@@ -12,7 +12,9 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 
 **Experimental:** The RX 7700 XT (AMD `1002:747e`, revision `ff`) uses the Navi 32 path.
 Use the driver extension and `windfall-amdgpu` from the same build. Other revisions of `747e`
-are excluded. Physical hardware validation is pending.
+are excluded. On an M5 MacBook Air with macOS 27.2.1 and a Thunderbolt 3 dock,
+the 12 GB RX 7700 XT passed `./windfall-mac test` (Metal blits and compute) on
+2027-01-01. Display output and sleep/resume remain untested on this card.
 
 ## Install
 
