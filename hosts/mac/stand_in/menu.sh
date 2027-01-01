@@ -41,6 +41,7 @@ pass() { echo "PASS: $*"; }
 calls() { [ "$(cat calls 2>/dev/null | wc -l | tr -d ' ')" -ge "$1" ]; }
 running() { pgrep -qf "^$OUT/windfall-keeper " && grep -q 'the card is running' /tmp/windfall-keeper.log; }
 wait_for() { for _ in $(seq "$1"); do ! "${@:2}" || return 0; sleep 1; done; return 1; }
+said() { osascript -e 'tell application "System Events" to tell process "Windfall" to get value of static texts of windows' || true; }
 picture() { screencapture -x "$OUT/$1.png" || true; }
 open_icon() { open /Applications/Windfall.app; wait_for 20 pgrep -qf '^/Applications/Windfall.app/Contents/MacOS/Windfall$'; sleep 3; }
 quit_icon() { pkill -f '^/Applications/Windfall.app/Contents/MacOS/Windfall$'; sleep 1; }
@@ -66,16 +67,22 @@ mkdir -p "$roms"
 
 echo "== without its VBIOS file, the icon asks"
 open_icon; sleep 3; picture asks
+said | tee /dev/stderr | grep -q "needs its VBIOS file" || fail "didn't ask"
 ! calls 1 || fail "started without the VBIOS"
 quit_icon
-ids() { ioreg -rc IOPCIDevice -l -w0 | grep -B60 -A60 WindfallAccelerator | sed -n "s/.*\"$1\" = <\(..\)\(..\).*/\2\1/p" | tail -1; }
-rom="$roms/1af4-1059-$(ids subsystem-vendor-id)-$(ids subsystem-id).rom"
+rom="$roms/$(ioreg -a -rc IOPCIDevice -d 1 | python3 -c '
+import plistlib, sys
+for d in plistlib.load(sys.stdin.buffer):
+    ids = [int.from_bytes(d.get(k, b"")[:2], "little") for k in ("vendor-id", "device-id", "subsystem-vendor-id", "subsystem-id")]
+    if ids[:2] == [0x1af4, 0x1059]: print("%04x-%04x-%04x-%04x.rom" % tuple(ids)); break
+')"
+echo "$rom"
 echo made-up >"$rom"
 
 echo "== the card is there when the icon starts"
 open_icon
-if wait_for 30 running; then pass "connected by itself"; else fail "didn't connect"; fi
-[ "$(cat calls)" = "init $rom" ] || { fail "called"; cat calls; }
+if wait_for 30 running; then pass "connected by itself"; else fail "didn't connect"; said; fi
+[ "$(cat calls 2>/dev/null)" = "init $rom" ] || { fail "called: $(cat calls 2>/dev/null)"; }
 wait_for 10 ./program state || fail "the driver doesn't run"
 sleep 6
 ./some-program & holder=$!
@@ -86,6 +93,7 @@ pmset -g assertions | grep Windfall || fail "the Mac may sleep"
 
 echo "== Disconnect, with a program on the card"
 click Disconnect; sleep 2; picture warns
+said | tee /dev/stderr | grep -q "some-program will get errors" || fail "didn't warn"
 calls 2 && fail "stopped without asking"
 kill $holder
 osascript -e 'tell application "System Events" to tell process "Windfall" to click button "Disconnect" of window 1' >/dev/null
@@ -112,6 +120,7 @@ touch fails
 items; click Connect
 if wait_for 30 calls 2; then pass "tried twice"; else fail "didn't try twice"; fi
 sleep 2; picture failed
+said | tee /dev/stderr | grep -q "a made-up failure" || fail "didn't say why"
 osascript -e 'tell application "System Events" to tell process "Windfall" to click button 1 of window 1' >/dev/null
 rm fails calls; sleep 1
 menu=$(items); echo "$menu"; grep -q "What Went Wrong" <<<"$menu" || fail "the menu doesn't say that it failed"
