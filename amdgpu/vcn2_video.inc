@@ -288,11 +288,12 @@ struct Vcn final : VideoBlock {
         if (!powered) return;
         const CardLock lock;
         powered = false;
-        const auto drained = [&](uint32_t rptr, uint32_t wptr) { return wait_reg(g, rptr, ~0u, g.rd(wptr) & 0x7fffffff, 1000); };
+        // While the encoding part has no power, all its pointers read 0xdeadbeef
+        const auto drained = [&](uint32_t rptr, uint32_t wptr, uint32_t mask = ~0u) { return wait_reg(g, rptr, ~0u, g.rd(wptr) & mask, 1000); };
         change(REG(VCN, UVD_DPG_PAUSE), UVD_DPG_PAUSE__NJ_PAUSE_DPG_REQ_MASK | UVD_DPG_PAUSE__NJ_PAUSE_DPG_ACK_MASK, 0);
         paused = false;
         const bool ok = power_is(1) && drained(REG(VCN, UVD_RB_RPTR), REG(VCN, UVD_RB_WPTR)) && drained(REG(VCN, UVD_RB_RPTR2), REG(VCN, UVD_RB_WPTR2)) &&
-                        drained(REG(VCN, UVD_RBC_RB_RPTR), REG(VCN, UVD_RBC_RB_WPTR)) && power_is(1);
+                        drained(REG(VCN, UVD_RBC_RB_RPTR), REG(VCN, UVD_RBC_RB_WPTR), 0x7fffffff) && power_is(1);
         if (!ok)
             printf("The video block did not stop cleanly (power 0x%x; read and write pointers: encoding 0x%x 0x%x, 0x%x 0x%x, decoding 0x%x 0x%x)\n",
                    g.rd(REG(VCN, UVD_POWER_STATUS)), g.rd(REG(VCN, UVD_RB_RPTR)), g.rd(REG(VCN, UVD_RB_WPTR)), g.rd(REG(VCN, UVD_RB_RPTR2)),

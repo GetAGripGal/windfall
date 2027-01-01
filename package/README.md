@@ -62,7 +62,7 @@ connector 2 and its mode, also after restarts, and `sudo windfall mirror on` goe
 
 ## Video encoding and decoding
 
-The RX 580, the PRO W7700, the RX 9070 XT, the RTX 3060, the RTX A2000, the RTX A4000 and the RTX 3080 Ti encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
+The RX 580, the Radeon Pro W5500, the PRO W7700, the RX 9070 XT, the RTX 3060, the RTX A2000, the RTX A4000 and the RTX 3080 Ti encode and decode H.264 and HEVC (4:2:0, up to 4096 and 8192 pixels wide; 8 bits, and HEVC with 10 bits to
 decode). The RX 580 encodes up to 4096x2304 and decodes up to 4096x4096. `windfall video` runs a program in which macOS's VideoToolbox finds the card, here Homebrew's ffmpeg:
 
 ```sh
