@@ -31,7 +31,7 @@ EOF
 cp "$t/boot/kernel_2712.img" "$t/host.img"
 cp "$1" "$t/pkg/windfall-image"
 cp "$2" "$t/pkg/windfall-kernel.so"
-cp "$root/package/windfall" "$root/renderer/desktop/windfall-desktop" "$root"/amdgpu/desk-a*.sh "$t/pkg/"
+cp "$root/package/windfall" "$root"/package/org.windfall.*.plist "$root/renderer/desktop/windfall-desktop" "$root"/amdgpu/desk-a*.sh "$t/pkg/"
 for n in a b; do printf '%s  %s\n' "$(echo "fetched $n.bin" | sha256sum | cut -d' ' -f1)" "$n.bin"; done >"$t/pkg/firmware.sha256"
 printf '%s  gsp.bin\n' "$(echo "fetched gsp.bin" | sha256sum | cut -d' ' -f1)" >"$t/pkg/nvidia.sha256"
 echo 2 >"$t/nvidia" # what `ready` says: no such card

@@ -39,7 +39,7 @@ FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/amdgpu
 NVIDIA_FIRMWARE=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/nvidia/ga102/gsp
 FILES=(windfall windfall-image windfall-kernel.so windfall-desktop windfall-amdgpu windfall-nvidia windfall-metal-test
     desk-agent.sh desk-auto.sh firmware.sha256 nvidia.sha256 VERSION WindfallMetal.bundle AddonDesktop.bundle
-    WindfallSound.driver WindfallVideo.dylib Windfall.app)
+    WindfallSound.driver WindfallVideo.dylib Windfall.app org.windfall.load.plist org.windfall.menu.plist)
 OPTIONAL=(malum_gpud malum_gpud-nvidia)
 self=${BASH_SOURCE[0]}
 [ ! -L "$self" ] || self=$(readlink "$self")
@@ -139,37 +139,20 @@ fetch_firmware() { # DIR CHECKSUMS URL: from linux-firmware; only what is missin
     done <"$2"
 }
 
-launchd_plist() { # FOLDER LABEL ARGUMENTS KEYS
-    cat >"$1/$2.plist" <<EOF
+launchd_job() { # LABEL ARGUMENTS [MORE KEYS]: runs from the next start on
+    cat >"$DAEMONS/$1.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>$2</string>
-<key>ProgramArguments</key><array>$3</array>
-$4
+<key>Label</key><string>$1</string>
+<key>ProgramArguments</key><array>$2</array>
+<key>RunAtLoad</key><true/>
+${3:-}
+<key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>
 </dict></plist>
 EOF
-    chown root:wheel "$1/$2.plist"
-    chmod 644 "$1/$2.plist"
-}
-
-launchd_job() { # LABEL ARGUMENTS [MORE KEYS]: runs from the next start on
-    launchd_plist "$DAEMONS" "$1" "$2" "<key>RunAtLoad</key><true/>
-${3:-}
-<key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>"
-}
-
-menu_jobs() { # the icon in the menu bar at each login, and what reads the card's load for it, as root, when it asks
-    launchd_plist "$AGENTS" "$MENU" "<string>/Applications/Windfall.app/Contents/MacOS/Windfall</string>" \
-        "<key>RunAtLoad</key><true/>
-<key>LimitLoadToSessionType</key><string>Aqua</string>
-<key>AssociatedBundleIdentifiers</key><string>org.windfall.mac</string>"
-    launchd_plist "$DAEMONS" "$LOAD" "<string>/usr/local/windfall/windfall-amdgpu</string><string>load</string>" \
-        "<key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>
-<key>Sockets</key><dict><key>Listeners</key><dict>
-<key>SockPathName</key><string>/var/run/windfall-load.sock</string><key>SockPathMode</key><integer>438</integer>
-</dict></dict>
-<key>StandardErrorPath</key><string>/dev/null</string>"
+    chown root:wheel "$DAEMONS/$1.plist"
+    chmod 644 "$DAEMONS/$1.plist"
 }
 
 install_all() {
@@ -208,7 +191,8 @@ install_all() {
         "<key>MachServices</key><dict><key>$SOUND</key><true/></dict>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>ProcessType</key><string>Interactive</string>"
-    menu_jobs
+    put "$ROOT/$LOAD.plist" "$DAEMONS/$LOAD.plist"
+    put "$ROOT/$MENU.plist" "$AGENTS/$MENU.plist"
     ln -sf /usr/local/windfall/windfall "$COMMAND"
     for f in WindfallMetal AddonDesktop; do put "$ROOT/$f.bundle" "$BUNDLES/$f.bundle"; done
     put "$ROOT/WindfallSound.driver" "$HAL/WindfallSound.driver"
