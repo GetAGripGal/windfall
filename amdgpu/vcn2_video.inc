@@ -293,7 +293,10 @@ struct Vcn final : VideoBlock {
         paused = false;
         const bool ok = power_is(1) && drained(REG(VCN, UVD_RB_RPTR), REG(VCN, UVD_RB_WPTR)) && drained(REG(VCN, UVD_RB_RPTR2), REG(VCN, UVD_RB_WPTR2)) &&
                         drained(REG(VCN, UVD_RBC_RB_RPTR), REG(VCN, UVD_RBC_RB_WPTR)) && power_is(1);
-        if (!ok) printf("The video block did not stop cleanly (power 0x%x)\n", g.rd(REG(VCN, UVD_POWER_STATUS)));
+        if (!ok)
+            printf("The video block did not stop cleanly (power 0x%x; read and write pointers: encoding 0x%x 0x%x, 0x%x 0x%x, decoding 0x%x 0x%x)\n",
+                   g.rd(REG(VCN, UVD_POWER_STATUS)), g.rd(REG(VCN, UVD_RB_RPTR)), g.rd(REG(VCN, UVD_RB_WPTR)), g.rd(REG(VCN, UVD_RB_RPTR2)),
+                   g.rd(REG(VCN, UVD_RB_WPTR2)), g.rd(REG(VCN, UVD_RBC_RB_RPTR)), g.rd(REG(VCN, UVD_RBC_RB_WPTR)));
         change(REG(VCN, UVD_POWER_STATUS), UVD_POWER_STATUS__UVD_PG_MODE_MASK, 0);
         g.rd(REG(VCN, UVD_STATUS));
         smu_power(false);
