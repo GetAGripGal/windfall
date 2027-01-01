@@ -24,7 +24,7 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 ## The icon in the menu bar
 
 `install` also opens `Windfall.app`, a fan in a box in the menu bar: the box is filled while the card runs, pale without a card, and a triangle takes its place if something went wrong. It works on an M4 mini
-with a PRO W7700 (macOS 27.2.1, 2026-12-31): after a restart the card ran two seconds after the app opened, without a click. Plugging the dock in and out is only tested on GitHub's virtual Mac, with a stand-in for the card.
+with a PRO W7700 (macOS 27.2.1, 2026-12-31): the card connects without a click after a restart, and is stopped cleanly before one. Plugging the dock in and out is only tested on GitHub's virtual Mac, with a stand-in for the card.
 
 - **Connect** and **Disconnect** are `windfall-mac start` and `stop`. Disconnect before you unplug the dock. It first names the programs that have the card open, because they get errors.
 - **Connect Automatically** connects the card as soon as macOS finds it: when you plug the dock in, and after a login. The app then opens at login. It asks about this once, when it first opens.

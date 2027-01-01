@@ -474,7 +474,9 @@ macOS has no AMD or Nvidia driver on Apple silicon. With the card in a Thunderbo
 
 ### Apple silicon Mac (Thunderbolt or USB4 dock)
 
-<!-- mac-menu.png -->
+<p align="center">
+  <img src="docs/images/mac-menu.png" alt="Windfall's open menu in the Mac's menu bar: the PRO W7700 is connected, with its load and temperature" width="360">
+</p>
 
 You need:
 
@@ -505,20 +507,22 @@ cd windfall-mac
 
 macOS asks you to allow the driver. Turn Windfall on in System Settings > General > Login Items & Extensions > Driver Extensions.
 
-<!-- mac-extension.png -->
-
 #### 3. Connect the card
 
 Windfall's icon, a fan in a box, is now in the menu bar. It first asks if it should connect the card automatically. If you agree, it opens at login and connects the card whenever it's in the dock.
 
-<!-- mac-automatic.png -->
+<p align="center">
+  <img src="docs/images/mac-automatic.png" alt="Windfall asks: Connect the graphics card automatically?" width="300">
+</p>
 
 Switch the dock's power on and plug it into the Mac. If you chose to connect by hand, click the icon, then **Connect**.
 
 - **An RX 6700 XT, PRO W7700 or RX 9070 XT** needs its VBIOS file now. Click **Choose File…** and pick it. Windfall keeps a copy, so it asks only once for each card.
 - **An Nvidia card** downloads its firmware at the first start, so the Mac has to be online.
 
-<!-- mac-vbios.png -->
+<p align="center">
+  <img src="docs/images/mac-vbios.png" alt="Windfall asks for the VBIOS file of the PRO W7700" width="300">
+</p>
 
 The box in the menu bar is filled while the card is connected, and the menu shows how busy the card is and its temperature. Check that everything works:
 
