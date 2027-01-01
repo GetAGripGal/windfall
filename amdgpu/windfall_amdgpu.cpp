@@ -573,17 +573,6 @@ int stop_card(const Device &dev) {
     IOServiceClose(conn);
     return ok ? 0 : 1;
 }
-
-// `load`, for the menu bar icon (hosts/mac/app/menu.mm), which reads the last line. -1: no reading
-int show_load(const Device &dev, bool navi14, bool navi22, bool navi32, bool navi48) {
-    namespace amd = windfall::amdgpu;
-    const amd::Bus bus{const_cast<Device *>(&dev), card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
-    int percent = -1, celsius = -1;
-    const auto read = navi14 ? amd::navi14::gfx10_load : navi22 ? amd::gfx10_load : navi32 ? amd::gfx11_load : navi48 ? amd::gfx12_load : amd::gfx8_load;
-    if (!read(bus, percent, celsius)) return 1;
-    printf("load %d%%, %d C\n", percent, celsius);
-    return 0;
-}
 #endif
 
 // The host window (HOST), or nothing. A GFX10 page table must map it before the kernel lets the card use it.
@@ -636,6 +625,7 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     const bool polaris = !windfall::amdgpu::is_navi32(bus.deviceId, bus.revision) && !windfall::amdgpu::is_navi48(bus.deviceId);
     host.start = [&] {
         if (polaris) return windfall::amdgpu::gfx8_video(bus, fwDir);
+        if (navi14) return windfall::amdgpu::navi14::gfx10_video(bus, fwDir);
         return windfall::amdgpu::is_navi48(bus.deviceId) ? windfall::amdgpu::gfx12_video(bus, fwDir) : windfall::amdgpu::gfx11_video(bus, fwDir);
     };
     host.allocate = [&](uint64_t bytes, bool high, uint64_t &offset) {
@@ -725,6 +715,8 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
 #ifdef WINDFALL_MAC
     host.everything = true; // the CPU reaches 256 MiB of a card in a dock, and clients get 32 of them
 #endif
+    if (navi14 && bus.vramSize <= 256u << 20) host.everything = true; // clients get 32 of them
+    host.flush = !(kernel_caps() & WF_CAP_COHERENT);
     if (polaris) { // of its 256 MiB the desktop has most
         host.everything = true;
         host.back = [&](uint64_t from, uint64_t bytes, const std::vector<windfall::amdgpu::HostMemory> &to) { return fill_vram(&to, from, bytes, true); };
@@ -3322,7 +3314,7 @@ void usage() {
             "       sudo windfall-amdgpu turns [on|off]   (how long the desktop's and other programs' work waited since the last call;\n"
             "                                         on, the default: programs take turns, the desktop first; off: in the order it comes)\n"
             "       windfall-amdgpu client-run FILE.paco [--check fill-buffer|copy-bytes]   (no sudo; after gfx-init)\n"
-            "       sudo windfall-amdgpu [--fw DIR] video   (Navi 32 and 48: share the video block; launchd runs it)\n"
+            "       sudo windfall-amdgpu [--fw DIR] video   (Navi 14, 32 and 48, Polaris: share the video block; launchd runs it)\n"
             "       windfall-amdgpu encode FILE.nv12 --size WxH [--fps N]   (no sudo; raw frames to FILE.nv12.h264 and .hevc)\n"
             "       windfall-amdgpu decode FILE.h264|FILE.hevc   (no sudo; to FILE.h264.yuv: NV12, or P010 with 10 bits)\n"
             "       windfall-amdgpu host-test [STEPS]   (no sudo; GPU access to host memory, step by step)\n"
@@ -3968,6 +3960,7 @@ int run_navi14(const Device &dev, atom::Context *ctx, const std::string &cmd, co
                command_crev(ctx, kDIG1TransmitterControl), command_crev(ctx, kSetPixelClock), command_crev(ctx, kEnableDispPowerGating));
         return dev.offline ? 0 : navi14::gfx10_display_port(bus, vbios); // desk-auto.sh asks every few seconds
     }
+    if (cmd == "video") return video_service(bus, fwDir);
     uint16_t table = 0, size = 0;
     uint8_t tf = 0, tc = 0;
     const auto whole = [&] { return size_t(table) + size <= dev.rom.size() && size > 8; };
@@ -4108,6 +4101,16 @@ int run_navi48(const Device &dev, atom::Context *ctx, const std::string &cmd, co
     return post_navi(dev, ctx, scratch7);
 }
 
+// `load`, for the menu bar icon (hosts/mac/app/menu.mm), which reads the last line. -1: no reading
+int show_load(const Device &dev, bool navi14, bool navi22, bool navi32, bool navi48) {
+    namespace amd = windfall::amdgpu;
+    int percent = -1, celsius = -1;
+    const auto read = navi14 ? amd::navi14::gfx10_load : navi22 ? amd::gfx10_load : navi32 ? amd::gfx11_load : navi48 ? amd::gfx12_load : amd::gfx8_load;
+    if (!read(navi_bus(dev), percent, celsius)) return 1;
+    printf("load %d%%, %d C\n", percent, celsius);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -4245,10 +4248,10 @@ int main(int argc, char **argv) {
     dev.soc15 = navi14 || navi22 || navi32 || navi48;
 #ifdef WINDFALL_MAC
     if (cmd == "gfx-stop") return stop_card(dev);
-    if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
 #endif
+    if (cmd == "load") return show_load(dev, navi14, navi22, navi32, navi48);
     const int polaris = polaris_chip(dev.deviceId, dev.revision);
-    if (cmd == "video" && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
+    if (cmd == "video" && !navi14 && !navi32 && !navi48 && !polaris) return printf("No video encoder for this card yet\n"), 0; // launchd leaves it at that
     if (cmd == "video" && polaris) return video_service(navi_bus(dev), fwDir);
 #ifdef WINDFALL_MAC
     if (cmd == "video") return video_service(navi_bus(dev), fwDir); // without the VBIOS
