@@ -12,24 +12,14 @@ does; comma.ai's chestnut, as shipped, does not), with a power supply that is en
 
 ## Install
 
-The [latest release](https://github.com/geerlingguy/windfall/releases/latest) has `windfall-mac.tar.gz`. `hosts/mac/package.sh` builds it
-on a Mac with Xcode, and the "Mac extension" workflow has one for each change as an artifact (a zip around the tar.gz). Pushing a tag such as
-`v0.1.1` has the workflow publish a release with that version. The extension is signed ad hoc, and macOS loads such a driver only with System
-Integrity Protection (SIP) off, unless you [sign it yourself](#with-sip-on). Leave SIP off only for the test:
+[The main README](../../README.md#apple-silicon-mac-thunderbolt-or-usb4-dock) has the steps, from turning System Integrity Protection (SIP) off to connecting the card. More about them:
 
-1. Shut the Mac down, hold the power button until the startup options appear, then Options, Utilities, Terminal:
-   `csrutil disable`, and restart.
-2. Run `./windfall-mac install` and allow Windfall in System Settings, General, Login Items & Extensions, Driver
-   Extensions.
-3. Switch the dock's power on, then connect it. `./windfall-mac status` says whether the driver has the card.
-4. Run `./windfall-mac start VBIOS`. The Mac doesn't run the card's VBIOS, so this needs a copy. On Linux:
-   `cd /sys/bus/pci/devices/ADDRESS; echo 1 >rom; cat rom >/root/vbios.bin; echo 0 >rom` (as root). An RX 580 or 460 needs no copy: leave VBIOS out, and
-   `start` reads it from the card. It needs no password.
-   Or click Connect under [the icon in the menu bar](#the-icon-in-the-menu-bar).
-5. Run `./windfall-mac test`.
-
-Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the same way, and restart.
-`csrutil status` should say `enabled`.
+- `hosts/mac/package.sh` builds `windfall-mac.tar.gz` on a Mac with Xcode, and the "Mac extension" workflow has one for each change as an artifact (a zip
+  around the tar.gz). Pushing a tag such as `v0.1.1` has the workflow publish a release with that version.
+- The extension is signed ad hoc, and macOS loads such a driver only with SIP off, unless you [sign it yourself](#with-sip-on). Leave SIP off only while Windfall is installed.
+  After `uninstall` and `csrutil enable`, `csrutil status` should say `enabled`.
+- Without the icon: `./windfall-mac status` says whether the driver has the card, and `./windfall-mac start VBIOS` starts it. The Mac doesn't run the card's VBIOS, so this
+  needs [a copy](../../README.md#save-the-cards-vbios). An Nvidia card, an RX 580 or an RX 460 needs none: leave VBIOS out. It needs no password.
 
 ## The icon in the menu bar
 
