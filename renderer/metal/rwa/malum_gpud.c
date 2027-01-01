@@ -2945,6 +2945,20 @@ static int open_listener(void) {
 
 #if TARGET_ALTRA
 int malum_appd(int argc, char **argv);
+
+/* At a shutdown every process is asked to end at the same time, but WindowServer draws until its own end, and waits 10 s for
+ * another renderer when this one has gone. So stay until it has closed the FIFOs, or for 5 s. */
+static volatile sig_atomic_t has_client, asked_to_end;
+static void end_as_asked(void) { /* by the signal, so that launchd starts another one if this isn't a shutdown */
+    signal(SIGTERM, SIG_DFL);
+    raise(SIGTERM);
+}
+static void on_term(int sig) {
+    (void)sig;
+    asked_to_end = 1;
+    if (!has_client) end_as_asked();
+    alarm(5);
+}
 #endif
 int main(int argc, char **argv) {
 #if TARGET_ALTRA
@@ -2971,6 +2985,11 @@ int main(int argc, char **argv) {
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+#if TARGET_ALTRA
+    sa.sa_handler = on_term;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &sa, NULL);
+#endif
 
     unlink(MG_SOCK);
 #if TARGET_ALTRA
@@ -3069,7 +3088,10 @@ int main(int argc, char **argv) {
             perror("request reader");
             return 1;
         }
+        has_client = 1;
         int broken = serve(rq, rp, keeper);
+        has_client = 0;
+        if (asked_to_end) end_as_asked();
         rq_end(reader);
 #else
         int broken = serve(rq, rp, keeper);
