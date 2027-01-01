@@ -105,39 +105,48 @@ static void wake_word(uint32_t *w) { syscall(SYS_futex, w, FUTEX_WAKE, INT_MAX, 
 /* ---- objects ---- */
 enum { K_NONE, K_ARENA, K_BUFFER, K_TEXTURE, K_SAMPLER, K_DEPTH, K_COMPUTE, K_RENDER };
 struct obj {
+    /* First what each use, draw and command buffer looks at, in two cache lines: a game names thousands of objects in every
+     * command buffer, and each line of one that isn't in the cache costs more than all the work with it */
     int kind;
+    uint32_t id;
+    struct rwa_texture *tex;
+    struct rwa_buffer *buf;
+    size_t size;             /* buffer */
+    uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
+    uint64_t from;           /* a copied buffer: from this offset on it was read in */
+    unsigned seen;           /* linear or a copied buffer: the command buffer it was last read in for */
+    unsigned declared;       /* a buffer: the command buffer that has it in `declared` */
+    uint32_t covers, waits;  /* a copied buffer: read in with all that the app wrote for its command buffers up to this one: Metal
+                              * lets it write no more for one that it has committed, but for one that waits for an event */
+    int dirty;               /* linear: drawn into; a copied buffer: written by the card */
+    int hidden;              /* a copied buffer: of private storage: the app never reads or writes its memory, only we do */
+    int carded;              /* ... the card wrote it at some time */
+    int whole;               /* ... once, all of it was read in */
+    int ours;                /* ... it was hidden, until a texture used its memory */
+    int drawn_over;          /* ... a linear texture of its bytes has newer ones */
+    uint32_t in;             /* ... the number of its blocks that were read in (buf_in_range) */
+    uint32_t late;           /* a linear texture or its buffer: texels on their way to its memory, ma_ctl.later's number */
+    unsigned lent;           /* a buffer: the command buffer that lets shaders write it through one (MA_USE); so for a linear texture */
+    uint32_t root;           /* the texture a view is of, else itself */
+    uint32_t memory;         /* linear: the buffer the texels are in */
+    uint32_t rough;          /* the format of codes that a shader or a draw wrote through, not rounded to them yet */
+    uint8_t *texels;         /* linear: where the app sees them */
+    struct rwa_sampler *smp;
     struct shm mem;          /* arena */
     uint8_t *p;              /* buffer */
-    size_t size;
-    struct rwa_buffer *buf;
-    struct rwa_texture *tex;
     struct rwa_texture_shape shape;
     uint32_t blocks;         /* the app's format, which the shape's stands in for (malum_app_blocks.h), or 0 */
-    uint32_t root;           /* the texture a view is of, else itself */
     int viewed;              /* it has, or had, views */
     uint32_t slice, level;   /* a view's first slice and level */
-    uint8_t *texels;         /* linear: where the app sees them */
     uint32_t stride;
     uint8_t *texels2;        /* ... a second plane */
-    uint32_t rough;          /* the format of codes that a shader or a draw wrote through, not rounded to them yet */
     uint32_t stride2, matrix, full;
-    unsigned seen;           /* linear or a copied buffer: the command buffer it was last read in for */
-    int dirty;               /* linear: drawn into; a copied buffer: written by the card */
-    uint64_t from;           /* a copied buffer: from this offset on it was read in */
-    uint32_t *blocks_in, in; /* ... and so were its blocks whose number here is `in` (buf_in_range) */
-    int whole;               /* ... once, all of it was */
-    uint32_t covers, waits;  /* ... with all that the app wrote for its command buffers up to this one: Metal lets it write no more
-                              * for one that it has committed, but for one that waits for an event */
-    int ours;                /* ... it was, until a texture used its memory */
-    int hidden;              /* ... of private storage: the app never reads or writes its memory, only we do */
-    int carded;              /* ... the card wrote it at some time */
-    uint64_t back[2];        /* ... and dirty: from and to where its memory is what the card wrote all the same */
-    uint8_t *own;            /* an acceleration structure, a buffer whose memory is ours: p */
-    unsigned built;          /* ... when it last was, in a count of all builds; 0 never */
+    uint32_t *blocks_in;     /* a copied buffer: its blocks whose number here is `in` were read in */
+    uint64_t back[2];        /* a dirty one: from and to where its memory is what the card wrote all the same */
+    unsigned built;          /* an acceleration structure: when it last was built, in a count of all builds; 0 never */
     struct rays_held { uint32_t id, at; unsigned built; } *held; /* ... of instances: the primitive ones it has copies of */
     uint32_t n_held;
     size_t needs;            /* ... the bytes of size in use */
-    uint32_t memory;         /* linear: the buffer the texels are in */
     uint8_t *last;           /* linear, copied: the texels both sides had when they were last the same */
     int known;               /* ... if they ever were */
     uint8_t *words;          /* a format of codes: what the app wrote, padding bits too, until something draws there */
@@ -147,7 +156,6 @@ struct obj {
     uint64_t frame_at;
     uint32_t frame_name, frame_pitch;
     int no_frame;            /* ... which could not be made */
-    struct rwa_sampler *smp;
     struct rwa_depth_stencil *ds;
     struct rwa_compute *cs;
     struct rwa_compute_info ci;
@@ -168,13 +176,13 @@ struct obj {
     int near[2];    /* ... and stores nothing through them */
     int reaches[2]; /* ... or may read any buffer that the app declared (MA_USE) */
     int encoded;    /* an argument buffer with members that only MA_ENCODE tells of */
-    unsigned declared; /* a buffer: the command buffer that has it in `declared` */
+    uint64_t early[2], now[2]; /* a copied buffer: what the last request but this one compared of it, and this one (malum_early.h) */
+    unsigned early_at, early_stop, early_listed, early_same; /* ... the requests that `now` is of, in which its memory was written here,
+                              * that a helper last saw it in, and in which one found `same` unchanged */
+    uint64_t same[2];
     uint64_t looked, came; /* a copied buffer: bytes compared and read back since the last tally() */
     const char *looked_as, *came_from;
-    unsigned lent;  /* a buffer: the command buffer that lets shaders write it through one (MA_USE); so for a linear texture */
-    uint32_t late;  /* a linear texture or its buffer: texels on their way to its memory, ma_ctl.later's number */
-    int drawn_over; /* ... a linear texture of its bytes has newer ones */
-    unsigned drawn_in, out_in; /* such a texture: the commands that last wrote it and that last sent its texels out */
+    unsigned drawn_in, out_in; /* a linear texture: the commands that last wrote it and that last sent its texels out */
     int owed;       /* ... an earlier command than drawn_in wrote it too, and that isn't out yet */
     struct obj *linear; /* ... the first of those textures; a linear texture: the next one of the same buffer */
     char name[128];
@@ -182,8 +190,15 @@ struct obj {
     struct ma_render_pipe *asked; /* a render pipeline: the request it was made from, with the ID 0, and then its code */
     uint64_t sum;            /* ... of all that */
 };
+_Static_assert(offsetof(struct obj, seen) + 4 * sizeof(int) == 64 && offsetof(struct obj, smp) + sizeof(void *) == 128, "two lines");
 static struct obj **objs;
 static uint32_t n_objs;
+/* By ID: what a use that only reads has nothing to do for, a private texture (2), or a private buffer that the card has (1) */
+static uint8_t *quiet;
+/* The IDs of all buffers and textures that are dirty or drawn over, and of some that no longer are: a game has thousands of
+ * objects, and looking at each after every command buffer took a fifth of the renderer's time */
+static uint32_t *touched, n_touched;
+static uint8_t *is_touched; /* by ID */
 static struct rwa_device *dev;
 static struct ma_ctl *ctl;
 static uint8_t *data;
@@ -224,25 +239,42 @@ static struct obj *get(uint32_t id, int kind) {
 /* a texture that could not be made: its ID stays taken, and work that names it is refused, not run without it */
 static int lost(uint32_t id) { return id && id < n_objs && objs[id] && objs[id]->kind == K_TEXTURE && !objs[id]->tex; }
 #define NO_TEXTURE "a texture that could not be made"
+static void early_quiet(void);
 static struct obj *put(uint32_t id, int kind) {
     if (!id || id > 1u << 22) return NULL;
+    early_quiet();
     if (id >= n_objs) {
         uint32_t n = id + 1024;
         struct obj **q = realloc(objs, n * sizeof *q);
         if (!q) return NULL;
         memset(q + n_objs, 0, (n - n_objs) * sizeof *q);
         objs = q;
+        uint32_t *t = realloc(touched, n * sizeof *t); /* each ID is there once at most */
+        if (t) touched = t;
+        uint8_t *is = realloc(is_touched, n);
+        if (is) is_touched = is;
+        uint8_t *none = realloc(quiet, n);
+        if (none) quiet = none;
+        if (!t || !is || !none) return NULL;
+        memset(is + n_objs, 0, n - n_objs), memset(none + n_objs, 0, n - n_objs);
         n_objs = n;
     }
     if (objs[id]) return NULL;
-    struct obj *o = objs[id] = calloc(1, sizeof *o);
-    if (o) o->kind = kind;
+    void *o = NULL;
+    if (posix_memalign(&o, 64, sizeof *objs[id])) return NULL;
+    memset(o, 0, sizeof *objs[id]);
+    objs[id] = o, quiet[id] = 0;
+    objs[id]->kind = kind, objs[id]->id = id;
     return o;
+}
+static void touch(uint32_t id) {
+    if (!is_touched[id]) is_touched[id] = 1, touched[n_touched++] = id;
 }
 static int bad(const char *what) {
     snprintf(why, sizeof why, "%s", what);
     return -1;
 }
+#include "malum_early.h"
 static int settle(void) {
     if (!pending) return 0;
     pending = 0;
@@ -335,7 +367,7 @@ static uint32_t late_go(void) {
     return n;
 }
 static void arrive(struct obj *o) {
-    if (o && o->late) late_wait(o->late), o->late = 0;
+    if (o && o->late) late_wait(o->late), o->late = 0, o->early_stop = early.req;
 }
 #ifdef WINDFALL_FRAMES_H
 static void frame_drop(struct obj *t);
@@ -350,7 +382,7 @@ static void forget(struct obj *o) {
             next = r->linear, r->linear = NULL, r->memory = 0, r->texels = r->texels2 = NULL, r->dirty = 0;
     if (o->kind == K_TEXTURE && o->viewed) /* its views are of nothing then, not of the next texture with its number */
         for (uint32_t i = 1; i < n_objs; i++)
-            if (objs[i] && objs[i] != o && objs[i]->kind == K_TEXTURE && objs[i]->root == o->root) objs[i]->root = GONE;
+            if (objs[i] && objs[i] != o && objs[i]->kind == K_TEXTURE && objs[i]->root == o->root) objs[i]->root = GONE, quiet[i] = 0;
     if (o->kind == K_TEXTURE && o->memory && get(o->memory, K_BUFFER))
         for (struct obj **at = &get(o->memory, K_BUFFER)->linear; *at; at = &(*at)->linear)
             if (*at == o) {
@@ -405,6 +437,8 @@ static struct obj *spare(const struct ma_render_pipe *m, uint64_t sum) {
 static void drop(uint32_t id) {
     struct obj *o = id < n_objs ? objs[id] : NULL;
     if (!o) return;
+    early_quiet();
+    quiet[id] = 0;
     if (o->asked) {
         struct obj **at = &spares[spare_at++ % SPARES], *oldest = *at;
         *at = o;
@@ -428,6 +462,29 @@ static uint64_t in_from(const struct obj *o) { return in_already(o) ? o->from : 
 static void covering(struct obj *o) {
     if (!in_already(o)) o->covers = __atomic_load_n(&ctl->commits, __ATOMIC_ACQUIRE), o->waits = waits;
 }
+/* what comparing costs, by reason: only while times.on */
+static int compares_on;
+static struct compared { const char *why; uint32_t times, buffers, last; uint64_t bytes, ns; } compared[16];
+static uint64_t compared_ns(void);
+static int compare_in(struct obj *o, uint64_t from, uint64_t to) {
+    if (early_found(o, from, to)) return 0;
+    if (!compares_on) {
+        const int rc = rwa_buffer_in(o->buf, from, to, why, sizeof why);
+        early_note(o, from, to);
+        return rc;
+    }
+    const uint64_t began = compared_ns();
+    const int rc = rwa_buffer_in(o->buf, from, to, why, sizeof why);
+    early_note(o, from, to);
+    for (unsigned i = 0; i < 16; i++) {
+        struct compared *c = &compared[i];
+        if (c->why && c->why != reading) continue;
+        c->why = reading, c->times++, c->bytes += to - from, c->ns += compared_ns() - began;
+        if (c->last != o->id) c->buffers++, c->last = o->id;
+        break;
+    }
+    return rc;
+}
 static int buf_in(struct obj *o, uint64_t offset) {
     arrive(o);
     if (o->drawn_over && linear_out(o)) return -1;
@@ -436,7 +493,7 @@ static int buf_in(struct obj *o, uint64_t offset) {
     if (offset >= to) return 0;
     covering(o);
     o->looked += to - offset, o->looked_as = reading;
-    if (rwa_buffer_in(o->buf, offset, to, why, sizeof why)) return -1;
+    if (compare_in(o, offset, to)) return -1;
     if (to == o->size) o->in++;
     o->from = offset;
     o->seen = cb_no;
@@ -465,7 +522,7 @@ static int buf_in_range(struct obj *o, uint64_t offset, uint64_t end) {
         if (!n) continue;
         const uint64_t a = i * BLOCK, b = MIN2((i + n) * BLOCK, to);
         o->looked += b - a, o->looked_as = reading;
-        if (rwa_buffer_in(o->buf, a, b, why, sizeof why)) return -1;
+        if (compare_in(o, a, b)) return -1;
         pending = 1;
         i += n - 1;
     }
@@ -508,14 +565,15 @@ static int buf_out_part(struct obj *o, uint64_t offset, uint64_t n) {
 /* the card writes it */
 static unsigned marks; /* counts what a stage was found to write */
 static const struct obj *in_row; /* the last command was a draw with this pipeline (or a declaration): see draw() */
-static void linear_old(struct obj *b) { /* the textures over it look at its bytes again */
+static void linear_old(struct obj *b) { /* its memory was written: the textures over it look at its bytes again */
+    b->early_stop = early.req;
     for (struct obj *r = b->linear; r; r = r->linear)
         if (r->seen == cb_no) r->seen = 0;
 }
 /* (without o->buf: one of 0 bytes, which has the number of the buffer that samples were counted for) */
-static void buf_written(struct obj *o) { linear_old(o), marks++, o->dirty = copies && o->buf, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
+static void buf_written(struct obj *o) { linear_old(o), touch(o->id), marks++, o->dirty = copies && o->buf, o->carded = 1, o->back[0] = o->back[1] = 0, o->came_from = writing; }
 /* after the CPU wrote it */
-static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0; }
+static void buf_changed(struct obj *o) { linear_old(o), o->seen = 0, quiet[o->id] = 0; }
 /* ... or only these bytes: sent on their own, in the card's order, as its copy may be ahead of ours elsewhere */
 static int buf_changed_at(struct obj *o, uint64_t offset, uint64_t n) {
     linear_old(o);
@@ -687,8 +745,8 @@ static void tex_dirty(struct obj *t) {
     if (r && r->texels && !unpacked(r)) {
         struct obj *b = get(r->memory, K_BUFFER);
         if (r->drawn_in != commands) r->owed = r->dirty, r->drawn_in = commands;
-        r->dirty = 1;
-        if (b && b->buf) b->drawn_over = 1;
+        r->dirty = 1, touch(r->id);
+        if (b && b->buf) b->drawn_over = 1, touch(b->id);
     }
     if (r) free(r->words), r->words = NULL;
 }
@@ -696,7 +754,10 @@ static void tex_dirty(struct obj *t) {
 static void tex_drawn(struct obj *t) {
     marks++;
     struct obj *r = get(t->root, K_TEXTURE);
-    if (r && codes_coarse(t->blocks)) r->rough = t->blocks;
+    if (r && codes_coarse(t->blocks)) {
+        if (!r->rough) memset(quiet, 0, n_objs); /* its views are to be rounded before they are used */
+        r->rough = t->blocks;
+    }
     tex_dirty(t);
 }
 /* a linear texture's texels, back to the app's memory */
@@ -732,27 +793,52 @@ static int linear_out(struct obj *b) {
             rc = settle() || tex_out(r) ? -1 : 0;
             r->owed = 0, r->out_in = commands;
         }
-        if (later) r->dirty = b->drawn_over = 1;
+        if (later) r->dirty = b->drawn_over = 1, touch(r->id), touch(b->id);
     }
     return rc;
 }
+static int by_id(const void *a, const void *b) {
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+/* leaves only those that are dirty or drawn over, in the order of their IDs */
+static void touched_sort(void) {
+    uint32_t n = 0;
+    int sorted = 1;
+    for (uint32_t i = 0; i < n_touched; i++) {
+        const uint32_t id = touched[i];
+        const struct obj *r = objs[id];
+        if (r && (r->dirty || r->drawn_over)) {
+            if (n && touched[n - 1] > id) sorted = 0;
+            touched[n++] = id;
+        } else is_touched[id] = 0;
+    }
+    n_touched = n;
+    if (!sorted) qsort(touched, n, sizeof *touched, by_id);
+}
+/* after a command buffer: which buffers still have newer texels in a texture */
+static void touched_over(void) {
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]], *b = r && r->kind == K_TEXTURE ? get(r->memory, K_BUFFER) : r;
+        if (b && b->kind == K_BUFFER) none_over(b);
+        if (b && b->drawn_over) touch(b->id);
+    }
+}
 static int tex_out_all(void) {
     size_t room = copies ? BACK_BYTES : 0;
-    for (uint32_t i = 1; i < n_objs && room; i++) {
-        struct obj *r = objs[i];
-        size_t n = r && r->kind == K_BUFFER && r->dirty && !r->hidden ? rwa_buffer_out_begin(r->buf, room) : 0;
+    touched_sort();
+    for (uint32_t i = 0; i < n_touched && room; i++) {
+        struct obj *r = objs[touched[i]];
+        size_t n = r->kind == K_BUFFER && r->dirty && !r->hidden ? rwa_buffer_out_begin(r->buf, room) : 0;
         if (n) room -= n, pending = 1;
     }
     int rc = settle(); /* once for all of them */
-    for (uint32_t i = 1; i < n_objs; i++) {
-        struct obj *r = objs[i];
-        if (r && r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
-        if (r && r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]];
+        if (r->kind == K_BUFFER && r->dirty && !r->hidden && buf_out(r)) rc = -1;
+        if (r->kind == K_TEXTURE && r->dirty && !stays(r) && tex_out(r)) rc = -1;
     }
-    for (uint32_t i = 1; i < n_objs; i++) {
-        struct obj *r = objs[i];
-        if (r && r->kind == K_BUFFER) none_over(r);
-    }
+    touched_over();
     return rc;
 }
 
@@ -767,9 +853,11 @@ static int out_later(void) {
     if (late_on <= 0) return 0;
     if (!late_may) return now_for(app[late_why < 4 ? late_why : 0], 0);
     if (!pending) return 0;
-    for (uint32_t i = 1; i < n_objs; i++) {
+    touched_sort();
+    for (uint32_t k = 0; k < n_touched; k++) {
+        const uint32_t i = touched[k];
         struct obj *r = objs[i];
-        if (!r || !r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
+        if (!r->dirty || (r->kind == K_BUFFER ? r->hidden : r->kind != K_TEXTURE)) continue;
         if (r->kind == K_TEXTURE && stays(r)) continue;
         if (r->kind == K_BUFFER) return now_for("it wrote a buffer that the app sees", i);
         if (r->keep && !r->blocks) continue;
@@ -813,10 +901,11 @@ static int out_later(void) {
         count_why(brought, "after the answer", ids[i]);
         if (b) b->late = late_sent;
     }
-    for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_TEXTURE && objs[i]->keep && objs[i]->dirty) objs[i]->dirty = 0, objs[i]->ahead = 1;
-    for (uint32_t i = 1; i < n_objs; i++)
-        if (objs[i] && objs[i]->kind == K_BUFFER) none_over(objs[i]);
+    for (uint32_t i = 0; i < n_touched; i++) {
+        struct obj *r = objs[touched[i]];
+        if (r && r->kind == K_TEXTURE && r->keep && r->dirty) r->dirty = 0, r->ahead = 1;
+    }
+    touched_over();
     return 1;
 }
 
@@ -965,6 +1054,7 @@ static int find_handles(const struct ma_stage *s, const struct obj *p, int stage
         if (h[i].data) {
             reading = writing = "an argument buffer's member";
             if (buf_in(o, 0)) return -1;
+            early_member(o->id);
             if ((copies || o->linear) && h[i].write && !p->near[stage]) buf_written(o);
             if (rwa_argbuf_encode_buffer(b->buf, base, h[i].member, o->buf, offset, why, sizeof why)) return -1;
             continue;
@@ -1178,6 +1268,7 @@ static double now_ms(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e
 #else
 static double now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 #endif
+static uint64_t compared_ns(void) { return (uint64_t)(now_ms() * 1e6); }
 static int answer(const void *p, size_t n) {
     if (n > MA_DATA_SIZE) return bad("a reply that does not fit");
     memcpy(data, p, n);
@@ -1392,6 +1483,10 @@ static int encode(const struct ma_encode *m) {
     return rwa_argbuf_encode_buffer(into->buf, m->at, m->member, b ? b->buf : NULL, m->offset, why, sizeof why);
 }
 static int use(const struct ma_use *m) {
+    if (!m->write && m->id < n_objs && quiet[m->id]) {
+        if (quiet[m->id] == 2) in_row = NULL;
+        return 0;
+    }
     struct obj *b = get(m->id, K_BUFFER), *t = get(m->id, K_TEXTURE);
     if (b && copies && !b->own && !m->write && b->declared == cb_no) return 0; /* games declare thousands, for each encoder */
     name_no("use of ", m->id);
@@ -1399,6 +1494,7 @@ static int use(const struct ma_use *m) {
     if (b) {
         reading = "useResource";
         if (!copies || b->own ? buf_in(b, 0) : declare_use(b, m->id)) return -1;
+        if (copies && !b->own && b->hidden && b->seen && !b->from) quiet[m->id] = 1;
         if ((copies || b->linear) && m->write && lend(b, m->id)) return -1;
     }
     if (t) {
@@ -1406,6 +1502,7 @@ static int use(const struct ma_use *m) {
         if (tex_in(t)) return -1;
         if (m->write) tex_drawn(t);
         if (m->write && r) r->lent = cb_no;
+        if (r && !r->texels && !r->rough) quiet[m->id] = 2;
     }
     return 0;
 }
@@ -3051,7 +3148,7 @@ static int make_texture(const struct ma_texture *m) {
             o->stride2 = m->stride2, o->matrix = m->matrix, o->full = m->full;
         }
         o->texels = b->p + m->offset;
-        b->ours |= b->hidden, b->hidden = 0; /* both use its memory */
+        b->ours |= b->hidden, b->hidden = 0, quiet[b->id] = 0; /* both use its memory */
         o->memory = m->mem;
         o->linear = b->linear, b->linear = o;
         o->stride = stride;
@@ -3178,7 +3275,7 @@ static int show(const struct ma_show *m) {
 #ifdef WINDFALL_FRAMES_H
         if (!gone) gone = m->how != MA_SHOW_BACK && !tex_in(t) && frame_show(t, &shown);
 #endif
-        if (!gone && t->ahead) t->dirty = 1; /* MA_END reads them back */
+        if (!gone && t->ahead) t->dirty = 1, touch(t->id); /* MA_END reads them back */
         if (gone && t->dirty) t->dirty = 0, t->ahead = 1;
         t->keep = gone && m->how == MA_SHOW_KEEP;
         shown.how = (gone && t->ahead ? MA_SHOWN : 0) | (t->keep ? MA_SHOWN_KEEPS : 0);
@@ -3228,6 +3325,12 @@ static void times_report(void) {
         if (t) printf("renderer %d: texture %u (%ux%u, format %u, %u KB%s) brought back %u times %s\n", (int)getpid(), brought[i].id, t->shape.width, t->shape.height,
                       t->shape.pixel_format, (unsigned)((uint64_t)t->stride * t->shape.height >> 10), b && b->ours ? ", private" : "", brought[i].times, brought[i].why);
     }
+    for (unsigned i = 0; i < 16 && compared[i].why; i++)
+        printf("renderer %d: %.2f ms for %u comparisons of %llu KB in about %u buffers: %s\n", (int)getpid(), (double)compared[i].ns / 1e6, compared[i].times,
+               (unsigned long long)(compared[i].bytes >> 10), compared[i].buffers, compared[i].why);
+    memset(compared, 0, sizeof compared);
+    if (early.threads) printf("renderer %d: helpers saved %llu comparisons of %llu KB\n", (int)getpid(), (unsigned long long)early.saved, (unsigned long long)(early.saved_bytes >> 10));
+    early.saved = early.saved_bytes = 0;
     memset(at_once, 0, sizeof at_once), memset(stops, 0, sizeof stops), memset(brought, 0, sizeof brought);
     qsort(times.at, kinds, sizeof *times.at, by_time);
     printf("renderer %d: the card took %.2f of %.2f ms for %u command buffers, %u steps%s\n", (int)getpid(), (double)all / 1e6, now_ms() - times.began, times.buffers, times.n,
@@ -3258,9 +3361,9 @@ static void times_see(const struct ma_cmd *c) {
         times.at[times.n].sent = rwa_sent_bytes();
         rwa_clock_mark(dev, times.n++);
         times_report();
-        times.on = 0, times.next = now_ms() + times.every;
+        times.on = compares_on = 0, times.next = now_ms() + times.every;
     } else if (c->type == MA_BEGIN && !times.on && now > times.next) {
-        times.on = 1, times.n = times.buffers = 0, times.began = now;
+        times.on = compares_on = 1, times.n = times.buffers = 0, times.began = now;
         times_step("the rest");
     }
     if (!times.on) return;
@@ -3448,7 +3551,7 @@ static int run(const struct ma_cmd *c, const uint8_t *end) {
         struct obj *o = get(m->id, K_BUFFER);
         if (!o) return bad("no such buffer");
         const int came = o->hidden && m->mapped;
-        o->hidden = !m->mapped && copies;
+        o->hidden = !m->mapped && copies, quiet[m->id] = 0;
         writing = "contents";
         return came ? buf_out(o) : 0;
     }
@@ -3556,6 +3659,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
         memcpy(in, data, len);
         rec_request(in, len);
         warm_scan(in, len);
+        early_start(in, len);
         double t0 = now_ms(), longest = t0 - began;
         char longest_name[sizeof named] = "the scan for new draws";
         for (uint32_t at = 0; at + sizeof(struct ma_cmd) <= len;) {
@@ -3589,6 +3693,7 @@ static int serve(char **argv, uint32_t id, const char *record, int opened) {
             cmds++;
         }
         warm_end();
+        early_quiet();
         if (now_ms() - began > 200 && slow++ < 200)
             /* little processor time means a wait; work queued earlier counts for the command that waits for it */
             printf("app %d: %u commands took %.0f ms, %.0f ms of processor time, longest %.0f ms in %s\n", (int)app, cmds,

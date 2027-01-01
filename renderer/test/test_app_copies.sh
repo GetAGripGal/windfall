@@ -15,7 +15,7 @@ mkdir -p "${1:?usage: $0 WORKDIR [SEED...]}"
 cd "$1"
 shift
 mesa=a2ca0acb9f3a830e9fb5d7063d753c3e8b71a8d1 air=14c2b4894156ecd74c9a6cb4854db53e2a293688 # as in altra-gpu/build.sh
-patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-games,air-grids,air-conformance,air-apps,air-set-arrays,air-matrices,air-srgb,air-extent,air-getbytes,air-exact,air-indexes,air-local-buffers,air-edges,air-powr,air-sampler-arrays,air-scope-textures,air-bounds,air-attachments,air-sizes,air-rows,air-blocks}.patch)
+patches=("$wf"/radeonsi/{mesa,air,air-textures,air-index,air-linked-args,air-compare,air-levels,air-depth,air-swizzle,air-copies,air-results,air-aspects,air-provoking,air-clip,air-functions,air-constants,air-raster-order,air-bicubic,air-texture-buffers,air-tiles,air-thread-order,air-tensors,air-streams,air-rays,air-reflection,air-features,air-antialiasing,air-imageblocks,air-tessellation,air-commands,air-mesh,air-layers,air-handles,air-numbers,air-tables,air-corners,air-slots,air-games,air-grids,air-conformance,air-apps,air-set-arrays,air-matrices,air-srgb,air-extent,air-getbytes,air-exact,air-indexes,air-local-buffers,air-edges,air-powr,air-sampler-arrays,air-scope-textures,air-bounds,air-attachments,air-sizes,air-rows,air-blocks,air-early}.patch)
 sum="$({ echo "$mesa $air"; cat "$wf/mesa/patches/loop-entries.patch" "${patches[@]}"; } | sha256sum)"
 if [ "$(cat mesa/.sum 2>/dev/null)" != "$sum" ]; then
     rm -rf mesa build
@@ -138,7 +138,8 @@ bytes="$(build/src/compiler/air/air2nir matrices.air 2>&1 | sed -n 's/^scratch: 
 if [ "${bytes:-0}" -gt 0 ] && [ "$bytes" -le 1536 ]; then echo "a thread's matrices take $bytes bytes: PASS"
 else echo "a thread's matrices take ${bytes:-unknown} bytes: FAIL"; rc=1; fi
 ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=0:abort_on_error=0 ./test_app_bounds ./gpud_watched . > run.log 2>&1 && tail -n 1 run.log || { rc=1; grep -E "FAIL|SUMMARY" run.log; }
-for seed in "$@"; do ./test_app_copies ./gpud . "$seed" 150 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
+# every other one with helpers that compare ahead (malum_early.h)
+for seed in "$@"; do WINDFALL_APP_EARLY=$((seed % 2 * 3)) ./test_app_copies ./gpud . "$seed" 150 > run.log 2>&1 && grep '^seed' run.log || { rc=1; cat run.log; }; done
 # side by side: each takes about 15 seconds, mostly on one thread
 printf '%s\n' "$@" | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} sh -c './test_app_rays ./gpud . {} 4 > rays{}.log 2>&1 || echo FAIL >> rays{}.log'
 for seed in "$@"; do ! grep -q '^FAIL$' "rays$seed.log" && grep '^seed' "rays$seed.log" || { rc=1; cat "rays$seed.log"; }; done
