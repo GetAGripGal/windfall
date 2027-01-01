@@ -4,7 +4,7 @@
 
 ✅ works, Untested: the chip is supported but nobody has tried the card, ➖ needs driver changes first.
 
-| Card | Chip | PCI ID (1002:) | Raspberry Pi 5 | Ampere Altra | M4 Mac mini |
+| Card | Chip | PCI ID (1002:) | Raspberry Pi 5 | Ampere Altra | Apple silicon Mac |
 |---|---|---|:---:|:---:|:---:|
 | RX 460 | Polaris 11 | 67ef | ✅ | ✅ | ✅ |
 | RX 560 | Polaris 21 | 67ef, 67ff | Untested | Untested | Untested |
@@ -26,7 +26,8 @@
 | RX 7900 GRE, 7900 XT, 7900 XTX | Navi 31 | 744c | ➖ | ➖ | ➖ |
 | PRO W7800, W7900 | Navi 31 | 745e, 7449, 7448, 744a | ➖ | ➖ | ➖ |
 | PRO W7700 | Navi 32 | 7470 | ✅ | ✅ | ✅ |
-| RX 7700 XT, 7800 XT | Navi 32 | 747e | ➖ | ➖ | ➖ |
+| RX 7700 XT | Navi 32 | 747e rev ff | ➖ | Untested | ✅ <sup>2</sup> |
+| RX 7800 XT | Navi 32 | 747e rev c8 | ➖ | ➖ | ➖ |
 | RX 7600, 7600 XT, PRO W7600 | Navi 33 | 7480 | ➖ | ➖ | ➖ |
 | PRO W7500 | Navi 33 | 7489 | ➖ | ➖ | ➖ |
 | RX 9070 XT | Navi 48 | 7550 | ✅ | ✅ | ✅ |
@@ -35,6 +36,8 @@
 | RX 9060 XT | Navi 44 | 7590 | ➖ | ➖ | ➖ |
 
 1. <sub>With up to two monitors on the card at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
+
+2. <sub>RX 7700 XT tested on an M5 MacBook Air over Thunderbolt 3. Other Mac results are from an M4 Mac mini.</sub>
 
 What works on each tested card is in the [main README](../README.md#supported-features).
 
@@ -187,7 +190,7 @@ It passed on an RX 6700 XT under Linux on an Ampere Altra (2026-12-22), seven bu
 
 ### Navi 32 (RX 7700 XT, RX 7800 XT, Radeon PRO W7700)
 
-The tool accepts the W7700 alone (PCI ID 7470), with the commands of the RX 6700 XT and `gfx-reset`. Kernels for it come from `windfall-aco --gfx 11`. Its connectors are all DisplayPort. They drive a [DisplayPort monitor](#displayport); with a passive adapter they send HDMI (up to 165 MHz: 1920x1080 at 60 Hz).
+The tool accepts the W7700 (PCI ID 7470) and RX 7700 XT (747e, revision ff), with the commands of the RX 6700 XT and `gfx-reset`. Kernels come from `windfall-aco --gfx 11`. The W7700's connectors are all DisplayPort. They drive a [DisplayPort monitor](#displayport); with a passive adapter they send HDMI (up to 165 MHz: 1920x1080 at 60 Hz).
 
 What the first card showed:
 

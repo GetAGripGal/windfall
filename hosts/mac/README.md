@@ -7,14 +7,15 @@ an RTX PRO 6000 Blackwell Max-Q since 2026-12-29, an RTX A2000 12GB since 2026-1
 a stock Mac can't, so here the same interface ([windfall_abi.h](../../include/windfall_abi.h)) is a DriverKit
 extension, and `windfall-amdgpu` and the Metal device work on it as they are.
 
-**Needs:** macOS 26 or later, an RX 9070 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB, RTX 3080 Ti or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
+**Needs:** macOS 26 or later, an RX 9070 XT, RX 7700 XT, PRO W7700, RX 6700 XT, RX 580, RX 460, RTX 3060, RTX A2000 12GB, RTX 3080 Ti or RTX PRO 6000 Blackwell Max-Q, and a dock that passes PCIe through (an ADT-UT3G
 does; comma.ai's chestnut, as shipped, does not), with a power supply that is enough for the card.
 
 **Experimental:** The RX 7700 XT (AMD `1002:747e`, revision `ff`) uses the Navi 32 path.
 Use the driver extension and `windfall-amdgpu` from the same build. Other revisions of `747e`
 are excluded. On an M5 MacBook Air with macOS 27.2.1 and a Thunderbolt 3 dock,
 the 12 GB RX 7700 XT passed `./windfall-mac test` (Metal blits and compute) on
-2027-01-01. Display output and sleep/resume remain untested on this card.
+2027-01-01. It also ran Minecraft 26.2 through MoltenVK and passed the Blender 4.2
+Cycles benchmark's image check. Display output and sleep/resume remain untested on this card.
 
 ## Install
 
@@ -191,7 +192,7 @@ it first. How depends on the card:
 | Card | Reset |
 |---|---|
 | Nvidia | a function reset over PCI, or else a reset of the bus |
-| RX 9070 XT, PRO W7700 | the card's own reset (mode 1), then the driver restores its PCI configuration |
+| RX 9070 XT, PRO W7700, RX 7700 XT | the card's own reset (mode 1), then the driver restores its PCI configuration |
 | RX 6700 XT, RX 580, RX 460 | a reset of the bus |
 
 If `start` fails twice, switch the dock's power off and on.
