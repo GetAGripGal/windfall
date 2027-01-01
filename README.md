@@ -188,7 +188,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Metal graphics in apps <sup>3</sup></td>
       <td>Untested</td>
       <td>✅</td>
-      <td>Untested</td>
+      <td>✅</td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -306,7 +306,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Clock, power and fan control</td>
       <td>✅</td>
       <td>✅</td>
-      <td>➖ <sup>8</sup></td>
+      <td>✅ <sup>8</sup></td>
       <td>✅</td>
       <td>✅</td>
       <td>✅</td>
@@ -325,7 +325,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 2. <sub>On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.</sub>
 
-3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
+3. <sub>On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).</sub>
 
 4. <sub>Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.</sub>
 
@@ -335,7 +335,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 7. <sub>A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).</sub>
 
-8. <sub>The Radeon Pro W5500 starts at its slow boot clocks, because its power controller stops with the card's own settings. With the lowest voltage raised to 900 mV by hand it ran at 1,800 MHz on the Ampere Altra. The desktop there has only run at the boot clocks ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).</sub>
+8. <sub>The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).</sub>
 
 9. <sub>In kernels, on Windfall's compute-only Metal device, for Blender's Cycles for example. Curves and motion work, ray queries don't ([details](metal/README.md)).</sub>
 
@@ -347,25 +347,25 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 
 The [benchmark charts](https://windfall.jeffgeerling.com/) compare all cards and computers, with each computer's built-in CPU or GPU as the baseline. To add a result, see [their README](docs/charts/README.md#add-or-update-a-result).
 
-| Benchmark | Pi 5, RX 580 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Pi 5, RTX 3080 Ti 12 GB | Pi 5, RTX A4000 16 GB | Pi 5, RTX 3060 12 GB | Pi 5, RTX A2000 12 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB | Ampere Altra, RTX A4000 16 GB | Ampere Altra, RTX A2000 12 GB | Ampere Altra, RTX PRO 6000 Blackwell Max-Q 96 GB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Geekbench 7 Metal GPU | [25659](https://browser.geekbench.com/v7/gpu/563610) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [130118](https://browser.geekbench.com/v7/gpu/563028) | [89329](https://browser.geekbench.com/v7/gpu/558220) | [68967](https://browser.geekbench.com/v7/gpu/559103) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [49889](https://browser.geekbench.com/v7/gpu/558371) | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [171612](https://browser.geekbench.com/v7/gpu/565702) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [109244](https://browser.geekbench.com/v7/gpu/558872) | [70070](https://browser.geekbench.com/v7/gpu/558718) | [282359](https://browser.geekbench.com/v7/gpu/563276) |
-| Llama 3.2 3B prompt processing (tokens/s) | 495.9 | 1132.4 | 2152.1 <sup>1</sup> | 2436.8 | 3934.5 | 2353.5 | 1709.0 | 1185.3 | 424.9 | 1179.5 | 1382.9 | 2744.8 | 1784 | 2480.5 | 1201.7 | 8081.6 |
-| Llama 3.2 3B token generation (tokens/s) | 67.5 | 110.6 | 124.0 <sup>1</sup> | 159.2 | 185.0 | 124.0 | 112.2 | 89.1 | 63.9 | 123.8 | 128.9 | 211.8 | 114.8 | 138.2 | 95.7 | 345.8 |
-| vkQuake at 1920x1080, full screen (fps) | 91 <sup>3</sup> | Untested | Untested | Untested | 92 <sup>3</sup> | 87 <sup>3</sup> | 82 <sup>3</sup> | 72 <sup>3</sup> | 118 <sup>4</sup> | Untested | Untested | 278 | Untested | 119 <sup>4</sup> | 117 <sup>4</sup> | 119 <sup>4</sup> |
-| Godot's third-person shooter demo, 1280x720 window (fps) | 8.5 <sup>2</sup> | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 10 <sup>2</sup> | 9 <sup>2</sup> | 15 <sup>4</sup> | Untested | Untested | 39.7 | Untested | 16 <sup>4</sup> | 15 <sup>4</sup> | 16 <sup>4</sup> |
-| Desktop frames while a window moves (capped at 60 fps) | About 60 | About 60 | About 60 | Untested | Untested | Untested | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-58 | 57 | 57-59 |
+| Benchmark | Pi 5, RX 580 8 GB | Pi 5, Radeon Pro W5500 8 GB | Pi 5, RX 6700 XT 12 GB | Pi 5, PRO W7700 16 GB | Pi 5, RX 9070 XT 16 GB | Pi 5, RTX 3080 Ti 12 GB | Pi 5, RTX A4000 16 GB | Pi 5, RTX 3060 12 GB | Pi 5, RTX A2000 12 GB | Ampere Altra, RX 580 8 GB | Ampere Altra, RX 6700 XT 12 GB | Ampere Altra, PRO W7700 16 GB | Ampere Altra, RX 9070 XT 16 GB | Ampere Altra, RTX 3060 12 GB | Ampere Altra, RTX A4000 16 GB | Ampere Altra, RTX A2000 12 GB | Ampere Altra, RTX PRO 6000 Blackwell Max-Q 96 GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Geekbench 7 Metal GPU | [25659](https://browser.geekbench.com/v7/gpu/563610) | [46351](https://browser.geekbench.com/v7/gpu/566404) | [94220](https://browser.geekbench.com/v7/gpu/554843) | [93373](https://browser.geekbench.com/v7/gpu/540574) | [134044](https://browser.geekbench.com/v7/gpu/554714) | [130118](https://browser.geekbench.com/v7/gpu/563028) | [89329](https://browser.geekbench.com/v7/gpu/558220) | [68967](https://browser.geekbench.com/v7/gpu/559103) | [61830](https://browser.geekbench.com/v7/gpu/555409) | [49889](https://browser.geekbench.com/v7/gpu/558371) | [119074](https://browser.geekbench.com/v7/gpu/536071) | [117190](https://browser.geekbench.com/v7/gpu/537853) | [171612](https://browser.geekbench.com/v7/gpu/565702) | [79398](https://browser.geekbench.com/v7/gpu/554743) | [109244](https://browser.geekbench.com/v7/gpu/558872) | [70070](https://browser.geekbench.com/v7/gpu/558718) | [282359](https://browser.geekbench.com/v7/gpu/563276) |
+| Llama 3.2 3B prompt processing (tokens/s) | 495.9 | 499.2 | 1132.4 | 2152.1 <sup>1</sup> | 2436.8 | 3934.5 | 2353.5 | 1709.0 | 1185.3 | 424.9 | 1179.5 | 1382.9 | 2744.8 | 1784 | 2480.5 | 1201.7 | 8081.6 |
+| Llama 3.2 3B token generation (tokens/s) | 67.5 | 65.0 | 110.6 | 124.0 <sup>1</sup> | 159.2 | 185.0 | 124.0 | 112.2 | 89.1 | 63.9 | 123.8 | 128.9 | 211.8 | 114.8 | 138.2 | 95.7 | 345.8 |
+| vkQuake at 1920x1080, full screen (fps) | 91 <sup>3</sup> | 91 <sup>3</sup> | Untested | Untested | Untested | 92 <sup>3</sup> | 87 <sup>3</sup> | 82 <sup>3</sup> | 72 <sup>3</sup> | 118 <sup>4</sup> | Untested | Untested | 278 | Untested | 119 <sup>4</sup> | 117 <sup>4</sup> | 119 <sup>4</sup> |
+| Godot's third-person shooter demo, 1280x720 window (fps) | 8.5 <sup>2</sup> | 8.5 <sup>2</sup> | Untested | Untested | Untested | 9 <sup>2</sup> | 9 <sup>2</sup> | 10 <sup>2</sup> | 9 <sup>2</sup> | 15 <sup>4</sup> | Untested | Untested | 39.7 | Untested | 16 <sup>4</sup> | 15 <sup>4</sup> | 16 <sup>4</sup> |
+| Desktop frames while a window moves (capped at 60 fps) | About 60 | Untested | About 60 | About 60 | Untested | Untested | Untested | Untested | About 47 | 57-58 | 57-59 | 56-59 | 57-58 | 57 | 57-58 | 57 | 57-59 |
 
 1. <sub>With newer Windfall and its kernel for RDNA3's matrix instructions. The same card's run on the Ampere Altra is older.</sub>
 
-2. <sub>With MetalFX, the demo's default, and the desktop drawn by the card. With FSR 2, 10.5 on the RX 580, 11 on the RTX A2000 and 12 on the RTX 3060, the RTX A4000 and the RTX 3080 Ti. The Pi's CPU is the limit.</sub>
+2. <sub>With MetalFX, the demo's default, and the desktop drawn by the card. With FSR 2, 10.5 on the RX 580, 10.8 on the Radeon Pro W5500, 11 on the RTX A2000 and 12 on the RTX 3060, the RTX A4000 and the RTX 3080 Ti. The Pi's CPU is the limit.</sub>
 
 3. <sub>With the desktop drawn by the card. Each is the middle of six runs. The RTX A2000 reaches 24.8 with the desktop drawn by the Pi's GPU, which gets each picture through the CPU.</sub>
 
 4. <sub>Older tests, not comparable with the RX 9070 XT's: Godot in the demo's own level with MetalFX, which draws over four times as much per frame, and vkQuake with the shareware game's shorter demo and a limit of 120 fps.</sub>
 
-- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, and with `GGML_METAL_ADD_NORM=1` on the RX 580 in the Pi 5, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT, in the Ampere Altra with `GGML_METAL_ADD_NORM=1` and `GGML_METAL_CHUNK=44`, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX A2000, RTX A4000, RTX 3080 Ti and RTX 3060, and with `GGML_METAL_MUL_MM_GCN=1`, `GGML_METAL_CHUNK=44` and `GGML_METAL_ADD_NORM=1` on the RTX PRO 6000).
-- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it, except on the RX 460, whose prompts are 25% faster with it. The RX 580 on the Ampere Altra had it held high in Geekbench too: 49889, against [37221](https://browser.geekbench.com/v7/gpu/558358) on automatic. The RTX A2000, the RTX A4000, the RTX 3080 Ti, the RTX 3060 and the RTX PRO 6000's Geekbench ran with [`--clocks max`](nvidia/README.md).
+- **Llama:** `llama-bench` with Llama 3.2 3B Instruct Q4_K_M, a 512-token prompt and 128 generated tokens, all layers on the card, with [Windfall's patch and GCN prompt kernel](metal/llama.cpp) (`GGML_METAL_MUL_MM_GCN=2` on the RX 6700 XT, and with `GGML_METAL_ADD_NORM=1` on the RX 580 and the Radeon Pro W5500 in the Pi 5, `GGML_METAL_MUL_MM_GCN=1` on the RX 9070 XT, in the Ampere Altra with `GGML_METAL_ADD_NORM=1` and `GGML_METAL_CHUNK=44`, `GGML_METAL_MUL_MM_WMMA=1` on the PRO W7700 in the Pi 5 and the M4 Mac mini, `GGML_METAL_NVIDIA=1` on the RTX A2000, RTX A4000, RTX 3080 Ti and RTX 3060, and with `GGML_METAL_MUL_MM_GCN=1`, `GGML_METAL_CHUNK=44` and `GGML_METAL_ADD_NORM=1` on the RTX PRO 6000).
+- **High clocks:** the RX 6700 XT, the PRO W7700 and the RX 9070 XT idle in a low-power mode, in which short work is slower. Their Geekbench runs had the memory clock held high. For benchmarks, do the same with `sudo windfall-amdgpu clocks --mclk-level max`, which lasts until the next restart. Llama runs as fast without it, except on the RX 460, whose prompts are 25% faster with it. The RX 580 on the Ampere Altra had it held high in Geekbench too: 49889, against [37221](https://browser.geekbench.com/v7/gpu/558358) on automatic. So did the Radeon Pro W5500 on the Pi 5: 46351, against [40138](https://browser.geekbench.com/v7/gpu/566396). The RTX A2000, the RTX A4000, the RTX 3080 Ti, the RTX 3060 and the RTX PRO 6000's Geekbench ran with [`--clocks max`](nvidia/README.md).
 - **Desktop frames:** frames the card drew during a scripted window move. Each host used its own script. The Pi's own HDMI port shows about 28 of those frames a second.
 - **More results:** the Altra's runs, settings and logs are in macos-on-ampere's [BENCHMARKS.md](https://github.com/geerlingguy/macos-on-ampere/blob/master/docs/BENCHMARKS.md).
 
@@ -400,6 +400,7 @@ Blender 4.2.0 renders [our own scene](renderer/test/blender/scene.py) with Cycle
 | PRO W7700, M4 Mac mini | 1093 | 7.0 s |
 | M5 Ultra Mac Studio's CPU, 36 cores | 964 | 8.0 s |
 | RTX 3060, Raspberry Pi 5 | 809 | 9.5 s |
+| Radeon Pro W5500, Raspberry Pi 5 | 462 | 16.6 s |
 | RX 580, Raspberry Pi 5 | 379 | 20.3 s |
 | M4 Max Mac Studio's CPU, 16 cores | 345 | 22.2 s |
 | M4 Pro Mac mini's CPU, 14 cores | 303 | 25.3 s |
