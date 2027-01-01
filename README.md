@@ -275,7 +275,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Hardware video encoder <sup>5</sup></td>
       <td>Untested</td>
       <td>✅</td>
-      <td>➖</td>
+      <td>✅</td>
       <td>➖</td>
       <td>✅</td>
       <td>✅</td>
@@ -289,7 +289,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
       <td align="left">Hardware video decoder <sup>5</sup></td>
       <td>Untested</td>
       <td>✅</td>
-      <td>➖</td>
+      <td>✅</td>
       <td>➖</td>
       <td>✅</td>
       <td>✅</td>
@@ -328,7 +328,7 @@ All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia
 <sup>2</sup> On the Raspberry Pi 5, and with HDMI and DisplayPort at 1920x1080 on the Ampere Altra.<br>
 <sup>3</sup> On the Ampere Altra. On the Raspberry Pi 5, the Pi's own GPU draws apps' Metal graphics, except in apps named with [`windfall apps`](package/README.md#apps-drawn-by-the-card) (tested with Maps on the PRO W7700 and with games on an RX 580, a Radeon Pro W5500, an RTX 3060, an RTX A2000, an RTX A4000 and an RTX 3080 Ti).<br>
 <sup>4</sup> Intersectors and ray queries over triangles, bounding boxes and instances. The shader follows the ray itself, so it needs no ray tracing hardware and uses none. Not supported: motion and curves.<br>
-<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
+<sup>5</sup> H.264 and HEVC, in programs started with [`windfall video`](package/README.md#video-encoding-and-decoding). The RX 580, the Radeon Pro W5500, the PRO W7700, the RTX 3060 and the RTX 3080 Ti on the Raspberry Pi 5, the RX 9070 XT and the RTX PRO 6000 on the Ampere Altra, the RTX A2000 and the RTX A4000 on both. On the M4 Mac mini, the RX 9070 XT, the PRO W7700 and the RTX 3080 Ti, with [`windfall-mac video`](hosts/mac/README.md#video-encoding-and-decoding). The encoder is VCE on Polaris, VCN on newer AMD cards and NVENC on Nvidia. The decoder is UVD on Polaris, VCN on newer AMD cards and NVDEC on Nvidia.<br>
 <sup>6</sup> On the Raspberry Pi 5. The RTX PRO 6000 on the Ampere Altra, over DisplayPort, and the RTX A2000 and the RTX A4000 on both.<br>
 <sup>7</sup> A desktop of its own on every port. Up to six displays on the Raspberry Pi 5: four on the card and two on the Pi's own HDMI ports, all drawn by the card. Arrange or mirror them in System Settings, and plug them in and out while macOS runs. Needs a Pectin that has a display for each monitor ([details](nvidia/README.md)). Tested with four at once: three on the card, one of them at 144 Hz, and one on the Pi's own HDMI port. The RTX 3080 Ti, the RX 580 and the Radeon Pro W5500 ran two on the card and one on the Pi's own port. On the Ampere Altra, the Radeon Pro W5500 and the RX 9070 XT ran two. The other AMD cards use the same code ([details](amdgpu/README.md#several-monitors-at-once)).<br>
 <sup>8</sup> The Radeon Pro W5500 starts with 750 mV as its lowest engine voltage instead of its own table's 700, which one card needs ([details](amdgpu/README.md#navi-14-radeon-pro-w5500)).<br>
@@ -527,7 +527,7 @@ Metal compute apps can now use the card. Check it with `/usr/local/windfall/wind
 | Let the card draw the desktop (needs a [recording](#card-recording); keep the mirror on) | `sudo windfall desktop card.rec pipelines.bin`, then restart |
 | The same on a Radeon Pro W5500, RX 6700 XT, PRO W7700 or RX 9070 XT, which need no recording | `sudo windfall desktop on`, then restart |
 | Let the card draw an app, such as Maps | `sudo windfall apps Maps`, then open it again |
-| Encode video on an RX 580, PRO W7700, RX 9070 XT, RTX 3060, RTX A2000, RTX A4000, RTX 3080 Ti or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
+| Encode video on an RX 580, Radeon Pro W5500, PRO W7700, RX 9070 XT, RTX 3060, RTX A2000, RTX A4000, RTX 3080 Ti or RTX PRO 6000 | `windfall video ffmpeg -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | The same, decoding on the card too | `windfall video ffmpeg -hwaccel videotoolbox -i in.mp4 -c:v hevc_videotoolbox -b:v 8M out.mp4` |
 | Go back to the Pi's GPU for the desktop | `sudo windfall desktop off`, then restart |
 | Remove everything | `sudo windfall uninstall`, then restart |

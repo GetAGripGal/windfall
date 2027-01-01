@@ -4,6 +4,7 @@
 // Everything the start touches lives in VRAM: no bus mastering, no interrupts. The page table for clients also maps
 // Bus::hostBus, which the card can reach once the kernel turns bus mastering on (HANDOFF).
 #include "gfx8.hpp"
+#include "video_block.hpp"
 #include "windfall_abi.h"
 
 #include <utility>
@@ -140,6 +141,8 @@ int gfx10_power(const Bus &bus, const Gfx10Vbios &vbios, const Gfx10Power &power
 int gfx10_clocks(const Bus &bus, int sclkMHz, int mclkMHz, int profile);
 bool gfx10_load(const Bus &bus, int &percent, int &celsius);
 bool gfx10_runs(const Bus &bus); // started since the last reset
+// Starts the video block (VCN) until the object goes; null if it does not start.
+std::unique_ptr<VideoBlock> gfx10_video(const Bus &bus, const char *fwDir);
 int gfx10_init(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const Gfx10Power &power, Handoff &out);
 bool gfx10_write_card(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, const char *path);
 int gfx10_modeset(const Bus &bus, const char *fwDir, const Gfx10Vbios &vbios, bool own, const ModeRequest &want = {},
