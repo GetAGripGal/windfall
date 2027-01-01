@@ -24,6 +24,12 @@ NSString *boot() {
     return @(id);
 }
 
+// Not through the main queue: that stands still while one of its blocks shows an alert
+void on_main(void (^block)(void)) {
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, block);
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
 uint32_t pci_id(io_service_t service, CFStringRef key) { // of the PCI device that the driver sits on
     uint32_t v = 0;
     NSData *data = CFBridgingRelease(IORegistryEntrySearchCFProperty(service, kIOServicePlane, key, nullptr, kIORegistryIterateRecursively | kIORegistryIterateParents));
@@ -157,7 +163,7 @@ static void changed(void *menu, io_iterator_t found) {
     _looking = YES, _lookAgain = NO;
     dispatch_async(_looker, ^{
         Card *c = [Card find];
-        dispatch_async(dispatch_get_main_queue(), ^{
+        on_main(^{
             self->_looking = NO;
             [self found:c];
             if (self->_lookAgain) [self look];
@@ -301,7 +307,7 @@ static void changed(void *menu, io_iterator_t found) {
         NSArray *lines = [[said stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@"\n"];
         if (lines.count > 12) lines = [lines subarrayWithRange:NSMakeRange(lines.count - 12, 12)];
         const BOOL ok = t.terminationReason == NSTaskTerminationReasonExit && !t.terminationStatus;
-        dispatch_async(dispatch_get_main_queue(), ^{ then(ok, [lines componentsJoinedByString:@"\n"]); });
+        on_main(^{ then(ok, [lines componentsJoinedByString:@"\n"]); });
     };
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) then(NO, error.localizedDescription);
