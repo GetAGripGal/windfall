@@ -23,13 +23,15 @@ Such a card drives one display: an HDMI port, or a DisplayPort monitor or passiv
 
 ## The icon in the menu bar
 
-`/Applications/Windfall.app` is [the same app as on an Apple silicon Mac](../hosts/mac/README.md#the-icon-in-the-menu-bar), built to only show the card: here the kernel has the driver and
+`/Applications/Windfall.app` is [the same app as on an Apple silicon Mac](../hosts/mac/README.md#the-icon-in-the-menu-bar), built to only show the card (`WINDFALL_KERNEL`): here the kernel has the driver and
 starts the card at boot, so there is nothing to connect. The menu has Windfall's version, the card, its load and its temperature, read every two seconds while the menu is open.
 
 - `/Library/LaunchAgents/org.windfall.menu.plist` opens it at login. To keep it closed, turn Windfall off in System Settings > General > Login Items & Extensions.
   Quit closes it until the next login, and the card runs on.
 - Only root may read an AMD card's registers, so launchd's `org.windfall.load` runs `windfall-amdgpu load` whenever the app connects to `/var/run/windfall-load.sock`. Nothing runs in between.
   An Nvidia card's job passes its readings on by itself (`windfall-nvidia load`).
+- Another host whose kernel has the driver, such as the Ampere Altra, can use the same parts: build the app with `hosts/mac/app/build.sh APP VERSION BUILD -DWINDFALL_KERNEL` and sign it with
+  `codesign -s -`, install [org.windfall.menu.plist](org.windfall.menu.plist) and [org.windfall.load.plist](org.windfall.load.plist), and have `windfall-amdgpu` and `windfall-nvidia` in `/usr/local/windfall` (links will do).
 
 ## Nvidia cards
 
