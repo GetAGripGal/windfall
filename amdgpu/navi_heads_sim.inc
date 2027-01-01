@@ -22,10 +22,15 @@ bool check_heads(Card &c, const windfall::amdgpu::Bus &bus, const char *dir, con
 #endif
     const auto front = [&](uint32_t pipe, uint32_t link) { return DCN41 ? link : pipe; };
     const auto own_timing = [&](uint32_t pipe) { return (c.reg[EACH(HUBP, DCHUBP_CNTL, pipe)] >> 4 & 0xf) == pipe; }; // HUBP_VTG_SEL
+#if !DCN32 && GFX10_1 // DCN 2.0
+    const auto own_lock = [&](uint32_t pipe) { return (c.reg[EACH(OTG, OTG_GLOBAL_CONTROL0, pipe)] >> 25 & 7) == pipe; };
+#else
+    const auto own_lock = [&](uint32_t pipe) { return (c.reg[EACH(OTG, OTG_GLOBAL_CONTROL2, pipe)] >> 25 & 7) == pipe; };
+#endif
     // Whether the adapter's link gets this pipe's picture
     const auto feeds = [&](uint32_t pipe) {
         const uint32_t f = front(pipe, Card::kHdmiLink);
-        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe) && own_timing(pipe)
+        return c.reg[EACH(DIG, DIG_BE_CNTL, Card::kHdmiLink)] == (0x30000000 | kHdmiMode | 0x100u << f) && (c.reg[EACH(DIG, DIG_FE_CNTL, f)] & 7) == pipe && runs(pipe) && own_timing(pipe) && own_lock(pipe)
 #if !DCN32
                && (!GFX10_1 || c.reg[EACH(DIG, DIG_CLOCK_PATTERN, Card::kHdmiLink)] == 0x1f)
 #endif

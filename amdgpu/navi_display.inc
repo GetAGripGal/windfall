@@ -507,6 +507,7 @@ void set_change_watermark(const Gpu &g, uint32_t us) { // the same in all four s
 }
 #endif
 constexpr uint32_t kBlankSlack = 413;
+constexpr uint32_t kOwnLock = 1u << 25; // OTG_MASTER_UPDATE_LOCK_SEL: a pipe that selects another's lock never takes its own
 #define P0(name, value) {REG(DMU, name), value} // of all pipes
 #define P(block, name, value) {DCN_REG(block, name, pipe), value} // of this one
 #if DCN32
@@ -555,7 +556,7 @@ void write_pipe(const Gpu &g, uint32_t pipe, const windfall::Mode &m, [[maybe_un
         P(OTG, OTG_H_TIMING_CNTL, 0), P(OTG, OTG_V_TOTAL, m.vtotal - 1u), P(OTG, OTG_V_BLANK_START_END, vBlank),
         P(OTG, OTG_V_SYNC_A, uint32_t(m.vsync_end - m.vsync_start) << 16), P(OTG, OTG_V_SYNC_A_CNTL, m.nvsync),
         P(OTG, OTG_VSTARTUP_PARAM, startup), P(OTG, OTG_VUPDATE_PARAM, width << 16 | offset),
-        P(OTG, OTG_VREADY_PARAM, ready), P(OTG, OTG_GLOBAL_CONTROL2, 0), P(OTG, OTG_STATIC_SCREEN_CONTROL, 0x20000),
+        P(OTG, OTG_VREADY_PARAM, ready), P(OTG, OTG_GLOBAL_CONTROL2, kOwnLock * pipe), P(OTG, OTG_STATIC_SCREEN_CONTROL, 0x20000),
         P(VTG, CONTROL, 1u << 31 | vStart << 16 | (startup > vEnd + 1 ? startup - vEnd - 1 : 0)), // ENABLE, VCOUNT_INIT, FP2
         // Formatter, blender: this pipe alone, no dithering
         P(FMT, FMT_BIT_DEPTH_CONTROL, 0x600000), P(FMT, FMT_CONTROL, 1u << 24), P(FMT, FMT_CLAMP_CNTL, 1),
@@ -618,7 +619,10 @@ void write_pipe(const Gpu &g, uint32_t pipe, const windfall::Mode &m, [[maybe_un
         P(OTG, OTG_V_TOTAL, m.vtotal - 1u), P(OTG, OTG_V_BLANK_START_END, vBlank),
         P(OTG, OTG_V_SYNC_A, uint32_t(m.vsync_end - m.vsync_start) << 16), P(OTG, OTG_V_SYNC_A_CNTL, m.nvsync),
         P(OTG, OTG_VSTARTUP_PARAM, startup), P(OTG, OTG_VUPDATE_PARAM, width << 16 | offset),
-        P(OTG, OTG_VREADY_PARAM, ready), P(OTG, OTG_GLOBAL_CONTROL2, 0),
+        P(OTG, OTG_VREADY_PARAM, ready), P(OTG, OTG_GLOBAL_CONTROL2, DCN20 ? 0 : kOwnLock * pipe),
+#if DCN20
+        P(OTG, OTG_GLOBAL_CONTROL0, kOwnLock * pipe),
+#endif
         P(OTG, OTG_STATIC_SCREEN_CONTROL, 0x02010000), P(OTG, OTG_DRR_CONTROL, uint32_t(m.vtotal) << 16),
         P(VTG, CONTROL, 1u << 31 | vStart << 16 | (startup > vEnd + 1 ? startup - vEnd - 1 : 0)), // ENABLE, VCOUNT_INIT, FP2
         // Formatter, blender: this pipe alone, no dithering

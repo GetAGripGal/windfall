@@ -149,7 +149,10 @@
             }
             if (r == EACH(OTG, OTG_CLOCK_CONTROL, i)) reg[r] = v | (v & 1) << 8;
             if (r == EACH(OTG, OTG_CONTROL, i)) reg[r] = (v & ~(1u << 16)) | (v & 1) << 16;
-            if (r == EACH(OTG, OTG_MASTER_UPDATE_LOCK, i)) reg[r] = v | (v & 1) << 8;
+            if (r == EACH(OTG, OTG_MASTER_UPDATE_LOCK, i)) { // it reports the lock that its pipe selects
+                if (v & 1 && (reg[EACH(OTG, OTG_GLOBAL_CONTROL2, i)] >> 25 & 7) != i) bad("a pipe takes another one's lock", i);
+                reg[r] = v | (v & 1) << 8;
+            }
             if (r == EACH(DIG, DIG_FIFO_CTRL0, i)) reg[r] = v | (v >> 1 & 1) << 20;
             if (r == EACH(DIG, AFMT_CNTL, i)) reg[r] = (v & ~0x100u) | (v & 1) << 8;
             if (r == EACH(DCHUBBUB_DET, CTRL, i)) {
