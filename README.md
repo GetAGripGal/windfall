@@ -16,7 +16,7 @@ A modern Metal AMD/Nvidia driver for macOS on Arm.
 | Ampere Altra | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ |
 | M4 Mac mini | ✅ | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | Untested | ✅ | ✅ |
 
-All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility).
+All cards, tested or not: [AMD](amdgpu/README.md#compatibility), [Nvidia](nvidia/README.md#compatibility). Yours isn't supported? [Add a GPU](docs/porting.md).
 
 ## Supported features
 

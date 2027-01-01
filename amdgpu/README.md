@@ -27,7 +27,7 @@
 | PRO W7800, W7900 | Navi 31 | 745e, 7449, 7448, 744a | ➖ | ➖ | ➖ |
 | PRO W7700 | Navi 32 | 7470 | ✅ | ✅ | ✅ |
 | RX 7700 XT, 7800 XT | Navi 32 | 747e | ➖ | ➖ | ➖ |
-| RX 7600, 7600 XT, PRO W7600 | Navi 33 | 7480 | ➖ | ➖ | ➖ |
+| RX 7600, 7600 XT, 7600M XT (GPD G1), 7700S, PRO W7600 | Navi 33 | 7480 | ➖ | ➖ | ➖ |
 | PRO W7500 | Navi 33 | 7489 | ➖ | ➖ | ➖ |
 | RX 9070 XT | Navi 48 | 7550 | ✅ | ✅ | ✅ |
 | RX 9070, 9070 GRE | Navi 48 | 7550 | Untested | Untested | Untested |
@@ -36,7 +36,7 @@
 
 1. <sub>With up to two monitors on the card at 1080p60. Sound is untested ([#404](https://github.com/geerlingguy/windfall/pull/404), built on [#115](https://github.com/geerlingguy/windfall/pull/115) by Alex Ballas).</sub>
 
-What works on each tested card is in the [main README](../README.md#supported-features).
+What works on each tested card is in the [main README](../README.md#supported-features). To get another card working, see [Add a GPU](../docs/porting.md).
 
 ## windfall-amdgpu
 
