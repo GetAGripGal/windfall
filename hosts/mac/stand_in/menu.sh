@@ -22,6 +22,20 @@ cat >hold.c <<'END'
 int main(void) { io_connect_t c; return IOServiceOpen(wf_find_accelerator(), mach_task_self(), 0, &c) ? 1 : (int)sleep(600); }
 END
 xcrun clang -I"$PROJECT/include" hold.c -framework IOKit -o some-program
+# A real click, or Escape: System Events only asks the menu for its items, which doesn't open it
+cat >press.c <<'END'
+#include <ApplicationServices/ApplicationServices.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc == 3) {
+        const CGPoint at = {atof(argv[1]), atof(argv[2])};
+        for (CGEventType t = kCGEventLeftMouseDown; t <= kCGEventLeftMouseUp; t++, usleep(50000)) CGEventPost(kCGHIDEventTap, CGEventCreateMouseEvent(NULL, t, at, kCGMouseButtonLeft));
+    } else for (int down = 1; down >= 0; down--) CGEventPost(kCGHIDEventTap, CGEventCreateKeyboardEvent(NULL, 53, down));
+    usleep(200000);
+}
+END
+xcrun clang press.c -framework ApplicationServices -o press
 cp "$HERE/../windfall-mac" "$HERE/../card.sh" .
 : >firmware.sha256
 cat >windfall-amdgpu <<'END'
@@ -30,7 +44,7 @@ here=$(dirname "$0")
 case $1 in
 gfx-ready) "$here/program" state ;;
 gfx-init) echo "init ${WINDFALL_ROM:-}" >>"$here/calls"; [ ! -e "$here/fails" ] || { echo "a made-up failure"; exit 1; }; "$here/program" start ;;
-load) "$here/program" state || exit 1; echo "some other line"; echo "load $(cat "$here/load" 2>/dev/null || echo 37)%, 52 C" ;;
+load) "$here/program" state || exit 1; echo load >>"$here/loads"; echo "some other line"; echo "load $(cat "$here/load" 2>/dev/null || echo 37)%, 52 C" ;;
 gfx-stop) echo stop >>"$here/calls"; "$here/program" stop ;;
 esac
 END
@@ -88,12 +102,18 @@ wait_for 10 ./program state || fail "the driver doesn't run"
 sleep 6
 ./some-program & holder=$!
 sleep 1
-menu=$(items); echo "$menu"; picture connected
+items >/dev/null; menu=$(items); echo "$menu" # the first time it asks for the load
 for text in ": connected" "In use by some-program" "37% · 52 °C" "Mac will not sleep until Disconnected" "Disconnect" "Connect Automatically"; do grep -q "$text" <<<"$menu" || fail "the menu lacks $text"; done
 pmset -g assertions | grep Windfall || fail "the Mac may sleep"
-echo 84 >load; sleep 4 # the menu is still open
-osascript -e 'tell application "System Events" to tell process "Windfall" to get name of menu items of menu 1 of menu bar item 1 of menu bar (count menu bars)' | tee /dev/stderr |
-    grep -q "84% · 52 °C" || fail "an open menu keeps the old load"
+place=$(osascript -e 'tell application "System Events" to tell process "Windfall" to get {position, size} of menu bar item 1 of menu bar (count menu bars)')
+echo "the icon is at $place"
+rm -f loads
+# shellcheck disable=SC2046 # two words
+./press $(awk -F', *' '{ print $1 + $3 / 2, $2 + $4 / 2 }' <<<"$place"); sleep 7; picture connected
+open=$(wc -l <loads || echo 0)
+./press; sleep 1; : >loads; sleep 5
+if [ "$open" -ge 3 ] && [ ! -s loads ]; then pass "an open menu asks for the load ($open times), a closed one doesn't"
+else fail "asked for the load $open times while open, $(wc -l <loads) after that"; fi
 
 echo "== Disconnect, with a program on the card"
 click Disconnect; sleep 2; picture warns
