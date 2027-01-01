@@ -387,7 +387,6 @@ You need:
 - An Apple silicon Mac with macOS 26 or later (tested on an M4 Mac mini and an M4 MacBook Air with macOS 27.2.1)
 - A card from [the Mac table](#apple-silicon-macs)
 - A Thunderbolt or USB4 dock that passes PCIe through, such as the ADT-UT3G, with a power supply that is enough for the card
-- For an RX 6700 XT, PRO W7700 or RX 9070 XT only: [a file with the card's VBIOS](#save-the-cards-vbios)
 
 Apple hasn't signed the driver, so macOS loads it only with System Integrity Protection (SIP) off. That makes the whole Mac less secure. With a paid Apple Developer account you can [sign the driver yourself and leave SIP on](hosts/mac/README.md#with-sip-on).
 
@@ -421,12 +420,8 @@ Windfall's icon, a fan in a box, is now in the menu bar. It first asks if it sho
 
 Switch the dock's power on and plug it into the Mac. If you chose to connect by hand, click the icon, then **Connect**.
 
-- **An RX 6700 XT, PRO W7700 or RX 9070 XT** needs its VBIOS file now. Click **Choose File…** and pick it. Windfall keeps a copy, so it asks only once for each card.
-- **An Nvidia card** downloads its firmware at the first start, so the Mac has to be online.
-
-<p align="center">
-  <img src="docs/images/mac-vbios.png" alt="Windfall asks for the VBIOS file of the PRO W7700" width="300">
-</p>
+- **Nvidia cards** download their firmware at the first start, so the Mac has to be online.
+- **Some AMD cards** require a VBIOS to be manually selected. Windfall asks for it if so: [how to get the file](#save-the-cards-vbios).
 
 The box in the menu bar is filled while the card is connected, and the menu shows how busy the card is and its temperature. Check that everything works:
 
@@ -446,8 +441,8 @@ Apps don't see the card by themselves. Start them through `windfall-mac`, or let
 | Have apps list the card however they are started, [for computing only](hosts/mac#the-card-in-the-list-of-every-app). It asks for your password | `./windfall-mac list on`, and `./windfall-mac list off` to end it |
 | Let the card draw one program's 3D (not on an RX 460 or RX 580) | `WINDFALL_DEFAULT_DEVICE=1 ./windfall-mac draw PROGRAM` |
 | Use a monitor on an Nvidia card as a second display | `./windfall-mac stop`, `./windfall-mac start --monitor any`, then `./windfall-mac desktop` |
-| The same on a PRO W7700 or RX 9070 XT | [Two commands with the VBIOS](hosts/mac/README.md#a-display-on-the-card) |
-| Connect or disconnect the card in Terminal, for example over SSH | `./windfall-mac start` (with the VBIOS file's path after it, if the card needs one), `./windfall-mac stop` |
+| The same on a PRO W7700 or RX 9070 XT | [Two commands](hosts/mac/README.md#a-display-on-the-card) |
+| Connect or disconnect the card in Terminal, for example over SSH | `./windfall-mac start`, `./windfall-mac stop` |
 | See what is going on | `./windfall-mac status` |
 | Update Windfall | Disconnect, run `install` from the new package, then restart the Mac. If you use `list on`, run it again |
 | Remove Windfall | Disconnect, `./windfall-mac uninstall`, then `csrutil enable` the same way as in step 1 |
@@ -463,16 +458,28 @@ Apps don't see the card by themselves. Start them through `windfall-mac`, or let
 
 #### Save the card's VBIOS
 
-A Mac can't read the VBIOS of an RX 6700 XT, PRO W7700 or RX 9070 XT, so save it once on a Linux computer with the card in it. `lspci -D | grep -i vga` prints the card's address, such as `0000:03:00.0`. Then, as root:
+Skip this unless Windfall asks for the file.
 
-```sh
-cd /sys/bus/pci/devices/0000:03:00.0    # your card's address
-echo 1 > rom
-cat rom > /root/vbios.bin
-echo 0 > rom
-```
+The VBIOS is a small chip on the card with the card's own settings, such as its power limits and ports. Windfall reads it from the card. If that fails, it needs a copy, which you can save on a Linux computer with the card in it:
 
-Copy `vbios.bin` to the Mac. The other cards don't need this.
+1. Find the card's address, such as `0000:03:00.0`:
+
+   ```sh
+   lspci -D | grep -i vga
+   ```
+
+2. As root, save the VBIOS:
+
+   ```sh
+   cd /sys/bus/pci/devices/0000:03:00.0    # your card's address
+   echo 1 > rom
+   cat rom > /root/vbios.bin
+   echo 0 > rom
+   ```
+
+3. Copy `vbios.bin` to the Mac, click **Connect** in Windfall's menu, then **Choose File…**. Windfall keeps a copy, so it asks only once for each card.
+
+Use the file of your own card: another model's can have the wrong settings.
 
 #### Build the Mac package
 
