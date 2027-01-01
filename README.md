@@ -518,6 +518,8 @@ sudo reboot
 
 Metal compute apps can now use the card. Check it with `/usr/local/windfall/windfall-metal-test --system`.
 
+Windfall's icon, a fan in a box, is in the menu bar after the restart. The box is filled while the card runs, and the menu shows the card's name, how busy it is and its temperature.
+
 | To | Run |
 |:---|:---|
 | See what is installed | `sudo windfall status` |

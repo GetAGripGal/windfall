@@ -16,7 +16,7 @@ SDK="$(xcrun --sdk driverkit --show-sdk-path)" || { echo "No DriverKit SDK: inst
 BUILD="$(($(date +%s) / 86400 - 20000)).$(date -u +%-H.%-M)"
 VERSION="${WINDFALL_VERSION:-0.1}" # a release has its own (mac-dext.yml)
 rm -rf "$APP" "$OBJ"
-mkdir -p "$OBJ" "$DEXT" "$APP/Contents/MacOS"
+mkdir -p "$OBJ" "$DEXT"
 
 FLAGS=(-isysroot "$SDK" -std=gnu++20 -fno-exceptions -fno-rtti
        -isystem "$SDK/System/DriverKit/usr/include/c++/v1" # Xcode 27 doesn't find it by itself
@@ -46,14 +46,8 @@ done
 xcrun --sdk driverkit clang++ "${TARGET[@]}" "${FLAGS[@]}" "${OBJECTS[@]}" -framework DriverKit -framework PCIDriverKit -o "$DEXT/$ID"
 sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$OBJ/Info.plist" >"$DEXT/Info.plist"
 
-APP_FLAGS=(-arch arm64 -mmacosx-version-min=26.0 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -I"$PROJECT/include" -I"$HERE")
-xcrun --sdk macosx clang++ "${APP_FLAGS[@]}" -std=gnu++20 -c "$HERE/app/menu.mm" -o "$OBJ/menu.o"
-xcrun --sdk macosx clang "${APP_FLAGS[@]}" "$HERE/app/main.m" "$HERE/app/helper.c" "$OBJ/menu.o" -lc++ -framework AppKit -framework Foundation -framework IOKit \
-    -framework ServiceManagement -framework SystemExtensions -framework UniformTypeIdentifiers -o "$APP/Contents/MacOS/Windfall"
-sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$HERE/app/Info.plist" >"$APP/Contents/Info.plist"
-mkdir "$APP/Contents/Resources"
-cp "$HERE/app/Windfall.icns" "$APP/Contents/Resources/"
-plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
+"$HERE/app/build.sh" "$APP" "$VERSION" "$BUILD"
+plutil -lint "$DEXT/Info.plist"
 codesign --force --sign - --timestamp=none --entitlements "$OBJ/driver.entitlements" "$DEXT"
 codesign --force --sign - --timestamp=none --entitlements "$HERE/app/app.entitlements" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"

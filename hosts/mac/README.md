@@ -356,7 +356,7 @@ to compare. On an RTX A2000, vkQuake runs at 183 fps in a 1920x1080 window with 
 - [keeper.cpp](keeper.cpp): the background program, with what it does and when in [keeper.hpp](keeper.hpp). [test_keeper.sh](test_keeper.sh) runs it
   with `windfall-mac` on a Mac without a card.
 - [card.sh](card.sh): which renderer draws on the card, and its settings, for `windfall-mac draw` and `../mac-desktop/desktop.sh`.
-- [app/](app/): `Windfall.app`, which macOS wants around a driver extension, with [the icon in the menu bar](app/menu.mm).
+- [app/](app/): `Windfall.app`, which macOS wants around a driver extension, with [the icon in the menu bar](app/menu.mm). [The Raspberry Pi 5 package](../../package/README.md#the-icon-in-the-menu-bar) has it too.
 - [sign.sh](sign.sh): signs it with your own account. [test_sign.sh](test_sign.sh) runs it with a made-up certificate, and [sign_ci.sh](sign_ci.sh) runs it on GitHub.
 
 The way the extension is built, signed and installed follows tinygrad's TinyGPU (MIT).

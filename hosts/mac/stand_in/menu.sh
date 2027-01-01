@@ -186,4 +186,34 @@ sudo sfltool dumpbtm </dev/null >logins.txt # without sudo it asks for a passwor
 grep -A8 'Name: *Windfall' logins.txt | tee /dev/stderr | grep -q 'Disposition: \[enabled' || { fail "doesn't open at login"; grep -i -B3 -A12 windfall logins.txt | head -60; }
 quit_icon; ./windfall-mac stop >/dev/null
 
+echo "== the Raspberry Pi 5's, which only shows the card"
+./windfall-mac start "$rom" >/dev/null; rm -f calls loads
+"$HERE/../app/build.sh" pi/Windfall.app 1.2.3-4-gabc 1 -DWINDFALL_PI5 >/dev/null
+codesign --force --sign - pi/Windfall.app
+# its job that reads the card's load, as package/windfall writes it, with the stand-in tool
+{
+    echo "LOAD=org.windfall.load MENU=org.windfall.menu DAEMONS=/Library/LaunchDaemons AGENTS='$OUT/pi'"
+    sed -n '/^launchd_plist()/,/^}/p; /^menu_jobs()/,/^}/p' "$PROJECT/package/windfall"
+    echo menu_jobs
+} >pi/jobs.sh
+sudo bash -e pi/jobs.sh
+sudo sed -i '' "s|/usr/local/windfall/|$OUT/|" /Library/LaunchDaemons/org.windfall.load.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.windfall.load.plist
+plutil -lint pi/org.windfall.menu.plist
+defaults delete $ID
+pi/Windfall.app/Contents/MacOS/Windfall & icon=$!
+sleep 5
+items >/dev/null; menu=$(items); echo "$menu"
+for text in "Windfall 1.2.3-4-gabc" ": running" "37% · 52 °C" "Quit"; do grep -q "$text" <<<"$menu" || fail "the Pi's menu lacks $text"; done
+! grep -qE "onnect|In use" <<<"$menu" || fail "the Pi's menu has the dock's commands"
+[ -z "$(said)" ] || fail "the Pi's icon asks something: $(said)"
+./press; sleep 1
+place=$(osascript -e 'tell application "System Events" to tell process "Windfall" to get {position, size} of menu bar item 1 of menu bar (count menu bars)')
+# shellcheck disable=SC2046 # two words
+./press $(awk -F', *' '{ print $1 + $3 / 2, $2 + $4 / 2 }' <<<"$place"); sleep 3; picture pi; ./press
+./windfall-mac stop >/dev/null; sleep 8
+menu=$(items); echo "$menu"; grep -q ": not running" <<<"$menu" || fail "the Pi's icon doesn't see that the card stopped"
+! calls 2 || fail "the Pi's icon started or stopped the card: $(cat calls)"
+kill $icon; sudo launchctl bootout system/org.windfall.load
+
 [ $failures = 0 ] || { echo "$failures failed"; exit 1; }

@@ -32,6 +32,8 @@ if [ "${1:-}" != --no-desktop ]; then
         echo "without the renderer for Nvidia cards: it needs brew install rust bindgen cbindgen libclc spirv-llvm-translator spirv-tools bison flex"
     fi
 fi
+"$PROJECT/hosts/mac/app/build.sh" "$OUT/Windfall.app" "$VERSION" "$(date -u +%Y%m%d.%-H.%-M)" -DWINDFALL_PI5
+codesign --force --sign - --timestamp=none "$OUT/Windfall.app" # without the Mac's entitlements: no driver extension here
 xcrun clang -arch arm64 -mmacosx-version-min=14.0 -std=gnu11 -O2 -Wall -Wextra -Werror -I"$PROJECT/include" \
     "$HERE/windfall-image.c" -o "$OUT/windfall-image"
 cp "$PROJECT/build/pi5-module/windfall-kernel.so" "$HERE/windfall" "$HERE/firmware.sha256" \
