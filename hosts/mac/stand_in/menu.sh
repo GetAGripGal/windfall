@@ -43,7 +43,9 @@ cat >windfall-amdgpu <<'END'
 here=$(dirname "$0")
 case $1 in
 gfx-ready) "$here/program" state ;;
-gfx-init) echo "init ${WINDFALL_ROM:-}" >>"$here/calls"; [ ! -e "$here/fails" ] || { echo "a made-up failure"; exit 1; }; "$here/program" start ;;
+gfx-init) echo "init ${WINDFALL_ROM:-}" >>"$here/calls"
+    [ ! -e "$here/unreadable" ] || [ -n "${WINDFALL_ROM:-}" ] || { echo "could not read the VBIOS from the card: set WINDFALL_ROM to a file with it"; exit 1; }
+    [ ! -e "$here/fails" ] || { echo "a made-up failure"; exit 1; }; "$here/program" start ;;
 load) "$here/program" state || exit 1; echo load >>"$here/loads"; echo "some other line"; echo "load $(cat "$here/load" 2>/dev/null || echo 37)%, 52 C" ;;
 gfx-stop) echo stop >>"$here/calls"; "$here/program" stop ;;
 esac
@@ -80,11 +82,12 @@ ioreg -rn WindfallAccelerator -l -w0 | head -40
 roms="$HOME/Library/Application Support/Windfall/VBIOS"
 mkdir -p "$roms"
 
-echo "== without its VBIOS file, the icon asks"
-open_icon; sleep 3; picture asks
+echo "== a card whose VBIOS cannot be read: the icon asks for a file"
+touch unreadable
+open_icon; wait_for 30 calls 1 || fail "did not try without a file"; sleep 5; picture asks
 said | tee /dev/stderr | grep -q "needs its VBIOS file" || fail "didn't ask"
-! calls 1 || fail "started without the VBIOS"
-quit_icon
+! running || fail "started without the VBIOS"
+quit_icon; rm -f calls
 rom="$roms/$(ioreg -a -rc IOPCIDevice -d 1 | python3 -c '
 import plistlib, sys
 for d in plistlib.loads(sys.stdin.buffer.read()):
@@ -93,11 +96,14 @@ for d in plistlib.loads(sys.stdin.buffer.read()):
 ')"
 echo "$rom"
 echo made-up >"$rom"
+open_icon
+if wait_for 30 running && [ "$(tail -n 1 calls)" = "init $rom" ]; then pass "connected with the file"; else fail "called: $(cat calls 2>/dev/null)"; fi
+quit_icon; ./windfall-mac stop >/dev/null; rm -f unreadable calls
 
 echo "== the card is there when the icon starts"
 open_icon
 if wait_for 30 running; then pass "connected by itself"; else fail "didn't connect"; said; fi
-[ "$(cat calls 2>/dev/null)" = "init $rom" ] || { fail "called: $(cat calls 2>/dev/null)"; }
+[ "$(cat calls 2>/dev/null)" = "init " ] || { fail "called: $(cat calls 2>/dev/null)"; }
 wait_for 10 ./program state || fail "the driver doesn't run"
 sleep 6
 ./some-program & holder=$!

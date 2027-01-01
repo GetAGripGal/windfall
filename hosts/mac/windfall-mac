@@ -4,7 +4,7 @@
 # windfall-amdgpu, windfall-nvidia, windfall-keeper, WindfallMetal.bundle, windfall-metal-devices.dylib and windfall-metal-test (hosts/mac/package.sh).
 #   ./windfall-mac install         the driver extension; needs SIP off (csrutil disable, in Recovery), or sign.sh first. Also an icon in
 #                                  the menu bar that connects and disconnects the card. Keep this folder: the icon uses it
-#   ./windfall-mac start VBIOS     starts the card: once each time it is plugged in or the Mac restarts. No VBIOS for an RX 460 or 580.
+#   ./windfall-mac start [VBIOS]   starts the card: once each time it is plugged in or the Mac restarts. VBIOS: a file, if it can't be read from the card
 #                                  A program stays in the background: it stops the card before the Mac sleeps or restarts, and keeps
 #                                  the Mac from sleeping by itself. --sleep yes: only while programs use the card
 #   ./windfall-mac start           an Nvidia card. --clocks max: its fastest state;
@@ -298,7 +298,7 @@ card-start) # windfall-keeper runs these two: at the start and after a sleep, an
 card-stop) card_stop ;;
 guard) guard "$2" ;;
 desktop)
-    nvidia_card || die "For an AMD card: WINDFALL_ROM=VBIOS ./windfall-amdgpu modeset, then desktop (README.md)"
+    nvidia_card || die "For an AMD card: ./windfall-amdgpu modeset, then desktop (README.md)"
     exec "$HERE/windfall-nvidia" desktop "${@:2}"
     ;;
 test)
@@ -319,8 +319,8 @@ draw)
         [ -x "$renderer" ] || die "this package was built without the renderer for Nvidia cards"
         nvidia_tool >/dev/null || die "The card isn't running: $0 start"
     else
-        [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start VBIOS' again after the dock was off, or
-'WINDFALL_ROM=VBIOS $HERE/windfall-amdgpu describe --card $HERE/gpu.card --fw $HERE/firmware'"
+        [ -f "$HERE/gpu.card" ] || die "gpu.card is missing: run '$0 start' again after the dock was off, or
+'$HERE/windfall-amdgpu describe --card $HERE/gpu.card --fw $HERE/firmware'"
     fi
     if ! pgrep -qf "$renderer --apps"; then # one renderer for each program, on the card
         mkdir -p "$HERE/shader-cache"
@@ -337,7 +337,7 @@ video)
         nvidia_tool >/dev/null || die "The card isn't running: $0 start"
         [ -S "$VIDEO_SOCKET" ] || { grep 'no video' "$NVIDIA_LOG" >&2 || true; die "The card's video encoder and decoder aren't there"; }
     elif ! video_service >/dev/null; then # one for all programs, until the card is stopped
-        "$HERE/windfall-amdgpu" gfx-ready || die "The card isn't running: $0 start VBIOS"
+        "$HERE/windfall-amdgpu" gfx-ready || die "The card isn't running: $0 start"
         rm -f "$VIDEO_SOCKET"
         WINDFALL_VIDEO_SOCKET="$VIDEO_SOCKET" nohup "$HERE/windfall-amdgpu" --fw "$HERE/firmware" video >"$VIDEO_LOG" 2>&1 </dev/null &
         for _ in $(seq 50); do [ ! -S "$VIDEO_SOCKET" ] || break; sleep 0.1; done
