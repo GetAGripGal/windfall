@@ -4876,9 +4876,10 @@ static int malum_unfollow(int at) {
 #ifdef WINDFALL_ADDON
 /* For mirroring by QuartzCore, Pectin has it copy and enlarge the pictures on the card. It then also draws a display's smaller
  * sizes into a layer first, and that isn't a framebuffer: the monitor's picture would freeze. So only while it does mirror. */
+extern id dispatch_queue_create(const char *label, id attr);
+extern void dispatch_async(id queue, void (^block)(void));
 static int gQuartzMirrors;
-static void malum_quartz_scales(int on) {
-    gQuartzMirrors = on;
+static void malum_quartz_set(int on) {
     const char *(*const name)(unsigned) = (const char *(*)(unsigned))dlsym((void *)-2l, "CAGetDebugOptionEnvVariableName");
     void (*const set)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2l, "CASetDebugOption");
     static const struct { unsigned number; const char *name; } option[] = {{183, "CA_FORCE_COPY_SURFACE_GPU"}, {195, "CA_DISABLE_DISPLAY_SCALING"}};
@@ -4888,6 +4889,13 @@ static void malum_quartz_scales(int on) {
     }
     for (int i = 0; i < 2; i++) set(option[i].number, (unsigned)on);
     ravyn_public_log(on ? "mirroring: QuartzCore enlarges pictures" : "mirroring: the displays enlarge pictures");
+}
+/* Not at once: a setting locks every display, and QuartzCore has locked the one whose frame it commits or whose clones it changes */
+static void malum_quartz_scales(int on) {
+    static id queue;
+    if (!queue) queue = dispatch_queue_create("org.windfall.mirroring", nil);
+    gQuartzMirrors = on;
+    dispatch_async(queue, ^{ malum_quartz_set(on); });
 }
 #endif
 static int malum_follow(id self, id clone) { /* 1: done here */
