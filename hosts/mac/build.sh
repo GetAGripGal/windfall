@@ -51,6 +51,8 @@ xcrun --sdk macosx clang++ "${APP_FLAGS[@]}" -std=gnu++20 -c "$HERE/app/menu.mm"
 xcrun --sdk macosx clang "${APP_FLAGS[@]}" "$HERE/app/main.m" "$HERE/app/helper.c" "$OBJ/menu.o" -lc++ -framework AppKit -framework Foundation -framework IOKit \
     -framework ServiceManagement -framework SystemExtensions -framework UniformTypeIdentifiers -o "$APP/Contents/MacOS/Windfall"
 sed "s/@BUILD@/$BUILD/; s/@VERSION@/$VERSION/" "$HERE/app/Info.plist" >"$APP/Contents/Info.plist"
+mkdir "$APP/Contents/Resources"
+cp "$HERE/app/Windfall.icns" "$APP/Contents/Resources/"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 codesign --force --sign - --timestamp=none --entitlements "$OBJ/driver.entitlements" "$DEXT"
 codesign --force --sign - --timestamp=none --entitlements "$HERE/app/app.entitlements" "$APP"
