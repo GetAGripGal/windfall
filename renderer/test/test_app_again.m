@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The renderer crashes while the app runs (windfall #66): the app gets another one with its pipelines, buffers, textures, views and
-// samplers, and only the command buffer that was running fails. Needs the app plug-in's device.
-// clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework CoreGraphics test_app_again.m -o test_app_again
+// samplers, and only the command buffer that was running fails. Needs the app plug-in's device, so name the program like one of
+// `windfall apps`, for example Godot.
+// clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework CoreGraphics test_app_again.m -o Godot
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +21,7 @@ static id<MTLCommandQueue> q;
 static id<MTLLibrary> l;
 static int failed;
 static void say(int ok, const char *what) { failed += !ok; printf("%s %s\n", ok ? "PASS" : "FAIL", what); }
-static void crash(void) { setenv("WINDFALL_APP_CRASH", "next", 1); }
+static void crash_next(void) { setenv("WINDFALL_APP_CRASH", "next", 1); }
 static int crashed(void) { return !strcmp(getenv("WINDFALL_APP_CRASH"), "done"); }
 
 static id<MTLRenderPipelineState> pipeline(NSString *fragment) {
@@ -107,7 +108,7 @@ int main(void) {
     fill();
     say(draws && adds && frame(draws, want) == 1, "before");
 
-    crash();
+    crash_next();
     const int during = frame(draws, want);
     if (!crashed()) return printf("SKIP: not the app plug-in's device, or one from before this test\n"), 0;
     say(during == -1, "a command buffer during which the renderer crashed: failed");
@@ -116,16 +117,16 @@ int main(void) {
     for (int i = 0; i < 20; i++) right += frame(draws, want) == 1;
     say(right == 20, "... and the next ones are right, with the objects from before");
 
-    crash();
+    crash_next();
     id<MTLRenderPipelineState> second = pipeline(@"another");
     say(second != nil && crashed(), "a pipeline during which the renderer crashed: made by the next one");
     say(second && frame(second, ANOTHER) == 1, "... and draws");
 
-    crash();
+    crash_next();
     fill();
     say(crashed() && frame(draws, want) == 1, "texels during which the renderer crashed: written by the next one");
 
-    crash();
+    crash_next();
     const int last = frame(draws, want);
     const double began = CFAbsoluteTimeGetCurrent();
     int gone = 0;
