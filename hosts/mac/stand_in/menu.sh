@@ -50,7 +50,7 @@ items() { # opens the menu, prints it, and leaves it open
         ignoring application responses
             click menu bar item 1 of menu bar (count menu bars)
         end ignoring
-    end tell' >/dev/null
+    end tell' >/dev/null 2>&1 || true # it has no answer to wait for
     sleep 2
     osascript -e 'tell application "System Events" to tell process "Windfall" to get name of menu items of menu 1 of menu bar item 1 of menu bar (count menu bars)'
 }
