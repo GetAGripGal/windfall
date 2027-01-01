@@ -30,6 +30,7 @@ here=$(dirname "$0")
 case $1 in
 gfx-ready) "$here/program" state ;;
 gfx-init) echo "init ${WINDFALL_ROM:-}" >>"$here/calls"; [ ! -e "$here/fails" ] || { echo "a made-up failure"; exit 1; }; "$here/program" start ;;
+load) "$here/program" state || exit 1; echo "some other line"; echo "load $(cat "$here/load" 2>/dev/null || echo 37)%, 52 C" ;;
 gfx-stop) echo stop >>"$here/calls"; "$here/program" stop ;;
 esac
 END
@@ -88,8 +89,11 @@ sleep 6
 ./some-program & holder=$!
 sleep 1
 menu=$(items); echo "$menu"; picture connected
-for text in ": connected" "In use by some-program" "doesn't go to sleep" "Disconnect" "Connect Automatically"; do grep -q "$text" <<<"$menu" || fail "the menu lacks $text"; done
+for text in ": connected" "In use by some-program" "37% · 52 °C" "Mac will not sleep until Disconnected" "Disconnect" "Connect Automatically"; do grep -q "$text" <<<"$menu" || fail "the menu lacks $text"; done
 pmset -g assertions | grep Windfall || fail "the Mac may sleep"
+echo 84 >load; sleep 4 # the menu is still open
+osascript -e 'tell application "System Events" to tell process "Windfall" to get name of menu items of menu 1 of menu bar item 1 of menu bar (count menu bars)' | tee /dev/stderr |
+    grep -q "84% · 52 °C" || fail "an open menu keeps the old load"
 
 echo "== Disconnect, with a program on the card"
 click Disconnect; sleep 2; picture warns

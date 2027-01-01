@@ -70,6 +70,26 @@ NSImage *fan(BOOL filled) {
     return image;
 }
 
+// "37% · 52 °C" from `windfall-amdgpu load` or `windfall-nvidia load`, or nil
+NSString *read_load(NSString *tool) {
+    NSTask *task = [NSTask new];
+    NSPipe *out = [NSPipe pipe];
+    task.executableURL = [NSURL fileURLWithPath:tool];
+    task.arguments = @[@"load"];
+    task.standardInput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    task.standardOutput = out;
+    if (![task launchAndReturnError:nil]) return nil;
+    NSString *said = [[NSString alloc] initWithData:[out.fileHandleForReading readDataToEndOfFile] encoding:NSUTF8StringEncoding] ?: @"";
+    [task waitUntilExit];
+    const NSRange at = [said rangeOfString:@"load " options:NSBackwardsSearch];
+    int percent = -1, celsius = -1;
+    if (task.terminationStatus || at.location == NSNotFound || sscanf([said substringFromIndex:at.location].UTF8String, "load %d%%, %d C", &percent, &celsius) != 2) return nil;
+    NSMutableArray *parts = [NSMutableArray new];
+    if (percent >= 0 && percent <= 100) [parts addObject:[NSString stringWithFormat:@"%d%%", percent]];
+    if (celsius > 0 && celsius < 150) [parts addObject:[NSString stringWithFormat:@"%d °C", celsius]];
+    return parts.count ? [parts componentsJoinedByString:@" · "] : nil;
+}
+
 // Programs that have the card's driver open, without Windfall's own
 NSArray<NSString *> *programs(io_service_t service) {
     NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet new];
@@ -140,6 +160,10 @@ static void changed(void *menu, io_iterator_t found);
     NSString *_busy;   // what we are doing, or nil
     NSString *_problem;
     IONotificationPortRef _port;
+    NSTimer *_loadTimer; // only while the menu is open
+    NSMenuItem *_loadItem;
+    NSString *_load;     // how busy the card is and its temperature, or nil
+    BOOL _loading;
 }
 
 - (NSUserDefaults *)settings { return NSUserDefaults.standardUserDefaults; }
@@ -206,6 +230,7 @@ static void changed(void *menu, io_iterator_t found) {
 
 - (void)found:(Card *)c {
     _card = c;
+    if (!c.running) _load = nil;
     const BOOL fresh = c && c.entry != _seen;
     if (fresh) _seen = c.entry;
     if (!_busy) {
@@ -238,10 +263,13 @@ static void changed(void *menu, io_iterator_t found) {
 }
 - (void)fill {
     [_item.menu removeAllItems];
+    _loadItem = nil;
     [self add:[self state] action:nil];
     if (_card.running && !_busy) {
+        _loadItem = [self add:_load ?: @"" action:nil];
+        _loadItem.hidden = !_load;
         if (_card.programs.count) [self add:[@"In use by " stringByAppendingString:[_card.programs componentsJoinedByString:@", "]] action:nil];
-        [self add:@"The Mac doesn't go to sleep by itself meanwhile" action:nil];
+        [self add:@"Mac will not sleep until Disconnected" action:nil];
     }
     if (_problem) {
         if ([_problem containsString:@"the driver from before the update"]) [self add:@"Restart the Mac to finish Windfall's update" action:nil]; // windfall-mac's REPLUG
@@ -255,7 +283,31 @@ static void changed(void *menu, io_iterator_t found) {
     [_item.menu addItem:NSMenuItem.separatorItem];
     [self add:_card.running ? @"Quit (the Card Stays Connected)" : @"Quit" action:@selector(quit)];
 }
-- (void)menuWillOpen:(NSMenu *)menu { [self look]; }
+- (void)menuWillOpen:(NSMenu *)menu {
+    [self look];
+    [self readLoad];
+    _loadTimer = [NSTimer timerWithTimeInterval:2 target:self selector:@selector(readLoad) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:_loadTimer forMode:NSRunLoopCommonModes]; // an open menu has a mode of its own
+}
+- (void)menuDidClose:(NSMenu *)menu {
+    [_loadTimer invalidate];
+    _loadTimer = nil;
+}
+- (void)readLoad {
+    NSString *folder = [self.settings stringForKey:@"Tools"];
+    if (_loading || _busy || !_card.running || !folder) return;
+    _loading = YES;
+    NSString *tool = [folder stringByAppendingPathComponent:_card.vendor == 0x10de ? @"windfall-nvidia" : @"windfall-amdgpu"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *load = read_load(tool);
+        on_main(^{
+            self->_loading = NO;
+            self->_load = self->_card.running ? load : nil;
+            self->_loadItem.title = self->_load ?: @"";
+            self->_loadItem.hidden = !self->_load;
+        });
+    });
+}
 - (void)quit { [NSApp terminate:nil]; }
 - (void)explain { [self tell:@"The graphics card" text:_problem]; }
 

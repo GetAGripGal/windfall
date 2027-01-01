@@ -33,13 +33,14 @@ Afterwards run `./windfall-mac uninstall`, then `csrutil enable` in Recovery the
 
 ## The icon in the menu bar
 
-`install` also opens `Windfall.app`, a fan in a box in the menu bar: the box is filled while the card runs, pale without a card, and a triangle takes its place if something went wrong. It has run on GitHub's virtual
-Mac with a stand-in for the card, not with a real one yet.
+`install` also opens `Windfall.app`, a fan in a box in the menu bar: the box is filled while the card runs, pale without a card, and a triangle takes its place if something went wrong. It works on an M4 mini
+with a PRO W7700 (macOS 27.2.1, 2026-12-31): after a restart the card ran two seconds after the app opened, without a click. Plugging the dock in and out is only tested on GitHub's virtual Mac, with a stand-in for the card.
 
 - **Connect** and **Disconnect** are `windfall-mac start` and `stop`. Disconnect before you unplug the dock. It first names the programs that have the card open, because they get errors.
 - **Connect Automatically** connects the card as soon as macOS finds it: when you plug the dock in, and after a login. The app then opens at login. It asks about this once, when it first opens.
   A card that you disconnected stays so until you plug it in again. If the Mac goes down while the card starts, this turns itself off.
 - An RX 6700 XT, PRO W7700 or RX 9070 XT needs its VBIOS file once. The app keeps a copy for each card in `~/Library/Application Support/Windfall/VBIOS`.
+- While the card is connected, the menu shows how busy it is and its temperature, every two seconds while it is open. `./windfall-amdgpu load` or `./windfall-nvidia load` prints the same.
 - While the card is connected, [the Mac doesn't go to sleep by itself](#sleep-restarts-and-the-docks-power). Disconnect allows that again.
 - It only starts and stops the card. Programs still need `windfall-mac run`, `draw` or `video`, or [`list on`](#the-card-in-the-list-of-every-app), and a second display `desktop`.
 - It uses the folder that you ran `install` from, so keep that. If you move it, run `install` again there. In Downloads, Desktop or Documents, macOS asks whether Windfall may read it.
