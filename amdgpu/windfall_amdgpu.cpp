@@ -622,7 +622,8 @@ int video_service(const windfall::amdgpu::Bus &bus, const char *fwDir) {
     g_accel = open_accelerator();
     VideoHost host;
     host.vram = bus.vram;
-    const bool polaris = !windfall::amdgpu::is_navi32(bus.deviceId, bus.revision) && !windfall::amdgpu::is_navi48(bus.deviceId);
+    const bool navi14 = windfall::amdgpu::is_navi14(bus.deviceId);
+    const bool polaris = !navi14 && !windfall::amdgpu::is_navi32(bus.deviceId, bus.revision) && !windfall::amdgpu::is_navi48(bus.deviceId);
     host.start = [&] {
         if (polaris) return windfall::amdgpu::gfx8_video(bus, fwDir);
         if (navi14) return windfall::amdgpu::navi14::gfx10_video(bus, fwDir);
