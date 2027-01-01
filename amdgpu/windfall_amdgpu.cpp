@@ -292,7 +292,6 @@ void card_wr(void *cookie, uint32_t reg, uint32_t value) { static_cast<Device *>
 io_connect_t open_accelerator();
 int g_romLock = -1; // held while this process may use the SMC's index register
 void load_rom(Device &dev, const char *path);
-#ifdef WINDFALL_MAC
 std::vector<uint8_t> read_navi_rom(Device &dev) {
     namespace amd = windfall::amdgpu;
     const amd::CardLock lock; // another tool may use the same index registers
@@ -307,7 +306,6 @@ std::vector<uint8_t> read_navi_rom(Device &dev) {
     }
     return rom;
 }
-#endif
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
 enum class Open { Look, Start, NoRom };
