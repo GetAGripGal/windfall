@@ -153,6 +153,7 @@ static void changed(void *menu, io_iterator_t found);
     NSStatusItem *_item;
     dispatch_queue_t _looker; // asks the driver, which may take a while to answer
     BOOL _looking, _lookAgain;
+    BOOL _needsRom;    // the VBIOS could not be read from the card
     Card *_card;
     uint64_t _seen;    // the last card that we connected, or decided not to
     int _failures;     // automatic starts in a row: a start can make macOS find the card anew, and must not go on forever
@@ -279,7 +280,7 @@ static void changed(void *menu, io_iterator_t found) {
     if (_card.running) [self add:@"Disconnect" action:_busy ? nil : @selector(disconnect)];
     else [self add:@"Connect" action:_busy || !_card ? nil : @selector(connectNow)];
     [self add:@"Connect Automatically" action:@selector(toggleAutomatic)].state = self.automatic ? NSControlStateValueOn : NSControlStateValueOff;
-    if (_card.rom && !_card.running) [self add:@"Choose the Card's VBIOS File…" action:_busy ? nil : @selector(chooseRom)];
+    if (_needsRom && _card.rom && !_card.running) [self add:@"Choose the Card's VBIOS File…" action:_busy ? nil : @selector(chooseRom)];
     [_item.menu addItem:NSMenuItem.separatorItem];
     [self add:_card.running ? @"Quit (the Card Stays Connected)" : @"Quit" action:@selector(quit)];
 }
@@ -365,6 +366,18 @@ static void changed(void *menu, io_iterator_t found) {
     if (wrong) [self tell:@"Windfall can't use this file" text:wrong];
     return !wrong;
 }
+// The path of our copy, after asking for the file if there is none yet. nil: there is still none
+- (NSString *)romFor:(Card *)c {
+    NSString *file = [self romFile:c].path;
+    if ([NSFileManager.defaultManager fileExistsAtPath:file]) return file;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"The %@ needs its VBIOS file", c.name];
+    alert.informativeText = @"Windfall couldn't read the VBIOS from the card. It can use a copy in a file: Windfall's README says how to get one. You choose "
+                            @"it once for each card.";
+    [alert addButtonWithTitle:@"Choose File…"];
+    [alert addButtonWithTitle:@"Not Now"];
+    return [self ask:alert] == NSAlertFirstButtonReturn && [self chooseRomFor:c] ? file : nil;
+}
 - (NSString *)romProblem:(NSData *)data card:(Card *)c {
     const auto *b = static_cast<const uint8_t *>(data.bytes);
     const size_t at = data.length >= 512 ? size_t(b[0x18] | b[0x19] << 8) : 0;
@@ -403,35 +416,30 @@ static void changed(void *menu, io_iterator_t found) {
 - (void)connect:(BOOL)automatic {
     Card *c = _card;
     if (_busy || !c) return;
-    NSMutableArray *words = [NSMutableArray arrayWithObject:@"start"];
     _busy = [NSString stringWithFormat:@"%@: connecting…", c.name]; // also while a question is open
-    if (c.rom) {
-        NSString *file = [self romFile:c].path;
-        if (![NSFileManager.defaultManager fileExistsAtPath:file]) {
-            NSAlert *alert = [NSAlert new];
-            alert.messageText = [NSString stringWithFormat:@"The %@ needs its VBIOS file", c.name];
-            alert.informativeText = @"A Mac doesn't run the card's own VBIOS, so Windfall needs a copy of it, saved on a Linux computer. hosts/mac/README.md has the "
-                                    @"steps. You choose it once for each card.";
-            [alert addButtonWithTitle:@"Choose File…"];
-            [alert addButtonWithTitle:@"Not Now"];
-            if ([self ask:alert] != NSAlertFirstButtonReturn || ![self chooseRomFor:c]) {
-                _busy = nil;
-                return [self look];
-            }
-        }
-        [words addObject:file];
-    }
     _problem = nil;
     if (!automatic) _failures = 0;
     [self.settings removeObjectForKey:@"Disconnected"];
     [self.settings setObject:boot() forKey:@"Starting"];
     [self.settings synchronize]; // before the card can take the Mac down
     [self show];
-    [self start:words automatic:automatic again:YES];
+    [self start:@[@"start"] automatic:automatic again:YES];
 }
 - (void)start:(NSArray<NSString *> *)words automatic:(BOOL)automatic again:(BOOL)again {
     const int number = ++_start;
     [self run:words then:^(BOOL ok, NSString *said) {
+        Card *c = self->_card;
+        if (!ok && c.rom && words.count == 1 && [said containsString:@"could not read the VBIOS from the card"]) { // with a file, then
+            self->_needsRom = YES;
+            [self.settings removeObjectForKey:@"Starting"]; // the question can stay open for long
+            NSString *file = [self romFor:c];
+            if (!file) {
+                self->_busy = nil;
+                return [self look];
+            }
+            [self.settings setObject:boot() forKey:@"Starting"];
+            return [self start:@[@"start", file] automatic:automatic again:YES];
+        }
         if (!ok && again && [said containsString:@"The card did not start"]) return [self start:words automatic:automatic again:NO]; // that one resets it first
         self->_busy = nil;
         const auto over = ^{ if (number == self->_start) [self.settings removeObjectForKey:@"Starting"]; };

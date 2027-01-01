@@ -35,7 +35,9 @@
 #include "hda.hpp"
 #include "sound_mac.hpp"
 #include "gfx8.hpp"
+#include "navi_rom.hpp"
 #include "polaris_rom.hpp"
+#include "soc15.hpp"
 #include "pm/windfall_pm.h"
 #include "video_server.hpp"
 #include "windfall_abi.h"
@@ -290,6 +292,20 @@ void card_wr(void *cookie, uint32_t reg, uint32_t value) { static_cast<Device *>
 io_connect_t open_accelerator();
 int g_romLock = -1; // held while this process may use the SMC's index register
 void load_rom(Device &dev, const char *path);
+std::vector<uint8_t> read_navi_rom(Device &dev) {
+    namespace amd = windfall::amdgpu;
+    const amd::CardLock lock; // another tool may use the same index registers
+    dev.soc15 = true;
+    const amd::Bus bus{&dev, card_rd, card_wr, dev.vram, dev.vramSize, dev.deviceId, dev.revision};
+    const amd::Card card(bus);
+    std::vector<uint8_t> rom;
+    if (amd::gfx10_wait_boot(bus)) { // the same register on every Navi
+        const uint64_t bytes = uint64_t(amd::gfx10_memsize(bus)) << 20;
+        if (bytes) rom = windfall::navi_rom([&](uint32_t reg) { return dev.rd(reg); }, [&](uint32_t reg, uint32_t v) { dev.wr(reg, v); },
+                                            windfall::find_navi_rom([&](uint64_t at) { return card.vr(at); }, bytes));
+    }
+    return rom;
+}
 // A kernel with WF_CAP_IDS (the Altra): WF_SEL_IDS gives the IDs and sizes, WF_MAP_REGS the register
 // BAR (root only), 2 the kext's copy of the option ROM and 0 the VRAM aperture.
 enum class Open { Look, Start, NoRom };
@@ -336,7 +352,9 @@ void open_hardware(Device &dev, [[maybe_unused]] Open why = Open::Look) {
             if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
             printf("Read the VBIOS from the card\n");
         } else {
-            die("this host has no copy of the card's VBIOS: set WINDFALL_ROM to a file with it");
+            dev.rom = read_navi_rom(dev);
+            if (dev.rom.empty()) die("could not read the VBIOS from the card: set WINDFALL_ROM to a file with it");
+            printf("Read the VBIOS from the card\n");
         }
         dev.offline = false;
         if (dev.deviceId != ids[0]) die("%s is the VBIOS of card 0x%04x, not of this one (0x%04x)", path, dev.deviceId, unsigned(ids[0]));
