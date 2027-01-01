@@ -72,7 +72,7 @@ said | tee /dev/stderr | grep -q "needs its VBIOS file" || fail "didn't ask"
 quit_icon
 rom="$roms/$(ioreg -a -rc IOPCIDevice -d 1 | python3 -c '
 import plistlib, sys
-for d in plistlib.load(sys.stdin.buffer):
+for d in plistlib.loads(sys.stdin.buffer.read()):
     ids = [int.from_bytes(d.get(k, b"")[:2], "little") for k in ("vendor-id", "device-id", "subsystem-vendor-id", "subsystem-id")]
     if ids[:2] == [0x1af4, 0x1059]: print("%04x-%04x-%04x-%04x.rom" % tuple(ids)); break
 ')"
