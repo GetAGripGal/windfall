@@ -1012,6 +1012,11 @@ bool start_power(const Gpu &g, const Gfx10Vbios &vbios, const Gfx10Power &power)
             printf("%02x%s", reinterpret_cast<const uint8_t *>(&t)[i], i % 64 == 63 || i + 1 == sizeof t ? "\n" : "");
     }
     if (power.pll) t.GfxclkSource = 0;
+    constexpr uint16_t kLowestMv = 750; // with its own 700 mV one W5500's SMU stops as it takes over the clocks (README, Navi 14)
+    if (t.MinVoltageGfx < kLowestMv * 4) {
+        printf("  lowest engine voltage: %u mV instead of %u\n", kLowestMv, t.MinVoltageGfx / 4);
+        t.MinVoltageGfx = kLowestMv * 4;
+    }
     for (const auto &[at, value] : power.patches) {
         if (at + 2 > sizeof t || at % 2) {
             printf("--pp-patch: no word at %u\n", at);

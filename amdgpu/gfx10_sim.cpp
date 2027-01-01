@@ -522,6 +522,9 @@ struct Card {
             const auto *t = reinterpret_cast<const PPTable_t *>(at(driver));
             if (arg != TABLE_PPTABLE || features) bad("a table the SMU does not expect", arg);
             if (t->FreqTableGfx[1] != 2854 || t->BOARD_FIELD != 0x5c) bad("the power table's SKU or board part is wrong", t->BOARD_FIELD);
+#if GFX10_1
+            if (t->MinVoltageGfx != 750 * 4) bad("the lowest engine voltage is wrong", t->MinVoltageGfx);
+#endif
             if (fault == REFUSE_POWER) return PPSMC_Result_Failed;
             powerTable = true;
             break;
@@ -1022,6 +1025,10 @@ int main(int argc, char **argv) {
     const uint16_t clocks[2] = {500, 2854}, watts = 186;
     memcpy(&sku[kSku + offsetof(PPTable_t, FreqTableGfx)], clocks, sizeof clocks);
     memcpy(&sku[kSku + offsetof(PPTable_t, SocketPowerLimitAc)], &watts, sizeof watts);
+#if GFX10_1
+    const uint16_t lowest = 700 * 4;
+    memcpy(&sku[kSku + offsetof(PPTable_t, MinVoltageGfx)], &lowest, sizeof lowest);
+#endif
     board[0] = kBoard & 0xff, board[1] = kBoard >> 8;
     board[4 + offsetof(PPTable_t, BOARD_FIELD) - offsetof(PPTable_t, I2cControllers)] = 0x5c;
 #if GFX10_1
